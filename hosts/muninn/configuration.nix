@@ -16,6 +16,9 @@
   profiles.desktop.enable = true;
   profiles.development.enable = true;
   # profiles.gaming.enable = true;
+  # vgen (Voltaic, #437, as drakkar GH-190) owns generation retention and the boot entries;
+  # vgc only collects. Rollback: delete this line, and vgc prunes with nix-env again.
+  features.nixos.vgen.enable = true;
 
   # vdeploy (Voltaic) deploys muninn (#437): the `vdeploy` role in common/fleet.nix puts it
   # in deploy mode; every switch is health-checked with vhealth and rolled back when
