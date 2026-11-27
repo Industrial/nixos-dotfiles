@@ -23,6 +23,9 @@
   features.nix.vfetch.enable = true;
   # profiles.creative.enable = true;
   profiles.desktop.enable = true;
+  # vverify (Voltaic, #437, as drakkar GH-158): the store checked against its database
+  # weekly, into node_exporter. Rollback: delete this line.
+  features.nix.vverify.enable = true;
   profiles.development.enable = true;
   # profiles.gaming.enable = true;
   # vgen (Voltaic, #437, as drakkar GH-190) owns generation retention and the boot entries;
