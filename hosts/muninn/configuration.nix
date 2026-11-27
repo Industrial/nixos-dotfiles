@@ -13,6 +13,10 @@
   profiles.base.enable = true;
   profiles.communication.enable = true;
   # profiles.creative.enable = true;
+  # vcache (Voltaic, #437, as drakkar GH-147): muninn serves its own binary cache on its
+  # tailnet address (tailscaleIp in common/fleet.nix). muninn is `online = false` there, so
+  # no other host's substituters change. Rollback: delete this line.
+  features.nix.vcache.enable = true;
   profiles.desktop.enable = true;
   profiles.development.enable = true;
   # profiles.gaming.enable = true;

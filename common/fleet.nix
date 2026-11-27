@@ -142,6 +142,8 @@ let
       # mounts mimir's /data nor appears in its export list.
       roles = ["laptop" "work" "builder" "monitoring"];
       operatorKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAC/xRRyQ1Om1ChkxfeqfK8HjvAgzg1d+bfgU9ALxgYx tom@muninn";
+      # `tailscale ip -4` on muninn, 2026-11-27: what its vcache binds (#437).
+      tailscaleIp = "100.91.184.44";
       builder = {
         maxJobs = 4;
         speedFactor = 1;
