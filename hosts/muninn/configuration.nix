@@ -22,6 +22,9 @@
   features.fleet.remote-access.enable = true;
   features.monitoring.grafana.enable = true;
   features.monitoring.homepage-dashboard.enable = true;
+  # vbump (Voltaic, #437, as drakkar GH-189): per-input flake.lock bumps, one PR each, as a
+  # CLI. Rollback: delete this line.
+  features.cli.vbump.enable = true;
   features.monitoring.prometheus-exporter.enable = true;
   features.monitoring.prometheus.enable = true;
   features.nixos.graphics.amd.enable = true;
