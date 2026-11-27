@@ -25,6 +25,9 @@
   features.monitoring.prometheus-exporter.enable = true;
   features.monitoring.prometheus.enable = true;
   features.nixos.graphics.amd.enable = true;
+  # vdaemon-proxy (Voltaic, #437, as drakkar GH-157): every nix-daemon op logged to the
+  # journal as JSON. Rollback: delete this line; at runtime the fallback keeps Nix reachable.
+  features.nix.vdaemon-proxy.enable = true;
 
   # Anduril NixOS STIG V1R3, test-host. muninn is the fleet's STIG test host (ADR-0008): it
   # accounts for all 103 controls. The profile switches on base-safe's 68, configures 15
