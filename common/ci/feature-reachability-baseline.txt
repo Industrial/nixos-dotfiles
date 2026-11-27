@@ -125,3 +125,8 @@ features/cli/nix-tree
 # kept as an opt-in, `features.cli.nh.enable = true;` on a host. Remove this entry when
 # features/cli/nh is deleted.
 features/cli/nh
+
+# --- Built ahead of the hosts that will use it. -------------------------------------
+# The compartments guest kernel (#425) is off on every host until a host runs
+# compartments (#419); it builds alone as .#compartment-guest-kernel.
+features/compartments/guest-kernel
