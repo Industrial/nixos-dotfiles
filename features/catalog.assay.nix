@@ -30,5 +30,7 @@ in
     # nh is retired by vswitch (GH-241) and is not a rollback (vswitch's lands on
     # nixos-rebuild); it stays parked so a host can still opt in.
     # compartments.guest-kernel is parked until a host runs compartments (#425, #419).
-    onlyCreativeParked = assay.eq (lib.filter (n: !builtins.elem n enabledSomewhere) names) ["cli.nh" "cli.nix-output-monitor" "cli.nix-tree" "cli.nvd" "compartments.guest-kernel" "creative.gimp" "creative.obs-studio" "creative.openpencil"];
+    # virtualisation.microvm-host is switched on by ai.agent-vm, which imports it (#353); a
+    # selection-only evaluation does not see that.
+    onlyCreativeParked = assay.eq (lib.filter (n: !builtins.elem n enabledSomewhere) names) ["cli.nh" "cli.nix-output-monitor" "cli.nix-tree" "cli.nvd" "compartments.guest-kernel" "creative.gimp" "creative.obs-studio" "creative.openpencil" "virtualisation.microvm-host"];
   }
