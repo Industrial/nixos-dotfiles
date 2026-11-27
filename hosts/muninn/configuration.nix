@@ -24,6 +24,9 @@
   features.monitoring.homepage-dashboard.enable = true;
   features.monitoring.prometheus-exporter.enable = true;
   features.monitoring.prometheus.enable = true;
+  # vwebbrowser 0.x (Voltaic, WebKitGTK, #437), installed beside librewolf, which stays the
+  # default browser. Rollback: delete this line.
+  features.network.vwebbrowser.enable = true;
   features.nixos.graphics.amd.enable = true;
 
   # Anduril NixOS STIG V1R3, test-host. muninn is the fleet's STIG test host (ADR-0008): it
