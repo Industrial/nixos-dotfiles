@@ -1,0 +1,386 @@
+-- History: every committed page load, kept in the store's `visits` table
+-- (migration 0003), and the vwb:history page.
+--
+--   record   the Tabs service records a visit when a load commits
+--            (`visited`, which answers the row's id) and keeps the row's
+--            title in step with the page's (`retitled`). Only web pages
+--            and files are recorded: vwb: pages, about: and data: are not.
+--   page     vwb:history, newest first, grouped by day (UTC); vwb:history?q=
+--            lists the visits whose title or address contains q (ASCII
+--            case-insensitive), at most LIMIT rows
+--   actions  vwb-action:history/<verb> from the page: search?q= (the GET
+--            form: the tab shows vwb:history?q=), open?id=N (the tab loads
+--            the visit's address), delete?id=N (the row is removed; the
+--            history pages reload)
+--
+-- History is kept across runs and is never part of clear-on-exit (#488).
+
+import id_effect::{Effect, HNil, effect, fail, succeed, suspend}
+import id_effect_sql::{SqlRow, SqlValue}
+import crate::pages::{Action, Html, el, join, link, text, void}
+import crate::state::{State, StateEnv, StateError}
+
+-- The page's name (vwb:history).
+export const PAGE : &str = "history"
+
+-- The most rows the page lists.
+export const LIMIT : usize = 500
+
+const INSERT_SQL : &str = "INSERT INTO visits (url, title, host) VALUES (?1, ?2, ?3) RETURNING id"
+
+const RETITLE_SQL : &str = "UPDATE visits SET title = ?2 WHERE id = ?1"
+
+const RECENT_SQL : &str = "SELECT id, url, title, visited_at FROM visits ORDER BY visited_at DESC, id DESC LIMIT 500"
+
+const SEARCH_SQL : &str = "SELECT id, url, title, visited_at FROM visits WHERE title LIKE ?1 ESCAPE '!' OR url LIKE ?1 ESCAPE '!' ORDER BY visited_at DESC, id DESC LIMIT 500"
+
+const URL_SQL : &str = "SELECT url FROM visits WHERE id = ?1"
+
+const DELETE_SQL : &str = "DELETE FROM visits WHERE id = ?1"
+
+-- One visit: a committed load of `url`, at `visited_at` (UTC, ISO 8601).
+export data Visit { export id u64, export url String, export title String, export visited_at String }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- What an action asks of the tab that ran it.
+--
+--   Refresh  the history pages reload (a visit was deleted)
+--   Show     the tab loads this address
+--   Ignored  nothing (an unknown verb, or a visit that is gone)
+export data Outcome
+  = Refresh
+  | Show String
+  | Ignored
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- The pure core.
+
+-- Whether a load of `uri` is recorded: web pages and files only.
+export recorded : &str -> bool
+recorded uri = case crate::pages::scheme_of uri of
+  Some s -> s == "http" || s == "https" || s == "file"
+  None -> false
+
+-- A LIKE pattern matching `q` anywhere, its `%`, `_` and `!` taken
+-- literally (the queries use ESCAPE '!').
+export like_pattern : &str -> String
+like_pattern q =
+  mut out = String::from "%"
+  for c in q.chars ()
+    if c == '!' || c == '%' || c == '_'
+      out.push '!'
+    out.push c
+  out.push '%'
+  out
+
+-- The statement and parameters listing the visits for the search `q`
+-- (empty: the newest ones).
+export query_for : &str -> (&'static str, Vec<SqlValue>)
+query_for q =
+  if q.trim ().is_empty ()
+    (RECENT_SQL, Vec::new ())
+  else
+    (SEARCH_SQL, .to_vec ([SqlValue::Text (like_pattern (q.trim ()))]))
+
+-- The page's address for the search `q` (vwb:history when empty).
+export address : &str -> String
+address q =
+  wanted = q.trim ()
+  if wanted.is_empty ()
+    "#{crate::pages::SCHEME}:#{PAGE}"
+  else
+    "#{crate::pages::SCHEME}:#{PAGE}?q=#{crate::omnibox::percent_encode (wanted)}"
+
+-- The day of a visit (YYYY-MM-DD) and its time (HH:MM), both UTC.
+export day_of : &str -> &str
+day_of at = at.get (0 .. 10) |> .unwrap_or at
+
+export time_of : &str -> &str
+time_of at = at.get (11 .. 16) |> .unwrap_or ""
+
+-- The page's title: how many visits it lists, and the search.
+export title_of : usize -> &str -> String
+title_of n q =
+  if q.is_empty ()
+    "History (#{n})"
+  else
+    "History: #{q} (#{n})"
+
+-- One action link of a row.
+action : &str -> &str -> u64 -> Html
+action label verb id = link (text label) (crate::pages::action_href PAGE verb (.to_vec ([("id", id.to_string ())])))
+
+row_html : &Visit -> Html
+row_html v =
+  name = if v.title.trim ().is_empty ()
+    v.url.clone ()
+  else
+    v.title.clone ()
+  el "li" (Vec::new ()) (.to_vec ([el "div" (.to_vec ([("class", .to_string "name")])) (.to_vec ([text (&name)])), el "div" (.to_vec ([("class", .to_string "meta")])) (.to_vec ([text (time_of (&v.visited_at))])), el "div" (.to_vec ([("class", .to_string "source")])) (.to_vec ([text (&v.url)])), el "div" (.to_vec ([("class", .to_string "actions")])) (.to_vec ([action "Open" "open" v.id, action "Delete" "delete" v.id]))]))
+
+day_html : &str -> Vec<Html> -> Html
+day_html day rows = join (.to_vec ([el "h2" (Vec::new ()) (.to_vec ([text day])), el "ul" (.to_vec ([("class", .to_string "rows")])) rows]))
+
+-- The visits (newest first) as one section per day.
+days : &[Visit] -> Vec<Html>
+days visits =
+  mut out = Vec::new () : Vec<Html>
+  mut day = String::new ()
+  mut rows = Vec::new () : Vec<Html>
+  for v in visits
+    d = day_of (&v.visited_at) |> .to_string
+    if d != day
+      if !rows.is_empty ()
+        out.push (day_html (&day) (std::mem::take (&mut rows)))
+      day := d
+    rows.push (row_html v)
+  if !rows.is_empty ()
+    out.push (day_html (&day) rows)
+  out
+
+-- The search form: a GET form to vwb-action:history/search.
+search_form : &str -> Html
+search_form q =
+  target = crate::pages::action_href PAGE "search" (Vec::new ())
+  field = void "input" (.to_vec ([("type", .to_string "search"), ("name", .to_string "q"), ("value", q.to_string ()), ("placeholder", .to_string "Search titles and addresses")]))
+  button = el "button" (.to_vec ([("type", .to_string "submit")])) (.to_vec ([text "Search"]))
+  el "form" (.to_vec ([("action", crate::pages::href_text (&target) |> .to_string), ("method", .to_string "get"), ("class", .to_string "search")])) (.to_vec ([field, button]))
+
+empty_line : &str -> &'static str
+empty_line q =
+  if q.is_empty ()
+    "No history yet."
+  else
+    "No visits match."
+
+-- vwb:history for `visits` (newest first), found for the search `q`.
+export page : &[Visit] -> &str -> String
+page visits q =
+  heading = el "h1" (Vec::new ()) (.to_vec ([text "History"]))
+  listed = if visits.is_empty ()
+    el "p" (.to_vec ([("class", .to_string "empty")])) (.to_vec ([text (empty_line q)]))
+  else
+    join (days visits)
+  crate::pages::document (&(title_of (visits.len ()) q)) (join (.to_vec ([heading, search_form q, listed]))) None
+
+rust """
+  /// A stored row as a Visit.
+  pub fn visit_of(r: &SqlRow) -> Result<Visit, StateError> {
+      let id: i64 = r.get("id")?;
+      Ok(Visit {
+          id: u64::try_from(id).unwrap_or(0),
+          url: r.get("url")?,
+          title: r.get("title")?,
+          visited_at: r.get("visited_at")?,
+      })
+  }
+
+  /// Every row of a listing.
+  pub fn visits_of(rows: &[SqlRow]) -> Result<Vec<Visit>, StateError> {
+      rows.iter().map(visit_of).collect()
+  }
+
+  /// The id an `INSERT … RETURNING id` answered (None for no row).
+  pub fn id_of(rows: &[SqlRow]) -> Option<u64> {
+      let id: i64 = rows.first()?.get("id").ok()?;
+      u64::try_from(id).ok()
+  }
+
+  /// The address URL_SQL answered (None for no row).
+  pub fn url_of(rows: &[SqlRow]) -> Option<String> {
+      rows.first()?.get("url").ok()
+  }
+
+  fn int(n: u64) -> SqlValue {
+      SqlValue::I64(i64::try_from(n).unwrap_or(i64::MAX))
+  }
+
+  fn text_or_null(s: Option<String>) -> SqlValue {
+      s.map_or(SqlValue::Null, SqlValue::Text)
+  }
+"""
+
+-- The Effect face.
+
+lifted : given <A: Send + 'static> Result<A, StateError> -> Effect<A, StateError, HNil>
+lifted r = case r of
+  Ok a -> succeed a
+  Err e -> fail e
+
+-- A visit to `url`, untitled so far: its row's id (None when the store
+-- answered no id).
+export visited : given <E: From<StateError> + Send + 'static> String -> Effect<Option<u64>, E, StateEnv>
+visited url =
+  effect!
+    let st = ~State;
+    let host = crate::blocker::host_of(&url);
+    let rows = ~crate::state::client_of(&st).query(INSERT_SQL, &[SqlValue::Text(url), SqlValue::Text(String::new()), text_or_null(host)]).map_err(StateError::from);
+    id_of(&rows)
+
+-- The visit `id` takes the page's title.
+export retitled : given <E: From<StateError> + Send + 'static> u64 -> String -> Effect<(), E, StateEnv>
+retitled id title =
+  effect!
+    let st = ~State;
+    ~crate::state::client_of(&st).execute(RETITLE_SQL, &[int(id), SqlValue::Text(title)]).map_err(StateError::from);
+    ()
+
+-- The visits for the search `q` (empty: the newest), newest first.
+export searched : given <E: From<StateError> + Send + 'static> String -> Effect<Vec<Visit>, E, StateEnv>
+searched q =
+  effect!
+    let st = ~State;
+    let (sql, params) = query_for(&q);
+    let rows = ~crate::state::client_of(&st).query(sql, &params).map_err(StateError::from);
+    ~suspend(move || lifted(visits_of(&rows)))
+
+-- The visit `id` out of the store.
+export forget : given <E: From<StateError> + Send + 'static> u64 -> Effect<(), E, StateEnv>
+forget id =
+  effect!
+    let st = ~State;
+    ~crate::state::client_of(&st).execute(DELETE_SQL, &[int(id)]).map_err(StateError::from);
+    ()
+
+-- The address of the visit `id` (None when it is gone).
+url_at : given <E: From<StateError> + Send + 'static> u64 -> Effect<Option<String>, E, StateEnv>
+url_at id =
+  effect!
+    let st = ~State;
+    let rows = ~crate::state::client_of(&st).query(URL_SQL, &[int(id)]).map_err(StateError::from);
+    url_of(&rows)
+
+-- vwb:history (its `q` argument the search), rendered now.
+export page_now : given <E: From<StateError> + Send + 'static> String -> Effect<String, E, StateEnv>
+page_now uri =
+  effect!
+    let q = crate::pages::query_arg(&uri, "q").unwrap_or_default().trim().to_string();
+    let visits = ~searched::<E>(q.clone());
+    page(&visits, &q)
+
+-- An action from the page.
+export act : given <E: From<StateError> + Send + 'static> Action -> Effect<Outcome, E, StateEnv>
+act action =
+  if action.verb == "search"
+    succeed (Outcome::Show (address (&(action.args.get "q" |> .cloned |> .unwrap_or_default))))
+  else if action.verb == "delete"
+    deleted (crate::pages::arg_u64 (&action) "id")
+  else if action.verb == "open"
+    opened (crate::pages::arg_u64 (&action) "id")
+  else
+    succeed Outcome::Ignored
+
+deleted : given <E: From<StateError> + Send + 'static> Option<u64> -> Effect<Outcome, E, StateEnv>
+deleted id = case id of
+  Some n -> (forget n).map (\_ -> Outcome::Refresh)
+  None -> succeed Outcome::Ignored
+
+opened : given <E: From<StateError> + Send + 'static> Option<u64> -> Effect<Outcome, E, StateEnv>
+opened id = case id of
+  Some n -> (url_at n).map (\u -> shown u)
+  None -> succeed Outcome::Ignored
+
+shown : Option<String> -> Outcome
+shown u = case u of
+  Some url -> Outcome::Show url
+  None -> Outcome::Ignored
+
+-- Tests
+
+#[cfg(test)]
+import id_effect::{Exit, run_test}
+#[cfg(test)]
+import id_effect_tokio::TokioRuntime
+
+#[cfg(test)]
+on_tokio : given <A: Send + 'static> Effect<A, StateError, HNil> -> Exit<A, StateError>
+on_tokio eff =
+  rt = TokioRuntime::new_current_thread () |> .expect "a tokio runtime"
+  rt.block_on (rt.run eff)
+
+#[cfg(test)]
+v : u64 -> &str -> &str -> &str -> Visit
+v id url title at = Visit { id, url = .to_string url, title = .to_string title, visited_at = .to_string at }
+
+#[cfg(test)]
+urls : &[Visit] -> Vec<String>
+urls visits = visits |> .iter |> .map (\x -> x.url.clone ()) |> .collect
+
+test "only web pages and files are recorded"
+  assert! \-> recorded "https://a.test/x"
+  assert! \-> recorded "http://a.test/"
+  assert! \-> recorded "file:///tmp/a.html"
+  assert! \-> !(recorded "vwb:history")
+  assert! \-> !(recorded "about:blank")
+  assert! \-> !(recorded "data:text/html,x")
+  assert! \-> !(recorded "")
+
+test "like_pattern matches a substring, with %, _ and ! taken literally"
+  assert_eq! \-> like_pattern "rust" \-> .to_string "%rust%"
+  assert_eq! \-> like_pattern "50%_off!" \-> .to_string "%50!%!_off!!%"
+
+test "address: the page, with the search trimmed and percent-encoded"
+  assert_eq! \-> address "" \-> .to_string "vwb:history"
+  assert_eq! \-> address "  " \-> .to_string "vwb:history"
+  assert_eq! \-> address " a b&c " \-> .to_string "vwb:history?q=a%20b%26c"
+  assert_eq! \-> crate::pages::query_arg (&(address "a b&c")) "q" \-> Some (.to_string "a b&c")
+
+test "the page lists visits newest first, one section per day, escaped, the search in its title"
+  visits = .to_vec ([v 3 "https://b.test/" "<b>" "2026-11-28T10:05:00.000Z", v 2 "https://a.test/" "" "2026-11-28T09:00:00.000Z", v 1 "https://c.test/" "C" "2026-11-27T23:59:00.000Z"])
+  html = page (&visits) ""
+  assert! \-> html.contains "<title>History (3)</title>"
+  assert! \-> html.contains "&lt;b&gt;"
+  assert! \-> !(html.contains "<b>")
+  newer = html.find "<h2>2026-11-28</h2>" |> .expect "the newer day"
+  older = html.find "<h2>2026-11-27</h2>" |> .expect "the older day"
+  assert! \-> newer < older
+  assert_eq! \-> html.matches "<h2>" |> .count \-> 2
+  assert! \-> html.contains "10:05"
+  assert! \-> html.contains "vwb-action:history/delete?id=3"
+  assert! \-> html.contains "vwb-action:history/open?id=1"
+  assert! \-> html.contains "action=\"vwb-action:history/search\""
+  none = page (&(Vec::new ())) "x"
+  assert! \-> none.contains "<title>History: x (0)</title>"
+  assert! \-> none.contains "No visits match."
+
+test "the search form's action shows the page for its query; an unknown verb is ignored"
+  layer = crate::state::layer (crate::state::over (std::sync::Arc::new (id_effect_sql::TestSqlClient::new ())))
+  search = crate::pages::action_of "vwb-action:history/search?q=rust+book" |> .expect "an action"
+  got = run_test (((act search) : Effect<Outcome, StateError, StateEnv>).provide_layer layer)
+  assert! \-> matches!(got, Exit::Success(Outcome::Show(ref u)) if u == "vwb:history?q=rust%20book")
+  other = crate::pages::action_of "vwb-action:history/frobnicate" |> .expect "an action"
+  layer2 = crate::state::layer (crate::state::over (std::sync::Arc::new (id_effect_sql::TestSqlClient::new ())))
+  ignored = run_test (((act other) : Effect<Outcome, StateError, StateEnv>).provide_layer layer2)
+  assert! \-> matches!(ignored, Exit::Success(Outcome::Ignored))
+
+#[cfg(test)]
+data Found { first Option<u64>, by_title Vec<Visit>, by_url Vec<Visit>, literal Vec<Visit>, opened Outcome, all Vec<Visit> }
+
+#[cfg(test)]
+recorded_and_searched : Effect<Found, StateError, StateEnv>
+recorded_and_searched =
+  effect!
+    let first = ~visited::<StateError>("https://rust.test/book".to_string());
+    let second = ~visited::<StateError>("https://other.test/a_b".to_string());
+    ~retitled::<StateError>(second.unwrap_or(0), "The Rust Programming Language".to_string());
+    let third = ~visited::<StateError>("https://third.test/ab".to_string());
+    let by_title = ~searched::<StateError>("programming".to_string());
+    let by_url = ~searched::<StateError>("RUST.test".to_string());
+    let literal = ~searched::<StateError>("a_b".to_string());
+    let opened = ~act::<StateError>(Action { page: PAGE.to_string(), verb: "open".to_string(), args: [("id".to_string(), first.unwrap_or(0).to_string())].into_iter().collect() });
+    ~forget::<StateError>(third.unwrap_or(0));
+    let all = ~searched::<StateError>(String::new());
+    Found { first, by_title, by_url, literal, opened, all }
+
+test "visits are recorded, retitled, searched by title and address substrings, opened and deleted"
+  program = (recorded_and_searched ()).provide_layer (crate::state::temp_file_layer ())
+  got = case on_tokio program of
+    Exit::Success f -> f
+    Exit::Failure cause -> panic! \-> "expected success, got #{cause:?}"
+  assert! \-> got.first.is_some ()
+  assert_eq! \-> urls (&got.by_title) \-> .to_vec ([.to_string "https://other.test/a_b"])
+  assert_eq! \-> got.by_title[0].title \-> .to_string "The Rust Programming Language"
+  assert_eq! \-> urls (&got.by_url) \-> .to_vec ([.to_string "https://rust.test/book"])
+  assert_eq! \-> urls (&got.literal) \-> .to_vec ([.to_string "https://other.test/a_b"])
+  assert_eq! \-> got.opened \-> Outcome::Show (.to_string "https://rust.test/book")
+  assert_eq! \-> urls (&got.all) \-> .to_vec ([.to_string "https://other.test/a_b", .to_string "https://rust.test/book"])

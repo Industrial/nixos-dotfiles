@@ -48,5 +48,6 @@ voltaic!(blocker);
 voltaic!(state);
 voltaic!(pages);
 voltaic!(downloads);
+voltaic!(history);
 
 pub mod gtk_edge;
