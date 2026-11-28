@@ -31,6 +31,7 @@ mod bookmarks;
 mod downloads;
 mod internal;
 mod sidebar;
+mod suggest;
 mod view;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -112,6 +113,8 @@ struct Widgets {
     /// The bookmark star and its popover.
     star: gtk::Button,
     star_popover: gtk::Popover,
+    /// The address bar's suggestions.
+    dropdown: suggest::Dropdown,
     /// The downloads indicator (hidden while none is active) and its text.
     downloads: gtk::Button,
     downloads_label: gtk::Label,
@@ -302,7 +305,7 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
         UiCmd::SetAddress(tab, text) => {
             // Shown for the selected tab, unless the user is typing there.
             if shared.selected.get() == Some(tab) && !focus_within(&w.entry) {
-                w.entry.set_text(&text);
+                w.dropdown.set_text(&w.entry, &text);
             }
             reg.addresses.insert(tab, text);
         }
@@ -357,6 +360,12 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
         } => {
             if shared.selected.get() == Some(tab) {
                 bookmarks::edit(&shared, &w.star_popover, id, &title, folder, &folders);
+            }
+        }
+        UiCmd::ShowSuggestions { tab, seq, items } => {
+            // Only while the user is still typing in that tab's address bar.
+            if shared.selected.get() == Some(tab) && focus_within(&w.entry) {
+                w.dropdown.show(&w.entry, seq, items);
             }
         }
         UiCmd::Quit => {}
@@ -426,7 +435,8 @@ fn select(reg: &mut Registry, w: &Widgets, tab: TabId) {
         .cloned()
         .or_else(|| view.uri().map(|u| u.to_string()))
         .unwrap_or_default();
-    w.entry.set_text(&address);
+    w.dropdown.close();
+    w.dropdown.set_text(&w.entry, &address);
     w.entry
         .set_progress_fraction(reg.progress.get(&tab).copied().unwrap_or(0.0));
     shared.title_window(&view.title().map(|t| t.to_string()).unwrap_or_default());
@@ -629,28 +639,96 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
             s.emit_for_selected(move |id| UiEvent::BlockingToggled(id, on));
         }
     });
-    // Enter: the program decides what the text means; the focus goes to
-    // the page, so the address bar follows the navigation again.
+    // The dropdown (suggest.rs): every edit the user makes is numbered and
+    // reported; the program answers with ShowSuggestions.
+    let dropdown = suggest::Dropdown::new(&entry);
+    let s = Rc::clone(shared);
+    entry.connect_changed(move |entry| {
+        let Some(w) = s.widgets.get() else {
+            return;
+        };
+        if w.dropdown.muted() || !focus_within(entry) {
+            return;
+        }
+        let seq = w.dropdown.edited();
+        let text = entry.text().to_string();
+        s.emit_for_selected(move |tab| UiEvent::AddressTyping { tab, seq, text });
+    });
+    // Up and Down move the dropdown's selection while it is open.
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let s = Rc::clone(shared);
+    keys.connect_key_pressed(move |_, key, _, _| {
+        let Some(w) = s.widgets.get().filter(|w| w.dropdown.is_open()) else {
+            return glib::Propagation::Proceed;
+        };
+        match key {
+            gtk::gdk::Key::Down => w.dropdown.moved(true),
+            gtk::gdk::Key::Up => w.dropdown.moved(false),
+            _ => return glib::Propagation::Proceed,
+        }
+        glib::Propagation::Stop
+    });
+    entry.add_controller(keys);
+    // Leaving the address bar closes the dropdown.
+    let leave = gtk::EventControllerFocus::new();
+    let s = Rc::clone(shared);
+    leave.connect_leave(move |_| {
+        if let Some(w) = s.widgets.get() {
+            w.dropdown.close();
+        }
+    });
+    entry.add_controller(leave);
+    // A click on a row opens it.
+    let (s, page) = (Rc::clone(shared), stack.clone());
+    dropdown.list.connect_row_activated(move |_, row| {
+        let Some(w) = s.widgets.get() else {
+            return;
+        };
+        let choice = w.dropdown.at(row.index());
+        w.dropdown.close();
+        if let Some(item) = choice {
+            s.emit_for_selected(move |id| suggest::event_for(id, &item));
+            if let Some(view) = visible_view(&page) {
+                view.grab_focus();
+            }
+        }
+    });
+    // Enter: the selected suggestion, else the program decides what the
+    // text means; the focus goes to the page, so the address bar follows
+    // the navigation again.
     let (s, page) = (Rc::clone(shared), stack.clone());
     entry.connect_activate(move |entry| {
-        let input = entry.text().to_string();
-        s.emit_for_selected(move |id| UiEvent::AddressEntered(id, input));
+        let choice = s.widgets.get().and_then(|w| {
+            let c = w.dropdown.chosen();
+            w.dropdown.close();
+            c
+        });
+        match choice {
+            Some(item) => s.emit_for_selected(move |id| suggest::event_for(id, &item)),
+            None => {
+                let input = entry.text().to_string();
+                s.emit_for_selected(move |id| UiEvent::AddressEntered(id, input));
+            }
+        }
         if let Some(view) = visible_view(&page) {
             view.grab_focus();
         }
     });
-    // Escape in the address bar: back to the page's own address.
+    // Escape in the address bar: the dropdown closes, and the page's own
+    // address is back.
     let escape = gtk::ShortcutController::new();
-    let page = stack.clone();
+    let (s, page) = (Rc::clone(shared), stack.clone());
     escape.add_shortcut(gtk::Shortcut::new(
         gtk::ShortcutTrigger::parse_string("Escape"),
         Some(gtk::CallbackAction::new(move |widget, _| {
-            if let Some(entry) = widget.downcast_ref::<gtk::Entry>() {
+            if let (Some(entry), Some(w)) = (widget.downcast_ref::<gtk::Entry>(), s.widgets.get()) {
                 let uri = visible_view(&page)
                     .and_then(|v| v.uri())
                     .map(|u| u.to_string())
                     .unwrap_or_default();
-                entry.set_text(&uri);
+                w.dropdown.close();
+                w.dropdown.set_text(entry, &uri);
                 entry.select_region(0, -1);
             }
             glib::Propagation::Stop
@@ -673,6 +751,7 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
         shield,
         star,
         star_popover,
+        dropdown,
         downloads,
         downloads_label,
         selection,

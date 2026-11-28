@@ -1,0 +1,332 @@
+-- Address-bar suggestions: what the user is typing, matched against the
+-- history (the `visits` table, migration 0003) and the bookmarks (migration
+-- 0004), best first, with a search for the typed text as the last entry.
+--
+--   typing   the edge numbers every edit of the address bar (`seq`, rising)
+--            and sends UiEvent::AddressTyping; the Tabs service keeps the
+--            newest seq and queues the edit (`Typed`)
+--   debounce the queue is read as a Stream debounced by DEBOUNCE_MS, so a
+--            burst of keystrokes is looked up once, for its last text
+--   lookup   visits and bookmarks whose address or title contains the text
+--            (ASCII case-insensitive), one candidate per address
+--   rank     prefix matches first (the address without its scheme and
+--            `www.`, or the title, starts with the text), then frecency,
+--            then the address; at most MAX_RESULTS, then the search entry
+--   guard    the answer is sent only while its seq is still the newest
+--            (`answer`); the edge drops any other seq as well, so results
+--            for an older text never replace newer ones
+--
+-- Frecency, after Firefox: each visit is worth points by its age (within
+-- 4 days 100, 14 days 70, 31 days 50, 90 days 30, older 10), summed over the
+-- address's visits; a bookmarked address gets BOOKMARK_BONUS on top. The
+-- store answers the visit counts per age bucket; `frecency` weighs them.
+--
+-- An address already open in another tab is offered as "switch to tab".
+
+import std::sync::Arc
+import std::sync::atomic::AtomicU64
+import id_effect::{Effect, HNil, Queue, effect, fail, succeed, suspend}
+import id_effect_sql::{SqlRow, SqlValue}
+import crate::bookmarks::Bookmark
+import crate::state::{State, StateEnv, StateError}
+import crate::ui::{Suggestion, SuggestionKind, TabId, UiCmd}
+
+-- How long the address bar must be still before its text is looked up.
+export const DEBOUNCE_MS : u64 = 80
+
+-- The most history and bookmark entries offered (the search comes on top).
+export const MAX_RESULTS : usize = 8
+
+-- What a bookmark adds to its address's frecency.
+export const BOOKMARK_BONUS : u64 = 140
+
+-- How many edits wait for the lookup before the oldest is dropped.
+export const TYPING_CAPACITY : usize = 64
+
+-- One address per row: its newest title, and how many of its visits fall in
+-- each age bucket (b0 newest .. b4 oldest, see `weight`).
+export const VISITS_SQL : &str = "SELECT url, title, MAX(visited_at) AS last, SUM(age <= 4) AS b0, SUM(age > 4 AND age <= 14) AS b1, SUM(age > 14 AND age <= 31) AS b2, SUM(age > 31 AND age <= 90) AS b3, SUM(age > 90) AS b4 FROM (SELECT url, title, visited_at, julianday('now') - julianday(visited_at) AS age FROM visits WHERE url LIKE ?1 ESCAPE '!' OR title LIKE ?1 ESCAPE '!') GROUP BY url ORDER BY last DESC LIMIT 100"
+
+-- One edit of the address bar of `tab`.
+export data Typing { export tab TabId, export seq u64, export text String }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- The edits waiting for their lookup, and the newest seq typed.
+#[derive(Clone)]
+export data Typed { export queue Queue<Typing>, export latest Arc<AtomicU64> }
+
+export fresh : Typed
+fresh = Typed { queue = Queue::sliding TYPING_CAPACITY, latest = Arc::new (AtomicU64::new 0) }
+
+-- An address the user may mean: its title, its visits per age bucket, and
+-- whether it is bookmarked.
+export data Candidate { export url String, export title String, export visits Vec<u64>, export bookmarked bool }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- The pure core.
+
+-- The points one visit in age bucket `bucket` is worth.
+export weight : usize -> u64
+weight bucket =
+  if bucket == 0
+    100
+  else if bucket == 1
+    70
+  else if bucket == 2
+    50
+  else if bucket == 3
+    30
+  else
+    10
+
+-- Frecency: the visits per age bucket weighed, plus the bookmark bonus.
+export frecency : &[u64] -> bool -> u64
+frecency visits bookmarked =
+  mut score = 0 : u64
+  mut bucket = 0 : usize
+  for n in visits
+    score := score + n * weight bucket
+    bucket := bucket + 1
+  if bookmarked
+    score + BOOKMARK_BONUS
+  else
+    score
+
+-- `url` lowercased, without its scheme and a leading `www.`: what a typed
+-- address is matched against.
+export stripped : &str -> String
+stripped url =
+  lower = url.to_ascii_lowercase ()
+  rest = case lower.split_once "://" of
+    Some pair -> pair.1.to_string ()
+    None -> lower.clone ()
+  case rest.strip_prefix "www." of
+    Some r -> r.to_string ()
+    None -> rest
+
+-- Whether `c` starts with the typed `q`: its address or its title.
+export prefixed : &Candidate -> &str -> bool
+prefixed c q =
+  wanted = q.trim () |> .to_ascii_lowercase
+  if wanted.is_empty ()
+    false
+  else
+    (stripped (&c.url)).starts_with (wanted.as_str ()) || c.title.to_ascii_lowercase ().starts_with (wanted.as_str ())
+
+-- `c` with its bookmark flag from `marks`.
+marked : Candidate -> &[Bookmark] -> Candidate
+marked c marks =
+  on = marks |> .iter |> .any (\b -> b.url == c.url)
+  Candidate { url = c.url, title = c.title, visits = c.visits, bookmarked = c.bookmarked || on }
+
+-- The visited addresses and the bookmarks as one candidate per address.
+export merged : Vec<Candidate> -> &[Bookmark] -> Vec<Candidate>
+merged visits marks =
+  mut out = visits |> .into_iter |> .map (\c -> marked c marks) |> .collect : Vec<Candidate>
+  for b in marks
+    if !(out.iter ().any (\c -> c.url == b.url))
+      out.push (Candidate { url = b.url.clone (), title = b.title.clone (), visits = Vec::new (), bookmarked = true })
+  out
+
+-- The candidates best first (prefix matches, frecency, address), at most
+-- MAX_RESULTS of them.
+export ranked : Vec<Candidate> -> &str -> Vec<Candidate>
+ranked candidates q =
+  mut out = candidates
+  out.sort_by_key (\c -> (std::cmp::Reverse (prefixed c q), std::cmp::Reverse (frecency (&c.visits) c.bookmarked), c.url.clone ()))
+  out.truncate MAX_RESULTS
+  out
+
+-- What choosing `c` does from `current`: switch to another tab showing its
+-- address, else load it.
+kind_of : &Candidate -> &[(TabId, String)] -> TabId -> SuggestionKind
+kind_of c open current =
+  other = open |> .iter |> .filter (\t -> t.0 != current && t.1 == c.url) |> .map (\t -> t.0) |> .next
+  case other of
+    Some id -> SuggestionKind::Switch id
+    None ->
+      if c.bookmarked
+        SuggestionKind::Bookmark
+      else
+        SuggestionKind::History
+
+-- The search entry for `q` (None for no text or a template without its
+-- placeholder): the template's URL for it, which the omnibox loads as is.
+export search_entry : &str -> &str -> Option<Suggestion>
+search_entry q template =
+  wanted = q.trim ()
+  if wanted.is_empty () || !template.contains crate::omnibox::PLACEHOLDER
+    None
+  else
+    Some (Suggestion { title = wanted.to_string (), url = template.replace crate::omnibox::PLACEHOLDER (&(crate::omnibox::percent_encode wanted)), kind = SuggestionKind::Search })
+
+-- The dropdown for `q` in `current`: the ranked candidates, then the search.
+-- `open` is every open tab and its address.
+export suggestions : &[Candidate] -> &[(TabId, String)] -> TabId -> &str -> &str -> Vec<Suggestion>
+suggestions ranked_ open current q template =
+  mut out = ranked_ |> .iter |> .map (\c -> Suggestion { title = c.title.clone (), url = c.url.clone (), kind = kind_of c open current }) |> .collect : Vec<Suggestion>
+  out.extend (search_entry q template)
+  out
+
+-- The seq guard: the answer for the edit `seq` of `tab`, unless a newer edit
+-- (`latest`) was typed meanwhile.
+export answer : u64 -> TabId -> u64 -> Vec<Suggestion> -> Option<UiCmd>
+answer latest tab seq items =
+  if seq == latest
+    Some (UiCmd::ShowSuggestions { tab, seq, items })
+  else
+    None
+
+rust """
+  fn count(r: &SqlRow, column: &str) -> Result<u64, StateError> {
+      let n: Option<i64> = r.get(column)?;
+      Ok(n.and_then(|n| u64::try_from(n).ok()).unwrap_or(0))
+  }
+
+  /// A VISITS_SQL row as a candidate (not bookmarked yet).
+  pub fn candidate_of(r: &SqlRow) -> Result<Candidate, StateError> {
+      let title: Option<String> = r.get("title")?;
+      Ok(Candidate {
+          url: r.get("url")?,
+          title: title.unwrap_or_default(),
+          visits: vec![
+              count(r, "b0")?,
+              count(r, "b1")?,
+              count(r, "b2")?,
+              count(r, "b3")?,
+              count(r, "b4")?,
+          ],
+          bookmarked: false,
+      })
+  }
+
+  /// Every row of VISITS_SQL.
+  pub fn candidates_of(rows: &[SqlRow]) -> Result<Vec<Candidate>, StateError> {
+      rows.iter().map(candidate_of).collect()
+  }
+"""
+
+-- The Effect face.
+
+lifted : given <A: Send + 'static> Result<A, StateError> -> Effect<A, StateError, HNil>
+lifted r = case r of
+  Ok a -> succeed a
+  Err e -> fail e
+
+-- The visited addresses matching `q`.
+export visits_for : given <E: From<StateError> + Send + 'static> String -> Effect<Vec<Candidate>, E, StateEnv>
+visits_for q =
+  effect!
+    let st = ~State;
+    let rows = ~crate::state::client_of(&st).query(VISITS_SQL, &[SqlValue::Text(crate::history::like_pattern(q.trim()))]).map_err(StateError::from);
+    ~suspend(move || lifted(candidates_of(&rows)))
+
+-- The candidates for `q`, ranked: visits and bookmarks.
+export found : given <E: From<StateError> + Send + 'static> String -> Effect<Vec<Candidate>, E, StateEnv>
+found q =
+  effect!
+    let visits = ~visits_for::<E>(q.clone());
+    let marks = ~crate::bookmarks::listed::<E>(q.clone());
+    ranked(merged(visits, &marks), &q)
+
+-- Tests
+
+#[cfg(test)]
+import id_effect::Exit
+#[cfg(test)]
+import id_effect_tokio::TokioRuntime
+
+#[cfg(test)]
+on_tokio : given <A: Send + 'static> Effect<A, StateError, HNil> -> Exit<A, StateError>
+on_tokio eff =
+  rt = TokioRuntime::new_current_thread () |> .expect "a tokio runtime"
+  rt.block_on (rt.run eff)
+
+#[cfg(test)]
+cand : &str -> &str -> Vec<u64> -> bool -> Candidate
+cand url title visits bookmarked = Candidate { url = .to_string url, title = .to_string title, visits, bookmarked }
+
+#[cfg(test)]
+urls_of : &[Candidate] -> Vec<String>
+urls_of cs = cs |> .iter |> .map (\c -> c.url.clone ()) |> .collect
+
+#[cfg(test)]
+mark : u64 -> &str -> &str -> Bookmark
+mark id url title = Bookmark { id, url = .to_string url, title = .to_string title, folder = None }
+
+#[cfg(test)]
+tab : u64 -> TabId
+tab n = TabId { id = n }
+
+test "frecency weighs visits by age bucket and adds the bookmark bonus"
+  fresh_one = .to_vec ([1, 0, 0, 0, 0]) : Vec<u64>
+  spread = .to_vec ([0, 1, 1, 1, 1]) : Vec<u64>
+  mixed = .to_vec ([2, 0, 0, 0, 3]) : Vec<u64>
+  old_three = .to_vec ([0, 0, 0, 3, 0]) : Vec<u64>
+  assert_eq! \-> frecency (&fresh_one) false \-> 100
+  assert_eq! \-> frecency (&spread) false \-> 160
+  assert_eq! \-> frecency (&mixed) true \-> 370
+  assert_eq! \-> frecency (&(Vec::new ())) true \-> BOOKMARK_BONUS
+  assert! \-> frecency (&fresh_one) false > frecency (&old_three) false
+
+test "a typed prefix of the address (scheme and www. dropped) or the title is a prefix match"
+  c = cand "https://www.Example.org/a" "Some Site" (Vec::new ()) false
+  assert_eq! \-> stripped "https://www.Example.org/a" \-> .to_string "example.org/a"
+  assert! \-> prefixed (&c) "exa"
+  assert! \-> prefixed (&c) " EXAMPLE.org/ "
+  assert! \-> prefixed (&c) "some s"
+  assert! \-> !(prefixed (&c) "ample")
+  assert! \-> !(prefixed (&c) "")
+
+test "ranking: prefix matches first, then frecency, then the address; at most MAX_RESULTS"
+  busy = cand "https://news.test/about-exams" "News" (.to_vec ([0, 9, 0, 0, 0])) false
+  hit = cand "https://example.org/" "Example Domain" (.to_vec ([1, 0, 0, 0, 0])) false
+  old = cand "https://exact.test/" "" (.to_vec ([0, 0, 0, 0, 1])) false
+  marked_ = cand "https://exalt.test/" "" (.to_vec ([0, 0, 0, 0, 1])) true
+  got = ranked (.to_vec ([busy.clone (), old, hit, marked_])) "exa"
+  assert_eq! \-> urls_of (&got) \-> .to_vec ([.to_string "https://exalt.test/", .to_string "https://example.org/", .to_string "https://exact.test/", .to_string "https://news.test/about-exams"])
+  many = (0 .. 20) |> .map (\i -> cand (&(format!("https://a{i}.test/"))) "" (.to_vec ([1])) false) |> .collect : Vec<Candidate>
+  assert_eq! \-> ranked many "a" |> .len \-> MAX_RESULTS
+
+test "bookmarks join their visited address or come in unvisited"
+  visits = .to_vec ([cand "https://a.test/" "A" (.to_vec ([1])) false])
+  marks = .to_vec ([mark 1 "https://a.test/" "A mark", mark 2 "https://b.test/" "B", mark 3 "https://b.test/" "B again"]) : Vec<Bookmark>
+  got = merged visits (&marks)
+  assert_eq! \-> got \-> .to_vec ([cand "https://a.test/" "A" (.to_vec ([1])) true, cand "https://b.test/" "B" (Vec::new ()) true])
+
+test "the dropdown: switch to another tab showing the address, bookmark or history, then the search last"
+  cs = .to_vec ([cand "https://a.test/" "A" (.to_vec ([1])) false, cand "https://b.test/" "B" (Vec::new ()) true, cand "https://c.test/" "C" (.to_vec ([1])) false])
+  open = .to_vec ([(tab 1, .to_string "https://c.test/"), (tab 2, .to_string "https://a.test/")])
+  got = suggestions (&cs) (&open) (tab 1) " a b " "https://s.test/?q={query}"
+  kinds = got |> .iter |> .map (\s -> s.kind.clone ()) |> .collect : Vec<SuggestionKind>
+  assert_eq! \-> kinds \-> .to_vec ([SuggestionKind::Switch (tab 2), SuggestionKind::Bookmark, SuggestionKind::History, SuggestionKind::Search])
+  assert_eq! \-> got[3] \-> Suggestion { title = .to_string "a b", url = .to_string "https://s.test/?q=a%20b", kind = SuggestionKind::Search }
+  assert_eq! \-> search_entry "" "https://s.test/?q={query}" \-> None
+  assert_eq! \-> search_entry "x" "https://s.test/" \-> None
+
+test "the seq guard: only the newest edit's answer is sent"
+  items = .to_vec ([Suggestion { title = .to_string "x", url = .to_string "https://x.test/", kind = SuggestionKind::History }])
+  assert_eq! \-> answer 3 (tab 1) 3 (items.clone ()) \-> Some (UiCmd::ShowSuggestions { tab = tab 1, seq = 3, items = items.clone () })
+  assert_eq! \-> answer 4 (tab 1) 3 items \-> None
+
+#[cfg(test)]
+visited_and_found : Effect<Vec<Candidate>, StateError, StateEnv>
+visited_and_found =
+  effect!
+    let _ = ~crate::history::visited::<StateError>("https://example.org/".to_string());
+    let _ = ~crate::history::visited::<StateError>("https://news.test/about-exams".to_string());
+    let _ = ~crate::history::visited::<StateError>("https://news.test/about-exams".to_string());
+    let _ = ~crate::history::visited::<StateError>("https://news.test/about-exams".to_string());
+    let _ = ~crate::history::visited::<StateError>("https://other.test/".to_string());
+    let _ = ~crate::bookmarks::add::<StateError>("https://b.test/hexagon".to_string(), "Shapes".to_string(), None);
+    ~found::<StateError>("exa".to_string())
+
+test "after visiting example.org, typing exa ranks it first, over a busier substring match"
+  program = (visited_and_found ()).provide_layer (crate::state::temp_file_layer ())
+  got = case on_tokio program of
+    Exit::Success cs -> cs
+    Exit::Failure cause -> panic! \-> "expected success, got #{cause:?}"
+  assert_eq! \-> urls_of (&got) \-> .to_vec ([.to_string "https://example.org/", .to_string "https://news.test/about-exams", .to_string "https://b.test/hexagon"])
+  assert_eq! \-> got[0].visits \-> .to_vec ([1, 0, 0, 0, 0])
+  assert_eq! \-> got[1].visits \-> .to_vec ([3, 0, 0, 0, 0])
+  assert! \-> got[2].bookmarked
