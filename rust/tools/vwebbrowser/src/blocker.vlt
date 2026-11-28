@@ -1,0 +1,403 @@
+-- Ad and tracker blocking: WebKit content filters compiled from EasyList-
+-- style filter lists, with a per-site off switch.
+--
+--   build time  `vwebbrowser-filtergen` (`generate`) converts each pinned list
+--               (default.nix) to WebKit's content-blocker JSON with Brave's
+--               adblock engine, into $out/share/vwebbrowser/filters. Nothing is
+--               fetched at run time.
+--   start       `load` finds the JSON lists in Settings.filter_dir
+--               (VWEBBROWSER_FILTER_DIR; the package's wrapper points it at its
+--               own lists) and hands them to the window as `LoadFilters`. Each
+--               list's identifier is its file stem and a hash of its JSON, so
+--               the window's filter store compiles a list once and reuses it on
+--               every later start until the list changes. The window loads no
+--               page until every list is ready (or failed), then reports each
+--               one (`FilterReady`, `FilterFailed`), which `ready` logs.
+--   per site    `site_settings.blocking` (State) switches it off for a host.
+--               Tabs applies it when a load starts (`SetBlocking`), and the
+--               toolbar's shield stores it (`set_blocking_at`).
+--
+-- The core is pure: `convert` (one list to JSON chunks), `chunked` (the
+-- WebKit rule cap), `list_id`, `host_of`. The edge is `generate` and
+-- `discover` (files), `load` (the window) and the State effects.
+
+import id_effect::{Effect, HNil, caps, effect, fail, succeed, suspend}
+import crate::error::UiError
+import crate::log::{Log, LogEnv}
+import crate::state::{StateEnv, StateError}
+import crate::ui::{FilterList, Ui, UiCmd}
+
+-- WebKit refuses a content-blocker list with more rules than this
+-- (WebCore/contentextensions/ContentExtensionParser.cpp, maxRuleCount).
+export const RULE_CAP : usize = 150000
+
+export const USAGE : &str = "usage: vwebbrowser-filtergen OUT_DIR NAME=LIST..."
+
+const FNV_OFFSET : u64 = 0xcbf29ce484222325
+
+const FNV_PRIME : u64 = 0x100000001b3
+
+-- What blocking can fail with. None of it stops the browser: a list that
+-- cannot be read or compiled is logged and left out.
+export data BlockerError
+  = Usage String
+  | Read { path String, detail String }
+  | Write { path String, detail String }
+  | Convert { name String, detail String }
+  | TooManyExceptions { count usize, cap usize }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+instance std::fmt::Display BlockerError
+  fmt : &self -> &mut std::fmt::Formatter<'_> -> std::fmt::Result
+  fmt self f = case self of
+    BlockerError::Usage why -> write! \-> f \-> "#{why}"
+    BlockerError::Read { path, detail } -> write! \-> f \-> "cannot read #{path}: #{detail}"
+    BlockerError::Write { path, detail } -> write! \-> f \-> "cannot write #{path}: #{detail}"
+    BlockerError::Convert { name, detail } -> write! \-> f \-> "cannot convert the #{name} list: #{detail}"
+    BlockerError::TooManyExceptions { count, cap } -> write! \-> f \-> "#{count} exception rules do not fit WebKit's #{cap}-rule cap"
+
+instance std::error::Error BlockerError
+
+-- One list, converted: the JSON documents (one unless the list is over the
+-- rule cap), the rule count and how many of them are exceptions.
+export data Converted { export chunks Vec<String>, export rules usize, export exceptions usize }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+rust """
+  /// One list's rules in WebKit's content-blocker format, as Brave's engine
+  /// orders them: blocking and cosmetic rules, then the exceptions
+  /// (`ignore-previous-rules`), which only cancel rules before them in the
+  /// same list. Also the length of that trailing run of exceptions.
+  pub fn content_rules(text: &str) -> Result<(Vec<adblock::content_blocking::CbRule>, usize), String> {
+      let mut set = adblock::lists::FilterSet::new(true);
+      set.add_filter_list(text.to_string(), adblock::lists::ParseOptions::default());
+      let (rules, _used) = set
+          .into_content_blocking()
+          .map_err(|()| "the filter set was not built in debug mode".to_string())?;
+      let exceptions = rules
+          .iter()
+          .rev()
+          .take_while(|r| matches!(r.action.typ, adblock::content_blocking::CbType::IgnorePreviousRules))
+          .count();
+      Ok((rules, exceptions))
+  }
+
+  /// Rules as one JSON document.
+  pub fn rules_json(rules: &[adblock::content_blocking::CbRule]) -> Result<String, String> {
+      id_effect_sql::serde_json::to_string(rules).map_err(|e| e.to_string())
+  }
+"""
+
+-- Pure core
+
+-- `rules` (the last `exceptions` of them exceptions) in lists WebKit
+-- accepts: one when it fits the cap, else consecutive slices of the other
+-- rules, each followed by every exception, so an exception still cancels
+-- the rules it did in the whole list.
+export chunked : given <T: Clone> Vec<T> -> usize -> usize -> Result<Vec<Vec<T>>, BlockerError>
+chunked rules exceptions cap =
+  if rules.len () <= cap
+    Ok (.to_vec ([rules]))
+  else if exceptions >= cap
+    Err (BlockerError::TooManyExceptions { count = exceptions, cap })
+  else
+    (body, tail) = rules.split_at (rules.len () - exceptions)
+    Ok (body.chunks (cap - exceptions) |> .map (\c -> with_tail c tail) |> .collect)
+
+with_tail : given <T: Clone> &[T] -> &[T] -> Vec<T>
+with_tail body tail =
+  mut all = body.to_vec ()
+  all.extend_from_slice tail
+  all
+
+-- One filter list's text as content-blocker JSON.
+export convert : &str -> &str -> Result<Converted, BlockerError>
+convert name text =
+  (rules, exceptions) = (content_rules text |> .map_err (\e -> BlockerError::Convert { name = .to_string name, detail = e }))?
+  count = rules.len ()
+  parts = (chunked rules exceptions RULE_CAP)?
+  chunks = (parts |> .iter |> .map (\p -> rules_json p) |> .collect : Result<Vec<String>, String>) |> .map_err (\e -> BlockerError::Convert { name = .to_string name, detail = e })
+  Ok (Converted { chunks = chunks?, rules = count, exceptions })
+
+-- The files a list's chunks are written to: NAME.json, or NAME-1.json,
+-- NAME-2.json, ... when it was split.
+export file_names : &str -> usize -> Vec<String>
+file_names name n =
+  if n == 1
+    .to_vec ([format! \-> "#{name}.json"])
+  else
+    (1..=n) |> .map (\i -> format! \-> "#{name}-#{i}.json") |> .collect
+
+-- 64-bit FNV-1a: stable across builds and Rust versions, which the
+-- filter-store key needs (std's hasher promises neither).
+export fnv64 : &[u8] -> u64
+fnv64 bytes = bytes |> .iter |> .fold FNV_OFFSET (\h b -> (h ^ u64::from (*b)).wrapping_mul FNV_PRIME)
+
+-- The identifier a list is stored under: its file stem and the hash of its
+-- JSON. A changed list is a new identifier, so it is compiled again.
+export list_id : &str -> &[u8] -> String
+list_id stem bytes =
+  h = fnv64 bytes
+  "#{stem}-#{h:016x}"
+
+-- The site a page belongs to, for the per-site switch: the lower-case host
+-- of an http(s) URL. Other pages (about:, file:, data:) have none.
+export host_of : &str -> Option<String>
+host_of uri = case url::Url::parse uri of
+  Ok u -> web_host (&u)
+  Err _ -> None
+
+web_host : &url::Url -> Option<String>
+web_host u =
+  if u.scheme () == "http" || u.scheme () == "https"
+    u.host_str () |> .map (\h -> h.to_ascii_lowercase ())
+  else
+    None
+
+-- The log line for a list the window has ready.
+export ready_note : &str -> bool -> u64 -> String
+ready_note id compiled millis =
+  if compiled
+    "filter list #{id}: compiled in #{millis} ms"
+  else
+    "filter list #{id}: reused the compiled cache (#{millis} ms)"
+
+-- The log line for the shield.
+export switch_note : &str -> bool -> String
+switch_note host enabled =
+  if enabled
+    "blocking switched on for #{host}"
+  else
+    "blocking switched off for #{host}"
+
+-- Edge: build time
+
+-- vwebbrowser-filtergen's arguments, OUT_DIR then NAME=LIST per list: each
+-- list converted and written to OUT_DIR. One summary line per list.
+export generate : Vec<String> -> Effect<Vec<String>, BlockerError, HNil>
+generate args = suspend (move \-> lifted (generated (&args)))
+
+lifted : given <A: Send + 'static> Result<A, BlockerError> -> Effect<A, BlockerError, HNil>
+lifted r = case r of
+  Ok a -> succeed a
+  Err e -> fail e
+
+generated : &[String] -> Result<Vec<String>, BlockerError>
+generated args =
+  (out, specs) = (args.split_first () |> .ok_or (BlockerError::Usage (.to_string USAGE)))?
+  if specs.is_empty ()
+    Err (BlockerError::Usage (.to_string USAGE))
+  else
+    (std::fs::create_dir_all out |> .map_err (\e -> BlockerError::Write { path = out.clone (), detail = e.to_string () }))?
+    specs |> .iter |> .map (\spec -> generated_one out spec) |> .collect
+
+generated_one : &str -> &str -> Result<String, BlockerError>
+generated_one out spec =
+  (name, path) = (spec.split_once '=' |> .ok_or (BlockerError::Usage ("#{spec:?} is not NAME=LIST; #{USAGE}")))?
+  text = (std::fs::read_to_string path |> .map_err (\e -> BlockerError::Read { path = .to_string path, detail = e.to_string () }))?
+  converted = (convert name (&text))?
+  names = file_names name (converted.chunks.len ())
+  for pair in names.iter () |> .zip (converted.chunks.iter ())
+    (written out pair.0 pair.1)?
+  files = names.join ", "
+  Ok ("#{name}: #{converted.rules} rules (#{converted.exceptions} exceptions) in #{files}")
+
+written : &str -> &str -> &str -> Result<(), BlockerError>
+written out file json =
+  path = std::path::Path::new out |> .join file
+  std::fs::write (&path) json |> .map_err (\e -> BlockerError::Write { path = path.to_string_lossy () |> .into_owned, detail = e.to_string () })
+
+-- Edge: start
+
+-- The lists in `dir`: every *.json file, in name order, with its identifier.
+export discover : String -> Effect<Vec<FilterList>, BlockerError, HNil>
+discover dir = suspend (move \-> lifted (listed (&dir)))
+
+listed : &str -> Result<Vec<FilterList>, BlockerError>
+listed dir =
+  entries = (std::fs::read_dir dir |> .map_err (\e -> BlockerError::Read { path = .to_string dir, detail = e.to_string () }))?
+  mut paths = entries |> .filter_map (\e -> e.ok ()) |> .map (\e -> e.path ()) |> .filter (\p -> p.extension () == Some (std::ffi::OsStr::new "json")) |> .collect : Vec<std::path::PathBuf>
+  paths.sort ()
+  paths |> .iter |> .map (\p -> listed_one p) |> .collect
+
+listed_one : &std::path::Path -> Result<FilterList, BlockerError>
+listed_one p =
+  shown = p.to_string_lossy () |> .into_owned
+  bytes = (std::fs::read p |> .map_err (\e -> BlockerError::Read { path = shown.clone (), detail = e.to_string () }))?
+  stem = p.file_stem () |> .map (\s -> s.to_string_lossy () |> .into_owned) |> .unwrap_or_default
+  Ok (FilterList { id = list_id (&stem) (&bytes), path = shown })
+
+export type LoadEnv = caps!(Ui, Log)
+
+-- Startup: the lists in `dir` to the window. No directory, or one that
+-- cannot be read, is no blocking (with a warning): the window is sent an
+-- empty LoadFilters and loads pages at once.
+export load : given <E: From<UiError> + Send + 'static> Option<String> -> Effect<(), E, LoadEnv>
+load dir =
+  effect!
+    let lists = ~found::<E>(dir);
+    let ui = ~Ui;
+    ~ui.0.send(UiCmd::LoadFilters(lists))
+
+found : given <E: Send + 'static> Option<String> -> Effect<Vec<FilterList>, E, LogEnv>
+found dir = case dir of
+  Some d -> discovered d
+  None -> none_after (.to_string "no filter directory is set (VWEBBROWSER_FILTER_DIR): ad and tracker blocking is off")
+
+discovered : given <E: Send + 'static> String -> Effect<Vec<FilterList>, E, LogEnv>
+discovered dir =
+  effect!
+    let outcome = ~discover(dir).map(|lists| Ok(lists)).catch(|e| succeed::<Result<Vec<FilterList>, BlockerError>, E, HNil>(Err(e)));
+    ~reported::<E>(outcome)
+
+reported : given <E: Send + 'static> Result<Vec<FilterList>, BlockerError> -> Effect<Vec<FilterList>, E, LogEnv>
+reported outcome = case outcome of
+  Ok lists -> if lists.is_empty ()
+    none_after (.to_string "the filter directory has no lists: ad and tracker blocking is off")
+  else
+    succeed lists
+  Err e -> none_after ("#{e}: ad and tracker blocking is off")
+
+none_after : given <E: Send + 'static> String -> Effect<Vec<FilterList>, E, LogEnv>
+none_after message =
+  effect!
+    ~crate::log::warn::<E>(message);
+    Vec::new()
+
+-- A list the window has ready: compiled now, or loaded from the store.
+export ready : given <E: Send + 'static> String -> bool -> u64 -> Effect<(), E, LogEnv>
+ready id compiled millis = crate::log::info (ready_note (&id) compiled millis)
+
+-- Edge: the per-site switch
+
+-- Whether blocking is on for `host` (always, for a page with no site).
+export blocking_at : given <E: From<StateError> + Send + 'static> Option<String> -> Effect<bool, E, StateEnv>
+blocking_at host = case host of
+  Some h -> (crate::state::site_settings h).map (\s -> s.blocking)
+  None -> succeed true
+
+-- Store the switch for `host`, keeping its other site settings.
+export set_blocking_at : given <E: From<StateError> + Send + 'static> String -> bool -> Effect<(), E, StateEnv>
+set_blocking_at host enabled =
+  effect!
+    let mut s = ~crate::state::site_settings::<E>(host.clone());
+    s.blocking = enabled;
+    ~crate::state::put_site_settings::<E>(host, s)
+
+-- Tests
+
+#[cfg(test)]
+import id_effect::{Exit, run_test}
+#[cfg(test)]
+import id_effect_tokio::TokioRuntime
+
+#[cfg(test)]
+temp_dir : &str -> std::path::PathBuf
+temp_dir name =
+  dir = std::env::temp_dir () |> .join (format! \-> "vwebbrowser-blocker-#{name}-#{std::process::id ()}")
+  std::fs::remove_dir_all (&dir) |> .ok
+  std::fs::create_dir_all (&dir) |> .expect "a temp dir"
+  dir
+
+#[cfg(test)]
+on_tokio : given <A: Send + 'static> Effect<A, StateError, HNil> -> Exit<A, StateError>
+on_tokio eff =
+  rt = TokioRuntime::new_current_thread () |> .expect "a tokio runtime"
+  rt.block_on (rt.run eff)
+
+#[cfg(test)]
+switched_and_read : Effect<(bool, bool, bool, f64), StateError, StateEnv>
+switched_and_read =
+  effect!
+    let before = ~blocking_at::<StateError>(Some("site.test".to_string()));
+    let mut s = ~crate::state::site_settings::<StateError>("site.test".to_string());
+    s.zoom = 1.25;
+    ~crate::state::put_site_settings::<StateError>("site.test".to_string(), s);
+    ~set_blocking_at::<StateError>("site.test".to_string(), false);
+    let after = ~blocking_at::<StateError>(Some("site.test".to_string()));
+    let other = ~blocking_at::<StateError>(Some("other.test".to_string()));
+    let kept = ~crate::state::site_settings::<StateError>("site.test".to_string());
+    (before, after, other, kept.zoom)
+
+test "a network rule blocks, a cosmetic rule hides, an exception comes last"
+  c = convert "t" "||tracker.test^\n##.ad-banner\n@@||tracker.test/ok.gif\n" |> .expect "converts"
+  assert_eq! \-> c.chunks.len () \-> 1
+  json = c.chunks[0].clone ()
+  assert! \-> json.contains "tracker"
+  assert! \-> json.contains "\"block\""
+  assert! \-> json.contains "css-display-none"
+  assert! \-> json.contains ".ad-banner"
+  assert! \-> c.exceptions >= 1
+  assert! \-> (json.rfind "ignore-previous-rules") > (json.rfind "\"block\"")
+
+test "a list with no rules converts to an empty JSON list"
+  c = convert "empty" "! only a comment\n" |> .expect "converts"
+  assert_eq! \-> c.rules \-> 0
+  assert_eq! \-> c.chunks \-> .to_vec ([.to_string "[]"])
+
+test "chunked: whole under the cap; over it, slices that each end with every exception"
+  rules = .to_vec ([1, 2, 3, 4, 5, 90, 91]) : Vec<u32>
+  assert_eq! \-> chunked (rules.clone ()) 2 7 \-> Ok (.to_vec ([rules.clone ()]))
+  assert_eq! \-> chunked (rules.clone ()) 2 4 \-> Ok (.to_vec ([.to_vec ([1, 2, 90, 91]), .to_vec ([3, 4, 90, 91]), .to_vec ([5, 90, 91])]))
+  assert_eq! \-> chunked (rules) 4 4 \-> Err (BlockerError::TooManyExceptions { count = 4, cap = 4 })
+
+test "file names: one chunk is NAME.json, a split list is numbered"
+  assert_eq! \-> file_names "easylist" 1 \-> .to_vec ([.to_string "easylist.json"])
+  assert_eq! \-> file_names "easylist" 2 \-> .to_vec ([.to_string "easylist-1.json", .to_string "easylist-2.json"])
+
+test "list ids: the stem and a stable hash of the JSON"
+  assert_eq! \-> fnv64 (b"") \-> FNV_OFFSET
+  assert_eq! \-> fnv64 (b"a") \-> 0xaf63dc4c8601ec8c
+  assert_eq! \-> list_id "easylist" (b"[]") \-> list_id "easylist" (b"[]")
+  assert! \-> (list_id "easylist" (b"[]")) != (list_id "easylist" (b"[ ]"))
+  assert! \-> (list_id "easylist" (b"[]")).starts_with "easylist-"
+
+test "host_of: the lower-case host of an http(s) page, else none"
+  assert_eq! \-> host_of "https://Site.Test/blocking.html" \-> Some (.to_string "site.test")
+  assert_eq! \-> host_of "http://localhost:8080/" \-> Some (.to_string "localhost")
+  assert_eq! \-> host_of "about:blank" \-> None
+  assert_eq! \-> host_of "file:///tmp/x.html" \-> None
+  assert_eq! \-> host_of "not a url" \-> None
+
+test "generate writes each list as JSON; discover finds them, in order, with ids"
+  dir = temp_dir "generate"
+  src = dir.join "list.txt"
+  std::fs::write (&src) "||tracker.test^\n" |> .expect "writes"
+  out = dir.join "filters" |> .to_string_lossy |> .into_owned
+  spec = "privacy=#{src.to_string_lossy ()}"
+  lines = run_test (generate (.to_vec ([out.clone (), spec])))
+  summary = case lines of
+    Exit::Success l -> l
+    Exit::Failure cause -> panic! \-> "generate failed: #{cause:?}"
+  assert! \-> summary[0].starts_with "privacy: 2 rules (1 exceptions) in privacy.json"
+  std::fs::write (dir.join "filters/notes.txt") "not a list" |> .expect "writes"
+  std::fs::write (dir.join "filters/ads.json") "[]" |> .expect "writes"
+  found = case run_test (discover out) of
+    Exit::Success l -> l
+    Exit::Failure cause -> panic! \-> "discover failed: #{cause:?}"
+  ids = found |> .iter |> .map (\l -> l.id.clone ()) |> .collect : Vec<String>
+  assert_eq! \-> ids.len () \-> 2
+  assert_eq! \-> ids[0] \-> list_id "ads" (b"[]")
+  assert! \-> ids[1].starts_with "privacy-"
+  assert! \-> found[1].path.ends_with "filters/privacy.json"
+  std::fs::remove_dir_all (&dir) |> .ok
+
+test "generate refuses a missing list and bad arguments"
+  assert! \-> matches!(run_test(generate(vec!["out".to_string()])), Exit::Failure(_))
+  assert! \-> matches!(run_test(generate(vec!["/tmp".to_string(), "no-equals".to_string()])), Exit::Failure(_))
+  assert! \-> matches!(run_test(generate(vec!["/tmp".to_string(), "x=/nonexistent/list.txt".to_string()])), Exit::Failure(_))
+
+test "the per-site switch: on by default, off once stored, other settings and sites untouched"
+  program = (switched_and_read ()).provide_layer (crate::state::temp_file_layer ())
+  got = case on_tokio program of
+    Exit::Success v -> v
+    Exit::Failure cause -> panic! \-> "expected success, got #{cause:?}"
+  assert_eq! \-> got \-> (true, false, true, 1.25)
+
+test "a page with no site always blocks, without reading the store"
+  got = run_test (((blocking_at None) : Effect<bool, StateError, StateEnv>).provide_layer (crate::state::layer (crate::state::over (std::sync::Arc::new (id_effect_sql::TestSqlClient::new ())))))
+  assert! \-> matches!(got, Exit::Success(true))
+
+test "log lines say whether a list was compiled or reused"
+  assert_eq! \-> ready_note "easylist-00ff" true 812 \-> .to_string "filter list easylist-00ff: compiled in 812 ms"
+  assert_eq! \-> ready_note "easylist-00ff" false 3 \-> .to_string "filter list easylist-00ff: reused the compiled cache (3 ms)"

@@ -7,7 +7,9 @@
 --      <dir>/vwebbrowser/config.toml
 --   3. $XDG_CONFIG_HOME/vwebbrowser/config.toml (default ~/.config)
 --   4. VWEBBROWSER_HOMEPAGE, VWEBBROWSER_SEARCH_TEMPLATE,
---      VWEBBROWSER_HARDWARE_ACCELERATION, VWEBBROWSER_DEVELOPER_EXTRAS
+--      VWEBBROWSER_HARDWARE_ACCELERATION, VWEBBROWSER_DEVELOPER_EXTRAS,
+--      VWEBBROWSER_FILTER_DIR (the environment only: the package wrapper sets
+--      it to its own filter lists; empty turns blocking off)
 --
 -- A missing file is no file. The NixOS feature writes the system file
 -- (/etc/xdg/vwebbrowser/config.toml), e.g. SearXNG as the search template.
@@ -44,10 +46,10 @@ export data HwAccel
 
 -- The resolved settings: a capability (`need::<Settings>()`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-export data Settings { export homepage String, export search_template String, export hardware_acceleration HwAccel, export developer_extras bool }
+export data Settings { export homepage String, export search_template String, export hardware_acceleration HwAccel, export developer_extras bool, export filter_dir Option<String> }
 
 export defaults : Settings
-defaults = Settings { homepage = .to_string DEFAULT_HOMEPAGE, search_template = .to_string DEFAULT_SEARCH_TEMPLATE, hardware_acceleration = HwAccel::Always, developer_extras = false }
+defaults = Settings { homepage = .to_string DEFAULT_HOMEPAGE, search_template = .to_string DEFAULT_SEARCH_TEMPLATE, hardware_acceleration = HwAccel::Always, developer_extras = false, filter_dir = None }
 
 -- The search URL for `query` (already percent-encoded by the caller).
 export search_url : &Settings -> &str -> String
@@ -75,11 +77,11 @@ instance From ConfigError SettingsError
 -- "environment") is for messages; it is never read from the document.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-export data Partial { #[serde(skip)] export origin String, export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<bool> }
+export data Partial { #[serde(skip)] export origin String, export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<bool>, #[serde(skip)] export filter_dir Option<String> }
 
 -- The environment variables settings read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-export data EnvVars { export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<String>, export config_dirs Option<String>, export config_home Option<String>, export home Option<String> }
+export data EnvVars { export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<String>, export filter_dir Option<String>, export config_dirs Option<String>, export config_home Option<String>, export home Option<String> }
 
 -- Pure core
 
@@ -130,7 +132,7 @@ env_partial vars =
   extras = case &vars.developer_extras of
     Some raw -> Some ((parse_bool "VWEBBROWSER_DEVELOPER_EXTRAS" raw)?)
     None -> None
-  Ok (Partial { origin = .to_string "environment", homepage = vars.homepage.clone (), search_template = vars.search_template.clone (), hardware_acceleration = vars.hardware_acceleration.clone (), developer_extras = extras })
+  Ok (Partial { origin = .to_string "environment", homepage = vars.homepage.clone (), search_template = vars.search_template.clone (), hardware_acceleration = vars.hardware_acceleration.clone (), developer_extras = extras, filter_dir = vars.filter_dir.clone () |> .filter (\d -> !d.is_empty ()) })
 
 -- Each source's fields over the previous, then validation against the
 -- source that set the value.
@@ -139,7 +141,7 @@ resolve layers =
   mut s = defaults ()
   for p in layers
     (check p)?
-    s := Settings { homepage = p.homepage.clone () |> .unwrap_or (s.homepage.clone ()), search_template = p.search_template.clone () |> .unwrap_or (s.search_template.clone ()), hardware_acceleration = (hw_over p s.hardware_acceleration)?, developer_extras = p.developer_extras |> .unwrap_or s.developer_extras }
+    s := Settings { homepage = p.homepage.clone () |> .unwrap_or (s.homepage.clone ()), search_template = p.search_template.clone () |> .unwrap_or (s.search_template.clone ()), hardware_acceleration = (hw_over p s.hardware_acceleration)?, developer_extras = p.developer_extras |> .unwrap_or s.developer_extras, filter_dir = p.filter_dir.clone () |> .or (s.filter_dir.clone ()) }
   Ok s
 
 -- A source's hardware_acceleration over the current one.
@@ -216,16 +218,16 @@ export type SettingsSources = caps!(ConfigProviderService, Files)
 export type SettingsEnv = caps!(Settings)
 
 -- The variables, in env_config's order.
-type EnvTuple = (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)
+type EnvTuple = (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)
 
 env_config : Config<EnvVars>
 env_config =
-  Config::all ((Config::optional_string "VWEBBROWSER_HOMEPAGE", Config::optional_string "VWEBBROWSER_SEARCH_TEMPLATE", Config::optional_string "VWEBBROWSER_HARDWARE_ACCELERATION", Config::optional_string "VWEBBROWSER_DEVELOPER_EXTRAS", Config::optional_string "XDG_CONFIG_DIRS", Config::optional_string "XDG_CONFIG_HOME", Config::optional_string "HOME")) |> .map env_vars_of
+  Config::all ((Config::optional_string "VWEBBROWSER_HOMEPAGE", Config::optional_string "VWEBBROWSER_SEARCH_TEMPLATE", Config::optional_string "VWEBBROWSER_HARDWARE_ACCELERATION", Config::optional_string "VWEBBROWSER_DEVELOPER_EXTRAS", Config::optional_string "VWEBBROWSER_FILTER_DIR", Config::optional_string "XDG_CONFIG_DIRS", Config::optional_string "XDG_CONFIG_HOME", Config::optional_string "HOME")) |> .map env_vars_of
 
 env_vars_of : EnvTuple -> EnvVars
 env_vars_of fields =
-  (homepage, search_template, hardware_acceleration, developer_extras, config_dirs, config_home, home) = fields
-  EnvVars { homepage, search_template, hardware_acceleration, developer_extras, config_dirs, config_home, home }
+  (homepage, search_template, hardware_acceleration, developer_extras, filter_dir, config_dirs, config_home, home) = fields
+  EnvVars { homepage, search_template, hardware_acceleration, developer_extras, filter_dir, config_dirs, config_home, home }
 
 -- Every file, read in path order, then the merge. Blocking reads: the one
 -- effect that touches files.
@@ -313,6 +315,8 @@ env_with pairs =
       v.search_template := val
     else if k == "VWEBBROWSER_HARDWARE_ACCELERATION"
       v.hardware_acceleration := val
+    else if k == "VWEBBROWSER_FILTER_DIR"
+      v.filter_dir := val
     else
       v.developer_extras := val
   v
@@ -364,6 +368,13 @@ test "the environment overrides every file"
   assert! \-> r.developer_extras
   assert_eq! \-> r.hardware_acceleration \-> HwAccel::Always
 
+test "the filter directory comes from the environment only; empty is none"
+  set = resolve_with (env_with (.to_vec ([("VWEBBROWSER_FILTER_DIR", "/pkg/share/vwebbrowser/filters")]))) (Vec::new ())
+  assert_eq! \-> set.unwrap ().filter_dir \-> Some (.to_string "/pkg/share/vwebbrowser/filters")
+  empty = resolve_with (env_with (.to_vec ([("VWEBBROWSER_FILTER_DIR", "")]))) (Vec::new ())
+  assert_eq! \-> empty.unwrap ().filter_dir \-> None
+  assert! \-> matches!(parse_file("/x", "filter_dir = \"/tmp\"\n"), Err(SettingsError::Malformed { .. }))
+
 test "malformed TOML is Malformed, naming the path"
   e = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", "homepage = \n")]))
   assert! \-> matches!(&e, Err(SettingsError::Malformed { path, .. }) if path == "/h/.config/vwebbrowser/config.toml")
@@ -399,7 +410,7 @@ test "the Settings layer, built from injected env and files, provides the merged
   files = files_of (.to_vec ([("/etc/xdg/vwebbrowser/config.toml", "search_template = \"http://localhost:4001/search?q={query}\"\n"), ("/cfg/vwebbrowser/config.toml", "homepage = \"https://start.example\"\n")]))
   program = current () : Effect<Settings, SettingsError, SettingsEnv>
   exit = run_test (program.provide_layer (layer_from vars files))
-  expected = Settings { homepage = .to_string "https://start.example", search_template = .to_string "http://localhost:4001/search?q={query}", hardware_acceleration = HwAccel::Always, developer_extras = true }
+  expected = Settings { homepage = .to_string "https://start.example", search_template = .to_string "http://localhost:4001/search?q={query}", hardware_acceleration = HwAccel::Always, developer_extras = true, filter_dir = None }
   assert_exit_success (&exit) (&expected)
 
 test "the Settings layer fails with the typed error when a file is malformed"

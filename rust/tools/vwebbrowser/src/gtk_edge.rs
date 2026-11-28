@@ -55,6 +55,16 @@ pub const APP_ID: &str = "org.industrial.vwebbrowser";
 
 const WINDOW_TITLE: &str = "vwebbrowser";
 
+/// The shield's icon and tooltip, blocking on and off.
+const SHIELD_ON: (&str, &str) = (
+    "security-high-symbolic",
+    "Blocking ads and trackers on this site (click to allow them)",
+);
+const SHIELD_OFF: (&str, &str) = (
+    "security-low-symbolic",
+    "Ads and trackers are allowed on this site (click to block them)",
+);
+
 /// The live window as a `UiPort`: every command goes to the GTK thread.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GtkUi;
@@ -95,6 +105,7 @@ struct Widgets {
     stack: gtk::Stack,
     entry: gtk::Entry,
     reload: gtk::Button,
+    shield: gtk::ToggleButton,
     selection: gtk::SingleSelection,
 }
 
@@ -114,6 +125,10 @@ struct Shared {
     /// Views made for `create`, waiting for their `AdoptChild`.
     stash: RefCell<HashMap<u64, (WebView, view::Tag)>>,
     rows: sidebar::Rows,
+    /// Content filters (ad and tracker blocking), per tab.
+    blocking: RefCell<view::Blocking>,
+    /// Set while the edge itself sets the shield, so it is not the user's toggle.
+    shield_sync: Cell<bool>,
 }
 
 impl Shared {
@@ -140,6 +155,18 @@ impl Shared {
     fn emit_for_selected(&self, event: impl FnOnce(TabId) -> UiEvent) {
         if let Some(id) = self.selected.get() {
             self.outbox.emit(event(id));
+        }
+    }
+
+    /// The shield as the program last set it for the selected tab.
+    fn show_shield(&self, on: bool) {
+        if let Some(w) = self.widgets.get() {
+            let (icon, tip) = if on { SHIELD_ON } else { SHIELD_OFF };
+            self.shield_sync.set(true);
+            w.shield.set_active(on);
+            self.shield_sync.set(false);
+            w.shield.set_icon_name(icon);
+            w.shield.set_tooltip_text(Some(tip));
         }
     }
 
@@ -212,7 +239,7 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
         return;
     };
     match cmd {
-        UiCmd::OpenTab { id, url } => open_tab(reg, w, id).load_uri(&url),
+        UiCmd::OpenTab { id, url } => view::load(&shared, &open_tab(reg, w, id), &url),
         UiCmd::AdoptChild { nonce, id } => adopt(reg, w, nonce, id),
         UiCmd::CloseTab(tab) => {
             if let Some(view) = reg.tabs.remove(&tab) {
@@ -221,13 +248,14 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
             reg.addresses.remove(&tab);
             reg.progress.remove(&tab);
             shared.rows.forget(tab);
+            shared.blocking.borrow_mut().forget(tab);
             if shared.selected.get() == Some(tab) {
                 shared.selected.set(None);
             }
         }
         UiCmd::Navigate(tab, url) => {
             if let Some(view) = view_of(reg, tab) {
-                view.load_uri(&url);
+                view::load(&shared, &view, &url);
             }
         }
         UiCmd::Reload(tab) => view_of(reg, tab).iter().for_each(|v| v.reload()),
@@ -260,6 +288,15 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
         }
         UiCmd::FocusAddress => focus_address(&w.entry),
         UiCmd::Configure(config) => view::configure(shared.settings(), &config),
+        UiCmd::LoadFilters(lists) => view::load_filters(&shared, lists),
+        UiCmd::SetBlocking { tab, enabled } => {
+            if let Some(view) = view_of(reg, tab) {
+                view::set_blocking(&shared, &view, tab, enabled);
+            }
+            if shared.selected.get() == Some(tab) {
+                shared.show_shield(enabled);
+            }
+        }
         UiCmd::Quit => {}
     }
 }
@@ -273,6 +310,7 @@ fn open_tab(reg: &mut Registry, w: &Widgets, tab: TabId) -> WebView {
     let session = reg.session.get_or_insert_with(persistent_session).clone();
     let view = WebView::builder()
         .network_session(&session)
+        .user_content_manager(&view::content_manager(&reg.shared))
         .settings(reg.shared.settings())
         .hexpand(true)
         .vexpand(true)
@@ -320,6 +358,7 @@ fn select(reg: &mut Registry, w: &Widgets, tab: TabId) {
         .set_progress_fraction(reg.progress.get(&tab).copied().unwrap_or(0.0));
     shared.title_window(&view.title().map(|t| t.to_string()).unwrap_or_default());
     shared.show_loading(reg.tree.row(tab).is_some_and(|row| row.loading));
+    shared.show_shield(shared.blocking.borrow().is_on(tab));
 }
 
 /// Whether the keyboard focus is in `widget` (an `Entry` focuses its inner
@@ -424,6 +463,12 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
     forward.set_tooltip_text(Some("Forward"));
     let reload = gtk::Button::from_icon_name("view-refresh-symbolic");
     reload.set_tooltip_text(Some("Reload"));
+    // The shield: ad and tracker blocking for the selected tab's site.
+    let shield = gtk::ToggleButton::builder()
+        .icon_name(SHIELD_ON.0)
+        .tooltip_text(SHIELD_ON.1)
+        .active(true)
+        .build();
     let entry = gtk::Entry::builder()
         .hexpand(true)
         .placeholder_text("Search or enter an address")
@@ -441,6 +486,7 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
     toolbar.append(&forward);
     toolbar.append(&reload);
     toolbar.append(&entry);
+    toolbar.append(&shield);
     let stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.append(&toolbar);
@@ -465,6 +511,14 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
             s.emit_for_selected(UiEvent::StopRequested)
         } else {
             s.emit_for_selected(UiEvent::ReloadRequested)
+        }
+    });
+    // The program stores the switch for the site and answers SetBlocking.
+    let s = Rc::clone(shared);
+    shield.connect_toggled(move |button| {
+        if !s.shield_sync.get() {
+            let on = button.is_active();
+            s.emit_for_selected(move |id| UiEvent::BlockingToggled(id, on));
         }
     });
     // Enter: the program decides what the text means; the focus goes to
@@ -508,6 +562,7 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
         stack,
         entry,
         reload,
+        shield,
         selection,
     }
 }
@@ -573,6 +628,8 @@ pub fn run(address: Option<String>) -> ExitCode {
         nonce: Cell::new(0),
         stash: RefCell::new(HashMap::new()),
         rows: sidebar::Rows::default(),
+        blocking: RefCell::new(view::Blocking::default()),
+        shield_sync: Cell::new(false),
     });
     REGISTRY.with(|cell| {
         *cell.borrow_mut() = Some(Registry {

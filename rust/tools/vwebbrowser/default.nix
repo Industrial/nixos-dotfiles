@@ -18,57 +18,87 @@
   glib-networking,
   libsoup_3,
   gst_all_1,
-}:
-rustPlatform.buildRustPackage {
-  pname = "vwebbrowser";
-  version = "0.1.0";
+  fetchurl,
+}: let
+  # Ad and tracker blocking (src/blocker.vlt): EasyList and EasyPrivacy,
+  # pinned to one commit of the lists' published branch, converted to WebKit
+  # content-blocker JSON at build time. Nothing is fetched at run time. To
+  # update: a newer gh-pages commit of easylist/easylist, and its hashes.
+  listsRev = "17264acfa8ccd8161b9653ec529da59db6c7ad81"; # 2026-11-28, version 202611281841
+  filterList = name: hash:
+    fetchurl {
+      name = "${name}-${builtins.substring 0 8 listsRev}.txt";
+      url = "https://raw.githubusercontent.com/easylist/easylist/${listsRev}/${name}.txt";
+      inherit hash;
+    };
+  filterLists = {
+    easylist = filterList "easylist" "sha256-GUNKBAkN8TbtgUvoqyyy/wsrSynqlmeOvDhzi4qLSy4=";
+    easyprivacy = filterList "easyprivacy" "sha256-Bo9x6sNCSisGN6stFM2mLkHCw8DCPZbXGCq6NwWhxPA=";
+  };
+in
+  rustPlatform.buildRustPackage {
+    pname = "vwebbrowser";
+    version = "0.1.0";
 
-  src = lib.fileset.toSource {
-    root = ./.;
-    fileset = lib.fileset.unions [
-      ./Cargo.toml
-      ./Cargo.lock
-      ./build.rs
-      ./src
-      # Embedded by src/state.vlt (include_str!).
-      ./migrations
+    src = lib.fileset.toSource {
+      root = ./.;
+      fileset = lib.fileset.unions [
+        ./Cargo.toml
+        ./Cargo.lock
+        ./build.rs
+        ./src
+        # Embedded by src/state.vlt (include_str!).
+        ./migrations
+      ];
+    };
+
+    cargoLock.lockFile = ./Cargo.lock;
+
+    # sqlx-sqlite (src/state.vlt) builds its bundled SQLite. nixpkgs'
+    # cargoUseSystemLibs hook would have libsqlite3-sys link a system libsqlite3
+    # that is not in the build inputs (`ld: cannot find -lsqlite3`, #170); build
+    # the vendored sources instead, as vmon does. CI (ci-inputs) needs no sqlite
+    # either way.
+    dontCargoUseSystemLibs = true;
+
+    nativeBuildInputs = [
+      pkg-config
+      wrapGAppsHook4
     ];
-  };
 
-  cargoLock.lockFile = ./Cargo.lock;
+    buildInputs = [
+      webkitgtk_6_0
+      gtk4
+      glib
+      glib-networking
+      libsoup_3
+      gst_all_1.gstreamer
+      gst_all_1.gst-plugins-base
+      gst_all_1.gst-plugins-good
+      gst_all_1.gst-plugins-bad
+      gst_all_1.gst-libav
+    ];
 
-  # sqlx-sqlite (src/state.vlt) builds its bundled SQLite. nixpkgs'
-  # cargoUseSystemLibs hook would have libsqlite3-sys link a system libsqlite3
-  # that is not in the build inputs (`ld: cannot find -lsqlite3`, #170); build
-  # the vendored sources instead, as vmon does. CI (ci-inputs) needs no sqlite
-  # either way.
-  dontCargoUseSystemLibs = true;
+    # The tests are the Voltaic `test` blocks: run_test with a fake window, no
+    # display and no gtk::init.
 
-  nativeBuildInputs = [
-    pkg-config
-    wrapGAppsHook4
-  ];
+    # The lists as content-blocker JSON, in the package. The browser compiles
+    # each one once into its cache and reuses it; the wrapper points it at
+    # them unless VWEBBROWSER_FILTER_DIR is set (empty: no blocking).
+    postInstall = ''
+      $out/bin/vwebbrowser-filtergen $out/share/vwebbrowser/filters \
+        ${lib.concatStringsSep " " (lib.mapAttrsToList (name: list: "${name}=${list}") filterLists)}
+    '';
+    preFixup = ''
+      gappsWrapperArgs+=(--set-default VWEBBROWSER_FILTER_DIR "$out/share/vwebbrowser/filters")
+    '';
 
-  buildInputs = [
-    webkitgtk_6_0
-    gtk4
-    glib
-    glib-networking
-    libsoup_3
-    gst_all_1.gstreamer
-    gst_all_1.gst-plugins-base
-    gst_all_1.gst-plugins-good
-    gst_all_1.gst-plugins-bad
-    gst_all_1.gst-libav
-  ];
+    passthru = {inherit filterLists;};
 
-  # The tests are the Voltaic `test` blocks: run_test with a fake window, no
-  # display and no gtk::init.
-
-  meta = {
-    description = "A minimal WebKitGTK browser on Voltaic + id_effect";
-    license = lib.licenses.mit;
-    mainProgram = "vwebbrowser";
-    platforms = lib.platforms.linux;
-  };
-}
+    meta = {
+      description = "A minimal WebKitGTK browser on Voltaic + id_effect";
+      license = lib.licenses.mit;
+      mainProgram = "vwebbrowser";
+      platforms = lib.platforms.linux;
+    };
+  }

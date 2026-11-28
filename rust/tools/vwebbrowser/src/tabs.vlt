@@ -31,6 +31,7 @@ import crate::log::Log
 import crate::nav::{NavError, NavEvent, NavHandle, NavState}
 import crate::omnibox::{OmniboxError, Target}
 import crate::settings::{HwAccel, Settings}
+import crate::state::{StateEnv, StateError}
 import crate::tabtree::TabTree
 import crate::ui::{TabId, TabRow, TreeSnapshot, Ui, UiCmd, UiEvent, UiEvents, ViewConfig}
 
@@ -60,8 +61,9 @@ export type TabsCell = caps!(Tabs)
 export type NodeEnv = caps!(ProcessNode)
 
 -- What the service runs in: the window, its events, the settings, the log,
+-- the state store (the per-site blocking switch),
 -- the node tab machines run on, and the tabs.
-export type TabsEnv = caps!(Ui, UiEvents, Settings, Log, ProcessNode, Tabs)
+export type TabsEnv = caps!(Ui, UiEvents, Settings, Log, crate::state::State, ProcessNode, Tabs)
 
 -- `tabs` as a layer (a test keeps a clone to read the State back).
 export layer : given <E: Send + 'static> Tabs -> Layer<TabsCell, E>
@@ -77,10 +79,12 @@ node_layer node = Layer::succeed (hlist![node])
 --            dropped, at debug
 --   NavDown  the tab's machine did not answer: logged, the tab keeps the
 --            state it last had
+--   Store    the site settings could not be read or written: logged
 --   Window   the window refused a command: the program ends (exit 1)
 export data TabsError
   = Stale TabId
   | NavDown TabId String
+  | Store String
   | Window UiError
   deriving (Debug, Clone, PartialEq, Eq)
 
@@ -89,6 +93,7 @@ instance std::fmt::Display TabsError
   fmt self f = case self of
     TabsError::Stale tab -> write! \-> f \-> "no open tab with id #{tab.id}"
     TabsError::NavDown tab why -> write! \-> f \-> "tab #{tab.id}: #{why}"
+    TabsError::Store why -> write! \-> f \-> "site settings: #{why}"
     TabsError::Window e -> write! \-> f \-> "#{e}"
 
 instance std::error::Error TabsError
@@ -96,6 +101,10 @@ instance std::error::Error TabsError
 instance From UiError TabsError
   from : UiError -> Self
   from e = TabsError::Window e
+
+instance From StateError TabsError
+  from : StateError -> Self
+  from e = TabsError::Store (e.to_string ())
 
 -- Whether the consumer goes on after an event.
 export data Flow
@@ -428,14 +437,88 @@ refused id current message =
     ~cmd(UiCmd::SetAddress(id, current));
     Flow::Continue
 
+-- Blocking (blocker.vlt).
+
+-- The open tabs whose page is on `host`.
+export on_host : &State -> &str -> Vec<TabId>
+on_host st host = st.tabs |> .iter |> .filter (\e -> on_site e.1 host) |> .map (\e -> *e.0) |> .collect
+
+on_site : &TabInfo -> &str -> bool
+on_site info host = crate::blocker::host_of (&info.uri) == Some (host.to_string ())
+
+-- A load starts (or is redirected) to `uri`: the tab's content filters
+-- follow that site's switch first, before the page asks for anything else,
+-- then the machine steps.
+started : TabId -> String -> NavEvent -> Effect<Flow, TabsError, TabsEnv>
+started id uri event =
+  effect!
+    let outcome = ~looked_up(crate::blocker::host_of(&uri));
+    let enabled = ~on_unless(outcome);
+    ~cmd(UiCmd::SetBlocking { tab: id, enabled });
+    ~nav_event(id, event)
+
+-- The site's switch, as a Result: a store that cannot answer must not
+-- stop the navigation.
+looked_up : Option<String> -> Effect<Result<bool, TabsError>, TabsError, StateEnv>
+looked_up host = (crate::blocker::blocking_at host).map (\b -> Ok b) |> .catch (\e -> succeed (Err e))
+
+on_unless : Result<bool, TabsError> -> Effect<bool, TabsError, TabsEnv>
+on_unless outcome = case outcome of
+  Ok enabled -> succeed enabled
+  Err e -> on_after ("#{e}; blocking stays on")
+
+on_after : String -> Effect<bool, TabsError, TabsEnv>
+on_after message =
+  effect!
+    ~crate::log::warn::<TabsError>(message);
+    true
+
+filter_ready : String -> bool -> u64 -> Effect<Flow, TabsError, TabsEnv>
+filter_ready id compiled millis =
+  effect!
+    ~crate::blocker::ready::<TabsError>(id, compiled, millis);
+    Flow::Continue
+
+-- The shield: the switch for the tab's site is stored, every open tab on
+-- that site follows it, and the tab reloads under it. A page with no site
+-- (about:, file:) always blocks: the shield is put back.
+toggled : TabId -> bool -> Effect<Flow, TabsError, TabsEnv>
+toggled id enabled =
+  effect!
+    let st = ~now();
+    let info = info_of(&st, id)?;
+    ~switched(st, id, crate::blocker::host_of(&info.uri), enabled)
+
+switched : State -> TabId -> Option<String> -> bool -> Effect<Flow, TabsError, TabsEnv>
+switched st id host enabled = case host of
+  Some h -> switched_for st id h enabled
+  None -> unswitchable id
+
+switched_for : State -> TabId -> String -> bool -> Effect<Flow, TabsError, TabsEnv>
+switched_for st id host enabled =
+  effect!
+    ~crate::blocker::set_blocking_at::<TabsError>(host.clone(), enabled);
+    ~each_cmd(on_host(&st, &host).into_iter().map(|tab| UiCmd::SetBlocking { tab, enabled }).collect());
+    ~crate::log::info::<TabsError>(crate::blocker::switch_note(&host, enabled));
+    ~nav_and(id, NavEvent::Reload, UiCmd::Reload(id))
+
+unswitchable : TabId -> Effect<Flow, TabsError, TabsEnv>
+unswitchable id =
+  effect!
+    ~cmd(UiCmd::SetBlocking { tab: id, enabled: true });
+    ~debug_on(format!("tab {}: the page has no site to switch blocking for", id.id))
+
+each_cmd : Vec<UiCmd> -> Effect<(), TabsError, TabsEnv>
+each_cmd cmds = Stream::from_iterable cmds |> .run_for_each_effect cmd
+
 -- One event from the window.
 export handle : UiEvent -> Effect<Flow, TabsError, TabsEnv>
 handle event = case event of
   UiEvent::WindowClosed -> succeed Flow::Stop
   UiEvent::TitleChanged id title -> retitle id title
   UiEvent::UriChanged id uri -> reuri id uri
-  UiEvent::LoadStarted id uri -> nav_event id (NavEvent::Started uri)
-  UiEvent::LoadRedirected id uri -> nav_event id (NavEvent::Redirected uri)
+  UiEvent::LoadStarted id uri -> started id (uri.clone ()) (NavEvent::Started uri)
+  UiEvent::LoadRedirected id uri -> started id (uri.clone ()) (NavEvent::Redirected uri)
   UiEvent::LoadCommitted id -> nav_event id NavEvent::Committed
   UiEvent::LoadFinished id -> nav_event id NavEvent::Finished
   UiEvent::Progress id p -> nav_event id (NavEvent::Progress p)
@@ -455,6 +538,9 @@ handle event = case event of
   UiEvent::BackRequested id -> to_tab id (UiCmd::GoBack id)
   UiEvent::ForwardRequested id -> to_tab id (UiCmd::GoForward id)
   UiEvent::FocusAddressRequested -> sent UiCmd::FocusAddress
+  UiEvent::FilterReady { id, compiled, millis } -> filter_ready id compiled millis
+  UiEvent::FilterFailed { id, why } -> warn_on ("filter list #{id} is not applied: #{why}")
+  UiEvent::BlockingToggled id enabled -> toggled id enabled
 
 -- An event that failed: dropped (stale tab, silent machine) or, when the
 -- window refused a command, the end of the program.
@@ -463,6 +549,7 @@ recovered e = case e of
   TabsError::Window why -> fail (TabsError::Window why)
   TabsError::Stale tab -> debug_on ("dropping an event for tab #{tab.id}, which is not open")
   TabsError::NavDown tab why -> warn_on ("tab #{tab.id}: #{why}")
+  TabsError::Store why -> warn_on ("site settings: #{why}")
 
 handled : UiEvent -> Effect<Flow, TabsError, TabsEnv>
 handled event = (handle event).catch recovered
@@ -474,6 +561,7 @@ start argv =
   effect!
     let settings = ~Settings;
     ~cmd(UiCmd::Configure(view_config(&settings)));
+    ~crate::blocker::load::<TabsError>(settings.filter_dir.clone());
     let url = ~first_url(argv, settings.homepage.clone(), settings.search_template.clone());
     ~open_top(url);
     ()
