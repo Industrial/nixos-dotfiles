@@ -370,6 +370,9 @@
       // lib.listToAttrs (map (mode: lib.nameValuePair "users-vm-${mode}" (import ./features/nixos/users/test.nix {inherit pkgs mode;})) ["perl" "userborn" "migrate"])
       # vbuild's two-node test and fan-out benchmark (rust/tools/vbuild/vm-test.nix).
       // {vbuild-vm = import ./rust/tools/vbuild/vm-test.nix {inherit pkgs;};}
+      # vwebbrowser's rendering test: JS, CSS, a web font and video over HTTPS, a
+      # target=_blank child tab, exit 0 on close (rust/tools/vwebbrowser/vm-test.nix).
+      // {vwebbrowser-vm = import ./rust/tools/vwebbrowser/vm-test.nix {inherit pkgs;};}
       # features/nixos/boot's Secure Boot path (GH-184): systemd-boot -> lanzaboote -> reboot
       # -> rollback to systemd-boot -> reboot, through OVMF and the ESP. lanzaboote-vm deploys
       # comin's way on muninn's profile layout; lanzaboote-vdeploy-vm runs the real vdeploy
