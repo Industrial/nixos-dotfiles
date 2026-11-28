@@ -14,8 +14,8 @@ vwebbrowser [URL]
 ```
 
 With no URL it opens the homepage. The address bar takes a URL (`https`,
-`http`, `file` and `about` are allowed; a bare host such as `example.org` or
-`localhost:8080` gets `https://`) or a search.
+`http`, `file`, `about` and the browser's own `vwb:` pages are allowed; a bare
+host such as `example.org` or `localhost:8080` gets `https://`) or a search.
 
 Links that open a new window (`target=_blank`, `window.open`) open a **child
 tab** of the page that opened them, in the background. The sidebar shows the
@@ -29,6 +29,7 @@ or the window, exits 0. A usage error exits 2, and a failure exits 1.
 | Ctrl+T | New tab |
 | Ctrl+W | Close tab (the last one quits) |
 | Ctrl+L | Focus the address bar |
+| Ctrl+J | Downloads (`vwb:downloads`) |
 | F5, Ctrl+R | Reload |
 | Alt+Left / Alt+Right | Back / Forward |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab, depth-first through the tree |
@@ -49,6 +50,8 @@ Settings are read from these sources, lowest priority first:
 | `search_template` | `VWEBBROWSER_SEARCH_TEMPLATE` | `https://duckduckgo.com/?q={query}` |
 | `hardware_acceleration` | `VWEBBROWSER_HARDWARE_ACCELERATION` | `always` (`always` or `never`) |
 | `developer_extras` | `VWEBBROWSER_DEVELOPER_EXTRAS` | `false` |
+| `download_dir` | `VWEBBROWSER_DOWNLOAD_DIR` | the XDG download directory, else `~/Downloads` (absolute) |
+| `download_ask` | `VWEBBROWSER_DOWNLOAD_ASK` | `false` (`true`: ask where to save each download) |
 
 `search_template` must contain `{query}`. A malformed file is an error that
 names the file. On a host with `features.network.searx` enabled, the feature
@@ -62,7 +65,7 @@ The log is JSON lines in `$XDG_STATE_HOME/vwebbrowser/log` (default
 `~/.local/state`). URLs are reduced
 to their origin at info level.
 
-State (site settings now; history, sessions and bookmarks later) is a SQLite
+State (site settings and downloads now; history, sessions and bookmarks later) is a SQLite
 database at `$XDG_DATA_HOME/vwebbrowser/state.db` (default `~/.local/share`),
 migrated on start from `migrations/`. If it cannot be opened, the browser
 warns in the log and keeps state in memory for that run.
@@ -92,6 +95,32 @@ every tab on that host. Pages with no host (`about:`, `file:`) always block.
 blocking off altogether. The package's wrapper sets it to the packaged lists
 when it is unset.
 
+## Downloads
+
+A link the page cannot show (an attachment, or a type WebKit does not
+display) downloads into `download_dir`, under the name the server suggests.
+A name that is taken gets a numeric suffix (`file (1).bin`). With
+`download_ask = true`, a save dialog asks where instead, and closing it
+cancels the download. A toolbar button shows the active downloads and their
+progress.
+
+Ctrl+J (or the button) opens `vwb:downloads`, newest first, with Cancel,
+Retry, Open, Show in folder and Remove from list. Open and Show in folder use
+the desktop's launcher (the XDG portal when there is one). Downloads are kept
+in the state database (`downloads` table), so the list survives a restart. A
+download that a closed browser left unfinished shows as failed.
+
+## Internal pages
+
+The browser's own pages use the `vwb:` scheme (`vwb:downloads`; history,
+bookmarks and settings come later). Their links to actions use
+`vwb-action:<page>/<verb>?<args>` (`src/pages.vlt`). A web page cannot open,
+frame or read a `vwb:` page, and cannot follow a `vwb-action:` link: every
+navigation passes a gate in WebKit's `decide-policy`, and the scheme is
+registered as local, display-isolated and no-access. Internal pages run no
+script (their CSP forbids it), and everything they show from the web (file
+names, URLs) is escaped.
+
 ## Tests
 
 - `cargo test`: the Voltaic `test` blocks (pure core, and the services against
@@ -100,7 +129,9 @@ when it is unset.
   VM against fixtures served over HTTPS by a test CA (JavaScript, CSS layout, a
   web font, VP9 and H.264 video, `target=_blank` child tabs, exit 0 on close,
   a tracker request blocked by default and allowed once the shield switches
-  blocking off for the site, across a restart).
+  blocking off for the site, across a restart, a download landing byte for
+  byte in `~/Downloads` and listed by Ctrl+J, a web page refused `vwb:` and
+  `vwb-action:`, and the ask mode's save dialog cancelling when closed).
   CI does not run VM tests on pull requests, so run this by hand.
 
 ## Known gaps (for 0.2)

@@ -1,0 +1,27 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>INTERNAL-0</title>
+<style>
+  /* One viewport-sized link to an internal page: a click must not open it. */
+  a { display: block; position: fixed; inset: 0; }
+</style>
+</head>
+<body>
+<a href="vwb:downloads">vwb:downloads</a>
+<script>
+  // A web page trying to run an internal action, open an internal page and
+  // frame one. Each must be refused; had one loaded, this page would be gone
+  // and its title would never become INTERNAL-TRIED.
+  setTimeout(function () { location.href = "vwb-action:downloads/remove?id=1"; }, 300);
+  setTimeout(function () { location.href = "vwb:downloads"; }, 800);
+  setTimeout(function () {
+    var frame = document.createElement("iframe");
+    frame.src = "vwb:downloads";
+    document.body.appendChild(frame);
+  }, 1000);
+  setTimeout(function () { document.title = "INTERNAL-TRIED"; }, 1600);
+</script>
+</body>
+</html>

@@ -23,6 +23,13 @@
 # must survive a restart. The browser log shows the lists compiled on the
 # first start and reused from the cache on the next.
 #
+# Downloads and internal pages (src/downloads.vlt, src/pages.vlt): file.bin,
+# served as an attachment, lands in ~/Downloads byte for byte and is stored
+# as done; Ctrl+J opens vwb:downloads (title "Downloads (1)"). internal.html
+# tries a vwb-action: link, a vwb: navigation, a vwb: frame and a click on a
+# vwb: link: none may load (its title must stay INTERNAL-TRIED). In ask mode
+# the download opens a save dialog; closing it cancels the download.
+#
 # CI does not build VM tests on pull requests (only the STIG job, on main), so
 # this is run by hand, e.g. on drakkar through .tmp/vnla/vmtest.sh.
 {pkgs}: let
@@ -60,6 +67,8 @@
     ffmpeg -nostdin -loglevel error $src -c:v libvpx-vp9 -b:v 100k $out/test.webm
     ffmpeg -nostdin -loglevel error $src -c:v libx264 -pix_fmt yuv420p -movflags +faststart $out/test.mp4
     ffmpeg -nostdin -loglevel error -f lavfi -i color=c=red:s=1x1 -frames:v 1 $out/pixel.gif
+    # The download: ~340 KB of deterministic bytes, served as an attachment.
+    seq 1 60000 > $out/file.bin
   '';
 
   # The filter lists the browser loads: the package's own (EasyList and
@@ -97,6 +106,9 @@ in
           sslCertificate = "${certs}/site.pem";
           sslCertificateKey = "${certs}/site.key";
           root = site;
+          locations."= /file.bin".extraConfig = ''
+            add_header Content-Disposition 'attachment; filename="file.bin"';
+          '';
         };
         # The "tracker": pixel.gif, each request counted in its own log.
         virtualHosts.${tracker} = {
@@ -123,7 +135,7 @@ in
       security.pki.certificateFiles = ["${certs}/ca.pem"];
       fonts.packages = [pkgs.dejavu_fonts pkgs.noto-fonts];
       environment.variables.VWEBBROWSER_HARDWARE_ACCELERATION = "never";
-      environment.systemPackages = [vwebbrowser pkgs.xdotool pkgs.wmctrl pkgs.curl];
+      environment.systemPackages = [vwebbrowser pkgs.xdotool pkgs.wmctrl pkgs.curl pkgs.sqlite];
     };
 
     testScript = ''
@@ -231,5 +243,53 @@ in
           client.succeed(as_alice("${launch} https://${host}/blocking.html >/dev/null 2>&1 &"))
           wait_title("ALLOW-OK")
           close_and_wait("ALLOW-OK")
+
+      downloads_dir = "/home/alice/Downloads"
+      state_db = "/home/alice/.local/share/vwebbrowser/state.db"
+
+      def stored(query: str) -> str:
+          return f"sqlite3 {state_db} \"{query}\""
+
+      with subtest("an attachment downloads to ~/Downloads with the right bytes; Ctrl+J lists it"):
+          client.succeed("curl --fail -sS -o /tmp/expected.bin https://${host}/file.bin")
+          client.succeed(as_alice("${launch} https://${host}/file.bin >/dev/null 2>&1 &"))
+          client.wait_until_succeeds(f"cmp /tmp/expected.bin {downloads_dir}/file.bin", timeout=120)
+          client.wait_until_succeeds(stored("select status from downloads where name = 'file.bin'") + " | grep -qx done", timeout=60)
+          key("ctrl+j")
+          try:
+              wait_title("Downloads (1)", timeout=120)
+          finally:
+              client.screenshot("downloads")
+
+      with subtest("a web page can neither open vwb: pages nor run vwb-action: links"):
+          key("ctrl+l")
+          client.succeed(as_alice("xdotool type --delay 20 https://${host}/internal.html"))
+          key("Return")
+          wait_title("INTERNAL-TRIED")
+          # A click on its viewport-sized link to vwb:downloads does not open it either.
+          client.succeed(as_alice(
+              "sh -c 'eval $(xdotool getactivewindow getwindowgeometry --shell);"
+              " xdotool mousemove --window $WINDOW $((WIDTH * 3 / 4)) $((HEIGHT * 2 / 3)) click 1'"
+          ))
+          client.sleep(3)
+          assert title() == "INTERNAL-TRIED", f"a web page opened an internal page: {title()}"
+          client.execute(f"grep -h refused {vwb_log} >&2")
+          client.succeed(f"grep -q 'refused a vwb-action: address from a web page' {vwb_log}")
+          close_and_wait("INTERNAL-TRIED")
+
+      with subtest("in ask mode a download opens a save dialog; closing it cancels the download"):
+          client.succeed(as_alice("VWEBBROWSER_DOWNLOAD_ASK=true ${launch} https://${host}/file.bin >/dev/null 2>&1 &"))
+          client.wait_until_succeeds(as_alice("xdotool search --name 'Save download'"), timeout=120)
+          client.screenshot("ask")
+          # Closed like a window (the test closes the browser the same way).
+          client.succeed(as_alice("wmctrl -c 'Save download'"))
+          client.wait_until_fails(as_alice("xdotool search --name 'Save download'"), timeout=30)
+          try:
+              client.wait_until_succeeds(stored("select count(*) from downloads where status = 'cancelled'") + " | grep -qx 1", timeout=60)
+          finally:
+              client.execute(stored("select id, name, status, error from downloads") + " >&2")
+              client.execute(f"tail -n 20 {vwb_log} >&2")
+          client.fail(f"test -e '{downloads_dir}/file (1).bin'")
+          close_and_wait("vwebbrowser")
     '';
   }

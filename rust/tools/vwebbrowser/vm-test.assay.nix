@@ -24,6 +24,11 @@ in
     # loads and only the filters can stop it.
     trackerHttpsOnly = assay.eq server.services.nginx.virtualHosts."tracker.test".onlySSL true;
 
+    # Downloads: file.bin is served as an attachment (the response-policy
+    # path), and the client reads the state database to check the rows.
+    fileBinIsAnAttachment = assay.eq (lib.hasInfix "attachment" vhost.locations."= /file.bin".extraConfig) true;
+    clientHasSqlite = assay.eq (builtins.elem "sqlite" (map lib.getName client.environment.systemPackages)) true;
+
     # No GPU in the VM: hardware acceleration "always" renders blank pages.
     noHardwareAcceleration = assay.eq client.environment.variables.VWEBBROWSER_HARDWARE_ACCELERATION "never";
 
