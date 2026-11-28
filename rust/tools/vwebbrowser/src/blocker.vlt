@@ -22,6 +22,7 @@
 -- `discover` (files), `load` (the window) and the State effects.
 
 import id_effect::{Effect, HNil, caps, effect, fail, succeed, suspend}
+import id_effect_sql::serde_json::Value
 import crate::error::UiError
 import crate::log::{Log, LogEnv}
 import crate::state::{StateEnv, StateError}
@@ -82,9 +83,27 @@ rust """
       Ok((rules, exceptions))
   }
 
-  /// Rules as one JSON document.
+  /// Rules as one JSON document, canonical: adblock keeps some fields
+  /// (resource-type, load-type) in hash sets, whose order changes from run
+  /// to run, so every array of strings is sorted. The same list then always
+  /// gives the same bytes: a reproducible package, and a stable store id.
   pub fn rules_json(rules: &[adblock::content_blocking::CbRule]) -> Result<String, String> {
-      id_effect_sql::serde_json::to_string(rules).map_err(|e| e.to_string())
+      let mut value = id_effect_sql::serde_json::to_value(rules).map_err(|e| e.to_string())?;
+      canonical(&mut value);
+      id_effect_sql::serde_json::to_string(&value).map_err(|e| e.to_string())
+  }
+
+  fn canonical(value: &mut Value) {
+      match value {
+          Value::Array(items) => {
+              items.iter_mut().for_each(canonical);
+              if items.iter().all(Value::is_string) {
+                  items.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+              }
+          }
+          Value::Object(fields) => fields.values_mut().for_each(canonical),
+          _ => {}
+      }
   }
 """
 
@@ -329,6 +348,12 @@ test "a network rule blocks, a cosmetic rule hides, an exception comes last"
   assert! \-> json.contains ".ad-banner"
   assert! \-> c.exceptions >= 1
   assert! \-> (json.rfind "ignore-previous-rules") > (json.rfind "\"block\"")
+
+test "conversion is deterministic: the same list gives the same JSON every time"
+  list = "||ads.test^$script,image,stylesheet,font,xmlhttprequest,subdocument\n||t.test^$domain=a.test|b.test|c.test|d.test|e.test\n"
+  first = convert "d" list |> .expect "converts"
+  for _round in 0..16
+    assert_eq! \-> convert "d" list |> .expect "converts" \-> first
 
 test "a list with no rules converts to an empty JSON list"
   c = convert "empty" "! only a comment\n" |> .expect "converts"
