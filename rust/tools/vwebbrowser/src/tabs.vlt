@@ -51,13 +51,21 @@ import crate::ui::{TabId, TabRow, TreeSnapshot, Ui, UiCmd, UiEvent, UiEvents, Vi
 #[derive(Clone)]
 export data TabInfo { export title String, export uri String, export nav NavHandle, export state NavState, export pending bool }
 
--- Every tab.
+-- A closed tab, as Ctrl+Shift+T reopens it: its address and title, its
+-- parent then (None: a top-level tab) and its index among its siblings.
+export data ClosedTab { export uri String, export title String, export parent Option<TabId>, export index usize }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- How many closed tabs are remembered (the oldest is forgotten first).
+export const MAX_CLOSED : usize = 25
+
+-- Every tab, the selection, and the closed tabs (newest last).
 #[derive(Clone)]
-export data State { export tree TabTree, export tabs BTreeMap<TabId, TabInfo>, export selected Option<TabId> }
+export data State { export tree TabTree, export tabs BTreeMap<TabId, TabInfo>, export selected Option<TabId>, export closed Vec<ClosedTab> }
 
 -- No tabs yet.
 export initial : State
-initial = State { tree = crate::tabtree::empty (), tabs = BTreeMap::new (), selected = None }
+initial = State { tree = crate::tabtree::empty (), tabs = BTreeMap::new (), selected = None, closed = Vec::new () }
 
 -- The capability: the one cell the State lives in.
 #[derive(Clone)]
@@ -171,7 +179,7 @@ opened st parent uri nav select =
   (tree, id) = placed (&st.tree) parent
   mut tabs = st.tabs.clone ()
   tabs.insert id (TabInfo { title = String::new (), uri, nav, state = NavState::Blank, pending = false })
-  (State { tree, tabs, selected = chosen st.selected id select }, id)
+  (State { tree, tabs, selected = chosen st.selected id select, closed = st.closed.clone () }, id)
 
 -- The selection once `closed` is closed: `after` if it was the selected one.
 kept : Option<TabId> -> TabId -> Option<TabId> -> Option<TabId>
@@ -182,7 +190,9 @@ kept current closed after =
     current
 
 -- `st` without `id` (its children promoted), the new selection, and the
--- closed tab's info (its machine is stopped by the caller).
+-- closed tab's info (its machine is stopped by the caller). The tab is
+-- remembered on the closed-tab stack, with its parent and its index among
+-- its siblings, for Ctrl+Shift+T.
 export closed : &State -> TabId -> Result<(State, Option<TabId>, TabInfo), TabsError>
 closed st id =
   after = crate::tabtree::select_after_close (&st.tree) id
@@ -190,7 +200,29 @@ closed st id =
   mut tabs = st.tabs.clone ()
   info = (tabs.remove (&id) |> .ok_or (TabsError::Stale id))?
   selected = kept st.selected id after
-  Ok ((State { tree, tabs, selected }, selected, info))
+  gone = ClosedTab { uri = info.uri.clone (), title = info.title.clone (), parent = crate::tabtree::parent_of (&st.tree) id, index = crate::tabtree::index_in_parent (&st.tree) id |> .unwrap_or 0 }
+  Ok ((State { tree, tabs, selected, closed = remembered (&st.closed) gone }, selected, info))
+
+-- `stack` with `gone` on top, the oldest dropped past MAX_CLOSED.
+export remembered : &[ClosedTab] -> ClosedTab -> Vec<ClosedTab>
+remembered stack gone =
+  mut out = stack.to_vec ()
+  out.push gone
+  if out.len () > MAX_CLOSED
+    out.remove 0
+  out
+
+-- `st` with `gone` (the top of its closed-tab stack) open again, selected:
+-- at its old index under its parent while that is open, else at that index
+-- among the top-level tabs. The new tab's id.
+export reopened_in : &State -> &ClosedTab -> NavHandle -> (State, TabId)
+reopened_in st gone nav =
+  (tree, id) = crate::tabtree::open_at (&st.tree) gone.parent gone.index
+  mut tabs = st.tabs.clone ()
+  tabs.insert id (TabInfo { title = gone.title.clone (), uri = gone.uri.clone (), nav, state = NavState::Blank, pending = false })
+  mut stack = st.closed.clone ()
+  stack.truncate (stack.len () |> .saturating_sub 1)
+  (State { tree, tabs, selected = Some id, closed = stack }, id)
 
 -- `st` with `id` selected.
 export selected_to : &State -> TabId -> Result<State, TabsError>
@@ -198,7 +230,7 @@ selected_to st id =
   if !st.tabs.contains_key (&id)
     Err (TabsError::Stale id)
   else
-    Ok (State { tree = st.tree.clone (), tabs = st.tabs.clone (), selected = Some id })
+    Ok (State { tree = st.tree.clone (), tabs = st.tabs.clone (), selected = Some id, closed = st.closed.clone () })
 
 -- The tab after (or before) the selected one, depth-first, wrapping.
 export neighbour : &State -> bool -> Option<TabId>
@@ -221,7 +253,7 @@ with_info : &State -> TabId -> TabInfo -> State
 with_info st id info =
   mut tabs = st.tabs.clone ()
   tabs.insert id info
-  State { tree = st.tree.clone (), tabs, selected = st.selected }
+  State { tree = st.tree.clone (), tabs, selected = st.selected, closed = st.closed.clone () }
 
 -- The tree as session rows, in sidebar order.
 export session_of : &State -> Vec<SessionTab>
@@ -257,7 +289,7 @@ restored_state saved machines select =
     cmds.push (UiCmd::SetAddress id (tab.url.clone ()))
   if selected is Some s
     cmds.push (UiCmd::Select s)
-  (State { tree, tabs, selected }, cmds)
+  (State { tree, tabs, selected, closed = Vec::new () }, cmds)
 
 -- The Effect face.
 
@@ -396,6 +428,31 @@ wake st id info =
   effect!
     ~cmd(UiCmd::Navigate(id, info.uri.clone()));
     with_info(&st, id, TabInfo { pending: false, ..info })
+
+-- Ctrl+Shift+T: the last closed tab open again in its old place, selected
+-- and loading.
+reopen : Effect<Flow, TabsError, TabsEnv>
+reopen =
+  effect!
+    let st = ~now();
+    ~reopen_from(st)
+
+reopen_from : State -> Effect<Flow, TabsError, TabsEnv>
+reopen_from st = case st.closed.last () |> .cloned of
+  Some gone -> reopened st gone
+  None -> debug_on (.to_string "no closed tab to reopen")
+
+reopened : State -> ClosedTab -> Effect<Flow, TabsError, TabsEnv>
+reopened st gone =
+  effect!
+    let node = ~ProcessNode;
+    let machine = crate::nav::start(&node, NavState::Blank);
+    let (next, id) = reopened_in(&st, &gone, machine);
+    ~store(next.clone());
+    ~cmd(UiCmd::OpenTab { id, url: gone.uri.clone(), load: true });
+    ~cmd(UiCmd::Select(id));
+    ~render(next);
+    Flow::Continue
 
 -- Show `id`.
 select_tab : TabId -> Effect<Flow, TabsError, TabsEnv>
@@ -707,6 +764,7 @@ handle event = case event of
   UiEvent::PageClosed id -> close_tab id
   UiEvent::NewTabRequested -> new_tab ()
   UiEvent::CloseRequested id -> close_tab id
+  UiEvent::ReopenClosedRequested -> reopen ()
   UiEvent::SelectRequested id -> select_tab id
   UiEvent::NextTabRequested -> cycle true
   UiEvent::PrevTabRequested -> cycle false
@@ -896,3 +954,17 @@ save_noted : Result<(), TabsError> -> Effect<(), TabsError, TabsEnv>
 save_noted outcome = case outcome of
   Ok _ -> succeed (())
   Err e -> (warn_on ("session: #{e}; the tabs are not saved")).map (\_ -> ())
+
+-- Tests
+
+#[cfg(test)]
+gone : usize -> ClosedTab
+gone n = ClosedTab { uri = "https://x.test/#{n}", title = String::new (), parent = None, index = n }
+
+test "the closed-tab stack keeps the newest MAX_CLOSED"
+  mut stack = Vec::new () : Vec<ClosedTab>
+  for n in 0 .. 30
+    stack := remembered (&stack) (gone n)
+  assert_eq! \-> stack.len () \-> MAX_CLOSED
+  assert_eq! \-> stack[0] \-> gone 5
+  assert_eq! \-> stack.last () |> .cloned \-> Some (gone 29)

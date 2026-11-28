@@ -610,3 +610,26 @@ test "the session is saved before the program quits: the whole tree, in one tran
   assert_eq! \-> writes[n - 1].1 \-> .to_vec ([SqlValue::I64 1, SqlValue::I64 0, SqlValue::Text (s "https://child.example/"), SqlValue::Text (String::new ()), SqlValue::I64 0, SqlValue::I64 0])
   assert! \-> r.sql.commits () >= 1
   assert_eq! \-> r.sql.open_transactions () \-> 0
+
+-- Closed tabs: Ctrl+Shift+T.
+
+#[cfg(test)]
+child_of : u64 -> u64 -> UiEvent
+child_of parent n = UiEvent::ChildRequested { parent = tab parent, nonce = n, uri = "https://child.example/#{n}" }
+
+test "Ctrl+Shift+T reopens the last closed tab at its index under its parent, selected and loading"
+  r = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([child_of 1 2, child_of 1 3, UiEvent::CloseRequested (tab 2), UiEvent::ReopenClosedRequested, UiEvent::WindowClosed]))))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 4, url = s "https://child.example/2", load = true }))
+  assert_eq! \-> selects (&r) |> .last |> .copied \-> Some (tab 4)
+  assert_eq! \-> shape (&(last_render (&r))) \-> .to_vec ([(1, 0), (4, 1), (3, 1)])
+
+test "a reopened tab whose parent is gone goes back to the top level at its old index"
+  r = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([child_of 1 2, child_of 1 3, UiEvent::CloseRequested (tab 2), UiEvent::CloseRequested (tab 1), UiEvent::ReopenClosedRequested, UiEvent::ReopenClosedRequested, UiEvent::ReopenClosedRequested, UiEvent::WindowClosed]))))
+  assert_exit_success (&r.exit) (&())
+  -- tab 1 back first (a root, index 0, before the promoted 3), then tab 2
+  -- (its parent 1 is gone: a root at index 0); the third finds nothing
+  assert_eq! \-> shape (&(last_render (&r))) \-> .to_vec ([(5, 0), (4, 0), (3, 0)])
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 4, url = s "https://home.example/", load = true }))
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 5, url = s "https://child.example/2", load = true }))
+  assert! \-> logged (&r) "no closed tab to reopen"

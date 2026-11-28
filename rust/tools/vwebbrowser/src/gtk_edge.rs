@@ -472,6 +472,9 @@ fn shortcuts(window: &gtk::ApplicationWindow, shared: &Rc<Shared>) {
     shortcut(&c, "<Control>w", shared, |s| {
         s.emit_for_selected(UiEvent::CloseRequested)
     });
+    shortcut(&c, "<Control><Shift>t|<Control><Shift>T", shared, |s| {
+        s.outbox.emit(UiEvent::ReopenClosedRequested)
+    });
     shortcut(&c, "<Control>j", shared, |s| {
         s.outbox.emit(UiEvent::DownloadsRequested)
     });
