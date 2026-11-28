@@ -54,6 +54,8 @@ export data TreeSnapshot { export rows Vec<TabRow>, export selected Option<TabId
 --                  every list is ready or failed. Sent once, at start.
 --   SetBlocking    whether the tab's web view uses the content filters
 --                  (from the next request on); the shield shows it
+--   InternalPageResponse  the HTML for an InternalPageRequested, served as
+--                  text/html with pages::CSP
 --   Quit           close the window and end the GTK main loop
 export data UiCmd
   = OpenTab { id TabId, url String }
@@ -72,6 +74,7 @@ export data UiCmd
   | Configure ViewConfig
   | LoadFilters (Vec<FilterList>)
   | SetBlocking { tab TabId, enabled bool }
+  | InternalPageResponse { request u64, html String }
   | Quit
   deriving (Debug, Clone, PartialEq)
 
@@ -86,6 +89,12 @@ export data UiCmd
 -- FilterReady / FilterFailed: one per LoadFilters list. `compiled` is false
 -- when the store already had it; `millis` is how long the load (or the
 -- compile) took. BlockingToggled: the shield, for the selected tab.
+--
+-- Internal pages (pages.vlt): InternalPageRequested is a `vwb:` load the
+-- gate admitted, waiting for its InternalPageResponse (`request` is
+-- edge-local). InternalAction is a `vwb-action:` link followed on an
+-- internal page. InternalRefused is an internal address a web page tried to
+-- load or trigger: the gate refused it and nothing happened.
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -114,6 +123,9 @@ export data UiEvent
   | FilterReady { id String, compiled bool, millis u64 }
   | FilterFailed { id String, why String }
   | BlockingToggled TabId bool
+  | InternalPageRequested { tab TabId, request u64, uri String }
+  | InternalAction { tab TabId, uri String }
+  | InternalRefused { tab TabId, uri String }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all

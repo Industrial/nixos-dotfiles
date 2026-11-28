@@ -416,3 +416,23 @@ test "blocking: an unreadable filter directory loads no lists, with a warning"
   assert_exit_success (&r.exit) (&())
   assert_eq! \-> r.sent[1] \-> UiCmd::LoadFilters (Vec::new ())
   assert! \-> logged (&r) "ad and tracker blocking is off"
+
+#[cfg(test)]
+response_of : &UiCmd -> Option<(u64, String)>
+response_of c = case c of
+  UiCmd::InternalPageResponse { request, html } -> Some ((*request, html.clone ()))
+  _ -> None
+
+test "internal pages: a request is answered with its HTML; refusals and unknown actions are logged"
+  t = tab 1
+  asked = UiEvent::InternalPageRequested { tab = t, request = 7, uri = s "vwb:nowhere" }
+  refused = UiEvent::InternalRefused { tab = t, uri = s "vwb:downloads" }
+  unknown = UiEvent::InternalAction { tab = t, uri = s "vwb-action:nowhere/go" }
+  r = ran (scenario (.to_vec ([asked, refused, unknown, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  answers = r.sent |> .iter |> .filter_map response_of |> .collect : Vec<(u64, String)>
+  assert_eq! \-> answers.len () \-> 1
+  assert_eq! \-> answers[0].0 \-> 7
+  assert! \-> answers[0].1.contains "Page not found"
+  assert! \-> logged (&r) "refused a vwb: address from a web page"
+  assert! \-> logged (&r) "no internal page offers the action nowhere/go"

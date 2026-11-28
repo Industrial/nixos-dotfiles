@@ -27,6 +27,7 @@
 //! No widget ever crosses: the `.vlt` modules see `Ui`, `UiEvents`, `TabId`,
 //! `UiCmd` and `UiEvent` only.
 
+mod internal;
 mod sidebar;
 mod view;
 
@@ -44,7 +45,7 @@ use id_effect::{Effect, Exit, sync};
 use id_effect_process::{NodeName, ProcessNode};
 use id_effect_tokio::TokioRuntime;
 use webkit6::prelude::*;
-use webkit6::{NetworkSession, WebView};
+use webkit6::{NetworkSession, URISchemeRequest, WebView};
 
 use crate::app;
 use crate::error::UiError;
@@ -127,6 +128,11 @@ struct Shared {
     rows: sidebar::Rows,
     /// Content filters (ad and tracker blocking), per tab.
     blocking: RefCell<view::Blocking>,
+    /// Every wired view's tag (its tab and its internal-pages gate), for
+    /// the handlers that only have the view (the scheme handler, `load`).
+    tags: RefCell<HashMap<WebView, view::Tag>>,
+    /// Internal-page requests waiting for the program's HTML.
+    requests: RefCell<HashMap<u64, URISchemeRequest>>,
     /// Set while the edge itself sets the shield, so it is not the user's toggle.
     shield_sync: Cell<bool>,
 }
@@ -246,6 +252,7 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
         UiCmd::AdoptChild { nonce, id } => adopt(reg, w, nonce, id),
         UiCmd::CloseTab(tab) => {
             if let Some(view) = reg.tabs.remove(&tab) {
+                shared.tags.borrow_mut().remove(&view);
                 w.stack.remove(&view);
             }
             reg.addresses.remove(&tab);
@@ -299,6 +306,9 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
             if shared.selected.get() == Some(tab) {
                 shared.show_shield(enabled);
             }
+        }
+        UiCmd::InternalPageResponse { request, html } => {
+            internal::respond(&shared, request, html)
         }
         UiCmd::Quit => {}
     }
@@ -582,6 +592,7 @@ fn activate(app: &gtk::Application) {
     let Some(shared) = unbuilt else {
         return;
     };
+    internal::register(&shared);
     let widgets = build_window(app, &shared);
     let window = widgets.window.clone();
     if shared.widgets.set(widgets).is_err() {
@@ -633,6 +644,8 @@ pub fn run(address: Option<String>) -> ExitCode {
         rows: sidebar::Rows::default(),
         blocking: RefCell::new(view::Blocking::default()),
         shield_sync: Cell::new(false),
+        tags: RefCell::new(HashMap::new()),
+        requests: RefCell::new(HashMap::new()),
     });
     REGISTRY.with(|cell| {
         *cell.borrow_mut() = Some(Registry {

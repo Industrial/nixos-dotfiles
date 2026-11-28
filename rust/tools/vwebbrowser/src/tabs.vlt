@@ -511,6 +511,37 @@ unswitchable id =
 each_cmd : Vec<UiCmd> -> Effect<(), TabsError, TabsEnv>
 each_cmd cmds = Stream::from_iterable cmds |> .run_for_each_effect cmd
 
+-- Internal pages (pages.vlt).
+
+-- The HTML for an internal address: each page's service renders its own;
+-- an address no page answers to gets the not-found page.
+page_html : String -> Effect<String, TabsError, TabsEnv>
+page_html uri = succeed (crate::pages::not_found (&uri))
+
+internal_page : TabId -> u64 -> String -> Effect<Flow, TabsError, TabsEnv>
+internal_page tab request uri =
+  effect!
+    ~crate::log::debug::<TabsError>(format!("tab {}: internal page {}", tab.id, crate::pages::page_of(&uri).unwrap_or_default()));
+    let html = ~page_html(uri);
+    ~cmd(UiCmd::InternalPageResponse { request, html });
+    Flow::Continue
+
+-- An action from an internal page goes to the page that offered it.
+internal_action : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
+internal_action tab uri = case crate::pages::action_of (&uri) of
+  Some action -> acted tab action
+  None -> warn_on ("tab #{tab.id}: ignoring a malformed internal action")
+
+acted : TabId -> crate::pages::Action -> Effect<Flow, TabsError, TabsEnv>
+acted tab action = warn_on ("tab #{tab.id}: no internal page offers the action #{action.page}/#{action.verb}")
+
+-- A web page tried to open an internal page or run one of its actions.
+-- Only the scheme is logged: the rest of the address is the page's.
+refused_internal : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
+refused_internal tab uri =
+  scheme = crate::pages::scheme_of (&uri) |> .unwrap_or_default
+  warn_on ("tab #{tab.id}: refused a #{scheme}: address from a web page (internal pages and their actions open only from the browser)")
+
 -- One event from the window.
 export handle : UiEvent -> Effect<Flow, TabsError, TabsEnv>
 handle event = case event of
@@ -541,6 +572,9 @@ handle event = case event of
   UiEvent::FilterReady { id, compiled, millis } -> filter_ready id compiled millis
   UiEvent::FilterFailed { id, why } -> warn_on ("filter list #{id} is not applied: #{why}")
   UiEvent::BlockingToggled id enabled -> toggled id enabled
+  UiEvent::InternalPageRequested { tab, request, uri } -> internal_page tab request uri
+  UiEvent::InternalAction { tab, uri } -> internal_action tab uri
+  UiEvent::InternalRefused { tab, uri } -> refused_internal tab uri
 
 -- An event that failed: dropped (stale tab, silent machine) or, when the
 -- window refused a command, the end of the program.

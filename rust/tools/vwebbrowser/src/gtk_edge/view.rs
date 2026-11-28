@@ -17,7 +17,8 @@ use webkit6::{
     UserContentManager, WebView,
 };
 
-use super::Shared;
+use super::{Shared, internal};
+use crate::pages::{self, Gate};
 use crate::ui::{FilterList, TabId, UiEvent, ViewConfig};
 
 /// An event for a tab whose id may not be known yet.
@@ -34,6 +35,50 @@ const WAITING_CAP: usize = 256;
 pub(super) struct Slot {
     id: Option<TabId>,
     waiting: Vec<Pending>,
+    gate: Gatekeeper,
+}
+
+/// What the internal-pages gate (`pages::gate`) knows about one view: whether
+/// its committed page is internal, the internal page the browser itself last
+/// asked it to load, and the one navigation the gate admitted, which the
+/// `vwb` scheme handler serves once.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(super) struct Gatekeeper {
+    trusted: bool,
+    asked: Option<String>,
+    admitted: Option<String>,
+}
+
+impl Gatekeeper {
+    /// The page committed: internal pages are trusted, anything else is not.
+    pub(super) fn committed(&mut self, uri: &str) {
+        self.trusted = pages::is_internal(uri);
+    }
+
+    /// The browser loads `uri` in this view (the address bar, Ctrl+J).
+    pub(super) fn ask(&mut self, uri: &str) {
+        self.asked = pages::page_of(uri);
+    }
+
+    /// The verdict on a navigation to `target`. The browser's own ask is
+    /// spent by the first navigation that follows it; a `Load` is admitted
+    /// for the scheme handler.
+    pub(super) fn decide(&mut self, target: &str, back_forward: bool) -> Gate {
+        let page = pages::page_of(target);
+        let asked = self.asked.take().is_some_and(|a| Some(a) == page) || back_forward;
+        let verdict = pages::gate(target, self.trusted, asked);
+        if verdict == Gate::Load {
+            self.admitted = page;
+        }
+        verdict
+    }
+
+    /// Whether a scheme request for `uri` is the navigation the gate
+    /// admitted (once: the admission is spent).
+    pub(super) fn serve(&mut self, uri: &str) -> bool {
+        let page = pages::page_of(uri);
+        page.is_some() && self.admitted.take() == page
+    }
 }
 
 impl Slot {
@@ -41,6 +86,7 @@ impl Slot {
         Slot {
             id: Some(id),
             waiting: Vec::new(),
+            gate: Gatekeeper::default(),
         }
     }
 
@@ -87,7 +133,12 @@ impl Tag {
         self.0.borrow().id()
     }
 
-    fn emit(&self, shared: &Shared, event: impl FnOnce(TabId) -> UiEvent + 'static) {
+    /// The view's gate state, briefly (never held across an emit).
+    pub(super) fn gate<R>(&self, f: impl FnOnce(&mut Gatekeeper) -> R) -> R {
+        f(&mut self.0.borrow_mut().gate)
+    }
+
+    pub(super) fn emit(&self, shared: &Shared, event: impl FnOnce(TabId) -> UiEvent + 'static) {
         // The borrow ends before the offer.
         let routed = self.0.borrow_mut().route(event);
         if let Some(event) = routed {
@@ -178,6 +229,11 @@ pub(super) fn content_manager(shared: &Shared) -> UserContentManager {
 /// `view` loads `url`, now or, while filter lists are still loading, once
 /// they all are.
 pub(super) fn load(shared: &Shared, view: &WebView, url: &str) {
+    // The browser's own load: the gate lets an internal page through.
+    let tag = shared.tags.borrow().get(view).cloned();
+    if let Some(tag) = tag {
+        tag.gate(|g| g.ask(url));
+    }
     let mut blocking = shared.blocking.borrow_mut();
     if blocking.waiting > 0 {
         blocking.deferred.push((view.clone(), url.to_string()));
@@ -334,7 +390,10 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
         match event {
             LoadEvent::Started => t.emit(&s, move |id| UiEvent::LoadStarted(id, uri)),
             LoadEvent::Redirected => t.emit(&s, move |id| UiEvent::LoadRedirected(id, uri)),
-            LoadEvent::Committed => t.emit(&s, UiEvent::LoadCommitted),
+            LoadEvent::Committed => {
+                t.gate(|g| g.committed(&uri));
+                t.emit(&s, UiEvent::LoadCommitted)
+            }
             LoadEvent::Finished => t.emit(&s, UiEvent::LoadFinished),
             _ => {}
         }
@@ -369,6 +428,11 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
 
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_close(move |_| t.emit(&s, UiEvent::PageClosed));
+
+    // Every navigation passes the internal-pages gate (internal.rs).
+    let (t, s) = (tag.clone(), shared.clone());
+    view.connect_decide_policy(move |_, decision, kind| internal::decide(&t, &s, decision, kind));
+    shared.tags.borrow_mut().insert(view.clone(), tag.clone());
 
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_favicon_notify(move |view| {
@@ -479,5 +543,54 @@ mod tests {
         assert_eq!(percent(1.5), 100);
         assert_eq!(percent(-1.0), 0);
         assert_eq!(percent(f64::NAN), 0);
+    }
+
+    #[test]
+    fn a_web_page_cannot_open_an_internal_page_and_nothing_is_admitted() {
+        let mut g = Gatekeeper::default();
+        g.committed("https://site.test/");
+        assert_eq!(g.decide("vwb:downloads", false), Gate::Refuse);
+        assert!(!g.serve("vwb:downloads"));
+        assert_eq!(
+            g.decide("vwb-action:downloads/cancel?id=1", false),
+            Gate::Refuse
+        );
+        // An ask for another page does not open this one, and is spent.
+        g.ask("vwb:history");
+        assert_eq!(g.decide("vwb:downloads", false), Gate::Refuse);
+        assert_eq!(g.decide("vwb:history", false), Gate::Refuse);
+    }
+
+    #[test]
+    fn the_browsers_ask_admits_one_request_for_that_page() {
+        let mut g = Gatekeeper::default();
+        g.ask("vwb:downloads");
+        assert_eq!(g.decide("vwb:downloads", false), Gate::Load);
+        assert!(!g.serve("vwb:history"));
+        g.ask("vwb:downloads");
+        assert_eq!(g.decide("vwb:downloads", false), Gate::Load);
+        assert!(g.serve("vwb:Downloads"));
+        assert!(!g.serve("vwb:downloads"), "an admission serves once");
+        // A subresource (no navigation, so no admission) is never served.
+        assert!(!g.serve("vwb:downloads"));
+    }
+
+    #[test]
+    fn an_internal_page_may_navigate_and_act_until_a_web_page_commits() {
+        let mut g = Gatekeeper::default();
+        g.committed("vwb:downloads");
+        assert_eq!(g.decide("vwb:downloads", false), Gate::Load);
+        assert_eq!(
+            g.decide("vwb-action:downloads/cancel?id=1", false),
+            Gate::Act
+        );
+        assert_eq!(g.decide("https://site.test/", false), Gate::Pass);
+        g.committed("https://site.test/");
+        assert_eq!(
+            g.decide("vwb-action:downloads/cancel?id=1", false),
+            Gate::Refuse
+        );
+        // Back or forward in the tab's own history is the user's.
+        assert_eq!(g.decide("vwb:downloads", true), Gate::Load);
     }
 }
