@@ -136,16 +136,9 @@ fn started(shared: &Rc<Shared>, download: &Download) {
 
     let s = Rc::clone(shared);
     download.connect_failed(move |_, error| {
-        if let Some(running) = s.downloads.get(key) {
-            running.failed.set(true);
-        }
         let cancelled = error.matches(DownloadError::CancelledByUser);
         let why = error.message().to_string();
-        s.outbox.emit(UiEvent::DownloadFailed {
-            key,
-            why,
-            cancelled,
-        });
+        failed(&s, key, why, cancelled);
     });
 
     // `finished` follows `failed` too: only a download that did not fail
@@ -190,8 +183,10 @@ pub(super) fn set_destination(shared: &Shared, key: u64, path: &str) {
 }
 
 /// `AskDownloadDestination`: a save dialog over `window`, in `folder`.
+/// Dismissed, the download is cancelled and reported so at once (WebKit
+/// may not report a download cancelled before it had a destination).
 pub(super) fn ask_destination(
-    shared: &Shared,
+    shared: &Rc<Shared>,
     window: &gtk::ApplicationWindow,
     key: u64,
     folder: &str,
@@ -206,6 +201,7 @@ pub(super) fn ask_destination(
     dialog.set_modal(true);
     dialog.set_initial_folder(Some(&gio::File::for_path(folder)));
     dialog.set_initial_name(Some(name));
+    let s = Rc::clone(shared);
     dialog.save(Some(window), None::<&gio::Cancellable>, move |chosen| {
         match chosen.ok().and_then(|file| file.path()) {
             Some(path) => {
@@ -213,14 +209,34 @@ pub(super) fn ask_destination(
                 download.set_allow_overwrite(true);
                 download.set_destination(&path.to_string_lossy());
             }
-            None => download.cancel(),
+            None => {
+                failed(&s, key, "no destination chosen".to_string(), true);
+                download.cancel();
+            }
         }
     });
 }
 
-/// `CancelDownload`.
+/// A download that failed (or was cancelled), reported once: WebKit's
+/// `failed` after the edge already reported a cancel is not news.
+fn failed(shared: &Shared, key: u64, why: String, cancelled: bool) {
+    let Some(running) = shared.downloads.get(key) else {
+        return;
+    };
+    if running.failed.replace(true) {
+        return;
+    }
+    shared.outbox.emit(UiEvent::DownloadFailed {
+        key,
+        why,
+        cancelled,
+    });
+}
+
+/// `CancelDownload`: cancelled, and reported so at once.
 pub(super) fn cancel(shared: &Shared, key: u64) {
     if let Some(download) = shared.downloads.download(key) {
+        failed(shared, key, "cancelled".to_string(), true);
         download.cancel();
     }
 }
