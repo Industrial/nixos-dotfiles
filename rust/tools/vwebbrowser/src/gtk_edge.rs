@@ -201,6 +201,8 @@ struct Registry {
     /// Keeps the application running after its window closes, until the
     /// root has finished and sent `Quit`.
     hold: Option<ApplicationHoldGuard>,
+    /// Set by `Quit`: the program asked GTK to stop (and is finishing).
+    quitting: bool,
 }
 
 thread_local! {
@@ -220,6 +222,7 @@ fn apply(cmd: UiCmd) {
     with_registry(|reg| {
         if matches!(cmd, UiCmd::Quit) {
             reg.hold = None;
+            reg.quitting = true;
             reg.app.quit();
         } else if reg.shared.widgets.get().is_none() {
             reg.pending.push(cmd);
@@ -642,6 +645,7 @@ pub fn run(address: Option<String>) -> ExitCode {
             tree: sidebar::Tree::default(),
             pending: Vec::new(),
             hold: Some(hold),
+            quitting: false,
         })
     });
 
@@ -656,7 +660,11 @@ pub fn run(address: Option<String>) -> ExitCode {
     // GApplication must not see the URL: it would treat it as a file to open.
     app.run_with_args::<&str>(&[]);
 
-    if !fiber.is_done() {
+    // `Quit` is sent from the root's own finalizer, before the layers are
+    // released (the State store closes its database after it): a program
+    // that asked to quit is left to finish, never interrupted (exit 130).
+    let asked = REGISTRY.with(|cell| cell.borrow().as_ref().is_some_and(|reg| reg.quitting));
+    if !asked && !fiber.is_done() {
         fiber.interrupt_now();
     }
     let exit = runtime.block_on(fiber.join_future());
