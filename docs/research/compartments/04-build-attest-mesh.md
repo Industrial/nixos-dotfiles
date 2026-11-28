@@ -18,9 +18,9 @@ closure**. It also produces a **UKI** (kernel + minimal Rust init + cmdline carr
 root hash and the compartment's wiring manifest digest), and the **expected launch measurement**
 as a build output. The measurement is therefore a pure function of the derivation, and the
 compartment's identity *is* its derivation. Locally, the host's compartment manager derives a
-per-compartment key **DICE-style** from a TPM-sealed host secret and that measurement. On rented
-VPS, the guest is a **confidential VM** (SEV-SNP first, TDX second), and the same measurement
-is checked by a fleet verifier before the verifier issues a mesh certificate. Compartments talk
+per-compartment key **DICE-style** from a TPM-sealed host secret and that measurement. On a host
+whose CPU has SEV-SNP or TDX, the guest can also be a **confidential VM**, and the same
+measurement then appears in the hardware's attestation report. Compartments talk
 only over **encrypted, mutually-attested channels** (vsock locally, QUIC across hosts). Each
 channel is typed by an **id_effect_rpc contract with a content digest**. Channels are **statically
 wired** by the system description (measured), with **attenuated capability passing** allowed
@@ -34,13 +34,14 @@ dm-crypt+integrity volumes keyed by a **sealing** identity that survives upgrade
 ## 1. Threat model and TCB layering
 
 Threats (from the 2026-11-26 security decisions): supply chain + agents, opportunistic network,
-theft/physical, compliance evidence. To these the epic adds **an untrusted VPS provider**.
+theft/physical, compliance evidence. A host is a host whoever owns it; what differs between
+hosts is their hardware, recorded as facts in `common/fleet.nix`.
 
-| Layer | Local host (drakkar, mimir, huginn, muninn) | Rented VPS |
+| Layer | Any host (TPM2-measured compartment) | Host with SEV-SNP/TDX (confidential-VM compartment) |
 |---|---|---|
 | Hardware root | TPM2 + Secure Boot (planned after #292) | AMD-SP / Intel TDX module (+ quoting enclave) |
-| In TCB | firmware, host kernel + KVM, compartment manager, VMM (per-VM, sandboxed) | CPU vendor firmware, guest firmware (if ours), guest kernel, guest init |
-| Not in TCB | other compartments, guest-to-guest network | provider's host kernel, VMM, disks, network, **but see TEE.fail (§3.6)** |
+| In TCB | firmware, host kernel + KVM, compartment manager, VMM (per-VM, sandboxed) | CPU vendor firmware, our guest firmware, guest kernel, guest init |
+| Not in TCB | other compartments, guest-to-guest network | host kernel, VMM, disks, network, **but see TEE.fail (§3.6)** |
 
 The host kernel is the TCB floor on Linux/KVM hosts, and only the seL4 track (§2.5) moves below
 it. Everything above that is engineering to keep the host-side per-VM code small, in a memory-safe
@@ -170,8 +171,8 @@ Ghaf and microvm.nix guests are full NixOS with systemd. For a small TCB:
   only where GPU/Wayland is needed (per-device jailed backends). Each VMM runs under its own uid,
   in its own mount/PID namespace, with seccomp, launched by the compartment manager.
   **Firecracker** is the minimal-device alternative if we never need virtio-gpu in a compartment.
-- **CVM guests on VPS:** the VMM is *outside* the TCB, so use whatever the provider (or QEMU on
-  rented bare metal) offers. QEMU has measured direct-kernel boot for SNP: kernel, initrd and
+- **Confidential-VM guests:** the VMM is *outside* the guest's TCB, so the choice of VMM is
+  about features, not trust. QEMU has measured direct-kernel boot for SNP: kernel, initrd and
   cmdline hashes are placed in a page that becomes part of the launch measurement and checked by
   OVMF. <https://qemu.googlesource.com/qemu/+/c1996992cc882b00139f78067d6a64e2ec9cb0d8>,
   <https://github.com/AMDESE/AMDSEV/issues/93>. cloud-hypervisor's SEV-SNP support targets MSHV,
@@ -210,9 +211,8 @@ measurement`. The attestation policy is then literally "the peer runs the output
 D as built by builders {B…}". If the image derivation is made content-addressed (CA derivations
 in `nix-store-core`), the output path itself becomes content-derived and the mapping simplifies.
 
-**Reproducibility is part of attestation.** For results computed on untrusted hardware, and as
-a supply-chain check on the build, a measurement is only trusted if k of n independent builders
-produced the same NAR/verity root (drakkar + a VPS builder, say).
+**Reproducibility is part of attestation.** As a supply-chain check on the build, a measurement
+is only trusted if independent builders produced the same NAR/verity root.
 
 ### 3.2 Local hosts: DICE-style derivation in the compartment manager (recommended)
 
@@ -241,20 +241,17 @@ Alternative: **swtpm vTPM per guest.** It is standard, but swtpm is a large C pr
 in the host TCB, and DICE is a few hundred lines of KDF + signing. Use vTPM only for guests that
 need TPM APIs (legacy software).
 
-### 3.3 Rented VPS: confidential VMs
+### 3.3 Hosts with confidential-VM hardware
 
-| Tech | Root of trust / evidence | Measurement of our image | Availability |
+| Tech | Root of trust / evidence | Measurement of our image | Hardware |
 |---|---|---|---|
-| **AMD SEV-SNP** | AMD-SP signs report with VCEK (chain to AMD ARK/ASK); 64-byte `REPORT_DATA` | launch digest covers firmware + (with measured direct boot) kernel/initrd/cmdline hashes | Azure DCasv5/ECasv5 (+v6), GCP N2D, IONOS; OVH bare metal with BIOS toggle and **our own hypervisor**. <https://techcommunity.microsoft.com/t5/azure-confidential-computing/azure-confidential-vms-dcasv5-ecasv5-using-amd-sev-snp/ba-p/2993530>, <https://docs.cloud.google.com/confidential-computing/confidential-vm/docs/supported-configurations>, <https://docs.ionos.com/cloud/home/compute-services/confidential-computing-vm>, <https://www.ovhcloud.com/en/bare-metal/uc-confidential-computing/> |
-| **Intel TDX** | TDREPORT (64-byte REPORTDATA) → Quote via quoting enclave | MRTD (initial config + firmware), RTMRs (kernel, cmdline, initrd, ACPI) | major clouds **[verify per region]**. <https://docs.kernel.org/6.6/arch/x86/tdx.html> |
+| **AMD SEV-SNP** | AMD-SP signs report with VCEK (chain to AMD ARK/ASK); 64-byte `REPORT_DATA` | launch digest covers firmware + (with measured direct boot) kernel/initrd/cmdline hashes | AMD EPYC server parts with SNP enabled in firmware; consumer Ryzen has none **[verify per CPU]** |
+| **Intel TDX** | TDREPORT (64-byte REPORTDATA) → Quote via quoting enclave | MRTD (initial config + firmware), RTMRs (kernel, cmdline, initrd, ACPI) | Intel Xeon server parts with TDX enabled **[verify per CPU]**. <https://docs.kernel.org/6.6/arch/x86/tdx.html> |
 | **Arm CCA** | Platform token (HES) + Realm token (RMM, signed with RAK), EAT profile | Realm Initial Measurement (RIM) + REMs | mostly emulated/early hardware. Veraison has Rust token decoding and a verifier. <https://datatracker.ietf.org/doc/draft-ffm-rats-cca-token/>, <https://github.com/veraison/rust-ccatoken>, <https://learn.arm.com/learning-paths/servers-and-cloud-computing/cca-veraison/> |
 
-Key distinction: on **public-cloud CVMs** (Azure, GCP), the guest firmware, and on Azure a
-paravisor/vTPM, are the provider's. The measurement then includes provider-supplied components
-whose reference values we have to take from the provider. That is weaker, though still useful.
-On **rented bare metal with SNP enabled** (OVH), we run our own hypervisor and supply our own
-OVMF/IGVM, so the launch digest is fully computed by our build (`measurement.json`). That is the
-preferred VPS shape for the "world-class" bar. **COCONUT-SVSM** adds an in-guest, VMPL-isolated
+Rule: we run our own hypervisor and supply our own OVMF/IGVM, so the launch digest is fully
+computed by our build (`measurement.json`). A measurement that includes guest firmware we did
+not build is weaker, because its reference values come from outside our build. **COCONUT-SVSM** adds an in-guest, VMPL-isolated
 vTPM. It is ephemeral today, with the EK bound into the SNP report, and persistent state is
 proposed via a key from a remote attestation server.
 <https://fosdem.org/2025/events/attachments/fosdem-2025-5412-updates-on-coconut-svsm-secure-services-and-stateful-devices-for-confidential-virtual-machines/slides/236799/FOSDEM_20_X5nuOWj.pdf>,
@@ -262,15 +259,15 @@ proposed via a key from a remote attestation server.
 Use it if TPM semantics are wanted inside the CVM; otherwise the raw SNP report plus our DICE
 layer in `compartment-init` is smaller.
 
-Note: CVMs generally **cannot live-migrate**. IONOS states that SNP hardware prevents live
-migration and in-guest warm restarts, and that host maintenance causes downtime.
+Note: CVMs generally **cannot live-migrate**: SNP hardware prevents live migration and in-guest
+warm restarts, so host maintenance causes downtime.
 <https://docs.ionos.com/cloud/home/compute-services/confidential-computing-vm/confidential-vm-faq>.
 
 ### 3.4 Remote attestation flow (RATS background-check model)
 
 Roles per RFC 9334 (<https://www.rfc-editor.org/rfc/rfc9334>): Attester = `compartment-init` in
-the CVM; Verifier = fleet **attestation compartment** (local, on mimir/drakkar); Relying Party
-= vault, mesh CA, and peers. Trustee/KBS is the reference design for "verify evidence → release
+the CVM; Verifier = fleet **attestation compartment** (on a TPM-attested host); Relying Party
+= vault and peers. Trustee/KBS is the reference design for "verify evidence → release
 resource by policy, deny by default".
 <https://docs.nvidia.com/datacenter/cloud-native/confidential-containers/latest/attestation.html>.
 
@@ -278,14 +275,14 @@ resource by policy, deny by default".
 CVM boot ─ firmware measures UKI (kernel+init+cmdline{verity.root, manifest})
   │
   ├─ init: verity-mount root, generate ephemeral keypair K
-  ├─ init → Verifier (QUIC over the internet, server-authenticated):  Hello, want nonce
+  ├─ init → Verifier (QUIC, server-authenticated):  Hello, want nonce
   ├─ Verifier → init: nonce N
   ├─ init: report = SNP_GET_REPORT(REPORT_DATA = H(K.pub ‖ N ‖ manifest))
   ├─ init → Verifier: report, VCEK chain (or TDX quote), K.pub, provenance ref
   ├─ Verifier checks: vendor chain → TCB version ≥ policy → measurement ∈ reference values
-  │     from measurement.json of a derivation that the fleet built reproducibly (k-of-n)
-  │     → manifest digest matches → policy(tier=cvm-snp) permits this contract on VPS
-  ├─ Verifier → init: mesh cert for K  (SPIFFE-style ID
+  │     from measurement.json of a derivation that independent builders reproduced
+  │     → manifest digest matches → policy permits this contract on this host's hardware
+  ├─ Verifier → init: short-lived leaf cert for K, chained to the host's pinned DICE root (SPIFFE-style ID
   │     idm://fleet/<contract>@<measurement-prefix>/<instance>, TTL ~1h, renew by re-attest)
   └─ init → Vault (mesh, mutual cert): fetch secrets / volume key  (§5)
 ```
@@ -295,12 +292,12 @@ check them offline (passport model) without calling the verifier per connection.
 
 ### 3.5 Binding identity end to end
 
-`derivation D` → (vbuild, reproducible on ≥k builders) → `verity.root`, `manifest digest` →
+`derivation D` → (vbuild, reproduced by independent builders) → `verity.root`, `manifest digest` →
 embedded in UKI cmdline → in **launch measurement** (SNP), **RTMR** (TDX), or **DICE input**
 (local) → in **mesh cert** → checked by every peer and by the vault. The chain has no unmeasured
 links.
 
-### 3.6 The physical caveat (provider with hands on the box)
+### 3.6 The physical caveat (anyone with hands on the box)
 
 TEE.fail (Oct 2025): a sub-$1000 DDR5 bus interposer exploits the deterministic AES-XTS memory
 encryption to extract keys from SEV-SNP guests (even with Ciphertext Hiding) and **attestation
@@ -309,15 +306,13 @@ Earlier DDR4 work (WireTap, Battering RAM) is in the same line.
 <https://thehackernews.com/2025/10/new-teefail-side-channel-attack.html>,
 <https://www.ieee-security.org/TC/SP2026/downloads/posters/sp2026posters-final75.pdf>,
 <https://schneier.com/blog/archives/2025/11/new-attacks-against-secure-enclaves.html>.
-Consequence for the design: a CVM on rented hardware raises the cost of attack. It does **not**
-make the provider trusted. So:
+Consequence for the design: memory encryption raises the cost of a physical attack. It does
+**not** replace physical security, which stays under the theft/physical threat. So:
 
-- **Results from VPS are claims, not facts.** Build outputs are accepted into the fleet store
-  only if reproducible: rebuilt and matched on a second provider, or spot-checked locally. This
-  fits `vbuild` + NAR hashes naturally.
-- **Secrets on VPS are minimal and scoped:** short-lived tokens, never long-term fleet keys or
-  the vault master.
-- Placement policy (§4.6) encodes a `trust tier`, and classified data never leaves `local-hw`.
+- A host's physical security is a fact about that host, like its CPU features, and is recorded
+  next to them.
+- Placement constraints (§4.6) encode a `trust tier` and data labels, and the checker refuses a
+  declared placement of labelled data on a host whose facts do not allow it.
 
 ---
 
@@ -357,7 +352,7 @@ make the provider trusted. So:
 | Pid is location-transparent; any node can send to any pid | ambient authority: knowing a pid = being able to message it | messages only flow on **granted channels**; a pid is reachable only via a capability that names it |
 | Membership is SWIM gossip among equals | a leaf compartment should not learn the topology | **hub-and-spoke per host**: compartments talk to their host's router/manager (or directly to wired peers); gossip only among host managers |
 | Same protocol major cluster-wide | a fleet of independently-built images will skew | per-channel **contract version negotiation**; protocol major per link, not per cluster |
-| Byzantine faults are a non-goal | VPS compartments and compromised leaves *are* Byzantine | every input is schema-decoded (already true), authz is per channel, and resource limits are per peer (partly true in rpc mesh) |
+| Byzantine faults are a non-goal | compromised leaves *are* Byzantine | every input is schema-decoded (already true), authz is per channel, and resource limits are per peer (partly true in rpc mesh) |
 
 ### 4.3 Wiring model: static roots, attenuated capability passing
 
@@ -414,8 +409,8 @@ Options:
   the vsock byte stream. Certificates come from §3, and `channel_binding()` keeps working, so the
   handshake binds to it as today. Recommendation: reuse rustls so there is one crypto stack. A
   Noise transport is an optional later TCB cut.
-- **Cross-host:** QUIC as today, with mesh certs from the fleet CA (or DICE chains) replacing
-  cookie+static certs. Tailscale stays as the underlay, not the trust anchor.
+- **Cross-host:** QUIC as today, with DICE-chain certs rooted in each host's pinned TPM root
+  replacing cookie+static certs. Tailscale stays as the underlay, not the trust anchor.
 - **seL4 later:** a Microkit channel + shared-memory-region transport implementing the same
   `Connection` trait (notify + ring buffer).
 
@@ -449,15 +444,19 @@ restart: Permanent|Transient|Temporary, shutdown: Timeout(d), kind: Worker }`.
 
 **Placement.** Extend `placement.rs` (`PlacementScorer`, `ClusterResourcePolicy`) with *hard
 constraints* before scoring:
-- `trust_tier ∈ {local-hw-attested, cvm-own-firmware, cvm-provider-firmware, untrusted}` per
-  host/VPS, and a minimum tier per compartment (from the manifest);
+- `trust_tier` per host, read from its hardware facts in `fleet.nix` (TPM2-attested, SEV-SNP or
+  TDX with our own firmware, unattested), and a minimum tier per compartment (from the
+  manifest);
 - `data_labels` (e.g. `personal`, `trading`, `secret-material`), allowed tiers per label;
 - hardware features (`kvm`, `gpu`, `snp`, `tdx`), and `pinned` (never move: mimir trading);
-- cost/latency as soft scores; VPS capacity as an elastic pool. ScaleOut creates a VPS (a
-  provider API capability), waits for attestation, then admits it.
+- **Placement is declarative** (owner, 2026-11-28). The Voltaic system description assigns each
+  compartment to a host. The checker validates the assignment against these hard constraints at
+  build time and fails the build on a violation. There is no runtime scheduler. The same model
+  has to hold from one home host to many data centres.
 
-**Live migration.** Recommendation: **no live migration in v1; crash-only restart-elsewhere
-plus state hand-off by contract.** Reasons: CVMs cannot migrate (IONOS FAQ above); virtio-fs
+**Live migration.** Current choice: **no live migration; crash-only restart-elsewhere plus state
+hand-off by contract.** It is a choice, not a fixed rule (owner, 2026-11-28), and is revised if
+a technically better option is found. Reasons: CVMs cannot migrate (§3.3); virtio-fs
 blocks migration; cloud-hypervisor migration runs over UNIX sockets unencrypted, so it would
 need our own encrypted tunnel (<https://listman.redhat.com/archives/libvir-list/2022-August/233362.html>);
 and a migrated VM keeps its identity keys in RAM, which complicates revocation. For local
@@ -489,7 +488,7 @@ Vault design:
 - Delivery happens in `compartment-init` before the program runs. The secret lands in memory or
   in a tmpfs inside the guest, never on a host-visible disk.
 - Bootstrap circularity: the vault itself gets its master key from the host TPM (local), so the
-  vault is `local-hw-attested` only and never placed on VPS.
+  vault is placed only on `local-hw-attested` hosts.
 - The current sops-nix setup stays as the *storage format* of the vault's backing file during
   migration, so the change from "sops on hosts" to "sops in the vault" is mechanical.
 
@@ -498,7 +497,7 @@ Vault design:
 - One **virtio-blk volume per (compartment role, instance)** as an LV or raw file on the host,
   declared in the manifest (`volumes: [{name, size, sealing: role|instance}]`).
 - **Encrypted and integrity-protected in the guest**: dm-crypt + dm-integrity (AEAD), or
-  `dm-crypt` with `aes-gcm-random`, so the host (or VPS provider) can neither read nor silently
+  `dm-crypt` with `aes-gcm-random`, so the host can neither read nor silently
   modify data. Plain dm-crypt XTS gives confidentiality without tamper detection, which is not
   enough against an untrusted host.
 - **Volume key:**
@@ -506,8 +505,8 @@ Vault design:
     contract identity + signer), so **an upgraded image keeps its data**, while a different
     compartment, or the same code on another host, cannot derive it. This is exactly Open DICE's
     sealing-CDI rationale.
-  - VPS: random key wrapped by the vault and released after attestation (§3.4), as Trustee/KBS
-    does for encrypted rootfs.
+  - confidential-VM compartments: a random key wrapped by the vault and released after
+    attestation (§3.4), as Trustee/KBS does for encrypted rootfs.
 - **Rollback protection:** a monotonic per-volume generation counter held by the vault. The
   guest refuses a volume whose header generation is older than the vault's record. dm-integrity
   alone does not stop whole-volume replay.
@@ -529,11 +528,11 @@ Each item gives 2-4 lines of scope. Proposed numbering continues after ADR 0017.
    negotiation. Defines trust tiers and the Byzantine-leaf threat model.
 2. **Attested identity handshake (`id_effect_node::handshake` v4).** Replace the shared-cookie
    HMAC with a signature over the transcript by a per-node key whose certificate (X.509 or CBOR,
-   DICE chain or fleet-CA) carries measurement, manifest and contract digests. Keep the cookie
+   DICE chain rooted in the host's pinned TPM root, no CA) carries measurement, manifest and contract digests. Keep the cookie
    as a dev-only posture opt-out (ADR 0013 R10 registry). Channel binding is unchanged.
 3. **`Identity` / `Attester` / `Verifier` capabilities (new crate `id_effect_attest`).**
    Evidence types for SEV-SNP reports, TDX quotes, CCA tokens and DICE chains. A verifier Layer
-   with policy (TCB floor, reference measurements, k-of-n reproducibility). A fake attester for
+   with policy (TCB floor, reference measurements, reproducibility across independent builders). A fake attester for
    deterministic tests. Wraps vendor crates; ships no crypto of its own.
 4. **vsock transport (`transport::vsock`, feature `vsock`).** `AF_VSOCK` client/listener plus
    the cloud-hypervisor/Firecracker hybrid-vsock UNIX `CONNECT` protocol. Mandatory TLS (rustls
@@ -550,9 +549,9 @@ Each item gives 2-4 lines of scope. Proposed numbering continues after ADR 0017.
    `id_effect_vm`).** A `ChildSpec` whose start boots a VM. Liveness from pidfd + vsock
    heartbeat + guest exit report mapped to `Cause`. Shutdown protocol Stop → timeout → ACPI →
    kill. Hypervisor impls: cloud-hypervisor API, crosvm, QEMU (CVM), Firecracker, fake.
-8. **Placement constraints (`placement.rs`, Fabric).** Hard constraints before scoring: trust
-   tier, data labels, hardware features, pinning. VPS elastic pool with a provider capability.
-   ScaleOut waits for attestation before admitting a node.
+8. **Placement constraints.** Hard constraints: trust tier, data labels, hardware features,
+   pinning. They are checked against the declared placement in the system description at build
+   time, not by a runtime scheduler.
 9. **`compartment-init` reference runtime (example + small crate).** PID 1 for guests: verity
    mount, manifest parse, identity bootstrap (DICE local / SNP/TDX remote), secret fetch, volume
    unlock, program supervision, exit reporting. Must build without tokio's full feature set and
@@ -575,7 +574,7 @@ Ordered by dependency. Each is a feature path under `features/catalog.nix`, enab
 with host facts in `common/fleet.nix` per AGENTS.md.
 
 1. **`common/fleet.nix`: per-host compartment facts.** Add `trustTier`, `cpu.{vendor,sev-snp,tdx}`
-   and `tpm2` per host, plus a `vps` section for rented nodes (provider, tier, ephemeral = true).
+   and `tpm2` per host. Every machine is a host described the same way, whoever owns it.
    Check whether drakkar/mimir's AMD CPUs are EPYC: consumer Ryzen has no SEV-SNP, so local hosts
    are expected to be `local-hw-attested` via TPM, not CVM hosts **[verify]**. huginn and muninn
    are Intel N200-class laptops/tablets, so there is no TDX there.
@@ -599,17 +598,13 @@ with host facts in `common/fleet.nix` per AGENTS.md.
    importing the existing sops files as backing store, minting GitHub App tokens. Tier
    `local-hw-attested` only.
 7. **`features/compartments/attestation`.** The verifier compartment: reference values from
-   `measurement.json` of reproducibly built derivations, AMD/Intel collateral caching, mesh CA
-   issuing short-lived certs.
-8. **`features/compartments/vps`.** Provisioning for rented nodes (OVH bare metal with SNP
-   preferred; Azure/GCP CVMs as the "provider-firmware" tier), a minimal host image for
-   bare-metal VPS, and an ingest gate in `vbuild`/`vpush` that accepts VPS-built outputs only on
-   k-of-n NAR-hash agreement.
-9. **Migration of existing services into compartments**, one at a time, per "replace means
+   `measurement.json` of reproducibly built derivations, AMD/Intel collateral caching, and the
+   host attestation roots pinned in `fleet.nix`. There is no CA.
+8. **Migration of existing services into compartments**, one at a time, per "replace means
    take-over" (each with a live-switch test, never on mimir's trading services without explicit
    approval). Order: stateless leaf tools (vexporter, vhealth) → network-facing (vcache) →
    stateful (monitoring) → trading last.
-10. **Assay suites** for each feature (`*.assay.nix`): image contains exactly the closure (no
+9. **Assay suites** for each feature (`*.assay.nix`): image contains exactly the closure (no
     extra store paths), measurement file matches the UKI, channels in manifest ⊆ contracts
     checked, no virtio-fs in production tier, and no secrets in any image (scan).
 
@@ -620,25 +615,20 @@ with host facts in `common/fleet.nix` per AGENTS.md.
 | Phase | Deliverable | Depends on |
 |---|---|---|
 | P0 | microvm.nix agent VMs (closure-scoped RO store, vsock), id_effect vsock transport | — |
-| P1 | ADR 0018/0019 accepted; attested handshake v4 with fleet-CA certs; contract digests | P0 |
+| P1 | ADR 0018/0019 accepted; attested handshake v4 with DICE-chain certs; contract digests | P0 |
 | P2 | Voltaic compartment image generator (erofs+verity+UKI+measurement) | #417 |
 | P3 | compartment manager + DICE + CompartmentSupervisor; first leaf services migrated | P1, P2, #292 |
 | P4 | vault + per-compartment encrypted volumes; sops moves behind the vault | P3 |
-| P5 | VPS tier: SNP bare metal, verifier, k-of-n ingest, placement constraints | P3, P4 |
+| P5 | attestation verifier, placement constraints checked at build time | P3, P4 |
 | P6 | seL4/Microkit target for pure-Rust compartments | ADR 0017 split, P2 |
 
 ## 9. Open questions for the owner
 
-1. Is a **fleet CA** (in the attestation compartment) acceptable, or should identity be **pure
-   DICE chains** to the TPM/vendor roots with no CA? (A CA makes revocation and VPS admission
-   simpler.)
-2. Which VPS shape first: **OVH bare metal + own hypervisor** (full measurement control, more
-   ops) or **Azure/GCP CVM** (provider firmware in the measurement, less ops)?
-3. Do any VPS workloads need secrets at all, or can VPS be restricted to "pure build/compute
-   with verifiable outputs"? The answer decides whether VPS ever talks to the vault.
-4. Is live migration a hard requirement for any service, or is crash-only + state hand-off
-   acceptable fleet-wide?
-5. Agent VMs: do they move to the production image format later, or stay on the shared-store
+Answered since (see 00-synthesis): identity is pure DICE chains with roots pinned in
+`fleet.nix` and no CA; crash-only is the current choice, revisable; placement is declarative.
+Still open:
+
+1. Agent VMs: do they move to the production image format later, or stay on the shared-store
    dev tier permanently?
 
 ## Sources (consolidated)
@@ -654,7 +644,7 @@ with host facts in `common/fleet.nix` per AGENTS.md.
 - TDX: <https://docs.kernel.org/6.6/arch/x86/tdx.html>
 - CCA: <https://datatracker.ietf.org/doc/draft-ffm-rats-cca-token/>, <https://github.com/veraison/rust-ccatoken>, <https://learn.arm.com/learning-paths/servers-and-cloud-computing/cca-veraison/>
 - SVSM: <https://fosdem.org/2025/events/attachments/fosdem-2025-5412-updates-on-coconut-svsm-secure-services-and-stateful-devices-for-confidential-virtual-machines/slides/236799/FOSDEM_20_X5nuOWj.pdf>, <https://kvm-forum.qemu.org/2024/KVMForum_2024_SVSM_attestation.v2_N45MQqI.pdf>, <https://arxiv.org/pdf/2303.16463.pdf>
-- Cloud CVMs: <https://techcommunity.microsoft.com/t5/azure-confidential-computing/azure-confidential-vms-dcasv5-ecasv5-using-amd-sev-snp/ba-p/2993530>, <https://docs.cloud.google.com/confidential-computing/confidential-vm/docs/supported-configurations>, <https://docs.ionos.com/cloud/home/compute-services/confidential-computing-vm>, <https://docs.ionos.com/cloud/home/compute-services/confidential-computing-vm/confidential-vm-faq>, <https://www.ovhcloud.com/en/bare-metal/uc-confidential-computing/>
+- Confidential VMs and live migration: <https://docs.ionos.com/cloud/home/compute-services/confidential-computing-vm/confidential-vm-faq>
 - Physical attacks: <https://thehackernews.com/2025/10/new-teefail-side-channel-attack.html>, <https://www.ieee-security.org/TC/SP2026/downloads/posters/sp2026posters-final75.pdf>, <https://schneier.com/blog/archives/2025/11/new-attacks-against-secure-enclaves.html>
 - RATS / KBS: <https://www.rfc-editor.org/rfc/rfc9334>, <https://docs.nvidia.com/datacenter/cloud-native/confidential-containers/latest/attestation.html>
 - Capabilities: <https://capnproto.org/rpc.html>, <https://github.com/ocapn/ocapn>, <https://www.spritely.institute/news/introducing-ocapn-interoperable-capabilities-over-the-network.html>, <https://www.capnproto.org/news/2020-04-23-capnproto-0.8.html>
