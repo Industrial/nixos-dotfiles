@@ -575,8 +575,93 @@ reuri id uri =
     let st = ~now();
     let info = info_of(&st, id)?;
     ~commit(with_info(&st, id, TabInfo { uri: uri.clone(), ..info }));
-    ~cmd(UiCmd::SetAddress(id, uri));
+    ~cmd(UiCmd::SetAddress(id, uri.clone()));
+    ~starred(id, uri);
     Flow::Continue
+
+-- Bookmarks (bookmarks.vlt).
+
+-- The star for the tab: whether its page is bookmarked.
+starred : TabId -> String -> Effect<(), TabsError, TabsEnv>
+starred id uri =
+  effect!
+    let on = ~crate::bookmarks::bookmarked::<TabsError>(uri);
+    ~cmd(UiCmd::SetBookmarked { tab: id, bookmarked: on })
+
+starred_pair : (TabId, String) -> Effect<(), TabsError, TabsEnv>
+starred_pair pair = starred pair.0 pair.1
+
+-- Every open tab's star again (a bookmark was added, moved or removed).
+restarred : Effect<(), TabsError, TabsEnv>
+restarred =
+  effect!
+    let st = ~now();
+    let pairs: Vec<(TabId, String)> = st.tabs.iter().map(|(id, info)| (*id, info.uri.clone())).collect();
+    ~Stream::from_iterable(pairs).run_for_each_effect(starred_pair)
+
+-- Ctrl+D or the star: the page is bookmarked (if it is not), and the
+-- popover opens on its bookmark.
+bookmark_tab : TabId -> Effect<Flow, TabsError, TabsEnv>
+bookmark_tab id =
+  effect!
+    let st = ~now();
+    let info = info_of(&st, id)?;
+    let edit = ~crate::bookmarks::requested::<TabsError>(info.uri.clone(), info.title.clone());
+    ~bookmark_edit(id, edit)
+
+bookmark_edit : TabId -> Option<crate::bookmarks::Edit> -> Effect<Flow, TabsError, TabsEnv>
+bookmark_edit id edit = case edit of
+  Some e -> bookmark_shown id e
+  None -> debug_on ("tab #{id.id}: this page cannot be bookmarked")
+
+bookmark_shown : TabId -> crate::bookmarks::Edit -> Effect<Flow, TabsError, TabsEnv>
+bookmark_shown tab e =
+  effect!
+    ~restarred();
+    ~refresh_page(crate::bookmarks::PAGE);
+    ~cmd(UiCmd::EditBookmark { tab, id: e.id, title: e.title, folder: e.folder, folders: e.folders });
+    Flow::Continue
+
+-- The popover's changes.
+bookmark_edited : u64 -> String -> Option<u64> -> Effect<Flow, TabsError, TabsEnv>
+bookmark_edited id title folder =
+  effect!
+    ~crate::bookmarks::edit::<TabsError>(id, title, folder);
+    ~refresh_page(crate::bookmarks::PAGE);
+    Flow::Continue
+
+bookmark_removed : u64 -> Effect<Flow, TabsError, TabsEnv>
+bookmark_removed id =
+  effect!
+    ~crate::bookmarks::remove::<TabsError>(id);
+    ~bookmarks_changed();
+    Flow::Continue
+
+-- A change the stars and the open bookmarks pages follow.
+bookmarks_changed : Effect<(), TabsError, TabsEnv>
+bookmarks_changed =
+  effect!
+    ~restarred();
+    ~refresh_page(crate::bookmarks::PAGE)
+
+bookmarks_page : String -> Effect<String, TabsError, TabsEnv>
+bookmarks_page uri =
+  effect!
+    ~crate::bookmarks::page_now::<TabsError>(uri)
+
+-- An action from vwb:bookmarks: a search or an opened bookmark loads in the
+-- tab; any other change reloads the bookmarks pages and the stars.
+bookmark_action : TabId -> crate::pages::Action -> Effect<Flow, TabsError, TabsEnv>
+bookmark_action tab action =
+  effect!
+    let outcome = ~crate::bookmarks::act::<TabsError>(action);
+    ~bookmark_followed(tab, outcome)
+
+bookmark_followed : TabId -> crate::history::Outcome -> Effect<Flow, TabsError, TabsEnv>
+bookmark_followed tab outcome = case outcome of
+  Outcome::Refresh -> (bookmarks_changed ()).map (\_ -> Flow::Continue)
+  Outcome::Show uri -> sent (UiCmd::Navigate tab uri)
+  Outcome::Ignored -> debug_on ("tab #{tab.id}: that bookmark or folder is gone")
 
 -- One event into the tab's machine, as a Result: an Illegal step is an
 -- answer here, not a failure.
@@ -750,6 +835,8 @@ page_html uri = case crate::pages::page_of (&uri) of
     downloads_page ()
   else if page == crate::history::PAGE
     history_page (uri.clone ())
+  else if page == crate::bookmarks::PAGE
+    bookmarks_page (uri.clone ())
   else
     succeed (crate::pages::not_found (&uri))
   None -> succeed (crate::pages::not_found (&uri))
@@ -779,6 +866,8 @@ acted tab action =
     download_action action
   else if action.page == crate::history::PAGE
     history_action tab action
+  else if action.page == crate::bookmarks::PAGE
+    bookmark_action tab action
   else
     warn_on ("tab #{tab.id}: no internal page offers the action #{action.page}/#{action.verb}")
 
@@ -901,6 +990,10 @@ handle event = case event of
   UiEvent::DownloadFinished { key, received } -> downloaded (crate::downloads::finished key received) true
   UiEvent::DownloadFailed { key, why, cancelled } -> downloaded (crate::downloads::failed key why cancelled) true
   UiEvent::LaunchFailed why -> warn_on ("cannot open the download: #{why}")
+  UiEvent::BookmarkRequested id -> bookmark_tab id
+  UiEvent::BookmarkEdited { id, title, folder } -> bookmark_edited id title folder
+  UiEvent::BookmarkRemoved id -> bookmark_removed id
+  UiEvent::BookmarksRequested -> show_page crate::bookmarks::PAGE
 
 -- An event that failed: dropped (stale tab, silent machine) or, when the
 -- window refused a command, the end of the program.

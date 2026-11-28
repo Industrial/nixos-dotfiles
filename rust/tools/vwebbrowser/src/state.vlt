@@ -59,6 +59,10 @@ rust """
           "0003_history.sql",
           include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/0003_history.sql")),
       ),
+      (
+          "0004_bookmarks.sql",
+          include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/0004_bookmarks.sql")),
+      ),
   ];
 """
 
@@ -448,12 +452,13 @@ memory_client = connected (SqlitePoolConfig::memory ()) (.to_string ":memory:")
 tables_of : Arc<dyn SqlClient> -> Effect<Vec<String>, StateError, HNil>
 tables_of client = client.query "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name" (&[]) |> .map_err StateError::from |> .map (\rows -> rows.iter () |> .map (\r -> r.get "name" |> .expect "a name") |> .collect)
 
-test "the embedded migrations parse, start at version 1 and end at 3 (history)"
+test "the embedded migrations parse, start at version 1 and end at 4 (bookmarks)"
   m = migrator |> .expect "the migrations parse"
-  assert_eq! \-> latest (m.migrations ()) \-> 3
+  assert_eq! \-> latest (m.migrations ()) \-> 4
   assert_eq! \-> m.migrations ()[0].description () \-> "site settings"
   assert_eq! \-> m.migrations ()[1].description () \-> "downloads"
   assert_eq! \-> m.migrations ()[2].description () \-> "history"
+  assert_eq! \-> m.migrations ()[3].description () \-> "bookmarks"
 
 test "pending: ascending, only newer versions; a newer database is refused"
   m = Migrator::from_files (.to_vec ([("0002_b.sql", "SELECT 2"), ("0001_a.sql", "SELECT 1")])) |> .expect "parse"
@@ -471,16 +476,16 @@ test "state_path: XDG_DATA_HOME, else ~/.local/share, else none"
 test "migrate up from empty creates meta, site_settings and downloads at the latest version"
   program = memory_client.flat_map (\c -> (migrate (Arc::clone (&c))).flat_map (move \applied -> (schema_version (Arc::clone (&c))).flat_map (move \v -> (tables_of c).map (move \t -> (applied, v, t)))))
   (applied, version, tables) = ok (on_tokio program)
-  assert_eq! \-> applied \-> .to_vec ([1, 2, 3])
-  assert_eq! \-> version \-> 3
-  assert_eq! \-> tables \-> .to_vec ([.to_string "downloads", .to_string "meta", .to_string "session_tabs", .to_string "site_settings", .to_string "visits"])
+  assert_eq! \-> applied \-> .to_vec ([1, 2, 3, 4])
+  assert_eq! \-> version \-> 4
+  assert_eq! \-> tables \-> .to_vec ([.to_string "bookmarks", .to_string "downloads", .to_string "folders", .to_string "meta", .to_string "session_tabs", .to_string "site_settings", .to_string "visits"])
 
 test "rerunning the migrations is idempotent: nothing applied, version unchanged"
   program = memory_client.flat_map (\c -> (migrate (Arc::clone (&c))).flat_map (move \first -> (migrate (Arc::clone (&c))).flat_map (move \second -> (schema_version c).map (move \v -> (first, second, v)))))
   (first, second, version) = ok (on_tokio program)
-  assert_eq! \-> first \-> .to_vec ([1, 2, 3])
+  assert_eq! \-> first \-> .to_vec ([1, 2, 3, 4])
   assert! \-> second.is_empty ()
-  assert_eq! \-> version \-> 3
+  assert_eq! \-> version \-> 4
 
 test "a later migration applies on top; a failing one leaves the version before it"
   good = Migrator::from_files (.to_vec ([("0001_a.sql", "CREATE TABLE a (x INTEGER); CREATE TABLE a2 (y INTEGER);"), ("0002_b.sql", "CREATE TABLE b (x INTEGER)")])) |> .expect "parse"
@@ -610,7 +615,7 @@ test "a corrupt file and a newer schema fall back to memory too"
   bump = (open_file (newer.clone ())).flat_map (\st -> bumped st 99)
   ok (on_tokio bump)
   refused = ok (on_tokio ((attempt (Some newer)) : Effect<Result<State, StateError>, StateError, HNil>))
-  assert_eq! \-> refused.err () \-> Some (StateError::Newer { found = 99, known = 3 })
+  assert_eq! \-> refused.err () \-> Some (StateError::Newer { found = 99, known = 4 })
   std::fs::remove_dir_all (&dir) |> .ok
 
 -- The schema version of `st` set to `v` by hand (a newer browser's database), then closed.

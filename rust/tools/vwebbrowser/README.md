@@ -31,6 +31,8 @@ or the window, exits 0. A usage error exits 2, and a failure exits 1.
 | Ctrl+L | Focus the address bar |
 | Ctrl+Shift+T | Reopen the last closed tab, in its old place |
 | Ctrl+H | History (`vwb:history`) |
+| Ctrl+D | Bookmark the page, or edit its bookmark (the star does the same) |
+| Ctrl+Shift+O | Bookmarks (`vwb:bookmarks`) |
 | Ctrl+J | Downloads (`vwb:downloads`) |
 | F5, Ctrl+R | Reload |
 | Alt+Left / Alt+Right | Back / Forward |
@@ -67,7 +69,7 @@ The log is JSON lines in `$XDG_STATE_HOME/vwebbrowser/log` (default
 `~/.local/state`). URLs are reduced
 to their origin at info level.
 
-State (site settings, downloads, history and the session; bookmarks later) is a SQLite
+State (site settings, downloads, history, the session and bookmarks) is a SQLite
 database at `$XDG_DATA_HOME/vwebbrowser/state.db` (default `~/.local/share`),
 migrated on start from `migrations/`. If it cannot be opened, the browser
 warns in the log and keeps state in memory for that run.
@@ -131,10 +133,22 @@ time); `vwb:` pages, `about:` and `data:` are not. Ctrl+H opens
 text, ignoring ASCII case. Each entry can be opened or deleted. History is
 kept until deleted, and clearing data on exit will not touch it.
 
+## Bookmarks
+
+The star at the end of the address bar shows whether the tab's page is
+bookmarked. Ctrl+D (or the star) bookmarks it, at the top level with the
+page's title, and opens a popover to change the title or the folder, or to
+remove it. Only web pages and files can be bookmarked. Ctrl+Shift+O opens
+`vwb:bookmarks`: the folder tree, a form for a new folder, and per bookmark
+Open, Delete and a folder to move it to; deleting a folder moves what it held
+up to its parent. Its search box (`vwb:bookmarks?q=…`) lists the bookmarks
+whose title or address contains the text, each with its folder. Bookmarks and
+folders live in the state database (`bookmarks`, `folders`).
+
 ## Internal pages
 
 The browser's own pages use the `vwb:` scheme (`vwb:downloads`,
-`vwb:history`; bookmarks and settings come later). Their links to actions use
+`vwb:history`, `vwb:bookmarks`; settings come later). Their links to actions use
 `vwb-action:<page>/<verb>?<args>` (`src/pages.vlt`). A web page cannot open,
 frame or read a `vwb:` page, and cannot follow a `vwb-action:` link: every
 navigation passes a gate in WebKit's `decide-policy`, and the scheme is
@@ -155,7 +169,8 @@ names, URLs) is escaped.
   `vwb-action:`, the ask mode's save dialog cancelling when closed, and a
   three-level tab tree restored after a restart with only the selected tab
   loaded, Ctrl+Shift+T putting a closed tab back in place, and history
-  search by title and by address).
+  search by title and by address, and Ctrl+D listed on `vwb:bookmarks` and
+  found by its search).
   CI does not run VM tests on pull requests, so run this by hand.
 
 ## Known gaps (for 0.2)

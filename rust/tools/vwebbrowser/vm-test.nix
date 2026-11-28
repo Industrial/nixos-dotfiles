@@ -38,6 +38,10 @@
 # same shape. vwb:history (Ctrl+H, then ?q= searches by title and by address)
 # lists as many visits as the visits table has for each.
 #
+# Bookmarks (src/bookmarks.vlt): Ctrl+D on bookmark.html (title BM-1) stores
+# it; Ctrl+Shift+O opens vwb:bookmarks ("Bookmarks (1)"), and ?q= filters
+# ("Bookmarks: BM-1 (1)", none for a query nothing matches).
+#
 # CI does not build VM tests on pull requests (only the STIG job, on main), so
 # this is run by hand, e.g. on drakkar through .tmp/vnla/vmtest.sh.
 {pkgs}: let
@@ -412,5 +416,44 @@ in
       with subtest("the reopened tab is stored in its old place"):
           saved = as_alice_sql(shape_query)
           assert saved == tree_shape, f"saved tree:\n{saved}"
+
+      def bookmarked_count() -> str:
+          return as_alice_sql("select count(*) from bookmarks where title = 'BM-1' and url like '%/bookmark.html'")
+
+      def click_window(name: str) -> None:
+          # The window by its title, not the active one: the star's popover may hold the focus.
+          client.succeed(as_alice(
+              f"sh -c 'w=$(xdotool search --name \"^{name}$\" | head -1);"
+              " eval $(xdotool getwindowgeometry --shell $w);"
+              " xdotool mousemove --window $w $((WIDTH * 3 / 4)) $((HEIGHT * 2 / 3)) click 1'"
+          ))
+
+      def bookmarks_shown(_last: bool) -> bool:
+          # Ctrl+Shift+O again until it lands: a popover can swallow a key.
+          if title().startswith("Bookmarks ("):
+              return True
+          key("ctrl+shift+o")
+          client.sleep(2)
+          return title().startswith("Bookmarks (")
+
+      with subtest("Ctrl+D bookmarks the page; vwb:bookmarks (Ctrl+Shift+O) lists it, and its search filters"):
+          as_alice_sql("delete from session_tabs")
+          client.succeed(as_alice("${launch} https://${host}/bookmark.html >/dev/null 2>&1 &"))
+          wait_title("BM-1")
+          assert bookmarked_count() == "0"
+          key("ctrl+d")
+          retry(lambda _last: bookmarked_count() == "1", 60)
+          client.screenshot("bookmark-popover")
+          click_window("BM-1")
+          with client.nested("waiting for vwb:bookmarks"):
+              retry(bookmarks_shown, 60)
+          assert title() == "Bookmarks (1)", title()
+          client.screenshot("bookmarks")
+          for q, n in [("BM-1", 1), ("nothing-like-it", 0)]:
+              key("ctrl+l")
+              client.succeed(as_alice(f"xdotool type --delay 20 'vwb:bookmarks?q={q}'"))
+              key("Return")
+              wait_title(f"Bookmarks: {q} ({n})")
+          close_and_wait("Bookmarks:")
     '';
   }
