@@ -311,9 +311,7 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
         UiCmd::Configure(config) => view::configure(shared.settings(), &config),
         UiCmd::LoadFilters(lists) => view::load_filters(&shared, lists),
         UiCmd::SetBlocking { tab, enabled } => {
-            if let Some(view) = view_of(reg, tab) {
-                view::set_blocking(&shared, &view, tab, enabled);
-            }
+            view::set_blocking(&shared, view_of(reg, tab).as_ref(), tab, enabled);
             if shared.selected.get() == Some(tab) {
                 shared.show_shield(enabled);
             }
@@ -362,7 +360,7 @@ fn open_tab(reg: &mut Registry, w: &Widgets, tab: TabId) -> WebView {
     let session = session(reg);
     let view = WebView::builder()
         .network_session(&session)
-        .user_content_manager(&view::content_manager(&reg.shared))
+        .user_content_manager(&view::content_manager(&reg.shared, Some(tab)))
         .settings(reg.shared.settings())
         .hexpand(true)
         .vexpand(true)

@@ -168,7 +168,14 @@ in
                   raise Exception(f"fixture failed: {t} (wanted {want})")
               return t == want
           with client.nested(f"waiting for the window title {want!r}"):
-              retry(seen, timeout)
+              try:
+                  retry(seen, timeout)
+              except Exception:
+                  # What the window and the browser said, for the failure.
+                  client.execute(f"echo 'window title: {title()}' >&2")
+                  client.execute("cat /tmp/vwb.exit /tmp/vwb.log >&2")
+                  client.execute("tail -n 40 /home/alice/.local/state/vwebbrowser/log >&2")
+                  raise
 
       def key(combo: str) -> None:
           client.succeed(as_alice(f"xdotool key --clearmodifiers {combo}"))

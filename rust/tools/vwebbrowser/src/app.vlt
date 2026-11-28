@@ -269,18 +269,18 @@ test "startup: view settings, the homepage in tab 1, the tree; a closed window e
   assert_eq! \-> exit_byte (&r.exit) \-> 0
   tree = TreeSnapshot { rows = .to_vec ([blank_row 1 0 "https://home.example/" false]), selected = Some (tab 1) }
   config = ViewConfig { hardware_acceleration = true, developer_extras = false }
-  assert_eq! \-> r.sent \-> .to_vec ([UiCmd::Configure config, UiCmd::LoadFilters (Vec::new ()), UiCmd::OpenTab { id = tab 1, url = s "https://home.example/", load = true }, UiCmd::Select (tab 1), UiCmd::RenderTree tree, UiCmd::Quit])
+  assert_eq! \-> r.sent \-> .to_vec ([UiCmd::Configure config, UiCmd::LoadFilters (Vec::new ()), UiCmd::SetBlocking { tab = tab 1, enabled = true }, UiCmd::OpenTab { id = tab 1, url = s "https://home.example/", load = true }, UiCmd::Select (tab 1), UiCmd::RenderTree tree, UiCmd::Quit])
 
 test "startup: the command-line address goes through the omnibox"
   sc = with_argv (Some (s "example.org")) (scenario (.to_vec ([UiEvent::WindowClosed])))
   r = ran sc
   assert_exit_success (&r.exit) (&())
-  assert_eq! \-> r.sent[2] \-> UiCmd::OpenTab { id = tab 1, url = s "https://example.org", load = true }
+  assert_eq! \-> r.sent[3] \-> UiCmd::OpenTab { id = tab 1, url = s "https://example.org", load = true }
 
 test "startup: a refused command-line address opens the homepage instead, with a warning"
   sc = with_argv (Some (s "javascript:alert(1)")) (with_vars (homepage_vars ()) (scenario (.to_vec ([UiEvent::WindowClosed]))))
   r = ran sc
-  assert_eq! \-> r.sent[2] \-> UiCmd::OpenTab { id = tab 1, url = s "https://home.example/", load = true }
+  assert_eq! \-> r.sent[3] \-> UiCmd::OpenTab { id = tab 1, url = s "https://home.example/", load = true }
   assert! \-> logged (&r) "not loading the command-line address"
 
 test "ChildRequested: the new tab goes under its parent, in the background, and AdoptChild carries the nonce"
@@ -388,8 +388,8 @@ test "blocking: a load sets the tab's filters from its site's switch before the 
   r = ran (scenario (.to_vec ([UiEvent::LoadStarted t (s "https://site.test/blocking.html"), UiEvent::LoadRedirected t (s "about:blank"), UiEvent::WindowClosed])))
   assert_exit_success (&r.exit) (&())
   on = UiCmd::SetBlocking { tab = t, enabled = true }
-  assert_eq! \-> r.sent |> .iter |> .filter (\c -> **c == on) |> .count \-> 2
-  at = r.sent |> .iter |> .position (\c -> *c == on) |> .expect "SetBlocking was sent"
+  assert_eq! \-> r.sent |> .iter |> .filter (\c -> **c == on) |> .count \-> 3
+  at = r.sent |> .iter |> .rposition (\c -> *c == on) |> .expect "SetBlocking was sent"
   assert! \-> matches!(r.sent[at + 1], UiCmd::SetProgress(_, Some(_)))
 
 test "blocking: the shield stores the switch for the site, applies it to the tab and reloads it"
@@ -669,3 +669,21 @@ test "Ctrl+H opens vwb:history; a search loads the page for its query in the tab
   answers = r.sent |> .iter |> .filter_map response_of |> .collect : Vec<(u64, String)>
   assert! \-> answers[0].1.contains "<title>History: rust (0)</title>"
   assert_eq! \-> selects (&r) |> .last |> .copied \-> Some (t)
+
+#[cfg(test)]
+before_open : &Run -> u64 -> bool
+before_open r id =
+  primed = r.sent |> .iter |> .position (\c -> *c == UiCmd::SetBlocking { tab = tab id, enabled = true })
+  opened = r.sent |> .iter |> .position (\c -> matches!(c, UiCmd::OpenTab { id: t, .. } if t.id == id))
+  matches!((primed, opened), (Some(p), Some(o)) if p < o)
+
+test "the site's blocking switch is sent before a tab the browser opens starts loading"
+  restored = ran_on (scenario (.to_vec ([UiEvent::SelectRequested (tab 3), UiEvent::WindowClosed]))) (saved_session ())
+  assert! \-> before_open (&restored) 2
+  -- a woken tab: the switch, then its Navigate
+  primed = restored.sent |> .iter |> .position (\c -> *c == UiCmd::SetBlocking { tab = tab 3, enabled = true }) |> .expect "primed"
+  woke = restored.sent |> .iter |> .position (\c -> matches!(c, UiCmd::Navigate(t, _) if t.id == 3)) |> .expect "woken"
+  assert! \-> primed < woke
+  reopened = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([child_of 1 2, UiEvent::CloseRequested (tab 2), UiEvent::ReopenClosedRequested, UiEvent::WindowClosed]))))
+  assert! \-> before_open (&reopened) 1
+  assert! \-> before_open (&reopened) 3

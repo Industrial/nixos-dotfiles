@@ -357,6 +357,7 @@ open_top : String -> Effect<Flow, TabsError, TabsEnv>
 open_top url =
   effect!
     let id = ~open(None, url.clone(), true);
+    ~primed(id, url.clone());
     ~cmd(UiCmd::OpenTab { id, url, load: true });
     ~cmd(UiCmd::Select(id));
     let st = ~now();
@@ -428,6 +429,7 @@ woken st id = case st.tabs.get (&id) |> .cloned of
 wake : State -> TabId -> TabInfo -> Effect<State, TabsError, TabsEnv>
 wake st id info =
   effect!
+    ~primed(id, info.uri.clone());
     ~cmd(UiCmd::Navigate(id, info.uri.clone()));
     with_info(&st, id, TabInfo { pending: false, ..info })
 
@@ -451,6 +453,7 @@ reopened st gone =
     let machine = crate::nav::start(&node, NavState::Blank);
     let (next, id) = reopened_in(&st, &gone, machine);
     ~store(next.clone());
+    ~primed(id, gone.uri.clone());
     ~cmd(UiCmd::OpenTab { id, url: gone.uri.clone(), load: true });
     ~cmd(UiCmd::Select(id));
     ~render(next);
@@ -659,10 +662,25 @@ on_site info host = crate::blocker::host_of (&info.uri) == Some (host.to_string 
 started : TabId -> String -> NavEvent -> Effect<Flow, TabsError, TabsEnv>
 started id uri event =
   effect!
+    ~primed(id, uri);
+    ~nav_event(id, event)
+
+-- The site's switch for `uri`, sent for the tab `id`. The browser sends it
+-- ahead of every load it starts itself (a new, restored, reopened or
+-- woken tab), so that page's first requests already follow it; the edge
+-- keeps it for a tab whose view is not made yet. A page's own navigations
+-- get it when they start (`started`).
+primed : TabId -> String -> Effect<(), TabsError, TabsEnv>
+primed id uri =
+  effect!
     let outcome = ~looked_up(crate::blocker::host_of(&uri));
     let enabled = ~on_unless(outcome);
-    ~cmd(UiCmd::SetBlocking { tab: id, enabled });
-    ~nav_event(id, event)
+    ~cmd(UiCmd::SetBlocking { tab: id, enabled })
+
+primed_maybe : Option<(TabId, String)> -> Effect<(), TabsError, TabsEnv>
+primed_maybe target = case target of
+  Some pair -> primed pair.0 pair.1
+  None -> succeed (())
 
 -- The site's switch, as a Result: a store that cannot answer must not
 -- stop the navigation.
@@ -929,6 +947,7 @@ restore select =
     let (next, cmds) = restored_state(&saved, machines, select);
     let any = !saved.is_empty();
     ~store(next.clone());
+    ~primed_maybe(next.selected.and_then(|id| next.tabs.get(&id).map(|i| (id, i.uri.clone()))));
     ~each_cmd(cmds);
     ~rendered_if(any, next);
     any

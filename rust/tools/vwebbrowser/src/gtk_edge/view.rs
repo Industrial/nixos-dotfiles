@@ -218,11 +218,17 @@ fn filtered(manager: &UserContentManager, filters: &[UserContentFilter], on: boo
     }
 }
 
-/// A new view's content manager, with the filters that are ready (each view
-/// has its own, so blocking can be switched per tab).
-pub(super) fn content_manager(shared: &Shared) -> UserContentManager {
+/// A new view's content manager, with the filters that are ready unless
+/// blocking is off for `tab` (each view has its own, so blocking can be
+/// switched per tab). None: a view not yet bound to a tab (blocking on).
+pub(super) fn content_manager(shared: &Shared, tab: Option<TabId>) -> UserContentManager {
     let manager = UserContentManager::new();
-    filtered(&manager, &shared.blocking.borrow().filters, true);
+    let blocking = shared.blocking.borrow();
+    filtered(
+        &manager,
+        &blocking.filters,
+        tab.is_none_or(|t| blocking.is_on(t)),
+    );
     manager
 }
 
@@ -244,8 +250,10 @@ pub(super) fn load(shared: &Shared, view: &WebView, url: &str) {
 }
 
 /// The program's `SetBlocking`: the tab's view uses the filters, or not,
-/// from its next request on.
-pub(super) fn set_blocking(shared: &Shared, view: &WebView, tab: TabId, on: bool) {
+/// from its next request on. The switch is kept for the tab even before its
+/// view exists (the program sends it ahead of a load it starts), so the
+/// view is made, and a deferred load starts, with it.
+pub(super) fn set_blocking(shared: &Shared, view: Option<&WebView>, tab: TabId, on: bool) {
     let filters = {
         let mut blocking = shared.blocking.borrow_mut();
         if on {
@@ -255,7 +263,7 @@ pub(super) fn set_blocking(shared: &Shared, view: &WebView, tab: TabId, on: bool
         }
         blocking.filters.clone()
     };
-    if let Some(manager) = view.user_content_manager() {
+    if let Some(manager) = view.and_then(|v| v.user_content_manager()) {
         filtered(&manager, &filters, on);
     }
 }
@@ -342,7 +350,7 @@ fn finished(
         Err(why) => UiEvent::FilterFailed { id, why },
     };
     shared.outbox.emit(event);
-    let (filters, deferred) = {
+    let (filters, deferred, off) = {
         let mut blocking = shared.blocking.borrow_mut();
         blocking.waiting = blocking.waiting.saturating_sub(1);
         if blocking.waiting > 0 {
@@ -351,13 +359,16 @@ fn finished(
         (
             blocking.filters.clone(),
             std::mem::take(&mut blocking.deferred),
+            blocking.off.clone(),
         )
     };
-    // The views made meanwhile have no filters yet; no page has loaded in
-    // them, so none has been switched off.
+    // The views made meanwhile have no filters yet; each gets them unless
+    // the program switched blocking off for its tab (its site's switch,
+    // sent before the load).
     for (view, url) in deferred {
+        let tab = shared.tags.borrow().get(&view).and_then(|t| t.id());
         if let Some(manager) = view.user_content_manager() {
-            filtered(&manager, &filters, true);
+            filtered(&manager, &filters, tab.is_none_or(|t| !off.contains(&t)));
         }
         view.load_uri(&url);
     }
@@ -463,7 +474,7 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
         // child's site decides its blocking.
         let child = WebView::builder()
             .related_view(opener)
-            .user_content_manager(&content_manager(&s))
+            .user_content_manager(&content_manager(&s, None))
             .settings(s.settings())
             .visible(false)
             .hexpand(true)
