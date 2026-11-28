@@ -245,7 +245,7 @@ idle services (**[assumption]**: measure with `perf kvm stat` per idle guest).
    ([prod-host-setup](https://github.com/firecracker-microvm/firecracker/blob/main/docs/prod-host-setup.md)).
    Alternatively use core scheduling so that only one compartment's vCPUs share
    a core. Disabling SMT costs a large share of host throughput, which is part
-   of the "accept overhead / rent VPS" budget.
+   of the accepted overhead.
 5. **Rowhammer**: ECC + TRR DIMMs (same guide).
 6. **Swap**: disable it or encrypt it (same guide). Do not swap guest memory
    unencrypted.

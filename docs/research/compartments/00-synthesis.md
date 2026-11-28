@@ -16,12 +16,30 @@ better. This epic is blocked by Industrial/nixos-dotfiles#417.
 
 | Question | Decision |
 |---|---|
-| Granularity | **One compartment per program.** Overhead is accepted. Extra compute may be rented VPS whose results are shared back to the fleet. |
+| Granularity | **One compartment per program.** Overhead is accepted. |
 | Foreign software | We write its capability types by hand. Policy is still derived from types. |
 | Scope | Servers and agents first. The desktop runs on the host OS for now and must work eventually. |
 | Trusted computing base | The smaller the better. |
 | Epic structure | A separate epic, blocked by #417. |
 | id_effect | The work goes into the id_effect release train before the API freeze. |
+
+## Owner decisions (2026-11-27, round 2)
+
+| Question | Decision |
+|---|---|
+| Identity | **Pure DICE chains rooted in each host's TPM, with no fleet CA.** Each host's attestation root is pinned in `common/fleet.nix` and reviewed like `operatorKey`. Revocation means removing the root and letting short certificate lifetimes run out. |
+| Live migration | Not needed for now. Compartments are crash-only and hand state over by contract. |
+| aarch64 hardware for seL4 | Wait. The seL4 track stays a horizon item. |
+| Start before #417 | Yes, for the measurements, the trust facts and the agent VMs. |
+
+## Owner decisions (2026-11-28)
+
+| Question | Decision |
+|---|---|
+| Hardware | **Hardware is hardware.** Every machine is a host, whoever owns it. A host is described by its hardware facts in `common/fleet.nix`: CPU features such as SEV-SNP or TDX, TPM2, its attestation root. Policy reads those facts and nothing else. |
+| Placement | **Declarative.** Which compartment runs on which host is declared in Voltaic and is a build output: part of the checked flat system description. There is no runtime scheduler. |
+| Crash-only | The current choice, not a fixed rule. It is revised if a technically better option is found, for example snapshot transfer or live migration where they are sound. |
+| Scale | The same design must work from one home setup up to an organisation with many data centres. Nothing in it may assume a small fleet. |
 
 ## Design direction
 
@@ -138,12 +156,14 @@ that the manifests are written by hand; ours are generated.
 - **Local hosts:** measured boot with Secure Boot and TPM2 (#292). Per-compartment keys are
   derived DICE-style from a host secret sealed in the TPM. This is smaller than a vTPM per
   guest.
-- **Rented VPS:** prefer SEV-SNP bare metal running our own hypervisor (for example OVH), so
-  the measurement is computed entirely by our build. Cloud confidential VMs are a lower tier.
-  **The VPS provider stays untrusted** even so: TEE.fail (October 2025) extracted keys from
-  SEV-SNP and forged TDX quotes with a cheap memory-bus interposer. VPS outputs therefore enter
-  the fleet only on **k-of-n agreement of NAR hashes** across independent builders, and VPS
-  nodes hold minimal secrets or none.
+- **Hosts with SEV-SNP or TDX** can also run a compartment as a confidential VM. We supply our
+  own guest firmware, so the launch measurement is computed entirely by our build. This is a
+  hardware fact, recorded per host. It is not a substitute for physical security: TEE.fail
+  (October 2025) extracted keys from SEV-SNP and forged TDX quotes with a cheap memory-bus
+  interposer. Physical attacks stay under the theft/physical threat.
+- **Placement is declared, not decided at runtime.** The Voltaic system description assigns
+  each compartment to a host. The checker rejects an assignment that breaks a hard constraint:
+  trust tier, data labels, hardware features, pinning.
 - **Vault compartment:** on mimir, with a standby on drakkar. It runs on local, TPM-attested
   hardware only, with today's sops files as its backing store. It releases secrets only to
   attested identities.
@@ -193,21 +213,17 @@ The dotfiles epic is blocked by #417. Its phases:
 | P2 | The Voltaic compartment image generator | #417 |
 | P3 | Compartment manager, guest kernel, first leaf services migrated | P1, P2, #292 |
 | P4 | Vault and per-compartment volumes | P3 |
-| P5 | Attestation verifier and the VPS tier | P3, P4 |
+| P5 | Attestation verifier | P3, P4 |
 | P6 | Migration of every service, then seL4/Microkit targets | — |
 
 ## Open questions for the owner
 
-1. **Identity:** a fleet CA in the attestation compartment, or pure DICE chains to TPM and
-   vendor roots with no CA? A CA makes revocation and VPS admission simpler.
-2. **VPS shape:** OVH SEV-SNP bare metal with our own hypervisor, or cloud confidential VMs? And
-   is the VPS tier compute-only with verifiable outputs, so it never talks to the vault?
-3. **Live migration:** is it required anywhere, or is crash-only plus state hand-off acceptable
-   fleet-wide?
-4. **Hardware:** buy aarch64 servers for the verified seL4 path, which is where the strongest
-   proofs are, or wait for seL4 on x86 to mature?
-5. **Agent VMs:** do they move to the production image format, or stay on the shared-store
+Identity, live migration and aarch64 hardware were answered in round 2 (above). Still open:
+
+1. **Agent VMs:** do they move to the production image format, or stay on the shared-store
    development tier?
+2. **`init_on_free` in guests** (#453): keep KSPP's default on, so each compartment is resident
+   at its full RAM size, or turn it off and keep `init_on_alloc`, at about 34–46 MB each?
 
 ## Unverified figures
 
