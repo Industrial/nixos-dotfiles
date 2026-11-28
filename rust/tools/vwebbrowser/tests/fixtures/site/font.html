@@ -1,0 +1,34 @@
+<!doctype html>
+<!-- A web font: test.woff2 (DejaVu Sans Mono, converted at build time) under a
+     family name no system font has. document.fonts.check() alone is true for
+     unknown families, so the face must also be loaded and change the metrics. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>LOADING</title>
+<style>
+  @font-face { font-family: "VwbTest"; src: url("test.woff2") format("woff2"); }
+  span { font-size: 40px; white-space: nowrap; }
+  #web { font-family: "VwbTest", serif; }
+  #fallback { font-family: serif; }
+</style>
+</head>
+<body>
+<span id="web">iiiiiWWWWW</span><br>
+<span id="fallback">iiiiiWWWWW</span>
+<script>
+  document.fonts.load('40px "VwbTest"')
+    .then(() => document.fonts.ready)
+    .then(() => {
+      const face = [...document.fonts].find((f) => f.family.replace(/"/g, "") === "VwbTest");
+      if (!face) throw new Error("noface");
+      if (face.status !== "loaded") throw new Error("status-" + face.status);
+      if (!document.fonts.check('40px "VwbTest"')) throw new Error("check");
+      const w = (id) => document.getElementById(id).getBoundingClientRect().width;
+      if (Math.abs(w("web") - w("fallback")) < 1) throw new Error("same-metrics");
+      document.title = "FONT-OK";
+    })
+    .catch((e) => { document.title = "FAIL-font-" + e.message; });
+</script>
+</body>
+</html>

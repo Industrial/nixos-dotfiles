@@ -1,0 +1,36 @@
+<!doctype html>
+<!-- The opener. One link covers the whole viewport, so a click anywhere on the
+     page opens it; each click opens the next fixture as a background child tab
+     (target=_blank) and then points the link at the one after it. The title
+     counts the clicks so the VM test knows each one landed. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>LOADING</title>
+<style>
+  html, body { margin: 0; height: 100%; }
+  #next { position: fixed; inset: 0; display: block; background: #eef; font: 32px sans-serif; }
+</style>
+</head>
+<body>
+<a id="next" target="_blank" href="js.html">open the next fixture</a>
+<script>
+  const pages = ["js.html", "css.html", "font.html", "video.html"];
+  let clicks = 0;
+  const show = () => {
+    if (location.protocol !== "https:") { document.title = "FAIL-index-not-https"; return; }
+    document.title = "INDEX-HTTPS-" + clicks;
+  };
+  const link = document.getElementById("next");
+  link.addEventListener("click", () => {
+    setTimeout(() => {
+      clicks += 1;
+      if (clicks < pages.length) link.href = pages[clicks];
+      else link.removeAttribute("href");
+      show();
+    }, 0);
+  });
+  show();
+</script>
+</body>
+</html>

@@ -1,0 +1,31 @@
+<!doctype html>
+<!-- JavaScript ran: a sieve, a BigInt, a Promise and a class. -->
+<html>
+<head><meta charset="utf-8"><title>LOADING</title></head>
+<body>
+<p>js</p>
+<script>
+  class Sieve {
+    constructor(n) { this.n = n; }
+    sum() {
+      const composite = new Uint8Array(this.n);
+      let sum = 0;
+      for (let i = 2; i < this.n; i++) {
+        if (composite[i]) continue;
+        sum += i;
+        for (let j = i * i; j < this.n; j += i) composite[j] = 1;
+      }
+      return sum;
+    }
+  }
+  Promise.resolve(new Sieve(10000).sum())
+    .then((n) => {
+      // The sum of the primes below 10000, and 2^64 as a BigInt.
+      if (n !== 5736396) throw new Error("sieve-" + n);
+      if ((2n ** 64n).toString() !== "18446744073709551616") throw new Error("bigint");
+      document.title = "JS-OK-" + n;
+    })
+    .catch((e) => { document.title = "FAIL-js-" + e.message; });
+</script>
+</body>
+</html>

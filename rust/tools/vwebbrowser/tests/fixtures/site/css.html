@@ -1,0 +1,33 @@
+<!doctype html>
+<!-- CSS layout: a three-column grid and a space-between flex row, measured. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>LOADING</title>
+<style>
+  body { margin: 0; }
+  #grid { display: grid; grid-template-columns: repeat(3, 100px); column-gap: 10px; width: 400px; }
+  #grid div { height: 20px; background: #c66; }
+  #flex { display: flex; justify-content: space-between; width: 400px; margin-top: 10px; }
+  #flex div { width: 50px; height: 20px; background: #6c6; }
+</style>
+</head>
+<body>
+<div id="grid"><div></div><div></div><div></div><div></div></div>
+<div id="flex"><div></div><div></div></div>
+<script>
+  const r = (el) => el.getBoundingClientRect();
+  const g = [...document.querySelectorAll("#grid div")].map(r);
+  const f = [...document.querySelectorAll("#flex div")].map(r);
+  const fails = [];
+  // Columns at 0, 110, 220; the fourth cell wraps to row two, column one.
+  if (g[1].left - g[0].left !== 110) fails.push("col2-" + (g[1].left - g[0].left));
+  if (g[2].left - g[0].left !== 220) fails.push("col3-" + (g[2].left - g[0].left));
+  if (g[3].left !== g[0].left || g[3].top !== g[0].bottom) fails.push("wrap");
+  if (g[0].width !== 100) fails.push("width-" + g[0].width);
+  // space-between: the second box ends where the 400px row ends.
+  if (f[1].right - f[0].left !== 400) fails.push("flex-" + (f[1].right - f[0].left));
+  document.title = fails.length ? "FAIL-css-" + fails.join("-") : "CSS-OK";
+</script>
+</body>
+</html>
