@@ -7,7 +7,7 @@
 
 [package]
 name = "vwebbrowser"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
 authors = ["Industrial"]
 description = "A minimal WebKitGTK browser on Voltaic + id_effect: id_effect owns the program, GTK owns one thread"

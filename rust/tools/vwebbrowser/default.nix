@@ -21,7 +21,7 @@
 }:
 rustPlatform.buildRustPackage {
   pname = "vwebbrowser";
-  version = "0.0.1";
+  version = "0.1.0";
 
   src = lib.fileset.toSource {
     root = ./.;
