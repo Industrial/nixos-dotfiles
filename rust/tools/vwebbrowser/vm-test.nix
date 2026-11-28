@@ -42,6 +42,11 @@
 # it; Ctrl+Shift+O opens vwb:bookmarks ("Bookmarks (1)"), and ?q= filters
 # ("Bookmarks: BM-1 (1)", none for a query nothing matches).
 #
+# Page tools (src/pagetools.vlt): Ctrl+U on bookmark.html opens
+# vwb:source?tab=N as a child tab, titled "Source: <its address>". The find
+# bar, zoom, printing, fullscreen and the inspector are not visible in the
+# title; unit tests cover their pure parts.
+#
 # CI does not build VM tests on pull requests (only the STIG job, on main), so
 # this is run by hand, e.g. on drakkar through .tmp/vnla/vmtest.sh.
 {pkgs}: let
@@ -455,5 +460,14 @@ in
               key("Return")
               wait_title(f"Bookmarks: {q} ({n})")
           close_and_wait("Bookmarks:")
+
+      with subtest("Ctrl+U opens the page's source in a child tab, titled after the page"):
+          as_alice_sql("delete from session_tabs")
+          client.succeed(as_alice("${launch} https://${host}/bookmark.html >/dev/null 2>&1 &"))
+          wait_title("BM-1")
+          key("ctrl+u")
+          wait_title("Source: https://${host}/bookmark.html")
+          client.screenshot("source")
+          close_and_wait("Source:")
     '';
   }
