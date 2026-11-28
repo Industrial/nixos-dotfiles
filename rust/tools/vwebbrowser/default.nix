@@ -30,10 +30,19 @@ rustPlatform.buildRustPackage {
       ./Cargo.lock
       ./build.rs
       ./src
+      # Embedded by src/state.vlt (include_str!).
+      ./migrations
     ];
   };
 
   cargoLock.lockFile = ./Cargo.lock;
+
+  # sqlx-sqlite (src/state.vlt) builds its bundled SQLite. nixpkgs'
+  # cargoUseSystemLibs hook would have libsqlite3-sys link a system libsqlite3
+  # that is not in the build inputs (`ld: cannot find -lsqlite3`, #170); build
+  # the vendored sources instead, as vmon does. CI (ci-inputs) needs no sqlite
+  # either way.
+  dontCargoUseSystemLibs = true;
 
   nativeBuildInputs = [
     pkg-config

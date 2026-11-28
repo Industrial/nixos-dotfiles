@@ -11,16 +11,20 @@
 --
 -- The layer graph is built once, here, at the edge (`live_layer`): the
 -- window (Ui, UiEvents), Settings, the Log (falling back to memory when the
--- file cannot be opened), the ProcessNode tab machines run on, and Tabs.
+-- file cannot be opened), the State store (the same fallback; it warns on
+-- that Log), the ProcessNode tab machines run on, and Tabs.
 --
 -- Exit (main.rs, through id_effect_cli's contract): 0 success, 1 typed
 -- failure, 2 usage, 101 defect, 130 interrupted.
 
-import id_effect::{Effect, Exit, HNil, Layer, Never, effect, succeed}
+import id_effect::{Effect, Exit, HNil, Layer, Never, caps, effect, succeed}
 import id_effect_logger::LogLevel
 import id_effect_process::ProcessNode
 import crate::error::AppError
-import crate::tabs::TabsEnv
+import crate::log::Log
+import crate::settings::Settings
+import crate::state::State
+import crate::tabs::Tabs
 import crate::ui::{Ui, UiCmd, UiEvents}
 
 export const USAGE : &str = "usage: vwebbrowser [ADDRESS]"
@@ -51,7 +55,7 @@ start_of args =
       Ok (Start::Browse (Some one))
 
 -- Everything the program runs in.
-export type AppEnv = TabsEnv
+export type AppEnv = caps!(Ui, UiEvents, Settings, Log, State, ProcessNode, Tabs)
 
 -- The first tab, then the window's events until it closes.
 export root : Option<String> -> Effect<(), AppError, AppEnv>
@@ -77,7 +81,7 @@ program address = (root address).ensuring (quit ())
 -- which shares the queue with the GTK thread), the settings from the
 -- environment and XDG files, the log, the node, and an empty Tabs.
 export live_layer : Ui -> UiEvents -> ProcessNode -> Layer<AppEnv, AppError>
-live_layer ui events node = (crate::ui::layer ui events) |> .merge (crate::settings::live_layer ()) |> .merge (crate::log::live_or_memory_layer LogLevel::Info) |> .merge (crate::tabs::node_layer node) |> .merge (crate::tabs::layer (crate::tabs::fresh ()))
+live_layer ui events node = (crate::ui::layer ui events) |> .merge (crate::settings::live_layer ()) |> .merge ((crate::state::live_or_memory_layer ()).provide_merge (crate::log::live_or_memory_layer LogLevel::Info)) |> .merge (crate::tabs::node_layer node) |> .merge (crate::tabs::layer (crate::tabs::fresh ()))
 
 -- The exit byte of a finished program, id_effect_cli's contract
 -- (exit_code_for_exit maps the same way): 0 / 1 / 101 / 130.
@@ -103,7 +107,7 @@ import crate::error::UiError
 #[cfg(test)]
 import crate::log::MemoryLog
 #[cfg(test)]
-import crate::tabs::{Tabs, TabsError}
+import crate::tabs::TabsError
 #[cfg(test)]
 import crate::ui::{TabId, TabRow, TreeSnapshot, UiEvent, UiPort, ViewConfig, new_events, offer}
 
@@ -179,7 +183,7 @@ ran s =
   node = ProcessNode::on_executor (NodeName::new "vwebbrowser@test") (Arc::new (exec.clone ()))
   (log, memory) = crate::log::memory LogLevel::Debug
   tabs = crate::tabs::fresh ()
-  graph = (crate::ui::layer ui events) |> .merge (crate::settings::layer_from s.vars (BTreeMap::new ())) |> .merge (crate::log::layer log) |> .merge (crate::tabs::node_layer node) |> .merge (crate::tabs::layer (tabs.clone ()))
+  graph = (crate::ui::layer ui events) |> .merge (crate::settings::layer_from s.vars (BTreeMap::new ())) |> .merge (crate::log::layer log) |> .merge (crate::state::layer (crate::state::over (Arc::new (id_effect_sql::TestSqlClient::new ())))) |> .merge (crate::tabs::node_layer node) |> .merge (crate::tabs::layer (tabs.clone ()))
   exit = run_test_on (&exec) ((program s.argv).provide_layer graph)
   taken = (sent.lock ().unwrap_or_else PoisonError::into_inner).clone ()
   Run { exit, sent = taken, tabs, log = memory }

@@ -62,6 +62,11 @@ The log is JSON lines in `$XDG_STATE_HOME/vwebbrowser/log` (default
 `~/.local/state`). URLs are reduced
 to their origin at info level.
 
+State (site settings now; history, sessions and bookmarks later) is a SQLite
+database at `$XDG_DATA_HOME/vwebbrowser/state.db` (default `~/.local/share`),
+migrated on start from `migrations/`. If it cannot be opened, the browser
+warns in the log and keeps state in memory for that run.
+
 ## Tests
 
 - `cargo test`: the Voltaic `test` blocks (pure core, and the services against

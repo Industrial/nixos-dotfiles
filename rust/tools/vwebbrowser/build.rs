@@ -11,6 +11,8 @@ fn main() {
             }
             // A `.vlt` added or removed is not covered by the per-file directives.
             println!("cargo::rerun-if-changed=src");
+            // src/state.vlt embeds these with include_str!.
+            println!("cargo::rerun-if-changed=migrations");
         }
         Err(diagnostics) => {
             eprint!("{}", voltaic_diag::render(&diagnostics, true));

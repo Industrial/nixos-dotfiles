@@ -44,5 +44,6 @@ voltaic!(log);
 voltaic!(tabtree);
 voltaic!(omnibox);
 voltaic!(tabs);
+voltaic!(state);
 
 pub mod gtk_edge;

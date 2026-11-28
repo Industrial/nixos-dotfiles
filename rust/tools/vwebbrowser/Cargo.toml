@@ -36,6 +36,9 @@ serde = { version = "1", features = ["derive"] }
 # Log (src/log.vlt): JSON lines; url reduces a URL to its origin.
 id_effect_logger = "=0.13.0"
 url = "2"
+# State (src/state.vlt): SQLite through sqlx with its bundled libsqlite3
+# (default.nix: dontCargoUseSystemLibs), migrations read by `migrate`.
+id_effect_sql = { version = "=0.13.0", features = ["sqlite", "migrate"] }
 # The GTK edge (src/gtk_edge.rs) only: one gtk-rs generation (glib/gio 0.22).
 # webkit6 0.6.1 names gtk::Accessible, which gtk4 0.11 only exports from v4_10
 # on; nixpkgs ships gtk4 4.24, so the 4.14 API is safe to assume.
