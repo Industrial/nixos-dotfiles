@@ -1,0 +1,453 @@
+//! The sidebar: the tab tree as a `ListView` over a `TreeListModel`, one
+//! `TreeExpander` row per tab.
+//!
+//! Each `RenderTree` either patches the rows in place (same tabs, same
+//! shape: a title, a spinner, a favicon changed) or rebuilds the model,
+//! keeping which parents the user collapsed. Snapshots are tens of rows.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use gtk::{gdk, gio, glib, pango};
+use gtk4 as gtk;
+
+use super::Shared;
+use crate::ui::{TabId, TabRow, TreeSnapshot, UiEvent};
+
+const GENERIC_ICON: &str = "text-html-symbolic";
+
+/// The parent of each row, from the depth-first depths: the nearest
+/// earlier row one level up. A depth that skips levels hangs off the
+/// deepest open ancestor.
+pub(super) fn parents(depths: &[usize]) -> Vec<Option<usize>> {
+    let mut path: Vec<usize> = Vec::new();
+    depths
+        .iter()
+        .enumerate()
+        .map(|(i, &depth)| {
+            path.truncate(depth);
+            let parent = path.last().copied();
+            path.push(i);
+            parent
+        })
+        .collect()
+}
+
+/// The same tabs in the same places: the model can be patched in place.
+pub(super) fn same_shape(old: &[TabRow], new: &[TabRow]) -> bool {
+    old.len() == new.len()
+        && old
+            .iter()
+            .zip(new)
+            .all(|(a, b)| a.id == b.id && a.depth == b.depth && a.has_children == b.has_children)
+}
+
+/// A row's text: the title, else the address, else a placeholder.
+pub(super) fn label_of(row: &TabRow) -> &str {
+    if !row.title.is_empty() {
+        &row.title
+    } else if !row.uri.is_empty() {
+        &row.uri
+    } else {
+        "New tab"
+    }
+}
+
+/// One tab in the model: its row, and its children's store if it has any.
+struct RowCell {
+    row: RefCell<TabRow>,
+    children: Option<gio::ListStore>,
+}
+
+fn cell_of(object: &glib::Object) -> Option<Rc<RowCell>> {
+    let boxed = object.downcast_ref::<glib::BoxedAnyObject>()?;
+    let cell = boxed.try_borrow::<Rc<RowCell>>().ok()?;
+    Some(Rc::clone(&cell))
+}
+
+fn cell_of_row(row: &gtk::TreeListRow) -> Option<Rc<RowCell>> {
+    row.item().and_then(|object| cell_of(&object))
+}
+
+/// The widgets of one list item.
+#[derive(Clone)]
+pub(super) struct RowWidgets {
+    expander: gtk::TreeExpander,
+    icon: gtk::Image,
+    title: gtk::Label,
+    spinner: gtk::Spinner,
+    crashed: gtk::Image,
+    /// The tab the item shows (the close button's target).
+    id: Rc<Cell<Option<TabId>>>,
+}
+
+impl RowWidgets {
+    fn new(shared: &Rc<Shared>) -> Self {
+        let icon = gtk::Image::from_icon_name(GENERIC_ICON);
+        icon.set_pixel_size(16);
+        let title = gtk::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .build();
+        let spinner = gtk::Spinner::new();
+        let crashed = gtk::Image::from_icon_name("dialog-warning-symbolic");
+        crashed.set_tooltip_text(Some("The page crashed: reload it"));
+        let close = gtk::Button::from_icon_name("window-close-symbolic");
+        close.add_css_class("flat");
+        close.set_tooltip_text(Some("Close tab"));
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        line.append(&icon);
+        line.append(&title);
+        line.append(&spinner);
+        line.append(&crashed);
+        line.append(&close);
+        let expander = gtk::TreeExpander::new();
+        expander.set_child(Some(&line));
+        let id = Rc::new(Cell::new(None));
+        let (target, s) = (Rc::clone(&id), Rc::clone(shared));
+        close.connect_clicked(move |_| {
+            if let Some(id) = target.get() {
+                s.outbox.emit(UiEvent::CloseRequested(id));
+            }
+        });
+        RowWidgets {
+            expander,
+            icon,
+            title,
+            spinner,
+            crashed,
+            id,
+        }
+    }
+}
+
+/// What the item factory and the favicon handler share: the bound items by
+/// tab, each list item's widgets, and the favicons.
+#[derive(Default)]
+pub(super) struct Rows {
+    bound: RefCell<HashMap<TabId, RowWidgets>>,
+    by_item: RefCell<HashMap<gtk::ListItem, RowWidgets>>,
+    favicons: RefCell<HashMap<TabId, gdk::Texture>>,
+}
+
+impl Rows {
+    fn show(&self, w: &RowWidgets, row: &TabRow) {
+        w.title.set_text(label_of(row));
+        w.title.set_tooltip_text(Some(&row.uri));
+        w.spinner.set_visible(row.loading);
+        w.spinner.set_spinning(row.loading);
+        w.crashed.set_visible(row.crashed);
+        w.expander.set_hide_expander(!row.has_children);
+        self.show_icon(w, row.id);
+    }
+
+    fn show_icon(&self, w: &RowWidgets, id: TabId) {
+        let favicon = self.favicons.borrow().get(&id).cloned();
+        match favicon {
+            Some(texture) => w.icon.set_paintable(Some(&texture)),
+            None => w.icon.set_icon_name(Some(GENERIC_ICON)),
+        }
+    }
+
+    fn bound_widgets(&self, id: TabId) -> Option<RowWidgets> {
+        self.bound.borrow().get(&id).cloned()
+    }
+
+    fn refresh(&self, row: &TabRow) {
+        if let Some(w) = self.bound_widgets(row.id) {
+            self.show(&w, row);
+        }
+    }
+
+    pub(super) fn set_favicon(&self, id: TabId, favicon: Option<gdk::Texture>) {
+        match favicon {
+            Some(texture) => self.favicons.borrow_mut().insert(id, texture),
+            None => self.favicons.borrow_mut().remove(&id),
+        };
+        if let Some(w) = self.bound_widgets(id) {
+            self.show_icon(&w, id);
+        }
+    }
+
+    pub(super) fn forget(&self, id: TabId) {
+        self.favicons.borrow_mut().remove(&id);
+    }
+}
+
+/// The sidebar's model state (owned by the registry, touched by commands).
+#[derive(Default)]
+pub(super) struct Tree {
+    rows: Vec<TabRow>,
+    items: HashMap<TabId, glib::BoxedAnyObject>,
+    collapsed: HashSet<TabId>,
+}
+
+impl Tree {
+    pub(super) fn row(&self, id: TabId) -> Option<&TabRow> {
+        self.rows.iter().find(|row| row.id == id)
+    }
+}
+
+/// The sidebar widget and its selection model.
+pub(super) fn build(shared: &Rc<Shared>) -> (gtk::ScrolledWindow, gtk::SingleSelection) {
+    let selection = gtk::SingleSelection::builder()
+        .autoselect(false)
+        .can_unselect(true)
+        .build();
+    let s = Rc::clone(shared);
+    selection.connect_selected_notify(move |selection| {
+        // The edge's own model and selection changes are not the user's.
+        if s.syncing.get() {
+            return;
+        }
+        let picked = selection
+            .selected_item()
+            .and_downcast::<gtk::TreeListRow>()
+            .and_then(|row| cell_of_row(&row))
+            .map(|cell| cell.row.borrow().id);
+        if let Some(id) = picked
+            && Some(id) != s.selected.get()
+        {
+            s.outbox.emit(UiEvent::SelectRequested(id));
+        }
+    });
+
+    let factory = gtk::SignalListItemFactory::new();
+    let s = Rc::clone(shared);
+    factory.connect_setup(move |_, object| {
+        if let Some(item) = object.downcast_ref::<gtk::ListItem>() {
+            let w = RowWidgets::new(&s);
+            item.set_child(Some(&w.expander));
+            s.rows.by_item.borrow_mut().insert(item.clone(), w);
+        }
+    });
+    let s = Rc::clone(shared);
+    factory.connect_bind(move |_, object| {
+        let Some(item) = object.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let Some(w) = s.rows.by_item.borrow().get(item).cloned() else {
+            return;
+        };
+        let Some(list_row) = item.item().and_downcast::<gtk::TreeListRow>() else {
+            return;
+        };
+        w.expander.set_list_row(Some(&list_row));
+        if let Some(cell) = cell_of_row(&list_row) {
+            let row = cell.row.borrow().clone();
+            w.id.set(Some(row.id));
+            s.rows.bound.borrow_mut().insert(row.id, w.clone());
+            s.rows.show(&w, &row);
+        }
+    });
+    let s = Rc::clone(shared);
+    factory.connect_unbind(move |_, object| {
+        let Some(item) = object.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let Some(w) = s.rows.by_item.borrow().get(item).cloned() else {
+            return;
+        };
+        if let Some(id) = w.id.take() {
+            let mut bound = s.rows.bound.borrow_mut();
+            if bound.get(&id).is_some_and(|b| b.expander == w.expander) {
+                bound.remove(&id);
+            }
+        }
+        w.expander.set_list_row(None);
+    });
+    let s = Rc::clone(shared);
+    factory.connect_teardown(move |_, object| {
+        if let Some(item) = object.downcast_ref::<gtk::ListItem>() {
+            s.rows.by_item.borrow_mut().remove(item);
+        }
+    });
+
+    let list = gtk::ListView::new(Some(selection.clone()), Some(factory));
+    list.add_css_class("navigation-sidebar");
+    let scrolled = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(&list)
+        .build();
+    (scrolled, selection)
+}
+
+fn tree_model(selection: &gtk::SingleSelection) -> Option<gtk::TreeListModel> {
+    selection.model().and_downcast::<gtk::TreeListModel>()
+}
+
+/// Which parents the user collapsed, read off the visible rows (rows under
+/// a collapsed parent keep what they had).
+fn remember_expansion(tree: &mut Tree, model: &gtk::TreeListModel) {
+    for i in 0..model.n_items() {
+        let Some(row) = model.row(i) else { continue };
+        if !row.is_expandable() {
+            continue;
+        }
+        if let Some(cell) = cell_of_row(&row) {
+            let id = cell.row.borrow().id;
+            if row.is_expanded() {
+                tree.collapsed.remove(&id);
+            } else {
+                tree.collapsed.insert(id);
+            }
+        }
+    }
+}
+
+fn rebuild(tree: &mut Tree, snap: &TreeSnapshot, selection: &gtk::SingleSelection) {
+    if let Some(model) = tree_model(selection) {
+        remember_expansion(tree, &model);
+    }
+    let open: HashSet<TabId> = snap.rows.iter().map(|row| row.id).collect();
+    tree.collapsed.retain(|id| open.contains(id));
+
+    let depths: Vec<usize> = snap.rows.iter().map(|row| row.depth).collect();
+    let parent_of = parents(&depths);
+    let mut has_kids = vec![false; snap.rows.len()];
+    for p in parent_of.iter().flatten() {
+        has_kids[*p] = true;
+    }
+    let stores: Vec<Option<gio::ListStore>> = has_kids
+        .iter()
+        .map(|&kids| kids.then(gio::ListStore::new::<glib::BoxedAnyObject>))
+        .collect();
+    let root = gio::ListStore::new::<glib::BoxedAnyObject>();
+    tree.items.clear();
+    for (i, row) in snap.rows.iter().enumerate() {
+        let cell = Rc::new(RowCell {
+            row: RefCell::new(row.clone()),
+            children: stores[i].clone(),
+        });
+        let object = glib::BoxedAnyObject::new(cell);
+        tree.items.insert(row.id, object.clone());
+        match parent_of[i].and_then(|p| stores[p].as_ref()) {
+            Some(store) => store.append(&object),
+            None => root.append(&object),
+        }
+    }
+    let model = gtk::TreeListModel::new(root, false, false, |object| {
+        cell_of(object)
+            .and_then(|cell| cell.children.clone())
+            .map(|store| store.upcast())
+    });
+    selection.set_model(Some(&model));
+    // Expanding a row inserts its children right after it, so one pass
+    // reaches every level.
+    let mut i = 0;
+    while let Some(row) = model.row(i) {
+        if row.is_expandable()
+            && let Some(cell) = cell_of_row(&row)
+        {
+            row.set_expanded(!tree.collapsed.contains(&cell.row.borrow().id));
+        }
+        i += 1;
+    }
+}
+
+fn select(selection: &gtk::SingleSelection, selected: Option<TabId>) {
+    let position = selected.and_then(|id| {
+        (0..selection.n_items()).find(|&i| {
+            selection
+                .item(i)
+                .and_downcast::<gtk::TreeListRow>()
+                .and_then(|row| cell_of_row(&row))
+                .is_some_and(|cell| cell.row.borrow().id == id)
+        })
+    });
+    let position = position.unwrap_or(gtk::INVALID_LIST_POSITION);
+    if selection.selected() != position {
+        selection.set_selected(position);
+    }
+}
+
+/// Redraw the sidebar from a snapshot, without echoing a `SelectRequested`.
+pub(super) fn render(
+    tree: &mut Tree,
+    snap: &TreeSnapshot,
+    selection: &gtk::SingleSelection,
+    shared: &Shared,
+) {
+    shared.syncing.set(true);
+    if same_shape(&tree.rows, &snap.rows) && tree_model(selection).is_some() {
+        for (old, new) in tree.rows.iter().zip(&snap.rows) {
+            if old != new {
+                if let Some(cell) = tree
+                    .items
+                    .get(&new.id)
+                    .and_then(|o| cell_of(o.upcast_ref()))
+                {
+                    cell.row.replace(new.clone());
+                }
+                shared.rows.refresh(new);
+            }
+        }
+    } else {
+        rebuild(tree, snap, selection);
+    }
+    select(selection, snap.selected);
+    shared.syncing.set(false);
+    tree.rows = snap.rows.clone();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: u64, depth: usize, has_children: bool) -> TabRow {
+        TabRow {
+            id: TabId { id },
+            depth,
+            title: String::new(),
+            uri: String::new(),
+            loading: false,
+            progress: None,
+            crashed: false,
+            has_children,
+        }
+    }
+
+    #[test]
+    fn parents_follow_depth_first_order() {
+        // 0
+        // ├ 1
+        // │ └ 2
+        // └ 3
+        // 4
+        // ├ 5 (depth 2 under a depth-0 row: hangs off 4)
+        assert_eq!(
+            parents(&[0, 1, 2, 1, 0, 2]),
+            vec![None, Some(0), Some(1), Some(0), None, Some(4)]
+        );
+        assert!(parents(&[]).is_empty());
+    }
+
+    #[test]
+    fn shape_ignores_content_but_not_structure() {
+        let a = vec![row(1, 0, true), row(2, 1, false)];
+        let mut b = a.clone();
+        b[1].title = "changed".into();
+        b[1].loading = true;
+        assert!(same_shape(&a, &b));
+        let mut c = a.clone();
+        c[1].depth = 0;
+        assert!(!same_shape(&a, &c));
+        let mut d = a.clone();
+        d[0].has_children = false;
+        assert!(!same_shape(&a, &d));
+        assert!(!same_shape(&a, &a[..1]));
+    }
+
+    #[test]
+    fn label_falls_back_to_the_uri_then_a_placeholder() {
+        let mut r = row(1, 0, false);
+        assert_eq!(label_of(&r), "New tab");
+        r.uri = "https://example.org/".into();
+        assert_eq!(label_of(&r), "https://example.org/");
+        r.title = "Example".into();
+        assert_eq!(label_of(&r), "Example");
+    }
+}
