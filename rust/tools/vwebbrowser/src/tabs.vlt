@@ -44,6 +44,7 @@ import crate::nav::{NavError, NavEvent, NavHandle, NavState}
 import crate::omnibox::{OmniboxError, Target}
 import crate::session::SessionTab
 import crate::history::Outcome
+import crate::errorpages::Answer
 import crate::settings::{HwAccel, Settings}
 import crate::state::{StateEnv, StateError}
 import crate::tabtree::TabTree
@@ -1015,6 +1016,8 @@ acted tab action =
     history_action tab action
   else if action.page == crate::bookmarks::PAGE
     bookmark_action tab action
+  else if action.page == crate::errorpages::PAGE
+    error_action tab action
   else
     warn_on ("tab #{tab.id}: no internal page offers the action #{action.page}/#{action.verb}")
 
@@ -1024,6 +1027,60 @@ download_action action =
     ~crate::downloads::act::<TabsError>(action);
     ~refresh_downloads();
     Flow::Continue
+
+-- Error pages (errorpages.vlt).
+
+-- A page that did not load: its machine fails, and the tab shows why.
+load_failed : TabId -> String -> crate::ui::LoadProblem -> String -> Effect<Flow, TabsError, TabsEnv>
+load_failed tab uri problem message =
+  effect!
+    let flow = ~nav_event(tab, NavEvent::LoadFailed(format!("{}: {}", uri, message)));
+    ~crate::log::info::<TabsError>(format!("tab {}: {} did not load ({:?}): {}", tab.id, crate::errorpages::host_of(&uri), problem, message));
+    let html = crate::errorpages::failure_page(&uri, problem, &message);
+    ~cmd(UiCmd::ShowErrorPage { tab, uri, html });
+    flow
+
+-- A site whose certificate was not accepted: its machine fails, the tab
+-- shows what is wrong, and the log names the host and the problems.
+tls_failed : TabId -> String -> crate::ui::CertificateInfo -> Vec<crate::ui::TlsProblem> -> Effect<Flow, TabsError, TabsEnv>
+tls_failed tab uri certificate problems =
+  effect!
+    let flow = ~nav_event(tab, NavEvent::TlsError);
+    ~crate::log::warn::<TabsError>(format!("tab {}: the certificate of {} is not accepted ({})", tab.id, crate::errorpages::host_of(&uri), crate::errorpages::problem_names(&problems)));
+    let html = crate::errorpages::tls_page(&uri, &certificate, &problems);
+    ~cmd(UiCmd::ShowErrorPage { tab, uri, html });
+    flow
+
+-- Retry or Proceed from an error page, judged by the tab's machine: the
+-- address is the one it failed on, and Proceed needs a TLS failure.
+error_action : TabId -> crate::pages::Action -> Effect<Flow, TabsError, TabsEnv>
+error_action tab action =
+  effect!
+    let st = ~now();
+    let info = info_of(&st, tab)?;
+    ~error_answered(tab, action.verb.clone(), crate::errorpages::answer(&action.verb, &info.state))
+
+error_answered : TabId -> String -> Option<Answer> -> Effect<Flow, TabsError, TabsEnv>
+error_answered tab verb answer = case answer of
+  Some (Answer::Retry uri) -> sent (UiCmd::Navigate tab uri)
+  Some (Answer::Proceed host) -> proceeded tab host
+  None -> debug_on ("tab #{tab.id}: nothing to #{verb} here; the page has moved on")
+
+proceeded : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
+proceeded tab host =
+  effect!
+    ~crate::log::warn::<TabsError>(format!("tab {}: proceeding to {} despite its certificate, for this session", tab.id, host));
+    ~sent(UiCmd::AllowCertificate(tab))
+
+-- A site asks for a user name and password: the dialog, with its words.
+-- Neither the realm nor anything typed is logged.
+sign_in : TabId -> u64 -> String -> String -> bool -> bool -> Effect<Flow, TabsError, TabsEnv>
+sign_in tab key host realm retry secure =
+  effect!
+    ~crate::log::info::<TabsError>(format!("tab {}: {} asks to sign in{}", tab.id, host, if retry { " again" } else { "" }));
+    let title = crate::errorpages::sign_in_title(&host, retry);
+    let message = crate::errorpages::sign_in_message(&host, &realm, retry, secure);
+    ~sent(UiCmd::AskCredentials { key, title, message })
 
 -- A web page tried to open an internal page or run one of its actions.
 -- Only the scheme is logged: the rest of the address is the page's.
@@ -1105,8 +1162,9 @@ handle event = case event of
   UiEvent::LoadCommitted id -> committed id
   UiEvent::LoadFinished id -> nav_event id NavEvent::Finished
   UiEvent::Progress id p -> nav_event id (NavEvent::Progress p)
-  UiEvent::LoadFailed id why -> nav_event id (NavEvent::LoadFailed why)
-  UiEvent::TlsError id -> nav_event id NavEvent::TlsError
+  UiEvent::LoadFailed { tab, uri, problem, message } -> load_failed tab uri problem message
+  UiEvent::TlsFailed { tab, uri, certificate, problems } -> tls_failed tab uri certificate problems
+  UiEvent::AuthRequested { tab, key, host, realm, retry, secure } -> sign_in tab key host realm retry secure
   UiEvent::WebProcessTerminated id -> nav_event id NavEvent::WebProcessTerminated
   UiEvent::ChildRequested { parent, nonce, uri } -> adopt_child parent nonce uri
   UiEvent::PageClosed id -> close_tab id

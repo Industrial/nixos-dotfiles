@@ -241,7 +241,22 @@ document title body refresh =
   again = case refresh of
     Some secs -> (void "meta" (.to_vec ([("http-equiv", .to_string "refresh"), ("content", secs.to_string ())]))).0
     None -> String::new ()
-  head = "<meta charset=\"utf-8\"><meta name=\"color-scheme\" content=\"light dark\">#{again}<title>#{escape title}</title><style>#{STYLE}</style>"
+  page_with title body (&again)
+
+-- The policy a browser-generated page (an error page, shown in place of an
+-- address that failed, so with no response to carry a header) sets in a
+-- <meta>: CSP without frame-ancestors, which a <meta> cannot set.
+export const GENERATED_CSP : &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action vwb-action:; base-uri 'none'"
+
+-- A whole browser-generated page: like `document`, with its policy inside.
+export generated : &str -> Html -> String
+generated title body =
+  policy = (void "meta" (.to_vec ([("http-equiv", .to_string "Content-Security-Policy"), ("content", .to_string GENERATED_CSP)]))).0
+  page_with title body (&policy)
+
+page_with : &str -> Html -> &str -> String
+page_with title body extra =
+  head = "<meta charset=\"utf-8\"><meta name=\"color-scheme\" content=\"light dark\">#{extra}<title>#{escape title}</title><style>#{STYLE}</style>"
   "<!DOCTYPE html><html><head>#{head}</head><body>#{body.0}</body></html>"
 
 -- The page for an internal address nothing answers to.

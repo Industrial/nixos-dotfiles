@@ -51,6 +51,31 @@ export data ZoomStep
   | Out
   | Reset
   deriving (Debug, Clone, Copy, PartialEq, Eq)
+-- Why a page did not load (errorpages.vlt words it): the site did not
+-- answer or broke off, there is no such file, the browser cannot open that
+-- kind of address, or it does not connect to that port.
+export data LoadProblem
+  = Unreachable
+  | NotFound
+  | Unsupported
+  | Blocked
+  deriving (Debug, Clone, Copy, PartialEq, Eq)
+
+-- What is wrong with a site's certificate (GTlsCertificateFlags).
+export data TlsProblem
+  = UnknownIssuer
+  | BadIdentity
+  | NotActivated
+  | Expired
+  | Revoked
+  | Insecure
+  | Other
+  deriving (Debug, Clone, Copy, PartialEq, Eq)
+
+-- A certificate as the TLS error page shows it ("" where it says nothing;
+-- the dates are the edge's, YYYY-MM-DD).
+export data CertificateInfo { export subject String, export issuer String, export valid_from String, export valid_until String }
+  deriving (Debug, Clone, PartialEq, Eq)
 
 -- One sidebar row. `depth` is the number of ancestors (0 for a top-level
 -- tab); `progress` is the load bar's fill, 0.0..=1.0, while loading.
@@ -102,6 +127,16 @@ export data TreeSnapshot { export rows Vec<TabRow>, export selected Option<TabId
 --   SetZoom        the tab's page zoom (1.0 is 100%)
 --   FetchSource    read the tab's main resource and answer SourceFetched
 --                  for the internal-page `request` (vwb:source)
+--   ShowErrorPage  the tab shows `html` (an error page, errorpages.vlt) in
+--                  place of `uri`, which failed; that page is trusted for
+--                  the error page's own actions only
+--   AllowCertificate  the certificate of the tab's last TLS failure is
+--                  accepted for its host until the browser exits (never
+--                  stored), and the address loads again
+--   AskCredentials the sign-in dialog for the request `key`, with its
+--                  title and message; the user name and password go
+--                  straight to WebKit, for that request only (never stored,
+--                  never sent here)
 --   Quit           close the window and end the GTK main loop
 export data UiCmd
   = OpenTab { id TabId, url String, load bool }
@@ -133,6 +168,9 @@ export data UiCmd
   | ShowSuggestions { tab TabId, seq u64, items Vec<Suggestion> }
   | SetZoom { tab TabId, level f64 }
   | FetchSource { tab TabId, request u64 }
+  | ShowErrorPage { tab TabId, uri String, html String }
+  | AllowCertificate TabId
+  | AskCredentials { key u64, title String, message String }
   | Quit
   deriving (Debug, Clone, PartialEq)
 
@@ -169,6 +207,14 @@ export data UiCmd
 -- popover). BookmarkEdited / BookmarkRemoved come from the popover.
 -- BookmarksRequested: Ctrl+Shift+O.
 --
+-- Load failures: LoadFailed is a page that did not load (`uri` failed,
+-- `message` is WebKit's); a load superseded by another, or turned into a
+-- download, is not one. TlsFailed is a page whose site's certificate was
+-- not accepted, with what is wrong with it. AuthRequested is a site asking
+-- for a user name and password (HTTP basic or digest) for `host` and
+-- `realm`; `retry` when the last ones were refused, `secure` over HTTPS.
+-- `key` is edge-local: AskCredentials answers it.
+--
 -- AddressTyping: the user edited the address bar of `tab`; `seq` rises with
 -- every edit (edge-local), so a late answer for an older text is dropped.
 --
@@ -186,8 +232,9 @@ export data UiEvent
   | LoadCommitted TabId
   | LoadFinished TabId
   | Progress TabId u8
-  | LoadFailed TabId String
-  | TlsError TabId
+  | LoadFailed { tab TabId, uri String, problem LoadProblem, message String }
+  | TlsFailed { tab TabId, uri String, certificate CertificateInfo, problems Vec<TlsProblem> }
+  | AuthRequested { tab TabId, key u64, host String, realm String, retry bool, secure bool }
   | WebProcessTerminated TabId
   | ChildRequested { parent TabId, nonce u64, uri String }
   | PageClosed TabId

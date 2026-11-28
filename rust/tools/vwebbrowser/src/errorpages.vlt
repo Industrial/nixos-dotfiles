@@ -1,0 +1,261 @@
+-- Error pages: what a tab shows in place of a page that did not load, and
+-- the words of the sign-in dialog. All pure; tabs.vlt sends the pages
+-- (UiCmd::ShowErrorPage) and the edge shows them with WebKit's
+-- load_alternate_html, under the address that failed.
+--
+--   load failure  what went wrong, WebKit's message, and Retry
+--   TLS failure   what is wrong with the site's certificate (each problem,
+--                 who it is for, who issued it, when it is valid), Retry,
+--                 and "Proceed anyway (this session)"
+--
+-- The actions are `vwb-action:error/<verb>` links with no arguments: the
+-- tab is the one the link was followed in, and the address is the one its
+-- machine failed on (`answer`), never anything a page supplies. The edge
+-- trusts a generated page for these actions only, and a web page never
+-- (gtk_edge/view.rs, Gatekeeper). A Proceed is honoured only while the tab
+-- is TlsFailed; the certificate is the edge's, from that very failure.
+
+import crate::nav::NavState
+import crate::pages::{Html, action_href, el, generated, join, link, text}
+import crate::ui::{CertificateInfo, LoadProblem, TlsProblem}
+
+-- The pseudo page error actions belong to (`vwb-action:error/<verb>`).
+export const PAGE : &str = "error"
+
+export const RETRY : &str = "retry"
+
+export const PROCEED : &str = "proceed"
+
+-- What an error action asks for: load the failed address again, or accept
+-- the certificate of the tab's TLS failure for its host.
+export data Answer
+  = Retry String
+  | Proceed String
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- The host of `uri` ("" without one).
+export host_of : &str -> String
+host_of uri = url::Url::parse uri |> .ok |> .and_then (\u -> u.host_str () |> .map (\h -> h.to_string ())) |> .unwrap_or_default
+
+-- The host to name on a page: the host, else the whole address.
+shown_host : &str -> String
+shown_host uri =
+  host = host_of uri
+  if host.is_empty ()
+    uri.to_string ()
+  else
+    host
+
+-- What `verb` does in a tab whose machine is in `state`: Retry after any
+-- failure, Proceed only after a TLS failure; None otherwise (the page is
+-- stale, or the action is not one of ours).
+export answer : &str -> &NavState -> Option<Answer>
+answer verb state = case state of
+  NavState::Failed { uri, .. } -> if verb == RETRY
+    Some (Answer::Retry (uri.clone ()))
+  else
+    None
+  NavState::TlsFailed { uri } -> if verb == RETRY
+    Some (Answer::Retry (uri.clone ()))
+  else if verb == PROCEED
+    Some (Answer::Proceed (host_of uri))
+  else
+    None
+  _ -> None
+
+-- Load failures
+
+-- The failure page's title (the window shows it).
+export failure_title : LoadProblem -> &str -> String
+failure_title problem host = case problem of
+  LoadProblem::Unreachable -> "Can't reach #{host}"
+  LoadProblem::NotFound -> .to_string "File not found"
+  LoadProblem::Unsupported -> .to_string "Can't open this address"
+  LoadProblem::Blocked -> .to_string "Address blocked"
+
+explanation : LoadProblem -> &'static str
+explanation problem = case problem of
+  LoadProblem::Unreachable -> "The site did not answer, or the connection broke off. Check the address and your connection, then try again."
+  LoadProblem::NotFound -> "There is no file at this address."
+  LoadProblem::Unsupported -> "The browser cannot open this kind of address."
+  LoadProblem::Blocked -> "The browser does not connect to this port: it belongs to another kind of service."
+
+para : &'static str -> Html -> Html
+para kind content = el "p" (.to_vec ([("class", .to_string kind)])) (.to_vec ([content]))
+
+heading : &str -> Html
+heading title = el "h1" (Vec::new ()) (.to_vec ([text title]))
+
+address_line : &str -> Html
+address_line uri = para "meta" (el "code" (Vec::new ()) (.to_vec ([text uri])))
+
+retry_link : Html
+retry_link = link (text "Retry") (action_href PAGE RETRY (Vec::new ()))
+
+-- The page for `uri`, which did not load: `message` is WebKit's.
+export failure_page : &str -> LoadProblem -> &str -> String
+failure_page uri problem message =
+  title = failure_title problem (&(shown_host uri))
+  why = el "p" (Vec::new ()) (.to_vec ([text (explanation problem)]))
+  actions = para "actions" (retry_link ())
+  body = join (.to_vec ([heading (&title), why, address_line uri, para "meta" (text message), actions]))
+  generated (&title) body
+
+-- TLS failures
+
+-- The TLS page's title (the window shows it).
+export tls_title : &str -> String
+tls_title host = "Certificate problem: #{host}"
+
+-- One problem, as a sentence about the certificate.
+export problem_text : TlsProblem -> &str -> String
+problem_text problem host = case problem of
+  TlsProblem::UnknownIssuer -> .to_string "It is not issued by an authority this computer trusts."
+  TlsProblem::BadIdentity -> "It is not for #{host}."
+  TlsProblem::NotActivated -> .to_string "It is not valid yet."
+  TlsProblem::Expired -> .to_string "It has expired."
+  TlsProblem::Revoked -> .to_string "It has been revoked."
+  TlsProblem::Insecure -> .to_string "It uses an algorithm that is no longer secure."
+  TlsProblem::Other -> .to_string "It could not be checked."
+
+-- The problems in a few words, for the log.
+export problem_names : &[TlsProblem] -> String
+problem_names problems =
+  names = problems |> .iter |> .map (\p -> problem_name (*p)) |> .collect : Vec<&str>
+  if names.is_empty ()
+    .to_string "unknown problem"
+  else
+    names.join ", "
+
+problem_name : TlsProblem -> &'static str
+problem_name problem = case problem of
+  TlsProblem::UnknownIssuer -> "unknown issuer"
+  TlsProblem::BadIdentity -> "wrong host"
+  TlsProblem::NotActivated -> "not yet valid"
+  TlsProblem::Expired -> "expired"
+  TlsProblem::Revoked -> "revoked"
+  TlsProblem::Insecure -> "insecure algorithm"
+  TlsProblem::Other -> "unchecked"
+
+or_unknown : &str -> String
+or_unknown value =
+  if value.is_empty ()
+    .to_string "unknown"
+  else
+    value.to_string ()
+
+detail : &'static str -> &str -> Html
+detail label value = el "li" (Vec::new ()) (.to_vec ([text label, text ": ", text (&(or_unknown value))]))
+
+-- The page for `uri`, whose site's certificate was not accepted.
+export tls_page : &str -> &CertificateInfo -> &[TlsProblem] -> String
+tls_page uri certificate problems =
+  host = shown_host uri
+  title = tls_title (&host)
+  intro = el "p" (Vec::new ()) (.to_vec ([text "The site's certificate was not accepted, so the connection may not be private: someone may be impersonating the site."]))
+  listed = problems |> .iter |> .map (\p -> el "li" (Vec::new ()) (.to_vec ([text (&(problem_text (*p) (&host)))]))) |> .collect : Vec<Html>
+  shown = if listed.is_empty ()
+    .to_vec ([el "li" (Vec::new ()) (.to_vec ([text (&(problem_text TlsProblem::Other (&host)))]))])
+  else
+    listed
+  wrong = el "ul" (Vec::new ()) shown
+  details = el "ul" (.to_vec ([("class", .to_string "meta")])) (.to_vec ([detail "Issued to" (&certificate.subject), detail "Issued by" (&certificate.issuer), detail "Valid from" (&certificate.valid_from), detail "Valid until" (&certificate.valid_until)]))
+  proceed = link (text "Proceed anyway (this session)") (action_href PAGE PROCEED (Vec::new ()))
+  actions = el "p" (.to_vec ([("class", .to_string "actions")])) (.to_vec ([retry_link (), proceed]))
+  note = para "meta" (text "Proceeding accepts this certificate for this host until the browser exits; it is never stored.")
+  body = join (.to_vec ([heading (&title), intro, wrong, details, address_line uri, actions, note]))
+  generated (&title) body
+
+-- Sign-in (HTTP basic or digest)
+
+-- The sign-in dialog's title (`retry`: the last answer was refused).
+export sign_in_title : &str -> bool -> String
+sign_in_title host retry =
+  if retry
+    "Sign in to #{host} again"
+  else
+    "Sign in to #{host}"
+
+-- The sign-in dialog's message; the realm is the site's own text.
+export sign_in_message : &str -> &str -> bool -> bool -> String
+sign_in_message host realm retry secure =
+  ask = if realm.is_empty ()
+    "#{host} asks for a user name and password."
+  else
+    "#{host} asks for a user name and password for \u{201c}#{realm}\u{201d}."
+  again = if retry
+    " That user name or password was not accepted."
+  else
+    ""
+  plain = if secure
+    ""
+  else
+    " The connection is not encrypted: others on the network can read the password."
+  "#{ask}#{again}#{plain} Nothing is saved."
+
+-- Tests
+
+#[cfg(test)]
+s : &str -> String
+s x = .to_string x
+
+#[cfg(test)]
+cert : CertificateInfo
+cert = CertificateInfo { subject = s "CN=bad.test", issuer = s "CN=<evil> CA", valid_from = s "2026-01-01", valid_until = String::new () }
+
+test "the failure page names the problem and the host, escapes WebKit's message and offers Retry"
+  page = failure_page "https://down.test/x?<y>" LoadProblem::Unreachable "<b>refused</b>"
+  assert! \-> page.contains "<title>Can&#39;t reach down.test</title>"
+  assert! \-> page.contains "&lt;b&gt;refused&lt;/b&gt;"
+  assert! \-> !page.contains "<b>"
+  assert! \-> page.contains "https://down.test/x?&lt;y&gt;"
+  assert! \-> page.contains "href=\"vwb-action:error/retry\""
+  assert! \-> page.contains "Content-Security-Policy"
+  assert! \-> !page.contains "proceed"
+
+test "titles per problem; an address with no host is named whole"
+  assert_eq! \-> failure_title LoadProblem::NotFound "x" \-> "File not found"
+  assert_eq! \-> failure_title LoadProblem::Blocked "x" \-> "Address blocked"
+  page = failure_page "file:///nope" LoadProblem::Unreachable "gone"
+  assert! \-> page.contains "Can&#39;t reach file:///nope"
+
+test "the TLS page lists each problem and the certificate, escaped, and offers Retry and Proceed"
+  page = tls_page "https://bad.test/" (&(cert ())) (&[TlsProblem::UnknownIssuer, TlsProblem::BadIdentity])
+  assert! \-> page.contains "<title>Certificate problem: bad.test</title>"
+  assert! \-> page.contains "not issued by an authority this computer trusts"
+  assert! \-> page.contains "It is not for bad.test."
+  assert! \-> page.contains "Issued by: CN=&lt;evil&gt; CA"
+  assert! \-> page.contains "Valid until: unknown"
+  assert! \-> page.contains "href=\"vwb-action:error/retry\""
+  assert! \-> page.contains "href=\"vwb-action:error/proceed\">Proceed anyway (this session)</a>"
+  assert! \-> !page.contains "<evil>"
+  none = tls_page "https://bad.test/" (&(cert ())) (&[])
+  assert! \-> none.contains "It could not be checked."
+
+test "problem names for the log"
+  assert_eq! \-> problem_names (&[TlsProblem::Expired, TlsProblem::Revoked]) \-> "expired, revoked"
+  assert_eq! \-> problem_names (&[]) \-> "unknown problem"
+
+test "answers: Retry after any failure, Proceed only after a TLS failure, nothing on a page that moved on"
+  failed = NavState::Failed { uri = s "https://down.test/", reason = s "x" }
+  tls = NavState::TlsFailed { uri = s "https://bad.test:8443/p" }
+  loaded = NavState::Loaded { uri = s "https://bad.test/" }
+  assert_eq! \-> answer RETRY (&failed) \-> Some (Answer::Retry (s "https://down.test/"))
+  assert_eq! \-> answer PROCEED (&failed) \-> None
+  assert_eq! \-> answer RETRY (&tls) \-> Some (Answer::Retry (s "https://bad.test:8443/p"))
+  assert_eq! \-> answer PROCEED (&tls) \-> Some (Answer::Proceed (s "bad.test"))
+  assert_eq! \-> answer PROCEED (&loaded) \-> None
+  assert_eq! \-> answer RETRY (&loaded) \-> None
+  assert_eq! \-> answer "delete" (&tls) \-> None
+
+test "sign-in words: the host, the realm, a refused answer and an unencrypted connection"
+  assert_eq! \-> sign_in_title "site.test" false \-> "Sign in to site.test"
+  assert_eq! \-> sign_in_title "site.test" true \-> "Sign in to site.test again"
+  first = sign_in_message "site.test" "staff" false true
+  assert! \-> first.contains "for \u{201c}staff\u{201d}"
+  assert! \-> !first.contains "not accepted"
+  assert! \-> !first.contains "not encrypted"
+  again = sign_in_message "site.test" "" true false
+  assert! \-> again.contains "not accepted"
+  assert! \-> again.contains "not encrypted"
+  assert! \-> again.contains "Nothing is saved."
