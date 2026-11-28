@@ -47,7 +47,7 @@ import crate::history::Outcome
 import crate::settings::{HwAccel, Settings}
 import crate::state::{StateEnv, StateError}
 import crate::tabtree::TabTree
-import crate::ui::{TabId, TabRow, TreeSnapshot, Ui, UiCmd, UiEvent, UiEvents, ViewConfig}
+import crate::ui::{TabId, TabRow, TreeSnapshot, Ui, UiCmd, UiEvent, UiEvents, ViewConfig, ZoomStep}
 
 -- One tab: what the sidebar shows of it, and its navigation machine with the
 -- state the machine last answered. `pending`: a restored tab whose page has
@@ -522,7 +522,8 @@ committed id =
     let info = info_of(&st, id)?;
     let now_committed = matches!(info.state, NavState::Committed { .. });
     let uri = crate::nav::display_uri(&info.state).to_string();
-    ~visit_noted(id, uri, now_committed);
+    ~visit_noted(id, uri.clone(), now_committed);
+    ~zoom_applied(id, uri);
     flow
 
 visit_noted : TabId -> String -> bool -> Effect<(), TabsError, TabsEnv>
@@ -886,6 +887,78 @@ unswitchable id =
 each_cmd : Vec<UiCmd> -> Effect<(), TabsError, TabsEnv>
 each_cmd cmds = Stream::from_iterable cmds |> .run_for_each_effect cmd
 
+-- Page tools (pagetools.vlt).
+
+-- A committed load gets its site's zoom (WebKit keeps a view's zoom across
+-- loads, so a page on another site is set back). A store that cannot
+-- answer must not stop the navigation: the page is shown at 100%.
+zoom_applied : TabId -> String -> Effect<(), TabsError, TabsEnv>
+zoom_applied id uri =
+  effect!
+    let outcome = ~zoom_looked_up(crate::blocker::host_of(&uri));
+    let level = ~zoom_unless(outcome);
+    ~cmd(UiCmd::SetZoom { tab: id, level })
+
+zoom_looked_up : Option<String> -> Effect<Result<f64, TabsError>, TabsError, StateEnv>
+zoom_looked_up host = (crate::pagetools::zoom_at host).map (\z -> Ok z) |> .catch (\e -> succeed (Err e))
+
+zoom_unless : Result<f64, TabsError> -> Effect<f64, TabsError, TabsEnv>
+zoom_unless outcome = case outcome of
+  Ok level -> succeed level
+  Err e -> zoom_after ("#{e}; the page is shown at 100%")
+
+zoom_after : String -> Effect<f64, TabsError, TabsEnv>
+zoom_after message =
+  effect!
+    ~crate::log::warn::<TabsError>(message);
+    1.0
+
+-- Ctrl+plus / Ctrl+minus / Ctrl+0: the next level for the tab's site is
+-- stored and every open tab on that site follows; a page with no site
+-- (about:, file:) zooms alone and is not remembered.
+zoom : TabId -> ZoomStep -> Effect<Flow, TabsError, TabsEnv>
+zoom id step =
+  effect!
+    let st = ~now();
+    let info = info_of(&st, id)?;
+    let host = crate::blocker::host_of(&info.uri);
+    let current = ~crate::pagetools::zoom_at::<TabsError>(host.clone());
+    let level = crate::pagetools::zoomed(current, step);
+    ~zoomed_on(st, id, host, level)
+
+zoomed_on : State -> TabId -> Option<String> -> f64 -> Effect<Flow, TabsError, TabsEnv>
+zoomed_on st id host level = case host of
+  Some h -> zoomed_site st h level
+  None -> sent (UiCmd::SetZoom { tab = id, level })
+
+zoomed_site : State -> String -> f64 -> Effect<Flow, TabsError, TabsEnv>
+zoomed_site st host level =
+  effect!
+    ~crate::pagetools::set_zoom_at::<TabsError>(host.clone(), level);
+    ~each_cmd(on_host(&st, &host).into_iter().map(|tab| UiCmd::SetZoom { tab, level }).collect());
+    ~debug_on(format!("zoom for {host}: {:.0}%", level * 100.0))
+
+-- Ctrl+U: the tab's source in a new child tab, selected.
+view_source : TabId -> Effect<Flow, TabsError, TabsEnv>
+view_source origin =
+  effect!
+    let st = ~now();
+    info_of(&st, origin)?;
+    let url = crate::pagetools::source_href(origin);
+    let id = ~open(Some(origin), url.clone(), true);
+    ~cmd(UiCmd::OpenTab { id, url, load: true });
+    ~cmd(UiCmd::Select(id));
+    let next = ~now();
+    ~render(next);
+    Flow::Continue
+
+-- vwb:source?tab=N: the edge reads N's page and answers SourceFetched; an
+-- address with no tab gets the not-available page at once.
+source_wanted : u64 -> String -> Effect<Flow, TabsError, TabsEnv>
+source_wanted request uri = case crate::pagetools::source_tab (&uri) of
+  Some origin -> sent (UiCmd::FetchSource { tab = origin, request })
+  None -> sent (UiCmd::InternalPageResponse { request, html = crate::pagetools::source_page "" None })
+
 -- Internal pages (pages.vlt).
 
 -- The open tabs showing the internal page `page`.
@@ -911,8 +984,17 @@ downloads_page =
   effect!
     ~crate::downloads::page_now::<TabsError>()
 
+-- The source page waits for the edge (source_wanted); every other page is
+-- rendered here and served at once.
 internal_page : TabId -> u64 -> String -> Effect<Flow, TabsError, TabsEnv>
 internal_page tab request uri =
+  if crate::pages::page_of (&uri) == Some (.to_string crate::pagetools::SOURCE_PAGE)
+    source_wanted request uri
+  else
+    internal_served tab request uri
+
+internal_served : TabId -> u64 -> String -> Effect<Flow, TabsError, TabsEnv>
+internal_served tab request uri =
   effect!
     ~crate::log::debug::<TabsError>(format!("tab {}: internal page {}", tab.id, crate::pages::page_of(&uri).unwrap_or_default()));
     let html = ~page_html(uri);
@@ -1060,6 +1142,9 @@ handle event = case event of
   UiEvent::BookmarkRemoved id -> bookmark_removed id
   UiEvent::BookmarksRequested -> show_page crate::bookmarks::PAGE
   UiEvent::AddressTyping { tab, seq, text } -> typed tab seq text
+  UiEvent::ZoomRequested id step -> zoom id step
+  UiEvent::SourceRequested id -> view_source id
+  UiEvent::SourceFetched { request, uri, source } -> sent (UiCmd::InternalPageResponse { request, html = crate::pagetools::source_page (&uri) source })
 
 -- An event that failed: dropped (stale tab, silent machine) or, when the
 -- window refused a command, the end of the program.

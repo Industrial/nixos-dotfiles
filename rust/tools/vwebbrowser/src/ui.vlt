@@ -45,6 +45,13 @@ export data SuggestionKind
 export data Suggestion { export title String, export url String, export kind SuggestionKind }
   deriving (Debug, Clone, PartialEq, Eq)
 
+-- A zoom shortcut: Ctrl+plus, Ctrl+minus, Ctrl+0 (pagetools.vlt).
+export data ZoomStep
+  = In
+  | Out
+  | Reset
+  deriving (Debug, Clone, Copy, PartialEq, Eq)
+
 -- One sidebar row. `depth` is the number of ancestors (0 for a top-level
 -- tab); `progress` is the load bar's fill, 0.0..=1.0, while loading.
 export data TabRow { export id TabId, export depth usize, export title String, export uri String, export loading bool, export progress Option<f64>, export crashed bool, export has_children bool }
@@ -92,6 +99,9 @@ export data TreeSnapshot { export rows Vec<TabRow>, export selected Option<TabId
 --   ShowSuggestions  the address bar's dropdown for the edit `seq` of `tab`
 --                  (empty: hidden); dropped unless `seq` is the edge's
 --                  newest edit and `tab` is selected
+--   SetZoom        the tab's page zoom (1.0 is 100%)
+--   FetchSource    read the tab's main resource and answer SourceFetched
+--                  for the internal-page `request` (vwb:source)
 --   Quit           close the window and end the GTK main loop
 export data UiCmd
   = OpenTab { id TabId, url String, load bool }
@@ -121,6 +131,8 @@ export data UiCmd
   | SetBookmarked { tab TabId, bookmarked bool }
   | EditBookmark { tab TabId, id u64, title String, folder Option<u64>, folders Vec<FolderChoice> }
   | ShowSuggestions { tab TabId, seq u64, items Vec<Suggestion> }
+  | SetZoom { tab TabId, level f64 }
+  | FetchSource { tab TabId, request u64 }
   | Quit
   deriving (Debug, Clone, PartialEq)
 
@@ -159,6 +171,12 @@ export data UiCmd
 --
 -- AddressTyping: the user edited the address bar of `tab`; `seq` rises with
 -- every edit (edge-local), so a late answer for an older text is dropped.
+--
+-- Page tools (pagetools.vlt): ZoomRequested is a zoom shortcut for the tab;
+-- SourceRequested is Ctrl+U; SourceFetched answers FetchSource with the
+-- tab's address and its main resource as text (None: no such tab, or the
+-- resource could not be read). The find bar, printing, fullscreen and the
+-- inspector stay in the edge.
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -205,6 +223,9 @@ export data UiEvent
   | BookmarkRemoved u64
   | BookmarksRequested
   | AddressTyping { tab TabId, seq u64, text String }
+  | ZoomRequested TabId ZoomStep
+  | SourceRequested TabId
+  | SourceFetched { request u64, uri String, source Option<String> }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all

@@ -1,0 +1,207 @@
+-- Page tools that need the program: zoom per site and view source. The find
+-- bar, printing, fullscreen and the inspector are the edge's alone
+-- (gtk_edge/pagetools.rs): they change nothing the program keeps.
+--
+--   zoom    Ctrl+plus / Ctrl+minus / Ctrl+0 step the tab's zoom through
+--           LEVELS. The level is stored for the page's host
+--           (site_settings.zoom) and sent to every open tab on that host;
+--           every committed load gets its site's level (a page with no host
+--           is shown at 100%).
+--   source  Ctrl+U opens vwb:source?tab=N as a child of the tab N, selected.
+--           Its page is N's main resource as the edge reads it
+--           (UiCmd::FetchSource, answered by UiEvent::SourceFetched),
+--           escaped, one numbered line per row. Nothing is stored: a reload
+--           shows N's page as it is then.
+
+import id_effect::{Effect, effect, succeed}
+import crate::pages::{Html, document, el, empty, join, text}
+import crate::state::{StateEnv, StateError}
+import crate::ui::{TabId, ZoomStep}
+
+rust """
+  /// The zoom levels the shortcuts step through, smallest first.
+  pub const LEVELS: [f64; 15] = [0.3, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0];
+"""
+
+export const MIN_ZOOM : f64 = 0.3
+
+export const MAX_ZOOM : f64 = 4.0
+
+-- How far apart two levels must be to count as different (a stored level
+-- read back may not be bit-exact).
+const EPSILON : f64 = 0.001
+
+-- The internal page that shows a tab's source.
+export const SOURCE_PAGE : &str = "source"
+
+-- How much of a page's source is shown (the rest is cut, with a note).
+export const MAX_SOURCE_BYTES : usize = 2000000
+
+-- Zoom
+
+-- The level after `step` from `current`: the next level up or down (the
+-- ends stay put), or 100%.
+export zoomed : f64 -> ZoomStep -> f64
+zoomed current step = case step of
+  ZoomStep::In -> LEVELS.iter () |> .copied |> .find (\l -> *l > current + EPSILON) |> .unwrap_or MAX_ZOOM
+  ZoomStep::Out -> LEVELS.iter () |> .rev |> .copied |> .find (\l -> *l < current - EPSILON) |> .unwrap_or MIN_ZOOM
+  ZoomStep::Reset -> 1.0
+
+-- A stored level as one the view can take: 100% for nonsense, else kept
+-- within MIN_ZOOM..=MAX_ZOOM.
+export level_of : f64 -> f64
+level_of z =
+  if !(z.is_finite ()) || z <= 0.0
+    1.0
+  else
+    z.clamp MIN_ZOOM MAX_ZOOM
+
+-- The zoom stored for `host` (100% for a page with no host).
+export zoom_at : given <E: From<StateError> + Send + 'static> Option<String> -> Effect<f64, E, StateEnv>
+zoom_at host = case host of
+  Some h -> (crate::state::site_settings h).map (\s -> level_of s.zoom)
+  None -> succeed 1.0
+
+-- Store the zoom for `host`, keeping its other site settings.
+export set_zoom_at : given <E: From<StateError> + Send + 'static> String -> f64 -> Effect<(), E, StateEnv>
+set_zoom_at host level =
+  effect!
+    let mut s = ~crate::state::site_settings::<E>(host.clone());
+    s.zoom = level;
+    ~crate::state::put_site_settings::<E>(host, s)
+
+-- View source
+
+-- The address of the source page for the tab `tab`.
+export source_href : TabId -> String
+source_href tab = "#{crate::pages::SCHEME}:#{SOURCE_PAGE}?tab=#{tab.id}"
+
+-- The tab a source page's address names.
+export source_tab : &str -> Option<TabId>
+source_tab uri = crate::pages::query_arg uri "tab" |> .and_then (\v -> v.parse () |> .ok) |> .map (\n -> TabId { id = n })
+
+-- The source page's title (the window shows it).
+export source_title : &str -> String
+source_title uri = "Source: #{uri}"
+
+-- At most `max` bytes of `s`, cut at a character boundary, and whether
+-- anything was cut.
+export clipped : &str -> usize -> (&str, bool)
+clipped s max =
+  if s.len () <= max
+    (s, false)
+  else
+    cut = (0..=max).rev () |> .find (\i -> s.is_char_boundary (*i)) |> .unwrap_or 0
+    halves = s.split_at cut
+    (halves.0, true)
+
+-- The source page for the tab whose address is `uri`: its `source`, or a
+-- page that says it is not available.
+export source_page : &str -> Option<String> -> String
+source_page uri source = case source of
+  Some s -> shown_source uri (&s)
+  None -> unavailable uri
+
+shown_source : &str -> &str -> String
+shown_source uri s =
+  title = source_title uri
+  (kept, cut) = clipped s MAX_SOURCE_BYTES
+  rows = kept.lines () |> .map (\l -> el "li" (Vec::new ()) (.to_vec ([text l]))) |> .collect : Vec<Html>
+  shown = "Only the first #{MAX_SOURCE_BYTES} bytes are shown."
+  note = if cut
+    el "p" (.to_vec ([("class", .to_string "meta")])) (.to_vec ([text (&shown)]))
+  else
+    empty ()
+  heading = el "h1" (Vec::new ()) (.to_vec ([text (&title)]))
+  listing = el "ol" (.to_vec ([("class", .to_string "src")])) rows
+  document (&title) (join (.to_vec ([heading, note, listing]))) None
+
+unavailable : &str -> String
+unavailable uri =
+  title = if uri.is_empty ()
+    .to_string "Source: not available"
+  else
+    source_title uri
+  heading = el "h1" (Vec::new ()) (.to_vec ([text (&title)]))
+  why = el "p" (.to_vec ([("class", .to_string "empty")])) (.to_vec ([text "The tab is closed, or its page could not be read."]))
+  document (&title) (join (.to_vec ([heading, why]))) None
+
+-- Tests
+
+#[cfg(test)]
+import id_effect::Exit
+#[cfg(test)]
+import id_effect_tokio::TokioRuntime
+
+#[cfg(test)]
+on_tokio : given <A: Send + 'static> Effect<A, StateError, id_effect::HNil> -> Exit<A, StateError>
+on_tokio eff =
+  rt = TokioRuntime::new_current_thread () |> .expect "a tokio runtime"
+  rt.block_on (rt.run eff)
+
+#[cfg(test)]
+zoom_round_trip : Effect<(f64, f64, f64, bool), StateError, StateEnv>
+zoom_round_trip =
+  effect!
+    let before = ~zoom_at::<StateError>(Some("site.test".to_string()));
+    ~crate::blocker::set_blocking_at::<StateError>("site.test".to_string(), false);
+    ~set_zoom_at::<StateError>("site.test".to_string(), 1.5);
+    let after = ~zoom_at::<StateError>(Some("site.test".to_string()));
+    let none = ~zoom_at::<StateError>(None);
+    let kept = ~crate::blocker::blocking_at::<StateError>(Some("site.test".to_string()));
+    (before, after, none, kept)
+
+test "zoom steps: up and down through the levels, the ends stay, 0 resets"
+  assert_eq! \-> zoomed 1.0 ZoomStep::In \-> 1.1
+  assert_eq! \-> zoomed 1.0 ZoomStep::Out \-> 0.9
+  assert_eq! \-> zoomed 1.1 ZoomStep::Out \-> 1.0
+  assert_eq! \-> zoomed 2.5 ZoomStep::Reset \-> 1.0
+  assert_eq! \-> zoomed MAX_ZOOM ZoomStep::In \-> MAX_ZOOM
+  assert_eq! \-> zoomed MIN_ZOOM ZoomStep::Out \-> MIN_ZOOM
+
+test "zoom steps: a level between two steps goes to the next one either way"
+  assert_eq! \-> zoomed 1.2 ZoomStep::In \-> 1.25
+  assert_eq! \-> zoomed 1.2 ZoomStep::Out \-> 1.1
+  assert_eq! \-> zoomed 1.1000001 ZoomStep::In \-> 1.25
+
+test "a stored level is kept in range; nonsense is 100%"
+  assert_eq! \-> level_of 1.5 \-> 1.5
+  assert_eq! \-> level_of 9.0 \-> MAX_ZOOM
+  assert_eq! \-> level_of 0.01 \-> MIN_ZOOM
+  assert_eq! \-> level_of 0.0 \-> 1.0
+  assert_eq! \-> level_of f64::NAN \-> 1.0
+
+test "the zoom is stored per host and keeps the site's other settings"
+  program = zoom_round_trip.provide_layer (crate::state::temp_file_layer ())
+  case on_tokio program of
+    Exit::Success got -> assert_eq! \-> got \-> (1.0, 1.5, 1.0, false)
+    Exit::Failure cause -> panic! \-> "zoom round trip failed: #{cause:?}"
+
+test "source addresses: built for a tab, read back"
+  href = source_href (TabId { id = 7 })
+  assert_eq! \-> href \-> "vwb:source?tab=7"
+  assert_eq! \-> crate::pages::page_of (&href) \-> Some (.to_string SOURCE_PAGE)
+  assert_eq! \-> source_tab (&href) \-> Some (TabId { id = 7 })
+  assert_eq! \-> source_tab "vwb:source?tab=x" \-> None
+  assert_eq! \-> source_tab "vwb:source" \-> None
+
+test "the source page escapes the markup, one numbered row per line"
+  page = source_page "https://site.test/a?b=<c>" (Some (.to_string "<html>\n<script>alert('x')</script>\n</html>"))
+  assert! \-> page.contains "<title>Source: https://site.test/a?b=&lt;c&gt;</title>"
+  assert! \-> page.contains "<li>&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;</li>"
+  assert! \-> !page.contains "<script>"
+  assert_eq! \-> page.matches "<li>" |> .count \-> 3
+  assert! \-> page.contains "<ol class=\"src\">"
+
+test "a source page with nothing to show says so"
+  page = source_page "" None
+  assert! \-> page.contains "<title>Source: not available</title>"
+  closed = source_page "https://site.test/" None
+  assert! \-> closed.contains "<title>Source: https://site.test/</title>"
+
+test "a long source is cut at a character boundary, with a note"
+  assert_eq! \-> clipped "abc" 5 \-> ("abc", false)
+  assert_eq! \-> clipped "aé" 2 \-> ("a", true)
+  big = "x".repeat (MAX_SOURCE_BYTES + 10)
+  page = source_page "u" (Some big)
+  assert! \-> page.contains "Only the first"

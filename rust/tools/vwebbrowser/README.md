@@ -40,6 +40,22 @@ or the window, exits 0. A usage error exits 2, and a failure exits 1.
 | Up / Down (address bar) | Move through the suggestions |
 | Enter (address bar) | Open the selected suggestion, else what was typed |
 | Escape (address bar) | Close the suggestions and restore the page's address |
+| Ctrl+F | Find in page (Enter or F3: next, Shift+Enter or Shift+F3: previous, Escape closes) |
+| Ctrl+plus / Ctrl+minus / Ctrl+0 | Zoom in / out / reset, remembered per site |
+| Ctrl+P | Print |
+| Ctrl+U | View the page's source (`vwb:source?tab=N`, a child tab) |
+| F11 | Fullscreen (Escape or F11 leaves; a page's own fullscreen hides the toolbar and sidebar too) |
+| F12 | Open or close the inspector (developer extras are turned on for it) |
+
+## Page tools
+
+Zoom is stored per host in `site_settings.zoom` and applied to every load
+that commits on that host (and at once to every open tab on it); a page with
+no host (`about:`, `file:`) zooms alone and is not remembered. View source
+shows the tab's main resource as WebKit has it, escaped, one numbered line per
+row (at most 2 MB). The find bar, printing, fullscreen and the inspector stay
+in the window (`src/gtk_edge/pagetools.rs`); zoom and view source go through
+the program (`src/pagetools.vlt`).
 
 ## Configuration
 
@@ -163,7 +179,7 @@ opens a row, and Escape closes it.
 ## Internal pages
 
 The browser's own pages use the `vwb:` scheme (`vwb:downloads`,
-`vwb:history`, `vwb:bookmarks`; settings come later). Their links to actions use
+`vwb:history`, `vwb:bookmarks`, `vwb:source?tab=N`; settings come later). Their links to actions use
 `vwb-action:<page>/<verb>?<args>` (`src/pages.vlt`). A web page cannot open,
 frame or read a `vwb:` page, and cannot follow a `vwb-action:` link: every
 navigation passes a gate in WebKit's `decide-policy`, and the scheme is
@@ -184,8 +200,8 @@ names, URLs) is escaped.
   `vwb-action:`, the ask mode's save dialog cancelling when closed, and a
   three-level tab tree restored after a restart with only the selected tab
   loaded, Ctrl+Shift+T putting a closed tab back in place, and history
-  search by title and by address, and Ctrl+D listed on `vwb:bookmarks` and
-  found by its search).
+  search by title and by address, Ctrl+D listed on `vwb:bookmarks` and
+  found by its search, and Ctrl+U opening the page's source).
   CI does not run VM tests on pull requests, so run this by hand.
 
 ## Known gaps (for 0.2)

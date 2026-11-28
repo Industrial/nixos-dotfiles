@@ -50,6 +50,7 @@ rust """
       ".actions a { margin-right: 1em; } ",
       "progress { width: 100%; } ",
       ".empty { color: #555; } ",
+      "ol.src { font: 13px/1.4 monospace; white-space: pre-wrap; word-break: break-all; padding-left: 4.5em; } ol.src li::marker { color: #888; } ",
       "@media (prefers-color-scheme: dark) { body { color: #eee; background: #1e1e1e; } ul.rows li { background: #2a2a2a; border-color: #444; } .meta, .source, .empty { color: #aaa; } a { color: #8ab4f8; } }",
   );
 """

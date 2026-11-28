@@ -112,7 +112,7 @@ import id_effect_sql::SqlClient
 #[cfg(test)]
 import crate::tabs::TabsError
 #[cfg(test)]
-import crate::ui::{TabId, TabRow, TreeSnapshot, UiEvent, UiPort, ViewConfig, new_events, offer}
+import crate::ui::{TabId, TabRow, TreeSnapshot, UiEvent, UiPort, ViewConfig, ZoomStep, new_events, offer}
 #[cfg(test)]
 import id_effect_sql::{SqlRow, SqlValue}
 
@@ -764,3 +764,49 @@ test "the site's blocking switch is sent before a tab the browser opens starts l
   reopened = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([child_of 1 2, UiEvent::CloseRequested (tab 2), UiEvent::ReopenClosedRequested, UiEvent::WindowClosed]))))
   assert! \-> before_open (&reopened) 1
   assert! \-> before_open (&reopened) 3
+
+-- Page tools (pagetools.vlt) against the fake window and store.
+
+#[cfg(test)]
+site_json_written : &Run -> String
+site_json_written r =
+  writes = executed r "INSERT INTO site_settings (host, json, updated_at) VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ON CONFLICT (host) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at"
+  format! \-> "#{writes:?}"
+
+test "zoom: Ctrl+plus stores the next level for the site and the tab follows; a page with no site is not stored"
+  t = tab 1
+  r = ran (scenario (.to_vec ([UiEvent::UriChanged t (s "https://Site.Test/a"), UiEvent::ZoomRequested t ZoomStep::In, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::SetZoom { tab = t, level = 1.1 }))
+  written = site_json_written (&r)
+  assert! \-> written.contains "site.test"
+  assert! \-> written.contains "\\\"zoom\\\":1.1"
+  blank = ran (scenario (.to_vec ([UiEvent::UriChanged t (s "about:blank"), UiEvent::ZoomRequested t ZoomStep::Out, UiEvent::WindowClosed])))
+  assert! \-> blank.sent.contains (&(UiCmd::SetZoom { tab = t, level = 0.9 }))
+  assert! \-> !(site_json_written (&blank)).contains "zoom"
+
+test "zoom: a committed load gets the zoom stored for its site"
+  sql = id_effect_sql::TestSqlClient::new ()
+  sql.script_query "SELECT json FROM site_settings WHERE host = ?1" (.to_vec ([SqlRow::from_pairs ([("json", "{\"zoom\":1.5}")])]))
+  t = tab 1
+  uri = s "https://site.test/"
+  r = ran_on (scenario (.to_vec ([UiEvent::LoadStarted t (uri.clone ()), UiEvent::UriChanged t uri, UiEvent::LoadCommitted t, UiEvent::WindowClosed]))) sql
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::SetZoom { tab = t, level = 1.5 }))
+
+test "view source: Ctrl+U opens vwb:source?tab=N under the tab, selected; its page is the edge's answer, escaped"
+  origin = tab 1
+  page = s "vwb:source?tab=1"
+  asked = UiEvent::InternalPageRequested { tab = tab 2, request = 4, uri = page.clone () }
+  fetched = UiEvent::SourceFetched { request = 4, uri = s "https://site.test/", source = Some (s "<p>hi</p>") }
+  r = ran (scenario (.to_vec ([UiEvent::SourceRequested origin, asked, fetched, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = page, load = true }))
+  assert_eq! \-> selects (&r) |> .last |> .copied \-> Some (tab 2)
+  assert_eq! \-> shape (&(last_render (&r))) \-> .to_vec ([(1, 0), (2, 1)])
+  assert! \-> r.sent.contains (&(UiCmd::FetchSource { tab = origin, request = 4 }))
+  answers = r.sent |> .iter |> .filter_map response_of |> .collect : Vec<(u64, String)>
+  assert_eq! \-> answers.len () \-> 1
+  assert_eq! \-> answers[0].0 \-> 4
+  assert! \-> answers[0].1.contains "<title>Source: https://site.test/</title>"
+  assert! \-> answers[0].1.contains "&lt;p&gt;hi&lt;/p&gt;"
