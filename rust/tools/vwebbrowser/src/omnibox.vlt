@@ -5,8 +5,10 @@
 --
 -- The rules, in order, on the trimmed input:
 --   1. empty: `Empty`.
---   2. a scheme: `https`, `http`, `file` and `about` load as typed; every
---      other scheme (`javascript:`, `data:`, `mailto:`, …) is `Refused`.
+--   2. a scheme: `https`, `http`, `file`, `about` and `vwb` (the browser's own
+--      pages, pages.vlt) load as typed; every
+--      other scheme (`javascript:`, `data:`, `mailto:`, `vwb-action:`, …) is
+--      `Refused`.
 --   3. an address (no whitespace; a dotted host name, `localhost`, an IPv4
 --      or a bracketed IPv6 literal, each with an optional port and path):
 --      `https://` in front, or `http://` for `localhost` and IP literals.
@@ -69,7 +71,7 @@ classify input search_template =
 
 -- Schemes loaded as typed.
 allowed : &str -> bool
-allowed scheme = matches!(scheme, "https" | "http" | "file" | "about")
+allowed scheme = matches!(scheme, "https" | "http" | "file" | "about" | "vwb")
 
 -- Schemes refused by name. Every unlisted scheme is refused too; listing
 -- these makes `javascript:8080` a scheme rather than a host and port.
@@ -240,6 +242,8 @@ test "the omnibox table"
     ("  padded.org  ", load "https://padded.org"),
     ("about:blank", load "about:blank"),
     ("file:///etc/hosts", load "file:///etc/hosts"),
+    ("vwb:downloads", load "vwb:downloads"),
+    ("vwb-action:downloads/cancel?id=1", refused_as "vwb-action"),
     ("foo bar", search "foo%20bar"),
     ("rust", search "rust"),
     ("what is 1.5", search "what%20is%201.5"),

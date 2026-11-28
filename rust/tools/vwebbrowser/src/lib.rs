@@ -46,5 +46,7 @@ voltaic!(omnibox);
 voltaic!(tabs);
 voltaic!(blocker);
 voltaic!(state);
+voltaic!(pages);
+voltaic!(downloads);
 
 pub mod gtk_edge;

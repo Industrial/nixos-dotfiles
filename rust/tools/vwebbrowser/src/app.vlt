@@ -12,7 +12,7 @@
 -- The layer graph is built once, here, at the edge (`live_layer`): the
 -- window (Ui, UiEvents), Settings, the Log (falling back to memory when the
 -- file cannot be opened), the State store (the same fallback; it warns on
--- that Log), the ProcessNode tab machines run on, and Tabs.
+-- that Log), the ProcessNode tab machines run on, Tabs, and Downloads.
 --
 -- Exit (main.rs, through id_effect_cli's contract): 0 success, 1 typed
 -- failure, 2 usage, 101 defect, 130 interrupted.
@@ -24,6 +24,7 @@ import crate::error::AppError
 import crate::log::Log
 import crate::settings::Settings
 import crate::state::State
+import crate::downloads::Downloads
 import crate::tabs::Tabs
 import crate::ui::{Ui, UiCmd, UiEvents}
 
@@ -55,7 +56,7 @@ start_of args =
       Ok (Start::Browse (Some one))
 
 -- Everything the program runs in.
-export type AppEnv = caps!(Ui, UiEvents, Settings, Log, State, ProcessNode, Tabs)
+export type AppEnv = caps!(Ui, UiEvents, Settings, Log, State, ProcessNode, Tabs, Downloads)
 
 -- The first tab, then the window's events until it closes.
 export root : Option<String> -> Effect<(), AppError, AppEnv>
@@ -81,7 +82,7 @@ program address = (root address).ensuring (quit ())
 -- which shares the queue with the GTK thread), the settings from the
 -- environment and XDG files, the log, the node, and an empty Tabs.
 export live_layer : Ui -> UiEvents -> ProcessNode -> Layer<AppEnv, AppError>
-live_layer ui events node = (crate::ui::layer ui events) |> .merge (crate::settings::live_layer ()) |> .merge ((crate::state::live_or_memory_layer ()).provide_merge (crate::log::live_or_memory_layer LogLevel::Info)) |> .merge (crate::tabs::node_layer node) |> .merge (crate::tabs::layer (crate::tabs::fresh ()))
+live_layer ui events node = (crate::ui::layer ui events) |> .merge (crate::settings::live_layer ()) |> .merge ((crate::state::live_or_memory_layer ()).provide_merge (crate::log::live_or_memory_layer LogLevel::Info)) |> .merge (crate::tabs::node_layer node) |> .merge (crate::tabs::layer (crate::tabs::fresh ())) |> .merge (crate::downloads::layer (crate::downloads::fresh ()))
 
 -- The exit byte of a finished program, id_effect_cli's contract
 -- (exit_code_for_exit maps the same way): 0 / 1 / 101 / 130.
@@ -141,7 +142,7 @@ instance UiPort FakeUi
 -- One run of the program against fakes: the exit, what the window was sent,
 -- the tabs left behind and the log.
 #[cfg(test)]
-data Run { exit Exit<(), AppError>, sent Vec<UiCmd>, tabs Tabs, log MemoryLog }
+data Run { exit Exit<(), AppError>, sent Vec<UiCmd>, tabs Tabs, log MemoryLog, sql id_effect_sql::TestSqlClient }
 
 #[cfg(test)]
 data Scenario { refuse bool, trap Option<UiCmd>, vars Vec<(String, String)>, argv Option<String>, events Vec<UiEvent>, shut bool }
@@ -185,12 +186,13 @@ ran s =
   node = ProcessNode::on_executor (NodeName::new "vwebbrowser@test") (Arc::new (exec.clone ()))
   (log, memory) = crate::log::memory LogLevel::Debug
   tabs = crate::tabs::fresh ()
+  downloads = crate::downloads::fresh ()
   sql = id_effect_sql::TestSqlClient::new ()
   assert_exit_success (&(run_test (sql.connect ()))) (&())
-  graph = (crate::ui::layer ui events) |> .merge (crate::settings::layer_from s.vars (BTreeMap::new ())) |> .merge (crate::log::layer log) |> .merge (crate::state::layer (crate::state::over (Arc::new sql))) |> .merge (crate::tabs::node_layer node) |> .merge (crate::tabs::layer (tabs.clone ()))
+  graph = (crate::ui::layer ui events) |> .merge (crate::settings::layer_from s.vars (BTreeMap::new ())) |> .merge (crate::log::layer log) |> .merge (crate::state::layer (crate::state::over (Arc::new (sql.clone ())))) |> .merge (crate::tabs::node_layer node) |> .merge (crate::tabs::layer (tabs.clone ())) |> .merge (crate::downloads::layer (downloads.clone ()))
   exit = run_test_on (&exec) ((program s.argv).provide_layer graph)
   taken = (sent.lock ().unwrap_or_else PoisonError::into_inner).clone ()
-  Run { exit, sent = taken, tabs, log = memory }
+  Run { exit, sent = taken, tabs, log = memory, sql }
 
 #[cfg(test)]
 tab : u64 -> TabId
@@ -416,3 +418,107 @@ test "blocking: an unreadable filter directory loads no lists, with a warning"
   assert_exit_success (&r.exit) (&())
   assert_eq! \-> r.sent[1] \-> UiCmd::LoadFilters (Vec::new ())
   assert! \-> logged (&r) "ad and tracker blocking is off"
+
+#[cfg(test)]
+response_of : &UiCmd -> Option<(u64, String)>
+response_of c = case c of
+  UiCmd::InternalPageResponse { request, html } -> Some ((*request, html.clone ()))
+  _ -> None
+
+test "internal pages: a request is answered with its HTML; refusals and unknown actions are logged"
+  t = tab 1
+  asked = UiEvent::InternalPageRequested { tab = t, request = 7, uri = s "vwb:nowhere" }
+  refused = UiEvent::InternalRefused { tab = t, uri = s "vwb:downloads" }
+  unknown = UiEvent::InternalAction { tab = t, uri = s "vwb-action:nowhere/go" }
+  r = ran (scenario (.to_vec ([asked, refused, unknown, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  answers = r.sent |> .iter |> .filter_map response_of |> .collect : Vec<(u64, String)>
+  assert_eq! \-> answers.len () \-> 1
+  assert_eq! \-> answers[0].0 \-> 7
+  assert! \-> answers[0].1.contains "Page not found"
+  assert! \-> logged (&r) "refused a vwb: address from a web page"
+  assert! \-> logged (&r) "no internal page offers the action nowhere/go"
+
+-- Downloads (downloads.vlt) against the fake window and store.
+
+#[cfg(test)]
+download_dir : &str -> String
+download_dir name =
+  dir = std::env::temp_dir () |> .join (format! \-> "vwebbrowser-downloads-#{name}-#{std::process::id ()}")
+  std::fs::remove_dir_all (&dir) |> .ok
+  std::fs::create_dir_all (&dir) |> .expect "made"
+  dir.to_string_lossy () |> .into_owned
+
+#[cfg(test)]
+indicators : &Run -> Vec<(usize, Option<f64>)>
+indicators r = r.sent |> .iter |> .filter_map (\c -> shown_downloads c) |> .collect
+
+#[cfg(test)]
+shown_downloads : &UiCmd -> Option<(usize, Option<f64>)>
+shown_downloads c = case c of
+  UiCmd::ShowDownloads { active, progress } -> Some ((*active, *progress))
+  _ -> None
+
+#[cfg(test)]
+saves : &Run -> usize
+saves r = r.sql.recorded_executes () |> .iter |> .filter (\e -> e.0.starts_with "INSERT INTO downloads") |> .count
+
+#[cfg(test)]
+started_ev : u64 -> UiEvent
+started_ev key = UiEvent::DownloadStarted { key, uri = s "https://site.test/file.bin" }
+
+test "downloads: a completed download goes to the directory under a unique name, with progress, and is stored"
+  dir = download_dir "flow"
+  existing = format! \-> "#{dir}/file.bin"
+  std::fs::write (&existing) "old" |> .expect "written"
+  events = .to_vec ([started_ev 5, UiEvent::DownloadDestination { key = 5, suggested = s "file.bin" }, UiEvent::DownloadProgress { key = 5, received = 4, total = 10 }, UiEvent::DownloadFinished { key = 5, received = 10 }, UiEvent::WindowClosed])
+  r = ran (with_vars (.to_vec ([(s "VWEBBROWSER_DOWNLOAD_DIR", dir.clone ())])) (scenario events))
+  assert_exit_success (&r.exit) (&())
+  want = UiCmd::SetDownloadDestination { key = 5, path = format! \-> "#{dir}/file (1).bin" }
+  assert! \-> r.sent.contains (&want)
+  assert_eq! \-> indicators (&r) \-> .to_vec ([(1, None), (1, None), (1, Some 0.4), (0, None)])
+  assert! \-> logged (&r) "download 1 finished: 10 bytes"
+  assert_eq! \-> saves (&r) \-> 3
+  std::fs::remove_dir_all (&dir) |> .ok
+
+test "downloads: in ask mode the destination is a save dialog in the download directory"
+  vars = .to_vec ([(s "VWEBBROWSER_DOWNLOAD_DIR", s "/srv/dl"), (s "VWEBBROWSER_DOWNLOAD_ASK", s "true")])
+  r = ran (with_vars vars (scenario (.to_vec ([started_ev 2, UiEvent::DownloadDestination { key = 2, suggested = s "../report.pdf" }, UiEvent::WindowClosed]))))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::AskDownloadDestination { key = 2, folder = s "/srv/dl", name = s "report.pdf" }))
+  assert! \-> !r.sent.iter ().any (\c -> matches!(c, UiCmd::SetDownloadDestination { .. }))
+
+test "downloads: cancel from the page cancels the running download; retry downloads its address again"
+  t = tab 1
+  cancel = UiEvent::InternalAction { tab = t, uri = s "vwb-action:downloads/cancel?id=1" }
+  cancelled = UiEvent::DownloadFailed { key = 9, why = s "cancelled", cancelled = true }
+  retry = UiEvent::InternalAction { tab = t, uri = s "vwb-action:downloads/retry?id=1" }
+  r = ran (scenario (.to_vec ([started_ev 9, cancel, cancelled, retry, started_ev 10, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::CancelDownload 9))
+  assert! \-> r.sent.contains (&(UiCmd::StartDownload (s "https://site.test/file.bin")))
+  assert! \-> logged (&r) "download 1 cancelled"
+  assert! \-> r.sql.recorded_executes () |> .iter |> .any (\e -> e.0.starts_with "DELETE FROM downloads")
+
+test "downloads: an action that does not fit the row is refused with a warning"
+  t = tab 1
+  early = UiEvent::InternalAction { tab = t, uri = s "vwb-action:downloads/retry?id=1" }
+  missing = UiEvent::InternalAction { tab = t, uri = s "vwb-action:downloads/open?id=42" }
+  r = ran (scenario (.to_vec ([started_ev 3, early, missing, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> !r.sent.iter ().any (\c -> matches!(c, UiCmd::StartDownload(_)))
+  assert! \-> logged (&r) "cannot retry download 1 (active)"
+  assert! \-> logged (&r) "no such download for open"
+
+test "downloads: Ctrl+J opens vwb:downloads once, then selects it; the page lists the downloads and reloads on a change"
+  page = s "vwb:downloads"
+  asked = UiEvent::InternalPageRequested { tab = tab 2, request = 1, uri = page.clone () }
+  r = ran (scenario (.to_vec ([UiEvent::DownloadsRequested, UiEvent::UriChanged (tab 2) (page.clone ()), UiEvent::SelectRequested (tab 1), UiEvent::DownloadsRequested, started_ev 4, asked, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = page.clone () }))
+  assert_eq! \-> r.sent |> .iter |> .filter (\c -> matches!(c, UiCmd::OpenTab { .. })) |> .count \-> 2
+  assert_eq! \-> selects (&r) |> .last |> .copied \-> Some (tab 2)
+  assert! \-> r.sent.contains (&(UiCmd::Reload (tab 2)))
+  answers = r.sent |> .iter |> .filter_map response_of |> .collect : Vec<(u64, String)>
+  assert! \-> answers[0].1.contains "<title>Downloads (1)</title>"
+  assert! \-> answers[0].1.contains "file.bin"

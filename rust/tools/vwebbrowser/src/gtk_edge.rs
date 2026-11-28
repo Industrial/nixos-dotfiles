@@ -27,6 +27,8 @@
 //! No widget ever crosses: the `.vlt` modules see `Ui`, `UiEvents`, `TabId`,
 //! `UiCmd` and `UiEvent` only.
 
+mod downloads;
+mod internal;
 mod sidebar;
 mod view;
 
@@ -44,7 +46,7 @@ use id_effect::{Effect, Exit, sync};
 use id_effect_process::{NodeName, ProcessNode};
 use id_effect_tokio::TokioRuntime;
 use webkit6::prelude::*;
-use webkit6::{NetworkSession, WebView};
+use webkit6::{NetworkSession, URISchemeRequest, WebView};
 
 use crate::app;
 use crate::error::UiError;
@@ -106,6 +108,9 @@ struct Widgets {
     entry: gtk::Entry,
     reload: gtk::Button,
     shield: gtk::ToggleButton,
+    /// The downloads indicator (hidden while none is active) and its text.
+    downloads: gtk::Button,
+    downloads_label: gtk::Label,
     selection: gtk::SingleSelection,
 }
 
@@ -127,6 +132,13 @@ struct Shared {
     rows: sidebar::Rows,
     /// Content filters (ad and tracker blocking), per tab.
     blocking: RefCell<view::Blocking>,
+    /// Every wired view's tag (its tab and its internal-pages gate), for
+    /// the handlers that only have the view (the scheme handler, `load`).
+    tags: RefCell<HashMap<WebView, view::Tag>>,
+    /// Internal-page requests waiting for the program's HTML.
+    requests: RefCell<HashMap<u64, URISchemeRequest>>,
+    /// The downloads in progress.
+    downloads: downloads::Downloads,
     /// Set while the edge itself sets the shield, so it is not the user's toggle.
     shield_sync: Cell<bool>,
 }
@@ -246,6 +258,7 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
         UiCmd::AdoptChild { nonce, id } => adopt(reg, w, nonce, id),
         UiCmd::CloseTab(tab) => {
             if let Some(view) = reg.tabs.remove(&tab) {
+                shared.tags.borrow_mut().remove(&view);
                 w.stack.remove(&view);
             }
             reg.addresses.remove(&tab);
@@ -300,8 +313,39 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
                 shared.show_shield(enabled);
             }
         }
+        UiCmd::InternalPageResponse { request, html } => internal::respond(&shared, request, html),
+        UiCmd::SetDownloadDestination { key, path } => {
+            downloads::set_destination(&shared, key, &path)
+        }
+        UiCmd::AskDownloadDestination { key, folder, name } => {
+            downloads::ask_destination(&shared, &w.window, key, &folder, &name)
+        }
+        UiCmd::CancelDownload(key) => downloads::cancel(&shared, key),
+        UiCmd::StartDownload(uri) => {
+            session(reg).download_uri(&uri);
+        }
+        UiCmd::OpenFile(path) => downloads::launch(&shared, &w.window, &path, false),
+        UiCmd::ShowInFolder(path) => downloads::launch(&shared, &w.window, &path, true),
+        UiCmd::ShowDownloads { active, progress } => {
+            w.downloads.set_visible(active > 0);
+            w.downloads_label.set_text(&match progress {
+                Some(p) => format!("{active} · {}%", view::percent(p)),
+                None => active.to_string(),
+            });
+        }
         UiCmd::Quit => {}
     }
+}
+
+/// The shared network session, made (and its downloads wired) on first use.
+fn session(reg: &mut Registry) -> NetworkSession {
+    if let Some(session) = &reg.session {
+        return session.clone();
+    }
+    let session = persistent_session();
+    downloads::wire_session(&session, &reg.shared);
+    reg.session = Some(session.clone());
+    session
 }
 
 /// The tab's view, made (in the shared session, with the shared settings)
@@ -310,7 +354,7 @@ fn open_tab(reg: &mut Registry, w: &Widgets, tab: TabId) -> WebView {
     if let Some(view) = view_of(reg, tab) {
         return view;
     }
-    let session = reg.session.get_or_insert_with(persistent_session).clone();
+    let session = session(reg);
     let view = WebView::builder()
         .network_session(&session)
         .user_content_manager(&view::content_manager(&reg.shared))
@@ -423,6 +467,9 @@ fn shortcuts(window: &gtk::ApplicationWindow, shared: &Rc<Shared>) {
     shortcut(&c, "<Control>w", shared, |s| {
         s.emit_for_selected(UiEvent::CloseRequested)
     });
+    shortcut(&c, "<Control>j", shared, |s| {
+        s.outbox.emit(UiEvent::DownloadsRequested)
+    });
     shortcut(&c, "<Control>l", shared, |s| {
         s.outbox.emit(UiEvent::FocusAddressRequested)
     });
@@ -472,6 +519,17 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
         .tooltip_text(SHIELD_ON.1)
         .active(true)
         .build();
+    // The downloads indicator: active downloads and their progress; it
+    // opens vwb:downloads, as Ctrl+J does.
+    let downloads_label = gtk::Label::new(None);
+    let downloads_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    downloads_box.append(&gtk::Image::from_icon_name("folder-download-symbolic"));
+    downloads_box.append(&downloads_label);
+    let downloads = gtk::Button::builder()
+        .child(&downloads_box)
+        .tooltip_text("Downloads (Ctrl+J)")
+        .visible(false)
+        .build();
     let entry = gtk::Entry::builder()
         .hexpand(true)
         .placeholder_text("Search or enter an address")
@@ -489,6 +547,7 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
     toolbar.append(&forward);
     toolbar.append(&reload);
     toolbar.append(&entry);
+    toolbar.append(&downloads);
     toolbar.append(&shield);
     let stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -516,6 +575,8 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
             s.emit_for_selected(UiEvent::ReloadRequested)
         }
     });
+    let s = Rc::clone(shared);
+    downloads.connect_clicked(move |_| s.outbox.emit(UiEvent::DownloadsRequested));
     // The program stores the switch for the site and answers SetBlocking.
     let s = Rc::clone(shared);
     shield.connect_toggled(move |button| {
@@ -566,6 +627,8 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
         entry,
         reload,
         shield,
+        downloads,
+        downloads_label,
         selection,
     }
 }
@@ -582,6 +645,7 @@ fn activate(app: &gtk::Application) {
     let Some(shared) = unbuilt else {
         return;
     };
+    internal::register(&shared);
     let widgets = build_window(app, &shared);
     let window = widgets.window.clone();
     if shared.widgets.set(widgets).is_err() {
@@ -633,6 +697,9 @@ pub fn run(address: Option<String>) -> ExitCode {
         rows: sidebar::Rows::default(),
         blocking: RefCell::new(view::Blocking::default()),
         shield_sync: Cell::new(false),
+        tags: RefCell::new(HashMap::new()),
+        requests: RefCell::new(HashMap::new()),
+        downloads: downloads::Downloads::default(),
     });
     REGISTRY.with(|cell| {
         *cell.borrow_mut() = Some(Registry {
