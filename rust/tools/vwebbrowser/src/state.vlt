@@ -41,7 +41,7 @@ const SET_VERSION_SQL : &str = "INSERT INTO meta (key, value) VALUES (?1, ?2) ON
 
 const GET_SITE_SQL : &str = "SELECT json FROM site_settings WHERE host = ?1"
 
-const SET_SITE_SQL : &str = "INSERT INTO site_settings (host, json) VALUES (?1, ?2) ON CONFLICT (host) DO UPDATE SET json = excluded.json"
+const SET_SITE_SQL : &str = "INSERT INTO site_settings (host, json, updated_at) VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ON CONFLICT (host) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at"
 
 rust """
   /// The migrations, embedded at compile time: `(file name, script)`, one per
@@ -126,12 +126,6 @@ export version_in : &[SqlRow] -> Result<i64, StateError>
 version_in rows = case rows.first () of
   None -> Ok 0
   Some r -> (r.get "value" : Result<i64, SqlError>) |> .map_err StateError::from
-
--- The JSON a site-settings lookup returned.
-export json_in : &[SqlRow] -> Result<Option<Value>, StateError>
-json_in rows = case rows.first () of
-  None -> Ok None
-  Some r -> (r.get "json" : Result<Value, SqlError>) |> .map Some |> .map_err StateError::from
 
 -- The database file from XDG_DATA_HOME (absolute) or HOME; None with neither.
 export state_path : Option<String> -> Option<String> -> Option<String>
@@ -296,24 +290,115 @@ layer_at path = Layer::acquire_release (move \-> (open_or_memory (path.clone ())
 
 -- What the browser runs with: the file named by the process environment.
 export live_or_memory_layer : given <E: Send + 'static> Layer<StateEnv, E, LogEnv>
-live_or_memory_layer = layer_at (state_path (std::env::var "XDG_DATA_HOME" |> .ok) (std::env::var "HOME" |> .ok))
+live_or_memory_layer = layer_at (live_path ())
+
+-- The database file the process environment names.
+export live_path : Option<String>
+live_path = state_path (std::env::var "XDG_DATA_HOME" |> .ok) (std::env::var "HOME" |> .ok)
+
+-- The file at `path`, as a resource; a failure to open or migrate fails
+-- the build with `E::from`.
+export file_layer : given <E: From<StateError> + Send + 'static> String -> Layer<StateEnv, E>
+file_layer path = Layer::acquire_release (move \-> ((open_file (path.clone ())).map_err E::from).map (\st -> hlist![st])) (\env _kind : ExitKind -> closed (State::clone (&env.0)))
+
+-- Strict live: the file the environment names, failing the build when it
+-- cannot be opened (the browser uses live_or_memory_layer).
+export live_layer : given <E: From<StateError> + Send + 'static> Layer<StateEnv, E>
+live_layer = Layer::acquire_release (move \-> ((opened_at (live_path ())).map_err E::from).map (\st -> hlist![st])) (\env _kind : ExitKind -> closed (State::clone (&env.0)))
+
+rust """
+  static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+  /// A fresh database path under the temp directory, unique in this process.
+  pub fn temp_path() -> String {
+      let n = NEXT_TEMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+      std::env::temp_dir()
+          .join(format!("vwebbrowser-state-{}-{n}", std::process::id()))
+          .join("state.db")
+          .to_string_lossy()
+          .into_owned()
+  }
+"""
+
+-- `st` closed and the directory of `path` removed.
+removed : State -> String -> Effect<(), id_effect::Never, HNil>
+removed st path =
+  effect!
+    ~closed(st);
+    if let Some(dir) = std::path::Path::new(&path).parent() { let _ = std::fs::remove_dir_all(dir); }
+    ()
+
+-- A migrated database in a fresh temp file, removed when the scope closes
+-- (tests: a real SQLite, no display).
+export temp_file_layer : given <E: From<StateError> + Send + 'static> Layer<StateEnv, E>
+temp_file_layer = temp_file_layer_at (temp_path ())
+
+-- The same at a chosen path (its directory is removed after).
+export temp_file_layer_at : given <E: From<StateError> + Send + 'static> String -> Layer<StateEnv, E>
+temp_file_layer_at path =
+  gone = path.clone ()
+  Layer::acquire_release (move \-> ((open_file (path.clone ())).map_err E::from).map (\st -> hlist![st])) (move \env _kind : ExitKind -> removed (State::clone (&env.0)) (gone.clone ()))
 
 -- Site settings
 
--- The settings stored for `host`, if any.
-export site_setting : given <E: From<StateError> + Send + 'static> String -> Effect<Option<Value>, E, StateEnv>
-site_setting host =
+rust """
+  /// What is stored per host, as one JSON document in `site_settings.json`.
+  /// A field missing from the document takes its default, so a later leaf
+  /// adds a field here and needs no migration; fields this build does not
+  /// know (a newer one wrote them) are kept in `extra` and written back.
+  #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+  #[serde(default)]
+  pub struct SiteSettings {
+      /// Page zoom, 1.0 being 100%.
+      pub zoom: f64,
+      /// Whether the site may run JavaScript.
+      pub javascript: bool,
+      /// Fields this build does not know, preserved as they are.
+      #[serde(flatten)]
+      pub extra: id_effect_sql::serde_json::Map<String, Value>,
+  }
+
+  impl Default for SiteSettings {
+      fn default() -> Self {
+          Self { zoom: 1.0, javascript: true, extra: id_effect_sql::serde_json::Map::new() }
+      }
+  }
+
+  /// The settings a lookup returned: the defaults when the host has none.
+  pub fn settings_in(rows: &[SqlRow]) -> Result<SiteSettings, StateError> {
+      match rows.first() {
+          None => Ok(SiteSettings::default()),
+          Some(r) => {
+              let text: String = r.get("json")?;
+              id_effect_sql::serde_json::from_str(&text)
+                  .map_err(|e| StateError::Sql { detail: format!("site_settings.json: {e}") })
+          }
+      }
+  }
+
+  /// `s` as the stored JSON document.
+  pub fn settings_json(s: &SiteSettings) -> Result<String, StateError> {
+      id_effect_sql::serde_json::to_string(s)
+          .map_err(|e| StateError::Sql { detail: format!("site_settings.json: {e}") })
+  }
+"""
+
+-- The settings for `host`: what was stored, or the defaults.
+export site_settings : given <E: From<StateError> + Send + 'static> String -> Effect<SiteSettings, E, StateEnv>
+site_settings host =
   effect!
     let st = ~State;
     let rows = ~st.client.query(GET_SITE_SQL, &[SqlValue::Text(host)]).map_err(StateError::from).map_err(E::from);
-    ~suspend(move || lifted(json_in(&rows))).map_err(E::from)
+    ~suspend(move || lifted(settings_in(&rows))).map_err(E::from)
 
--- Store `json` as the settings for `host`, replacing what was there.
-export set_site_setting : given <E: From<StateError> + Send + 'static> String -> Value -> Effect<(), E, StateEnv>
-set_site_setting host json =
+-- Store `s` as the settings for `host`, replacing what was there and
+-- stamping updated_at.
+export put_site_settings : given <E: From<StateError> + Send + 'static> String -> SiteSettings -> Effect<(), E, StateEnv>
+put_site_settings host s =
   effect!
     let st = ~State;
-    ~st.client.execute(SET_SITE_SQL, &[SqlValue::Text(host), SqlValue::Json(json)]).map_err(StateError::from).map_err(E::from);
+    let json = ~suspend(move || lifted(settings_json(&s))).map_err(E::from);
+    ~st.client.execute(SET_SITE_SQL, &[SqlValue::Text(host), SqlValue::Text(json)]).map_err(StateError::from).map_err(E::from);
     ()
 
 -- Tests
@@ -393,26 +478,37 @@ test "a later migration applies on top; a failing one leaves the version before 
   assert_eq! \-> version \-> 2
   assert_eq! \-> tables \-> .to_vec ([.to_string "a", .to_string "a2", .to_string "b", .to_string "meta"])
 
+-- Settings with every field set away from its default, an unknown field
+-- included.
 #[cfg(test)]
-js : &str -> Value
-js text = serde_json::from_str text |> .expect "JSON"
+custom : SiteSettings
+custom =
+  mut s = SiteSettings::default ()
+  s.zoom := 1.5
+  s.javascript := false
+  s.extra.insert (.to_string "from_a_newer_leaf") (Value::from "kept")
+  s
 
--- The three reads of `round_trip`.
+-- Writes, reads and the stored updated_at: a host never written, the
+-- first write, a replacing second write.
 #[cfg(test)]
-type Reads = (Option<Value>, Option<Value>, Option<Value>)
+type Reads = (SiteSettings, SiteSettings, SiteSettings, String)
 
--- Two writes and three reads of site settings: after the first write,
--- after the replacing second, and of a host never written.
 #[cfg(test)]
-round_trip : Value -> Value -> Effect<Reads, StateError, StateEnv>
-round_trip first second =
+round_trip : SiteSettings -> Effect<Reads, StateError, StateEnv>
+round_trip first =
   effect!
-    ~set_site_setting::<StateError>("example.org".to_string(), first);
-    let a = ~site_setting::<StateError>("example.org".to_string());
-    ~set_site_setting::<StateError>("example.org".to_string(), second);
-    let b = ~site_setting::<StateError>("example.org".to_string());
-    let c = ~site_setting::<StateError>("other.example".to_string());
-    (a, b, c)
+    let none = ~site_settings::<StateError>("example.org".to_string());
+    ~put_site_settings::<StateError>("example.org".to_string(), first.clone());
+    let a = ~site_settings::<StateError>("example.org".to_string());
+    let mut second = first;
+    second.zoom = 0.5;
+    ~put_site_settings::<StateError>("example.org".to_string(), second);
+    let b = ~site_settings::<StateError>("example.org".to_string());
+    let st = ~State;
+    let rows = ~st.client.query("SELECT updated_at FROM site_settings WHERE host = 'example.org'", &[]).map_err(StateError::from);
+    let stamp: String = rows[0].get("updated_at").expect("updated_at");
+    (none, a, b, stamp)
 
 -- `eff` on the State, which is closed after.
 #[cfg(test)]
@@ -424,42 +520,65 @@ using st eff =
     got
 
 #[cfg(test)]
-stored_one : Value -> Effect<Option<Value>, StateError, StateEnv>
-stored_one v =
+stored_one : SiteSettings -> Effect<SiteSettings, StateError, StateEnv>
+stored_one s =
   effect!
-    ~set_site_setting::<StateError>("example.org".to_string(), v);
-    ~site_setting::<StateError>("example.org".to_string())
+    ~put_site_settings::<StateError>("example.org".to_string(), s);
+    ~site_settings::<StateError>("example.org".to_string())
 
-test "a site_settings round trip, replacing on a second write, through a file database"
-  dir = temp_dir "roundtrip"
+test "site_settings: defaults when absent; a round trip preserves every field, unknown ones too, and stamps updated_at"
+  (none, a, b, stamp) = ok (on_tokio (((round_trip custom) : Effect<Reads, StateError, StateEnv>).provide_layer (temp_file_layer ())))
+  assert_eq! \-> none \-> SiteSettings::default ()
+  assert_eq! \-> a \-> custom
+  assert_eq! \-> b.zoom \-> 0.5
+  assert_eq! \-> b.extra \-> custom.extra
+  assert! \-> !b.javascript
+  assert_eq! \-> stamp.len () \-> 24
+  assert! \-> stamp.ends_with "Z"
+
+test "a document missing fields reads them as defaults"
+  doc = .to_vec ([SqlRow::from_pairs ([("json", "{\"zoom\":2.0}")])])
+  got = settings_in (&doc) |> .expect "decodes"
+  assert_eq! \-> got.zoom \-> 2.0
+  assert! \-> got.javascript
+
+test "site settings survive closing and reopening the file"
+  dir = temp_dir "reopen"
   path = dir.join "vwebbrowser/state.db" |> .to_string_lossy |> .into_owned
-  first = js "{\"zoom\":1.5}"
-  second = js "{\"zoom\":2,\"js\":false}"
-  (f2, s2) = (first.clone (), second.clone ())
-  program = (open_file (path.clone ())).flat_map (move \st -> using st (round_trip f2 s2))
-  (a, b, c) = ok (on_tokio program)
-  want_a = Some first
-  want_b = Some (second.clone ())
-  assert_eq! \-> a \-> want_a
-  assert_eq! \-> b \-> want_b
-  assert_eq! \-> c \-> None
-  reopened = (open_file path).flat_map (\st -> using st (site_setting (.to_string "example.org")))
-  again = ok (on_tokio reopened)
-  assert_eq! \-> again \-> want_b
+  write = (open_file (path.clone ())).flat_map (\st -> using st (stored_one custom))
+  assert_eq! \-> ok (on_tokio write) \-> custom
+  reopened = (open_file path).flat_map (\st -> using st (site_settings (.to_string "example.org")))
+  assert_eq! \-> ok (on_tokio reopened) \-> custom
   std::fs::remove_dir_all (&dir) |> .ok
 
-test "a database that cannot be opened falls back to memory, with a warning on the log"
+test "temp_file_layer removes its database when the scope closes"
+  path = temp_path ()
+  n = path.clone ()
+  assert! \-> n.ends_with "state.db"
+  program = ((site_settings (.to_string "x")) : Effect<SiteSettings, StateError, StateEnv>).provide_layer (temp_file_layer_at n)
+  assert_eq! \-> ok (on_tokio program) \-> SiteSettings::default ()
+  gone = std::path::Path::new (&path) |> .exists
+  assert! \-> !gone
+
+test "file_layer fails on an unopenable path instead of falling back"
+  dir = temp_dir "strict"
+  std::fs::create_dir_all (&dir) |> .expect "made"
+  blocker = dir.join "file"
+  std::fs::write (&blocker) "x" |> .expect "written"
+  path = blocker.join "state.db" |> .to_string_lossy |> .into_owned
+  exit = on_tokio (((site_settings (.to_string "x")) : Effect<SiteSettings, StateError, StateEnv>).provide_layer (file_layer path))
+  assert! \-> failed (&exit)
+  std::fs::remove_dir_all (&dir) |> .ok
+
+test "an unopenable path falls back to a memory database with exactly one warn line"
   dir = temp_dir "fallback"
   std::fs::create_dir_all (&dir) |> .expect "made"
   blocker = dir.join "file"
   std::fs::write (&blocker) "not a directory" |> .expect "written"
   path = blocker.join "vwebbrowser/state.db" |> .to_string_lossy |> .into_owned
   (log, mem) = crate::log::memory id_effect_logger::LogLevel::Debug
-  one = js "{\"zoom\":1}"
-  program = (stored_one (one.clone ())).provide_layer ((crate::log::layer log).provide_to (layer_at (Some path)))
-  got = ok (on_tokio program)
-  want = Some one
-  assert_eq! \-> got \-> want
+  program = (stored_one custom).provide_layer ((crate::log::layer log).provide_to (layer_at (Some path)))
+  assert_eq! \-> ok (on_tokio program) \-> custom
   lines = crate::log::lines (&mem)
   assert_eq! \-> lines.len () \-> 1
   assert! \-> lines[0].contains "keeping state in memory only"
@@ -488,3 +607,10 @@ bumped st v =
     ~client_of(&st).execute(SET_VERSION_SQL, &[SqlValue::Text(VERSION_KEY.to_string()), SqlValue::I64(v)]).map_err(StateError::from);
     ~closed(st);
     ()
+
+rust """
+  #[cfg(test)]
+  fn failed<A>(exit: &Exit<A, StateError>) -> bool {
+      matches!(exit, Exit::Failure(_))
+  }
+"""
