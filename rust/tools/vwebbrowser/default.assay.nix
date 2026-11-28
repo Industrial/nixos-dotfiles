@@ -21,7 +21,7 @@ in
     voltaicPinnedExactly =
       assay.eq [manifest.build-dependencies.voltaic-driver manifest.build-dependencies.voltaic-diag] ["=0.3.0" "=0.3.0"];
     idEffectPinnedExactly =
-      assay.eq [manifest.dependencies.id_effect manifest.dependencies.id_effect_tokio manifest.dependencies.id_effect_cli] ["=0.13.0" "=0.13.0" "=0.13.0"];
+      assay.eq [manifest.dependencies.id_effect manifest.dependencies.id_effect_tokio manifest.dependencies.id_effect_cli manifest.dependencies.id_effect_sql.version] ["=0.13.0" "=0.13.0" "=0.13.0" "=0.13.0"];
 
     # Standalone crate: its own lockfile, never a member of rust/Cargo.toml.
     isStandalone = assay.eq (manifest.workspace or null) {};
@@ -33,8 +33,12 @@ in
     wrappedForGApps = assay.eq (builtins.elem "wrap-gapps-hook" (names pkg.nativeBuildInputs)) true;
     # Without glib-networking every https:// page fails with a TLS error.
     hasGlibNetworking = assay.eq (builtins.elem "glib-networking" (names pkg.buildInputs)) true;
-    # System libraries are linked from nixpkgs: the hook stays on.
-    linksSystemLibs = assay.eq (pkg.dontCargoUseSystemLibs or false) false;
+    # GTK and WebKit link through pkg-config whatever the hook says; it is off
+    # so libsqlite3-sys (sqlx, src/state.vlt) builds its bundled SQLite
+    # instead of linking a libsqlite3 that is not in the inputs (#170).
+    bundlesSqlite = assay.eq (pkg.dontCargoUseSystemLibs or false) true;
+    # The migrations are embedded with include_str!: they must be in the source.
+    shipsMigrations = assay.eq (builtins.pathExists "${pkg.src}/migrations/0001_site_settings.sql") true;
 
     linuxOnly =
       assay.eq [(builtins.all (lib.hasSuffix "-linux") pkg.meta.platforms) (builtins.elem "x86_64-linux" pkg.meta.platforms)] [true true];

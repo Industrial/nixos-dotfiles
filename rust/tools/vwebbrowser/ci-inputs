@@ -12,3 +12,5 @@ pango
 gdk-pixbuf
 graphene
 harfbuzz
+# No sqlite: sqlx-sqlite builds its bundled copy (default.nix sets
+# dontCargoUseSystemLibs so the package does the same).

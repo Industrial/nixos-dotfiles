@@ -1,0 +1,616 @@
+-- vwebbrowser's state store: one SQLite database at
+-- $XDG_DATA_HOME/vwebbrowser/state.db (default ~/.local/share), as the
+-- `State` capability over an id_effect_sql `SqlClient`. History, sessions,
+-- bookmarks, downloads, permissions and site settings all live here, each
+-- leaf adding its own tables with its own migration.
+--
+-- Migrations are versioned SQL files in `migrations/` (sqlx-cli naming,
+-- `<VERSION>_<DESCRIPTION>.sql`), embedded at compile time and read with
+-- id_effect_sql's `Migrator::from_files`, which parses names, orders them and
+-- rejects duplicates. Its `run` engine is PostgreSQL's (advisory locks,
+-- `DEFAULT now()`), so this module applies them on SQLite itself: the
+-- schema version lives in the `meta` table, and each pending migration runs
+-- in one transaction with the update of that version, so a failing script
+-- leaves the database at the version before it. A database whose version is
+-- newer than every migration here (a newer browser wrote it) is refused, not
+-- touched.
+--
+-- The browser always starts: when the file cannot be opened or migrated
+-- (permissions, a corrupt file, a newer schema), the layer warns through the
+-- Log and runs on a private in-memory database instead.
+
+import std::sync::Arc
+import id_effect::{Effect, ExitKind, HNil, Layer, caps, die, effect, fail, from_async, hlist, succeed, suspend}
+import id_effect_sql::{SqlClient, SqlError, SqlRow, SqlValue, with_transaction}
+import id_effect_sql::migrate::{MigrateError, Migration, Migrator}
+import id_effect_sql::serde_json::Value
+import id_effect_sql::sqlite::{SqlitePoolConfig, SqliteSqlClient, sqlite_pool_from_config}
+import crate::log::LogEnv
+
+-- The database file under the data directory.
+export const STATE_FILE : &str = "vwebbrowser/state.db"
+
+-- The schema-version row of `meta`.
+export const VERSION_KEY : &str = "schema_version"
+
+const META_DDL : &str = "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY NOT NULL, value INTEGER NOT NULL)"
+
+const VERSION_SQL : &str = "SELECT value FROM meta WHERE key = ?1"
+
+const SET_VERSION_SQL : &str = "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value"
+
+const GET_SITE_SQL : &str = "SELECT json FROM site_settings WHERE host = ?1"
+
+const SET_SITE_SQL : &str = "INSERT INTO site_settings (host, json, updated_at) VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ON CONFLICT (host) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at"
+
+rust """
+  /// The migrations, embedded at compile time: `(file name, script)`, one per
+  /// file in `migrations/`. A new migration is a new file and a new line here.
+  pub const MIGRATIONS: &[(&str, &str)] = &[(
+      "0001_site_settings.sql",
+      include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/0001_site_settings.sql")),
+  )];
+"""
+
+-- Errors
+
+-- What the store can fail with. The live layer never does (it falls back
+-- to memory); the effects over an open State can.
+export data StateError
+  = Open { path String, detail String }
+  | Migrate { detail String }
+  | Newer { found i64, known i64 }
+  | Sql { detail String }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+instance std::fmt::Display StateError
+  fmt : &self -> &mut std::fmt::Formatter<'_> -> std::fmt::Result
+  fmt self f = case self of
+    StateError::Open { path, detail } -> write! \-> f \-> "cannot open the state database #{path}: #{detail} (set XDG_DATA_HOME to a writable directory)"
+    StateError::Migrate { detail } -> write! \-> f \-> "cannot migrate the state database: #{detail}"
+    StateError::Newer { found, known } -> write! \-> f \-> "the state database is at schema version #{found}, newer than this browser's #{known}"
+    StateError::Sql { detail } -> write! \-> f \-> "state database: #{detail}"
+
+instance From SqlError StateError
+  from : SqlError -> Self
+  from e = StateError::Sql { detail = e.to_string () }
+
+instance From MigrateError StateError
+  from : MigrateError -> Self
+  from e = StateError::Migrate { detail = e.to_string () }
+
+-- The capability
+
+-- The open database.
+#[derive(Clone)]
+export data State { client Arc<dyn SqlClient> }
+
+export type StateEnv = caps!(State)
+
+-- A State over `client` (already migrated, or a fake).
+export over : Arc<dyn SqlClient> -> State
+over client = State { client }
+
+-- The client, for the leaves' own queries.
+export client_of : &State -> Arc<dyn SqlClient>
+client_of st = Arc::clone (&st.client)
+
+-- A ready State as a layer (fakes, tests).
+export layer : given <E: Send + 'static> State -> Layer<StateEnv, E>
+layer st = Layer::succeed (hlist![st])
+
+-- Pure core
+
+-- The embedded migrations.
+export migrator : Result<Migrator, StateError>
+migrator = Migrator::from_files (MIGRATIONS.iter () |> .copied) |> .map_err StateError::from
+
+-- The newest version among `migrations` (0 for none).
+export latest : &[Migration] -> i64
+latest migrations = migrations |> .iter |> .map (\m -> m.version ()) |> .max |> .unwrap_or 0
+
+-- What is left to apply on a database at `current`, ascending; a database
+-- newer than every migration is refused.
+export pending : &[Migration] -> i64 -> Result<Vec<Migration>, StateError>
+pending migrations current =
+  known = latest migrations
+  if current > known
+    Err (StateError::Newer { found = current, known })
+  else
+    mut left = migrations |> .iter |> .filter (\m -> m.version () > current) |> .cloned |> .collect : Vec<Migration>
+    left.sort_by_key (\m -> m.version ())
+    Ok left
+
+-- The version a `meta` lookup returned (0 when the row is missing).
+export version_in : &[SqlRow] -> Result<i64, StateError>
+version_in rows = case rows.first () of
+  None -> Ok 0
+  Some r -> (r.get "value" : Result<i64, SqlError>) |> .map_err StateError::from
+
+-- The database file from XDG_DATA_HOME (absolute) or HOME; None with neither.
+export state_path : Option<String> -> Option<String> -> Option<String>
+state_path xdg home =
+  abs = \v : &String -> v.starts_with "/"
+  case xdg |> .filter abs of
+    Some d -> Some ("#{d.trim_end_matches '/'}/#{STATE_FILE}")
+    None -> home |> .filter abs |> .map (\h -> "#{h.trim_end_matches '/'}/.local/share/#{STATE_FILE}")
+
+lifted : given <A: Send + 'static> Result<A, StateError> -> Effect<A, StateError, HNil>
+lifted r = case r of
+  Ok a -> succeed a
+  Err e -> fail e
+
+-- Edge: migrations
+
+-- The schema version of the database behind `client`, creating `meta` if
+-- it is missing.
+export schema_version : Arc<dyn SqlClient> -> Effect<i64, StateError, HNil>
+schema_version client =
+  effect!
+    ~client.execute(META_DDL, &[]).map_err(StateError::from);
+    let rows = ~client.query(VERSION_SQL, &[SqlValue::Text(VERSION_KEY.to_string())]).map_err(StateError::from);
+    ~suspend(move || lifted(version_in(&rows)))
+
+-- One migration and the version bump, in one transaction.
+apply_one : Arc<dyn SqlClient> -> Migration -> Effect<i64, StateError, HNil>
+apply_one client m =
+  version = m.version ()
+  script = m.sql () |> .to_string
+  with_transaction client (move \tx -> applied_in tx script version)
+
+applied_in : Arc<dyn id_effect_sql::SqlTransaction> -> String -> i64 -> Effect<i64, StateError, HNil>
+applied_in tx script version =
+  effect!
+    ~tx.execute(&script, &[]).map_err(StateError::from);
+    ~tx.execute(SET_VERSION_SQL, &[SqlValue::Text(VERSION_KEY.to_string()), SqlValue::I64(version)]).map_err(StateError::from);
+    version
+
+rust """
+  /// `migrations` applied one after another, in order; the versions applied.
+  fn applied_all(
+      client: std::sync::Arc<dyn id_effect_sql::SqlClient>,
+      migrations: Vec<id_effect_sql::migrate::Migration>,
+  ) -> id_effect::Effect<Vec<i64>, StateError, id_effect::HNil> {
+      migrations.into_iter().fold(id_effect::succeed(Vec::new()), |done, m| {
+          let client = std::sync::Arc::clone(&client);
+          done.flat_map(move |mut versions: Vec<i64>| {
+              apply_one(client, m).map(move |v| {
+                  versions.push(v);
+                  versions
+              })
+          })
+      })
+  }
+"""
+
+-- Every pending migration of `source` on `client`; the versions applied
+-- (empty when the database is current).
+export migrate_with : Migrator -> Arc<dyn SqlClient> -> Effect<Vec<i64>, StateError, HNil>
+migrate_with source client =
+  effect!
+    let current = ~schema_version(Arc::clone(&client));
+    let left = ~suspend(move || lifted(pending(source.migrations(), current)));
+    ~applied_all(client, left)
+
+-- The embedded migrations on `client`.
+export migrate : Arc<dyn SqlClient> -> Effect<Vec<i64>, StateError, HNil>
+migrate client =
+  case migrator of
+    Ok m -> migrate_with m client
+    Err e -> fail e
+
+-- Edge: opening
+
+rust """
+  /// A SQLite client for `config`, its pool connected.
+  fn connected(
+      config: id_effect_sql::sqlite::SqlitePoolConfig,
+      path: String,
+  ) -> id_effect::Effect<std::sync::Arc<dyn id_effect_sql::SqlClient>, StateError, id_effect::HNil> {
+      from_async(move || async move {
+          match sqlite_pool_from_config(config).await {
+              Ok(pool) => Ok(std::sync::Arc::new(SqliteSqlClient::new(pool)) as std::sync::Arc<dyn id_effect_sql::SqlClient>),
+              Err(e) => Err(StateError::Open { path, detail: e.0.to_string() }),
+          }
+      })
+  }
+"""
+
+-- A database for `config` with the embedded migrations applied.
+export opened_with : SqlitePoolConfig -> String -> Effect<State, StateError, HNil>
+opened_with config path =
+  effect!
+    let client = ~connected(config, path);
+    ~migrate(Arc::clone(&client));
+    over(client)
+
+-- The directory of `path`, created on demand.
+made_dir : &str -> Result<(), StateError>
+made_dir path =
+  case std::path::Path::new path |> .parent of
+    None -> Ok (())
+    Some dir -> std::fs::create_dir_all dir |> .map_err (\e -> StateError::Open { path = .to_string path, detail = e.to_string () })
+
+-- The database file at `path`, its directory created, migrated.
+export open_file : String -> Effect<State, StateError, HNil>
+open_file path =
+  effect!
+    let p = path.clone();
+    ~suspend(move || lifted(made_dir(&p)));
+    ~opened_with(SqlitePoolConfig::file(&path), path)
+
+-- A private in-memory database, migrated (gone when the State is closed).
+export open_memory : Effect<State, StateError, HNil>
+open_memory = opened_with (SqlitePoolConfig::memory ()) (.to_string ":memory:")
+
+-- The file named by `path`, or an error naming why there is none.
+opened_at : Option<String> -> Effect<State, StateError, HNil>
+opened_at path = case path of
+  Some p -> open_file p
+  None -> fail (StateError::Open { path = .to_string "(none)", detail = .to_string "neither XDG_DATA_HOME nor HOME is set" })
+
+-- An open attempt that cannot fail: the State or why it is missing.
+attempt : given <E: Send + 'static> Option<String> -> Effect<Result<State, StateError>, E, HNil>
+attempt path = (opened_at path).map Ok |> .catch (\e -> succeed (Err e))
+
+-- The warning for a fallback, if there was one.
+export fallback_note : &Result<State, StateError> -> Option<String>
+fallback_note tried = case tried of
+  Ok _ -> None
+  Err e -> Some ("#{e}; keeping state in memory only")
+
+warned : given <E: Send + 'static> Option<String> -> Effect<(), E, LogEnv>
+warned note = case note of
+  Some m -> crate::log::warn m
+  None -> succeed (())
+
+-- The opened State, or an in-memory one. An in-memory SQLite that cannot
+-- open is a broken process, not a state the browser can run in: a defect.
+settled : given <E: Send + 'static> Result<State, StateError> -> Effect<State, E, HNil>
+settled tried = case tried of
+  Ok st -> succeed st
+  Err _ -> open_memory |> .catch (\e -> die ("in-memory state database: #{e}"))
+
+-- The file at `path`, or, when it cannot be opened or migrated, an
+-- in-memory database and one warning on the Log.
+export open_or_memory : given <E: Send + 'static> Option<String> -> Effect<State, E, LogEnv>
+open_or_memory path =
+  effect!
+    let tried = ~attempt::<E>(path);
+    ~warned::<E>(fallback_note(&tried));
+    ~settled::<E>(tried)
+
+closed : State -> Effect<(), id_effect::Never, HNil>
+closed st = st.client.close ()
+
+-- The store at `path` (or in memory), as a resource: opened when the layer
+-- is built, its pool closed when the scope closes. Never fails.
+export layer_at : given <E: Send + 'static> Option<String> -> Layer<StateEnv, E, LogEnv>
+layer_at path = Layer::acquire_release (move \-> (open_or_memory (path.clone ())).map (\st -> hlist![st])) (\env _kind : ExitKind -> closed (State::clone (&env.0)))
+
+-- What the browser runs with: the file named by the process environment.
+export live_or_memory_layer : given <E: Send + 'static> Layer<StateEnv, E, LogEnv>
+live_or_memory_layer = layer_at (live_path ())
+
+-- The database file the process environment names.
+export live_path : Option<String>
+live_path = state_path (std::env::var "XDG_DATA_HOME" |> .ok) (std::env::var "HOME" |> .ok)
+
+-- The file at `path`, as a resource; a failure to open or migrate fails
+-- the build with `E::from`.
+export file_layer : given <E: From<StateError> + Send + 'static> String -> Layer<StateEnv, E>
+file_layer path = Layer::acquire_release (move \-> ((open_file (path.clone ())).map_err E::from).map (\st -> hlist![st])) (\env _kind : ExitKind -> closed (State::clone (&env.0)))
+
+-- Strict live: the file the environment names, failing the build when it
+-- cannot be opened (the browser uses live_or_memory_layer).
+export live_layer : given <E: From<StateError> + Send + 'static> Layer<StateEnv, E>
+live_layer = Layer::acquire_release (move \-> ((opened_at (live_path ())).map_err E::from).map (\st -> hlist![st])) (\env _kind : ExitKind -> closed (State::clone (&env.0)))
+
+rust """
+  static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+  /// A fresh database path under the temp directory, unique in this process.
+  pub fn temp_path() -> String {
+      let n = NEXT_TEMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+      std::env::temp_dir()
+          .join(format!("vwebbrowser-state-{}-{n}", std::process::id()))
+          .join("state.db")
+          .to_string_lossy()
+          .into_owned()
+  }
+"""
+
+-- `st` closed and the directory of `path` removed.
+removed : State -> String -> Effect<(), id_effect::Never, HNil>
+removed st path =
+  effect!
+    ~closed(st);
+    if let Some(dir) = std::path::Path::new(&path).parent() { let _ = std::fs::remove_dir_all(dir); }
+    ()
+
+-- A migrated database in a fresh temp file, removed when the scope closes
+-- (tests: a real SQLite, no display).
+export temp_file_layer : given <E: From<StateError> + Send + 'static> Layer<StateEnv, E>
+temp_file_layer = temp_file_layer_at (temp_path ())
+
+-- The same at a chosen path (its directory is removed after).
+export temp_file_layer_at : given <E: From<StateError> + Send + 'static> String -> Layer<StateEnv, E>
+temp_file_layer_at path =
+  gone = path.clone ()
+  Layer::acquire_release (move \-> ((open_file (path.clone ())).map_err E::from).map (\st -> hlist![st])) (move \env _kind : ExitKind -> removed (State::clone (&env.0)) (gone.clone ()))
+
+-- Site settings
+
+rust """
+  /// What is stored per host, as one JSON document in `site_settings.json`.
+  /// A field missing from the document takes its default, so a later leaf
+  /// adds a field here and needs no migration; fields this build does not
+  /// know (a newer one wrote them) are kept in `extra` and written back.
+  #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+  #[serde(default)]
+  pub struct SiteSettings {
+      /// Page zoom, 1.0 being 100%.
+      pub zoom: f64,
+      /// Whether the site may run JavaScript.
+      pub javascript: bool,
+      /// Fields this build does not know, preserved as they are.
+      #[serde(flatten)]
+      pub extra: id_effect_sql::serde_json::Map<String, Value>,
+  }
+
+  impl Default for SiteSettings {
+      fn default() -> Self {
+          Self { zoom: 1.0, javascript: true, extra: id_effect_sql::serde_json::Map::new() }
+      }
+  }
+
+  /// The settings a lookup returned: the defaults when the host has none.
+  pub fn settings_in(rows: &[SqlRow]) -> Result<SiteSettings, StateError> {
+      match rows.first() {
+          None => Ok(SiteSettings::default()),
+          Some(r) => {
+              let text: String = r.get("json")?;
+              id_effect_sql::serde_json::from_str(&text)
+                  .map_err(|e| StateError::Sql { detail: format!("site_settings.json: {e}") })
+          }
+      }
+  }
+
+  /// `s` as the stored JSON document.
+  pub fn settings_json(s: &SiteSettings) -> Result<String, StateError> {
+      id_effect_sql::serde_json::to_string(s)
+          .map_err(|e| StateError::Sql { detail: format!("site_settings.json: {e}") })
+  }
+"""
+
+-- The settings for `host`: what was stored, or the defaults.
+export site_settings : given <E: From<StateError> + Send + 'static> String -> Effect<SiteSettings, E, StateEnv>
+site_settings host =
+  effect!
+    let st = ~State;
+    let rows = ~st.client.query(GET_SITE_SQL, &[SqlValue::Text(host)]).map_err(StateError::from).map_err(E::from);
+    ~suspend(move || lifted(settings_in(&rows))).map_err(E::from)
+
+-- Store `s` as the settings for `host`, replacing what was there and
+-- stamping updated_at.
+export put_site_settings : given <E: From<StateError> + Send + 'static> String -> SiteSettings -> Effect<(), E, StateEnv>
+put_site_settings host s =
+  effect!
+    let st = ~State;
+    let json = ~suspend(move || lifted(settings_json(&s))).map_err(E::from);
+    ~st.client.execute(SET_SITE_SQL, &[SqlValue::Text(host), SqlValue::Text(json)]).map_err(StateError::from).map_err(E::from);
+    ()
+
+-- Tests
+
+#[cfg(test)]
+import id_effect::Exit
+#[cfg(test)]
+import id_effect_tokio::TokioRuntime
+
+-- An effect run on tokio, as sqlx needs.
+#[cfg(test)]
+on_tokio : given <A: Send + 'static> Effect<A, StateError, HNil> -> Exit<A, StateError>
+on_tokio eff =
+  rt = TokioRuntime::new_current_thread () |> .expect "a tokio runtime"
+  rt.block_on (rt.run eff)
+
+#[cfg(test)]
+ok : given <A: Send + 'static> Exit<A, StateError> -> A
+ok exit = case exit of
+  Exit::Success a -> a
+  Exit::Failure cause -> panic! \-> "expected success, got #{cause:?}"
+
+#[cfg(test)]
+temp_dir : &str -> std::path::PathBuf
+temp_dir name =
+  dir = std::env::temp_dir () |> .join (format! \-> "vwebbrowser-state-#{name}-#{std::process::id ()}")
+  std::fs::remove_dir_all (&dir) |> .ok
+  dir
+
+#[cfg(test)]
+memory_client : Effect<Arc<dyn SqlClient>, StateError, HNil>
+memory_client = connected (SqlitePoolConfig::memory ()) (.to_string ":memory:")
+
+#[cfg(test)]
+tables_of : Arc<dyn SqlClient> -> Effect<Vec<String>, StateError, HNil>
+tables_of client = client.query "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name" (&[]) |> .map_err StateError::from |> .map (\rows -> rows.iter () |> .map (\r -> r.get "name" |> .expect "a name") |> .collect)
+
+test "the embedded migrations parse and start at version 1"
+  m = migrator |> .expect "the migrations parse"
+  assert_eq! \-> latest (m.migrations ()) \-> 1
+  assert_eq! \-> m.migrations ()[0].description () \-> "site settings"
+
+test "pending: ascending, only newer versions; a newer database is refused"
+  m = Migrator::from_files (.to_vec ([("0002_b.sql", "SELECT 2"), ("0001_a.sql", "SELECT 1")])) |> .expect "parse"
+  versions = \l : Vec<Migration> -> l.iter () |> .map (\x -> x.version ()) |> .collect : Vec<i64>
+  assert_eq! \-> versions (pending (m.migrations ()) 0 |> .expect "ok") \-> .to_vec ([1, 2])
+  assert_eq! \-> versions (pending (m.migrations ()) 1 |> .expect "ok") \-> .to_vec ([2])
+  assert! \-> pending (m.migrations ()) 2 |> .expect "ok" |> .is_empty
+  assert_eq! \-> pending (m.migrations ()) 3 |> .err \-> Some (StateError::Newer { found = 3, known = 2 })
+
+test "state_path: XDG_DATA_HOME, else ~/.local/share, else none"
+  assert_eq! \-> state_path (Some (.to_string "/d/")) (Some (.to_string "/h")) \-> Some (.to_string "/d/vwebbrowser/state.db")
+  assert_eq! \-> state_path (Some (.to_string "rel")) (Some (.to_string "/h")) \-> Some (.to_string "/h/.local/share/vwebbrowser/state.db")
+  assert_eq! \-> state_path None None \-> None
+
+test "migrate up from empty creates meta and site_settings at the latest version"
+  program = memory_client.flat_map (\c -> (migrate (Arc::clone (&c))).flat_map (move \applied -> (schema_version (Arc::clone (&c))).flat_map (move \v -> (tables_of c).map (move \t -> (applied, v, t)))))
+  (applied, version, tables) = ok (on_tokio program)
+  assert_eq! \-> applied \-> .to_vec ([1])
+  assert_eq! \-> version \-> 1
+  assert_eq! \-> tables \-> .to_vec ([.to_string "meta", .to_string "site_settings"])
+
+test "rerunning the migrations is idempotent: nothing applied, version unchanged"
+  program = memory_client.flat_map (\c -> (migrate (Arc::clone (&c))).flat_map (move \first -> (migrate (Arc::clone (&c))).flat_map (move \second -> (schema_version c).map (move \v -> (first, second, v)))))
+  (first, second, version) = ok (on_tokio program)
+  assert_eq! \-> first \-> .to_vec ([1])
+  assert! \-> second.is_empty ()
+  assert_eq! \-> version \-> 1
+
+test "a later migration applies on top; a failing one leaves the version before it"
+  good = Migrator::from_files (.to_vec ([("0001_a.sql", "CREATE TABLE a (x INTEGER); CREATE TABLE a2 (y INTEGER);"), ("0002_b.sql", "CREATE TABLE b (x INTEGER)")])) |> .expect "parse"
+  bad = Migrator::from_files (.to_vec ([("0001_a.sql", "CREATE TABLE a (x INTEGER); CREATE TABLE a2 (y INTEGER);"), ("0002_b.sql", "CREATE TABLE b (x INTEGER)"), ("0003_c.sql", "CREATE TABLE c (x INTEGER); NOT SQL")])) |> .expect "parse"
+  program = memory_client.flat_map (\c -> (migrate_with good (Arc::clone (&c))).flat_map (move \applied -> (migrate_with bad (Arc::clone (&c))).map (Ok) |> .catch (\e -> succeed (Err e)) |> .flat_map (move \failed -> (schema_version (Arc::clone (&c))).flat_map (move \v -> (tables_of c).map (move \t -> (applied, failed, v, t))))))
+  (applied, failed, version, tables) = ok (on_tokio program)
+  assert_eq! \-> applied \-> .to_vec ([1, 2])
+  assert! \-> failed.is_err ()
+  assert_eq! \-> version \-> 2
+  assert_eq! \-> tables \-> .to_vec ([.to_string "a", .to_string "a2", .to_string "b", .to_string "meta"])
+
+-- Settings with every field set away from its default, an unknown field
+-- included.
+#[cfg(test)]
+custom : SiteSettings
+custom =
+  mut s = SiteSettings::default ()
+  s.zoom := 1.5
+  s.javascript := false
+  s.extra.insert (.to_string "from_a_newer_leaf") (Value::from "kept")
+  s
+
+-- Writes, reads and the stored updated_at: a host never written, the
+-- first write, a replacing second write.
+#[cfg(test)]
+type Reads = (SiteSettings, SiteSettings, SiteSettings, String)
+
+#[cfg(test)]
+round_trip : SiteSettings -> Effect<Reads, StateError, StateEnv>
+round_trip first =
+  effect!
+    let none = ~site_settings::<StateError>("example.org".to_string());
+    ~put_site_settings::<StateError>("example.org".to_string(), first.clone());
+    let a = ~site_settings::<StateError>("example.org".to_string());
+    let mut second = first;
+    second.zoom = 0.5;
+    ~put_site_settings::<StateError>("example.org".to_string(), second);
+    let b = ~site_settings::<StateError>("example.org".to_string());
+    let st = ~State;
+    let rows = ~st.client.query("SELECT updated_at FROM site_settings WHERE host = 'example.org'", &[]).map_err(StateError::from);
+    let stamp: String = rows[0].get("updated_at").expect("updated_at");
+    (none, a, b, stamp)
+
+-- `eff` on the State, which is closed after.
+#[cfg(test)]
+using : given <A: Send + 'static> State -> Effect<A, StateError, StateEnv> -> Effect<A, StateError, HNil>
+using st eff =
+  effect!
+    let got = ~eff.provide_layer(layer::<StateError>(st.clone()));
+    ~closed(st);
+    got
+
+#[cfg(test)]
+stored_one : SiteSettings -> Effect<SiteSettings, StateError, StateEnv>
+stored_one s =
+  effect!
+    ~put_site_settings::<StateError>("example.org".to_string(), s);
+    ~site_settings::<StateError>("example.org".to_string())
+
+test "site_settings: defaults when absent; a round trip preserves every field, unknown ones too, and stamps updated_at"
+  (none, a, b, stamp) = ok (on_tokio (((round_trip custom) : Effect<Reads, StateError, StateEnv>).provide_layer (temp_file_layer ())))
+  assert_eq! \-> none \-> SiteSettings::default ()
+  assert_eq! \-> a \-> custom
+  assert_eq! \-> b.zoom \-> 0.5
+  assert_eq! \-> b.extra \-> custom.extra
+  assert! \-> !b.javascript
+  assert_eq! \-> stamp.len () \-> 24
+  assert! \-> stamp.ends_with "Z"
+
+test "a document missing fields reads them as defaults"
+  doc = .to_vec ([SqlRow::from_pairs ([("json", "{\"zoom\":2.0}")])])
+  got = settings_in (&doc) |> .expect "decodes"
+  assert_eq! \-> got.zoom \-> 2.0
+  assert! \-> got.javascript
+
+test "site settings survive closing and reopening the file"
+  dir = temp_dir "reopen"
+  path = dir.join "vwebbrowser/state.db" |> .to_string_lossy |> .into_owned
+  write = (open_file (path.clone ())).flat_map (\st -> using st (stored_one custom))
+  assert_eq! \-> ok (on_tokio write) \-> custom
+  reopened = (open_file path).flat_map (\st -> using st (site_settings (.to_string "example.org")))
+  assert_eq! \-> ok (on_tokio reopened) \-> custom
+  std::fs::remove_dir_all (&dir) |> .ok
+
+test "temp_file_layer removes its database when the scope closes"
+  path = temp_path ()
+  n = path.clone ()
+  assert! \-> n.ends_with "state.db"
+  program = ((site_settings (.to_string "x")) : Effect<SiteSettings, StateError, StateEnv>).provide_layer (temp_file_layer_at n)
+  assert_eq! \-> ok (on_tokio program) \-> SiteSettings::default ()
+  gone = std::path::Path::new (&path) |> .exists
+  assert! \-> !gone
+
+test "file_layer fails on an unopenable path instead of falling back"
+  dir = temp_dir "strict"
+  std::fs::create_dir_all (&dir) |> .expect "made"
+  blocker = dir.join "file"
+  std::fs::write (&blocker) "x" |> .expect "written"
+  path = blocker.join "state.db" |> .to_string_lossy |> .into_owned
+  exit = on_tokio (((site_settings (.to_string "x")) : Effect<SiteSettings, StateError, StateEnv>).provide_layer (file_layer path))
+  assert! \-> failed (&exit)
+  std::fs::remove_dir_all (&dir) |> .ok
+
+test "an unopenable path falls back to a memory database with exactly one warn line"
+  dir = temp_dir "fallback"
+  std::fs::create_dir_all (&dir) |> .expect "made"
+  blocker = dir.join "file"
+  std::fs::write (&blocker) "not a directory" |> .expect "written"
+  path = blocker.join "vwebbrowser/state.db" |> .to_string_lossy |> .into_owned
+  (log, mem) = crate::log::memory id_effect_logger::LogLevel::Debug
+  program = (stored_one custom).provide_layer ((crate::log::layer log).provide_to (layer_at (Some path)))
+  assert_eq! \-> ok (on_tokio program) \-> custom
+  lines = crate::log::lines (&mem)
+  assert_eq! \-> lines.len () \-> 1
+  assert! \-> lines[0].contains "keeping state in memory only"
+  assert! \-> lines[0].contains "WARN"
+  std::fs::remove_dir_all (&dir) |> .ok
+
+test "a corrupt file and a newer schema fall back to memory too"
+  dir = temp_dir "corrupt"
+  std::fs::create_dir_all (&dir) |> .expect "made"
+  corrupt = dir.join "corrupt.db"
+  std::fs::write (&corrupt) ([7u8; 4096]) |> .expect "written"
+  tried = on_tokio ((attempt (Some (corrupt.to_string_lossy () |> .into_owned))) : Effect<Result<State, StateError>, StateError, HNil>)
+  assert! \-> ok tried |> .is_err
+  newer = dir.join "newer.db" |> .to_string_lossy |> .into_owned
+  bump = (open_file (newer.clone ())).flat_map (\st -> bumped st 99)
+  ok (on_tokio bump)
+  refused = ok (on_tokio ((attempt (Some newer)) : Effect<Result<State, StateError>, StateError, HNil>))
+  assert_eq! \-> refused.err () \-> Some (StateError::Newer { found = 99, known = 1 })
+  std::fs::remove_dir_all (&dir) |> .ok
+
+-- The schema version of `st` set to `v` by hand (a newer browser's database), then closed.
+#[cfg(test)]
+bumped : State -> i64 -> Effect<(), StateError, HNil>
+bumped st v =
+  effect!
+    ~client_of(&st).execute(SET_VERSION_SQL, &[SqlValue::Text(VERSION_KEY.to_string()), SqlValue::I64(v)]).map_err(StateError::from);
+    ~closed(st);
+    ()
+
+rust """
+  #[cfg(test)]
+  fn failed<A>(exit: &Exit<A, StateError>) -> bool {
+      matches!(exit, Exit::Failure(_))
+  }
+"""
