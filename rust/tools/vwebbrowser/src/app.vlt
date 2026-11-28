@@ -633,3 +633,39 @@ test "a reopened tab whose parent is gone goes back to the top level at its old 
   assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 4, url = s "https://home.example/", load = true }))
   assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 5, url = s "https://child.example/2", load = true }))
   assert! \-> logged (&r) "no closed tab to reopen"
+
+-- History (history.vlt).
+
+#[cfg(test)]
+query_texts : &Run -> Vec<(String, Vec<SqlValue>)>
+query_texts r = r.sql.recorded_queries ()
+
+test "a committed web page is recorded and its row follows the title; vwb: pages and empty titles are not"
+  sql = id_effect_sql::TestSqlClient::new ()
+  sql.script_query crate::history::INSERT_SQL (.to_vec ([SqlRow::from_pairs (.to_vec ([("id", SqlValue::I64 42)]))]))
+  t = tab 1
+  events = .to_vec ([UiEvent::LoadStarted t (s "https://home.example/"), UiEvent::LoadCommitted t, UiEvent::TitleChanged t (s "Home"), UiEvent::LoadFinished t, UiEvent::TitleChanged t (String::new ()), UiEvent::LoadStarted t (s "vwb:history"), UiEvent::LoadCommitted t, UiEvent::TitleChanged t (s "History (1)"), UiEvent::WindowClosed])
+  r = ran_on (with_vars (homepage_vars ()) (scenario events)) sql
+  assert_exit_success (&r.exit) (&())
+  inserts = query_texts (&r) |> .into_iter |> .filter (\q -> q.0 == crate::history::INSERT_SQL) |> .collect : Vec<(String, Vec<SqlValue>)>
+  assert_eq! \-> inserts.len () \-> 1
+  assert_eq! \-> inserts[0].1 \-> .to_vec ([SqlValue::Text (s "https://home.example/"), SqlValue::Text (String::new ()), SqlValue::Text (s "home.example")])
+  retitles = r.sql.recorded_executes () |> .into_iter |> .filter (\e -> e.0 == crate::history::RETITLE_SQL) |> .map (\e -> e.1) |> .collect : Vec<Vec<SqlValue>>
+  assert_eq! \-> retitles \-> .to_vec ([.to_vec ([SqlValue::I64 42, SqlValue::Text (s "Home")])])
+
+test "Ctrl+H opens vwb:history; a search loads the page for its query in the tab; a delete reloads the history pages"
+  t = tab 2
+  page = s "vwb:history"
+  searched = s "vwb:history?q=rust"
+  events = .to_vec ([UiEvent::HistoryRequested, UiEvent::UriChanged t (page.clone ()), UiEvent::InternalAction { tab = t, uri = s "vwb-action:history/search?q=rust" }, UiEvent::UriChanged t (searched.clone ()), UiEvent::InternalAction { tab = t, uri = s "vwb-action:history/delete?id=3" }, UiEvent::InternalPageRequested { tab = t, request = 1, uri = searched.clone () }, UiEvent::HistoryRequested, UiEvent::WindowClosed])
+  r = ran (scenario events)
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = t, url = page.clone (), load = true }))
+  assert_eq! \-> r.sent |> .iter |> .filter (\c -> matches!(c, UiCmd::OpenTab { .. })) |> .count \-> 2
+  assert! \-> r.sent.contains (&(UiCmd::Navigate t (searched.clone ())))
+  assert! \-> r.sent.contains (&(UiCmd::Reload t))
+  assert! \-> r.sql.recorded_executes () |> .iter |> .any (\e -> e.0 == crate::history::DELETE_SQL && e.1 == vec![SqlValue::I64(3)])
+  assert! \-> query_texts (&r) |> .iter |> .any (\q -> q.0 == crate::history::SEARCH_SQL && q.1 == vec![SqlValue::Text("%rust%".to_string())])
+  answers = r.sent |> .iter |> .filter_map response_of |> .collect : Vec<(u64, String)>
+  assert! \-> answers[0].1.contains "<title>History: rust (0)</title>"
+  assert_eq! \-> selects (&r) |> .last |> .copied \-> Some (t)

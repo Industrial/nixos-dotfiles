@@ -120,7 +120,7 @@ export data UiCmd
 -- (`cancelled` when the user cancelled it). LaunchFailed: OpenFile or
 -- ShowInFolder could not run. DownloadsRequested: Ctrl+J or the indicator.
 --
--- ReopenClosedRequested: Ctrl+Shift+T.
+-- ReopenClosedRequested: Ctrl+Shift+T. HistoryRequested: Ctrl+H.
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -138,6 +138,7 @@ export data UiEvent
   | NewTabRequested
   | CloseRequested TabId
   | ReopenClosedRequested
+  | HistoryRequested
   | SelectRequested TabId
   | NextTabRequested
   | PrevTabRequested

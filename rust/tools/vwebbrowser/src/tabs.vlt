@@ -40,6 +40,7 @@ import crate::log::Log
 import crate::nav::{NavError, NavEvent, NavHandle, NavState}
 import crate::omnibox::{OmniboxError, Target}
 import crate::session::SessionTab
+import crate::history::Outcome
 import crate::settings::{HwAccel, Settings}
 import crate::state::{StateEnv, StateError}
 import crate::tabtree::TabTree
@@ -47,9 +48,10 @@ import crate::ui::{TabId, TabRow, TreeSnapshot, Ui, UiCmd, UiEvent, UiEvents, Vi
 
 -- One tab: what the sidebar shows of it, and its navigation machine with the
 -- state the machine last answered. `pending`: a restored tab whose page has
--- not loaded yet (it loads the first time it is selected).
+-- not loaded yet (it loads the first time it is selected). `visit`: the
+-- history row of the page it shows (history.vlt), which follows its title.
 #[derive(Clone)]
-export data TabInfo { export title String, export uri String, export nav NavHandle, export state NavState, export pending bool }
+export data TabInfo { export title String, export uri String, export nav NavHandle, export state NavState, export pending bool, export visit Option<u64> }
 
 -- A closed tab, as Ctrl+Shift+T reopens it: its address and title, its
 -- parent then (None: a top-level tab) and its index among its siblings.
@@ -178,7 +180,7 @@ export opened : &State -> Option<TabId> -> String -> NavHandle -> bool -> (State
 opened st parent uri nav select =
   (tree, id) = placed (&st.tree) parent
   mut tabs = st.tabs.clone ()
-  tabs.insert id (TabInfo { title = String::new (), uri, nav, state = NavState::Blank, pending = false })
+  tabs.insert id (TabInfo { title = String::new (), uri, nav, state = NavState::Blank, pending = false, visit = None })
   (State { tree, tabs, selected = chosen st.selected id select, closed = st.closed.clone () }, id)
 
 -- The selection once `closed` is closed: `after` if it was the selected one.
@@ -219,7 +221,7 @@ export reopened_in : &State -> &ClosedTab -> NavHandle -> (State, TabId)
 reopened_in st gone nav =
   (tree, id) = crate::tabtree::open_at (&st.tree) gone.parent gone.index
   mut tabs = st.tabs.clone ()
-  tabs.insert id (TabInfo { title = gone.title.clone (), uri = gone.uri.clone (), nav, state = NavState::Blank, pending = false })
+  tabs.insert id (TabInfo { title = gone.title.clone (), uri = gone.uri.clone (), nav, state = NavState::Blank, pending = false, visit = None })
   mut stack = st.closed.clone ()
   stack.truncate (stack.len () |> .saturating_sub 1)
   (State { tree, tabs, selected = Some id, closed = stack }, id)
@@ -284,7 +286,7 @@ restored_state saved machines select =
     id = row.0.0
     tab = row.0.1
     load = selected == Some id
-    tabs.insert id (TabInfo { title = tab.title.clone (), uri = tab.url.clone (), nav = row.1, state = NavState::Blank, pending = !load })
+    tabs.insert id (TabInfo { title = tab.title.clone (), uri = tab.url.clone (), nav = row.1, state = NavState::Blank, pending = !load, visit = None })
     cmds.push (UiCmd::OpenTab { id, url = tab.url.clone (), load })
     cmds.push (UiCmd::SetAddress id (tab.url.clone ()))
   if selected is Some s
@@ -481,8 +483,87 @@ retitle id title =
   effect!
     let st = ~now();
     let info = info_of(&st, id)?;
-    ~commit(with_info(&st, id, TabInfo { title, ..info }));
+    let visit = info.visit;
+    ~commit(with_info(&st, id, TabInfo { title: title.clone(), ..info }));
+    ~visit_retitled(visit, title);
     Flow::Continue
+
+-- History (history.vlt).
+
+-- The tab's history row takes its page's title. An empty title (a load
+-- starting clears it) is the old page going, not a title.
+visit_retitled : Option<u64> -> String -> Effect<(), TabsError, TabsEnv>
+visit_retitled visit title = case visit of
+  Some v -> if title.trim ().is_empty ()
+    succeed (())
+  else
+    retitled_visit v title
+  None -> succeed (())
+
+retitled_visit : u64 -> String -> Effect<(), TabsError, TabsEnv>
+retitled_visit v title =
+  effect!
+    ~crate::history::retitled::<TabsError>(v, title)
+
+-- A load committed: the machine steps, then the page is recorded (web
+-- pages and files only) and the tab remembers its row, for the title.
+committed : TabId -> Effect<Flow, TabsError, TabsEnv>
+committed id =
+  effect!
+    let flow = ~nav_event(id, NavEvent::Committed);
+    let st = ~now();
+    let info = info_of(&st, id)?;
+    let now_committed = matches!(info.state, NavState::Committed { .. });
+    let uri = crate::nav::display_uri(&info.state).to_string();
+    ~visit_noted(id, uri, now_committed);
+    flow
+
+visit_noted : TabId -> String -> bool -> Effect<(), TabsError, TabsEnv>
+visit_noted id uri now_committed =
+  if now_committed
+    noted_visit id uri
+  else
+    succeed (())
+
+noted_visit : TabId -> String -> Effect<(), TabsError, TabsEnv>
+noted_visit id uri =
+  effect!
+    let visit = ~visit_of(uri);
+    let st = ~now();
+    let info = info_of(&st, id)?;
+    ~store(with_info(&st, id, TabInfo { visit, ..info }));
+    ()
+
+visit_of : String -> Effect<Option<u64>, TabsError, TabsEnv>
+visit_of uri =
+  if crate::history::recorded (&uri)
+    recorded_visit uri
+  else
+    succeed None
+
+recorded_visit : String -> Effect<Option<u64>, TabsError, TabsEnv>
+recorded_visit uri =
+  effect!
+    ~crate::history::visited::<TabsError>(uri)
+
+history_page : String -> Effect<String, TabsError, TabsEnv>
+history_page uri =
+  effect!
+    ~crate::history::page_now::<TabsError>(uri)
+
+-- An action from vwb:history: a search or an opened visit loads in the
+-- tab; a deletion reloads every history page.
+history_action : TabId -> crate::pages::Action -> Effect<Flow, TabsError, TabsEnv>
+history_action tab action =
+  effect!
+    let outcome = ~crate::history::act::<TabsError>(action);
+    ~followed(tab, outcome)
+
+followed : TabId -> crate::history::Outcome -> Effect<Flow, TabsError, TabsEnv>
+followed tab outcome = case outcome of
+  Outcome::Refresh -> (refresh_page crate::history::PAGE).map (\_ -> Flow::Continue)
+  Outcome::Show uri -> sent (UiCmd::Navigate tab uri)
+  Outcome::Ignored -> debug_on ("tab #{tab.id}: that history entry is gone")
 
 -- The page's uri changed: the row and the address bar follow it.
 reuri : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
@@ -649,6 +730,8 @@ page_html : String -> Effect<String, TabsError, TabsEnv>
 page_html uri = case crate::pages::page_of (&uri) of
   Some page -> if page == crate::downloads::PAGE
     downloads_page ()
+  else if page == crate::history::PAGE
+    history_page (uri.clone ())
   else
     succeed (crate::pages::not_found (&uri))
   None -> succeed (crate::pages::not_found (&uri))
@@ -676,6 +759,8 @@ acted : TabId -> crate::pages::Action -> Effect<Flow, TabsError, TabsEnv>
 acted tab action =
   if action.page == crate::downloads::PAGE
     download_action action
+  else if action.page == crate::history::PAGE
+    history_action tab action
   else
     warn_on ("tab #{tab.id}: no internal page offers the action #{action.page}/#{action.verb}")
 
@@ -697,10 +782,14 @@ refused_internal tab uri =
 
 -- Every tab showing vwb:downloads reloads, so it shows the change.
 refresh_downloads : Effect<(), TabsError, TabsEnv>
-refresh_downloads =
+refresh_downloads = refresh_page crate::downloads::PAGE
+
+-- Every tab showing the internal page `page` reloads.
+refresh_page : &'static str -> Effect<(), TabsError, TabsEnv>
+refresh_page page =
   effect!
     let st = ~now();
-    ~each_cmd(showing(&st, crate::downloads::PAGE).into_iter().map(UiCmd::Reload).collect())
+    ~each_cmd(showing(&st, page).into_iter().map(UiCmd::Reload).collect())
 
 -- A download event: the service's step, then (for a change the page lists,
 -- not mere progress, which the page refreshes for itself) the open pages.
@@ -720,15 +809,20 @@ refreshed_if refresh =
 
 -- Ctrl+J: the tab showing vwb:downloads, else a new one.
 show_downloads : Effect<Flow, TabsError, TabsEnv>
-show_downloads =
+show_downloads = show_page crate::downloads::PAGE
+
+-- Ctrl+J / Ctrl+H: the tab showing the internal page `page`, else a new
+-- one.
+show_page : &'static str -> Effect<Flow, TabsError, TabsEnv>
+show_page page =
   effect!
     let st = ~now();
-    ~downloads_in(showing(&st, crate::downloads::PAGE).first().copied())
+    ~page_in(page, showing(&st, page).first().copied())
 
-downloads_in : Option<TabId> -> Effect<Flow, TabsError, TabsEnv>
-downloads_in tab = case tab of
+page_in : &'static str -> Option<TabId> -> Effect<Flow, TabsError, TabsEnv>
+page_in page tab = case tab of
   Some id -> select_tab id
-  None -> open_top (crate::pages::href_text (&(crate::pages::page_href crate::downloads::PAGE)) |> .to_string)
+  None -> open_top (crate::pages::href_text (&(crate::pages::page_href page)) |> .to_string)
 
 -- The downloads an earlier run left, at start. A store that cannot answer
 -- must not stop the browser: it starts with an empty list.
@@ -754,7 +848,7 @@ handle event = case event of
   UiEvent::UriChanged id uri -> reuri id uri
   UiEvent::LoadStarted id uri -> started id (uri.clone ()) (NavEvent::Started uri)
   UiEvent::LoadRedirected id uri -> started id (uri.clone ()) (NavEvent::Redirected uri)
-  UiEvent::LoadCommitted id -> nav_event id NavEvent::Committed
+  UiEvent::LoadCommitted id -> committed id
   UiEvent::LoadFinished id -> nav_event id NavEvent::Finished
   UiEvent::Progress id p -> nav_event id (NavEvent::Progress p)
   UiEvent::LoadFailed id why -> nav_event id (NavEvent::LoadFailed why)
@@ -781,6 +875,7 @@ handle event = case event of
   UiEvent::InternalAction { tab, uri } -> internal_action tab uri
   UiEvent::InternalRefused { tab, uri } -> refused_internal tab uri
   UiEvent::DownloadsRequested -> show_downloads ()
+  UiEvent::HistoryRequested -> show_page crate::history::PAGE
   UiEvent::DownloadStarted { key, uri } -> downloaded (crate::downloads::started key uri) true
   UiEvent::DownloadDestination { key, suggested } -> downloaded (crate::downloads::destination key suggested) false
   UiEvent::DownloadCreated { key, path } -> downloaded (crate::downloads::created key path) true

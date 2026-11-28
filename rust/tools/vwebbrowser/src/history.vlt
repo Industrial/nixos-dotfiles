@@ -26,17 +26,17 @@ export const PAGE : &str = "history"
 -- The most rows the page lists.
 export const LIMIT : usize = 500
 
-const INSERT_SQL : &str = "INSERT INTO visits (url, title, host) VALUES (?1, ?2, ?3) RETURNING id"
+export const INSERT_SQL : &str = "INSERT INTO visits (url, title, host) VALUES (?1, ?2, ?3) RETURNING id"
 
-const RETITLE_SQL : &str = "UPDATE visits SET title = ?2 WHERE id = ?1"
+export const RETITLE_SQL : &str = "UPDATE visits SET title = ?2 WHERE id = ?1"
 
 const RECENT_SQL : &str = "SELECT id, url, title, visited_at FROM visits ORDER BY visited_at DESC, id DESC LIMIT 500"
 
-const SEARCH_SQL : &str = "SELECT id, url, title, visited_at FROM visits WHERE title LIKE ?1 ESCAPE '!' OR url LIKE ?1 ESCAPE '!' ORDER BY visited_at DESC, id DESC LIMIT 500"
+export const SEARCH_SQL : &str = "SELECT id, url, title, visited_at FROM visits WHERE title LIKE ?1 ESCAPE '!' OR url LIKE ?1 ESCAPE '!' ORDER BY visited_at DESC, id DESC LIMIT 500"
 
 const URL_SQL : &str = "SELECT url FROM visits WHERE id = ?1"
 
-const DELETE_SQL : &str = "DELETE FROM visits WHERE id = ?1"
+export const DELETE_SQL : &str = "DELETE FROM visits WHERE id = ?1"
 
 -- One visit: a committed load of `url`, at `visited_at` (UTC, ISO 8601).
 export data Visit { export id u64, export url String, export title String, export visited_at String }
