@@ -1,0 +1,31 @@
+<!doctype html>
+<!-- HTML5 video: a 1 s VP9 WebM and a 1 s H.264 MP4, both generated at build
+     time with ffmpeg. Each must fire `playing`. The tab opens in the
+     background, so playback is (re)started when it becomes visible. -->
+<html>
+<head><meta charset="utf-8"><title>LOADING</title></head>
+<body>
+<video id="webm" src="test.webm" muted loop playsinline width="64" height="64"></video>
+<video id="mp4" src="test.mp4" muted loop playsinline width="64" height="64"></video>
+<script>
+  const types = { webm: 'video/webm; codecs="vp9"', mp4: 'video/mp4; codecs="avc1.42E01E"' };
+  const played = new Set();
+  let failed = false;
+  const fail = (why) => { failed = true; document.title = "FAIL-video-" + why; };
+  const videos = Object.keys(types).map((id) => document.getElementById(id));
+  for (const v of videos) {
+    if (v.canPlayType(types[v.id]) === "") fail("cantplay-" + v.id);
+    v.addEventListener("playing", () => {
+      played.add(v.id);
+      if (!failed && played.size === videos.length) document.title = "VIDEO-OK";
+    });
+    v.addEventListener("error", () => fail("error-" + v.id + "-" + (v.error ? v.error.code : "?")));
+  }
+  const start = () => {
+    for (const v of videos) if (!played.has(v.id)) v.play().catch(() => {});
+  };
+  document.addEventListener("visibilitychange", start);
+  start();
+</script>
+</body>
+</html>
