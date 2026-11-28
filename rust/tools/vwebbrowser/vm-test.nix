@@ -16,12 +16,21 @@
 # viewport-sized target=_blank link: each click opens the next fixture as a
 # background child tab, and Ctrl+Tab then walks the tree depth-first.
 #
+# Blocking (src/blocker.vlt): the browser loads the package's filter lists
+# plus a test list that blocks tracker.test. blocking.html asks tracker.test
+# for an image (BLOCK-OK when blocked, ALLOW-OK when loaded; nginx counts the
+# requests). The shield switches blocking off for site.test, and the switch
+# must survive a restart. The browser log shows the lists compiled on the
+# first start and reused from the cache on the next.
+#
 # CI does not build VM tests on pull requests (only the STIG job, on main), so
 # this is run by hand, e.g. on drakkar through .tmp/vnla/vmtest.sh.
 {pkgs}: let
   inherit (pkgs) lib;
   vwebbrowser = pkgs.callPackage ./default.nix {};
   host = "site.test";
+  # Listed in the test filter list below (blocking.html asks it for an image).
+  tracker = "tracker.test";
 
   # A test CA and a leaf for site.test, generated at build time. GnuTLS
   # (glib-networking) wants the CA's basicConstraints and keyUsage explicit.
@@ -33,7 +42,7 @@
     openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
       -keyout site.key -out site.csr -subj "/CN=${host}"
     printf '%s\n' "basicConstraints=critical,CA:FALSE" "keyUsage=critical,digitalSignature" \
-      "extendedKeyUsage=serverAuth" "subjectAltName=DNS:${host}" > ext.cnf
+      "extendedKeyUsage=serverAuth" "subjectAltName=DNS:${host},DNS:${tracker}" > ext.cnf
     openssl x509 -req -in site.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
       -out site.pem -days 3650 -extfile ext.cnf
   '';
@@ -50,6 +59,17 @@
     src="-f lavfi -i testsrc=size=64x64:rate=10:duration=1"
     ffmpeg -nostdin -loglevel error $src -c:v libvpx-vp9 -b:v 100k $out/test.webm
     ffmpeg -nostdin -loglevel error $src -c:v libx264 -pix_fmt yuv420p -movflags +faststart $out/test.mp4
+    ffmpeg -nostdin -loglevel error -f lavfi -i color=c=red:s=1x1 -frames:v 1 $out/pixel.gif
+  '';
+
+  # The filter lists the browser loads: the package's own (EasyList and
+  # EasyPrivacy, so WebKit compiling them is part of the test), plus a test
+  # list that blocks tracker.test, converted by the package's filtergen.
+  filters = pkgs.runCommand "vwebbrowser-test-filters" {} ''
+    mkdir $out
+    ln -s ${vwebbrowser}/share/vwebbrowser/filters/*.json $out/
+    echo '||${tracker}^' > test.txt
+    ${vwebbrowser}/bin/vwebbrowser-filtergen $out test=test.txt
   '';
 
   # Runs the browser as the session user and records its exit status, so the
@@ -59,6 +79,7 @@
     export XDG_RUNTIME_DIR=/run/user/$(id -u)
     export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
     export VWEBBROWSER_HARDWARE_ACCELERATION=never
+    export VWEBBROWSER_FILTER_DIR=${filters}
     rm -f /tmp/vwb.exit
     ${lib.getExe vwebbrowser} "$1" > /tmp/vwb.log 2>&1
     echo $? > /tmp/vwb.exit
@@ -77,6 +98,14 @@ in
           sslCertificateKey = "${certs}/site.key";
           root = site;
         };
+        # The "tracker": pixel.gif, each request counted in its own log.
+        virtualHosts.${tracker} = {
+          onlySSL = true;
+          sslCertificate = "${certs}/site.pem";
+          sslCertificateKey = "${certs}/site.key";
+          root = site;
+          extraConfig = "access_log /var/log/nginx/tracker.log;";
+        };
       };
     };
 
@@ -90,7 +119,7 @@ in
         memorySize = 3072;
         cores = 2;
       };
-      networking.hosts.${nodes.server.networking.primaryIPAddress} = [host];
+      networking.hosts.${nodes.server.networking.primaryIPAddress} = [host tracker];
       security.pki.certificateFiles = ["${certs}/ca.pem"];
       fonts.packages = [pkgs.dejavu_fonts pkgs.noto-fonts];
       environment.variables.VWEBBROWSER_HARDWARE_ACCELERATION = "never";
@@ -160,5 +189,47 @@ in
           status = client.succeed("cat /tmp/vwb.exit").strip()
           client.execute("cat /tmp/vwb.log >&2")
           assert status == "0", f"vwebbrowser exited {status}"
+
+      vwb_log = "/home/alice/.local/state/vwebbrowser/log"
+
+      def tracker_hits() -> int:
+          return int(server.succeed("grep -c 'GET /pixel.gif' /var/log/nginx/tracker.log || true").strip() or "0")
+
+      def close_and_wait(title: str) -> None:
+          client.succeed(as_alice(f"wmctrl -c {title}"))
+          client.wait_for_file("/tmp/vwb.exit", timeout=60)
+          assert client.succeed("cat /tmp/vwb.exit").strip() == "0"
+
+      with subtest("the lists were compiled on the first start, and WebKit took all of them"):
+          client.succeed(f"grep -q 'filter list easylist-.*compiled in' {vwb_log}")
+          client.succeed(f"grep -q 'filter list easyprivacy-.*compiled in' {vwb_log}")
+          client.succeed(f"grep -q 'filter list test-.*compiled in' {vwb_log}")
+          client.fail(f"grep -q 'is not applied' {vwb_log}")
+          client.succeed(f"grep -h 'compiled in' {vwb_log} >&2")
+
+      with subtest("the tracker request is blocked by default; the cache is reused on the second start"):
+          client.succeed(as_alice("${launch} https://${host}/blocking.html >/dev/null 2>&1 &"))
+          wait_title("BLOCK-OK")
+          assert tracker_hits() == 0, "the blocked request reached the tracker"
+          client.succeed(f"grep -q 'filter list easylist-.*reused the compiled cache' {vwb_log}")
+
+      with subtest("the shield switches blocking off for the site: the page reloads and the tracker loads"):
+          # The shield is the toolbar's last button, at the window's top right.
+          client.succeed(as_alice(
+              "sh -c 'eval $(xdotool getactivewindow getwindowgeometry --shell);"
+              " xdotool mousemove --window $WINDOW $((WIDTH - 22)) 22 click 1'"
+          ))
+          try:
+              wait_title("ALLOW-OK", timeout=120)
+          finally:
+              client.screenshot("shield")
+          assert tracker_hits() >= 1
+          client.succeed(f"grep -q 'blocking switched off for ${host}' {vwb_log}")
+
+      with subtest("the switch survives a restart"):
+          close_and_wait("ALLOW-OK")
+          client.succeed(as_alice("${launch} https://${host}/blocking.html >/dev/null 2>&1 &"))
+          wait_title("ALLOW-OK")
+          close_and_wait("ALLOW-OK")
     '';
   }
