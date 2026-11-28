@@ -14,7 +14,10 @@
 --   run     consume, with the session saver beside it: the Tabs cell's
 --           changes as a Stream, debounced (session::SAVE_DELAY_MS), each
 --           written whole to the store; when the consumer ends, the last
---           pending change is written before the program quits.
+--           pending change is written before the program quits. Beside
+--           it too, the suggester: the address bar's edits, debounced
+--           (suggest::DEBOUNCE_MS), each answered with its dropdown unless
+--           a newer edit came meanwhile.
 --
 -- Session (session.vlt): `start` rebuilds the saved tree (tabtree::from_rows)
 -- with fresh TabIds. Only the selected tab loads; the others are `pending`
@@ -69,13 +72,14 @@ export data State { export tree TabTree, export tabs BTreeMap<TabId, TabInfo>, e
 export initial : State
 initial = State { tree = crate::tabtree::empty (), tabs = BTreeMap::new (), selected = None, closed = Vec::new () }
 
--- The capability: the one cell the State lives in.
+-- The capability: the one cell the State lives in, and the address bar's
+-- edits waiting for their suggestions (suggest.vlt).
 #[derive(Clone)]
-export data Tabs { export cell SubscriptionRef<State> }
+export data Tabs { export cell SubscriptionRef<State>, export typed crate::suggest::Typed }
 
 -- A fresh, empty Tabs.
 export fresh : Tabs
-fresh = Tabs { cell = SubscriptionRef::new (initial ()) }
+fresh = Tabs { cell = SubscriptionRef::new (initial ()), typed = crate::suggest::fresh () }
 
 export type TabsCell = caps!(Tabs)
 
@@ -732,6 +736,67 @@ refused id current message =
     ~cmd(UiCmd::SetAddress(id, current));
     Flow::Continue
 
+-- Suggestions (suggest.vlt).
+
+-- Every open tab and its address.
+export open_uris : &State -> Vec<(TabId, String)>
+open_uris st = st.tabs |> .iter |> .map (\p -> (*p.0, p.1.uri.clone ())) |> .collect
+
+-- An edit of the address bar: it is the newest one now, and it waits for
+-- the suggester.
+typed : TabId -> u64 -> String -> Effect<Flow, TabsError, TabsEnv>
+typed tab seq text =
+  effect!
+    let tabs = ~Tabs;
+    tabs.typed.latest.store(seq, Ordering::SeqCst);
+    let _ = ~tabs.typed.queue.try_offer::<TabsError, HNil>(crate::suggest::Typing { tab, seq, text });
+    Flow::Continue
+
+-- The edits, debounced, each answered; ends when the queue shuts down.
+suggesting : Queue<crate::suggest::Typing> -> Effect<(), TabsError, TabsEnv>
+suggesting typing = Stream::from_queue typing |> .debounce (Duration::from_millis crate::suggest::DEBOUNCE_MS) |> .run_for_each_effect suggested
+
+-- The dropdown for one edit, sent unless a newer edit was typed while the
+-- store answered (the seq guard). It never fails: a store that cannot
+-- answer is logged and leaves the history out, and a refused command is
+-- the consumer's to notice.
+suggested : crate::suggest::Typing -> Effect<(), TabsError, TabsEnv>
+suggested t =
+  effect!
+    let settings = ~Settings;
+    let found = ~candidates_for(t.text.clone());
+    let st = ~now();
+    let tabs = ~Tabs;
+    let latest = tabs.typed.latest.load(Ordering::SeqCst);
+    let items = crate::suggest::suggestions(&found, &open_uris(&st), t.tab, &t.text, &settings.search_template);
+    ~answered(crate::suggest::answer(latest, t.tab, t.seq, items))
+
+answered : Option<UiCmd> -> Effect<(), TabsError, TabsEnv>
+answered c = case c of
+  Some x -> (cmd x).catch (\_ -> succeed (()))
+  None -> succeed (())
+
+candidates_for : String -> Effect<Vec<crate::suggest::Candidate>, TabsError, TabsEnv>
+candidates_for q =
+  if q.trim ().is_empty ()
+    succeed (Vec::new ())
+  else
+    looked_up_candidates q
+
+looked_up_candidates : String -> Effect<Vec<crate::suggest::Candidate>, TabsError, TabsEnv>
+looked_up_candidates q =
+  effect!
+    let outcome = ~candidates_outcome(q);
+    ~candidates_noted(outcome)
+
+candidates_outcome : String -> Effect<Result<Vec<crate::suggest::Candidate>, TabsError>, TabsError, StateEnv>
+candidates_outcome q = (crate::suggest::found q).map (\c -> Ok c) |> .catch (\e -> succeed (Err e))
+
+candidates_noted : Result<Vec<crate::suggest::Candidate>, TabsError> -> Effect<Vec<crate::suggest::Candidate>, TabsError, TabsEnv>
+candidates_noted outcome = case outcome of
+  Ok c -> succeed c
+  Err e -> (warn_on ("suggestions: #{e}")).map (\_ -> Vec::new ())
+
 -- Blocking (blocker.vlt).
 
 -- The open tabs whose page is on `host`.
@@ -994,6 +1059,7 @@ handle event = case event of
   UiEvent::BookmarkEdited { id, title, folder } -> bookmark_edited id title folder
   UiEvent::BookmarkRemoved id -> bookmark_removed id
   UiEvent::BookmarksRequested -> show_page crate::bookmarks::PAGE
+  UiEvent::AddressTyping { tab, seq, text } -> typed tab seq text
 
 -- An event that failed: dropped (stale tab, silent machine) or, when the
 -- window refused a command, the end of the program.
@@ -1133,9 +1199,13 @@ run =
     let tabs = ~Tabs;
     let changes = ~tabs.cell.subscribe::<TabsError, HNil>(&scope);
     let saver = ~saving(changes).fork();
+    let typing = tabs.typed.queue.clone();
+    let suggester = ~suggesting(typing.clone()).fork();
     let outcome = ~consumed();
     ~scope.close(ExitKind::Success);
+    ~typing.shutdown::<TabsError, HNil>();
     ~saver.join::<TabsEnv>();
+    ~suggester.join::<TabsEnv>();
     ~settled(outcome)
 
 consumed : Effect<Result<(), TabsError>, TabsError, TabsEnv>

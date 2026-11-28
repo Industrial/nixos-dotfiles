@@ -37,7 +37,9 @@ or the window, exits 0. A usage error exits 2, and a failure exits 1.
 | F5, Ctrl+R | Reload |
 | Alt+Left / Alt+Right | Back / Forward |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab, depth-first through the tree |
-| Escape (address bar) | Restore the page's address |
+| Up / Down (address bar) | Move through the suggestions |
+| Enter (address bar) | Open the selected suggestion, else what was typed |
+| Escape (address bar) | Close the suggestions and restore the page's address |
 
 ## Configuration
 
@@ -144,6 +146,19 @@ Open, Delete and a folder to move it to; deleting a folder moves what it held
 up to its parent. Its search box (`vwb:bookmarks?q=…`) lists the bookmarks
 whose title or address contains the text, each with its folder. Bookmarks and
 folders live in the state database (`bookmarks`, `folders`).
+
+## Address-bar suggestions
+
+Typing in the address bar opens a dropdown under it: up to 8 visited or
+bookmarked pages whose address or title contains the text, then a search for
+the text as the last entry. Pages whose address (without `https://` and
+`www.`) or title starts with the text come first, then by frecency: each visit
+counts by its age (within 4 days 100, 14 days 70, 31 days 50, 90 days 30,
+older 10), and a bookmark adds 140. A page already open in another tab is
+offered as "Switch to tab". The lookup waits until typing pauses for 80 ms,
+and an answer for older text is never shown over newer text. The dropdown
+never takes the keyboard focus: Up/Down move its selection, Enter or a click
+opens a row, and Escape closes it.
 
 ## Internal pages
 

@@ -51,5 +51,6 @@ voltaic!(downloads);
 voltaic!(history);
 voltaic!(session);
 voltaic!(bookmarks);
+voltaic!(suggest);
 
 pub mod gtk_edge;

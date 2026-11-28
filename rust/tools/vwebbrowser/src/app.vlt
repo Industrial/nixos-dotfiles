@@ -707,6 +707,46 @@ test "Ctrl+D bookmarks the page and opens the popover on it; its edits and Remov
   stars = r.sent |> .iter |> .filter (\c -> matches!(c, UiCmd::SetBookmarked { tab: x, .. } if x.id == 1)) |> .count
   assert! \-> stars >= 3
 
+-- Address-bar suggestions (suggest.vlt).
+
+#[cfg(test)]
+suggestions_of : &UiCmd -> Option<(TabId, u64, Vec<crate::ui::Suggestion>)>
+suggestions_of c = case c of
+  UiCmd::ShowSuggestions { tab, seq, items } -> Some ((*tab, *seq, items.clone ()))
+  _ -> None
+
+#[cfg(test)]
+visit_row : &str -> &str -> SqlRow
+visit_row url title = SqlRow::from_pairs (.to_vec ([("url", SqlValue::Text (s url)), ("title", SqlValue::Text (s title)), ("last", SqlValue::Text (s "2026-11-28T10:00:00.000Z")), ("b0", SqlValue::I64 1), ("b1", SqlValue::I64 0), ("b2", SqlValue::I64 0), ("b3", SqlValue::I64 0), ("b4", SqlValue::I64 0)]))
+
+test "fast typing is answered once, for the newest edit: an open address is a tab switch, the search comes last and Enter on it searches"
+  sql = id_effect_sql::TestSqlClient::new ()
+  sql.script_query crate::suggest::VISITS_SQL (.to_vec ([visit_row "https://example.org/" "Example Domain"]))
+  t = tab 1
+  child = UiEvent::ChildRequested { parent = t, nonce = 1, uri = s "https://example.org/" }
+  typing = .to_vec ([child, UiEvent::AddressTyping { tab = t, seq = 1, text = s "e" }, UiEvent::AddressTyping { tab = t, seq = 2, text = s "ex" }, UiEvent::AddressTyping { tab = t, seq = 3, text = s "exa" }, UiEvent::WindowClosed])
+  r = ran_on (with_vars (homepage_vars ()) (scenario typing)) sql
+  assert_exit_success (&r.exit) (&())
+  answers = r.sent |> .iter |> .filter_map suggestions_of |> .collect : Vec<(TabId, u64, Vec<crate::ui::Suggestion>)>
+  assert_eq! \-> answers.len () \-> 1
+  assert_eq! \-> answers[0].0 \-> t
+  assert_eq! \-> answers[0].1 \-> 3
+  items = answers[0].2.clone ()
+  assert_eq! \-> items.len () \-> 2
+  assert_eq! \-> items[0] \-> crate::ui::Suggestion { title = s "Example Domain", url = s "https://example.org/", kind = crate::ui::SuggestionKind::Switch (tab 2) }
+  assert_eq! \-> items[1].kind \-> crate::ui::SuggestionKind::Search
+  assert! \-> query_texts (&r) |> .iter |> .any (\q -> q.0 == crate::suggest::VISITS_SQL && q.1 == vec![SqlValue::Text("%exa%".to_string())])
+  search = items[1].url.clone ()
+  assert! \-> search.contains "exa"
+  entered = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([UiEvent::AddressEntered t (search.clone ()), UiEvent::WindowClosed]))))
+  assert! \-> entered.sent.contains (&(UiCmd::Navigate t search))
+
+test "an emptied address bar is answered with no suggestions, and the store is not asked"
+  r = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([UiEvent::AddressTyping { tab = tab 1, seq = 1, text = s "  " }, UiEvent::WindowClosed]))))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::ShowSuggestions { tab = tab 1, seq = 1, items = Vec::new () }))
+  assert! \-> !(query_texts (&r) |> .iter |> .any (\q -> q.0 == crate::suggest::VISITS_SQL))
+
 #[cfg(test)]
 before_open : &Run -> u64 -> bool
 before_open r id =

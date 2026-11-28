@@ -31,6 +31,20 @@ export data FilterList { export id String, export path String }
 export data FolderChoice { export id u64, export name String }
   deriving (Debug, Clone, PartialEq, Eq)
 
+-- What choosing an address-bar suggestion does (suggest.vlt): load a
+-- visited or bookmarked address, switch to the open tab showing it, or run
+-- the search (its `url` is the search URL).
+export data SuggestionKind
+  = History
+  | Bookmark
+  | Switch TabId
+  | Search
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- One row of the address bar's dropdown.
+export data Suggestion { export title String, export url String, export kind SuggestionKind }
+  deriving (Debug, Clone, PartialEq, Eq)
+
 -- One sidebar row. `depth` is the number of ancestors (0 for a top-level
 -- tab); `progress` is the load bar's fill, 0.0..=1.0, while loading.
 export data TabRow { export id TabId, export depth usize, export title String, export uri String, export loading bool, export progress Option<f64>, export crashed bool, export has_children bool }
@@ -75,6 +89,9 @@ export data TreeSnapshot { export rows Vec<TabRow>, export selected Option<TabId
 --   EditBookmark   the star's popover for the bookmark `id` of the tab: its
 --                  title and folder (None: the top level) to edit, the
 --                  folders to choose from; shown only while `tab` is selected
+--   ShowSuggestions  the address bar's dropdown for the edit `seq` of `tab`
+--                  (empty: hidden); dropped unless `seq` is the edge's
+--                  newest edit and `tab` is selected
 --   Quit           close the window and end the GTK main loop
 export data UiCmd
   = OpenTab { id TabId, url String, load bool }
@@ -103,6 +120,7 @@ export data UiCmd
   | ShowDownloads { active usize, progress Option<f64> }
   | SetBookmarked { tab TabId, bookmarked bool }
   | EditBookmark { tab TabId, id u64, title String, folder Option<u64>, folders Vec<FolderChoice> }
+  | ShowSuggestions { tab TabId, seq u64, items Vec<Suggestion> }
   | Quit
   deriving (Debug, Clone, PartialEq)
 
@@ -138,6 +156,9 @@ export data UiCmd
 -- the tab (the page is bookmarked if it is not, then EditBookmark opens the
 -- popover). BookmarkEdited / BookmarkRemoved come from the popover.
 -- BookmarksRequested: Ctrl+Shift+O.
+--
+-- AddressTyping: the user edited the address bar of `tab`; `seq` rises with
+-- every edit (edge-local), so a late answer for an older text is dropped.
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -183,6 +204,7 @@ export data UiEvent
   | BookmarkEdited { id u64, title String, folder Option<u64> }
   | BookmarkRemoved u64
   | BookmarksRequested
+  | AddressTyping { tab TabId, seq u64, text String }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all
