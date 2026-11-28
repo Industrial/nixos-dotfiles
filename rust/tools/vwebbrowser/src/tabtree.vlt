@@ -198,6 +198,61 @@ depth_of tree id =
       at := parent_of tree p
     Some d
 
+-- Saving and restoring (session.vlt).
+
+-- Every tab in sidebar order with its parent's position in that order
+-- (None for a root): the shape session_tabs stores.
+export positions : &TabTree -> Vec<(TabId, Option<usize>)>
+positions tree =
+  order = depth_first tree
+  at = order |> .iter |> .enumerate |> .map (\e -> (*e.1, e.0)) |> .collect : BTreeMap<TabId, usize>
+  order |> .iter |> .map (\id -> (*id, parent_of tree (*id) |> .and_then (\p -> at.get (&p) |> .copied))) |> .collect
+
+-- A tree from stored rows, one per tab in position order, each its parent's
+-- position (None: a root). Each row gets a fresh TabId, from 1 in row
+-- order, returned alongside. A row whose parent is not an earlier row (a
+-- damaged or hand-edited store) becomes a root rather than being lost.
+export from_rows : &[Option<usize>] -> (TabTree, Vec<TabId>)
+from_rows rows =
+  mut t = empty ()
+  mut ids = Vec::new () : Vec<TabId>
+  for row in rows.iter ().enumerate ()
+    i = row.0
+    under = (*row.1) |> .filter (\p -> *p < i) |> .map (\p -> ids[p])
+    (next, id) = placed_in (&t) under
+    t := next
+    ids.push id
+  (t, ids)
+
+placed_in : &TabTree -> Option<TabId> -> (TabTree, TabId)
+placed_in tree parent = case parent of
+  Some p -> open_child tree p |> .unwrap_or_else (\_ -> open_root tree)
+  None -> open_root tree
+
+-- `id`'s index among its siblings (its parent's children, or the roots).
+export index_in_parent : &TabTree -> TabId -> Option<usize>
+index_in_parent tree id =
+  node = (tree.nodes.get (&id))?
+  siblings_of tree node.parent |> .iter |> .position (\x -> *x == id)
+
+-- A new tab at `index` among `parent`'s children (clamped to their end), or
+-- among the roots when `parent` is None or no longer in the tree: where a
+-- reopened tab goes back to.
+export open_at : &TabTree -> Option<TabId> -> usize -> (TabTree, TabId)
+open_at tree parent index =
+  under = parent |> .filter (\p -> contains tree (*p))
+  (t, id) = adopt tree under
+  mut out = t
+  case under of
+    Some p ->
+      if out.nodes.get_mut (&p) is Some pn
+        at = index.min (pn.children.len ())
+        pn.children.insert at id
+    None ->
+      at = index.min (out.roots.len ())
+      out.roots.insert at id
+  (out, id)
+
 -- Tests.
 
 #[cfg(test)]
@@ -428,3 +483,71 @@ test "random op sequences keep every invariant (seeded LCG, 64 runs of 300 ops)"
       assert_eq! \-> len (&t) \-> opens - closes
       assert_eq! \-> depth_first (&t) |> .len \-> len (&t)
   ()
+
+#[cfg(test)]
+parents : &TabTree -> Vec<Option<usize>>
+parents tree = positions tree |> .into_iter |> .map (\p -> p.1) |> .collect
+
+test "positions: sidebar order with each parent's position"
+  assert_eq! \-> positions (&(sample ())) \-> .to_vec ([(tab 1, None), (tab 3, Some 0), (tab 5, Some 1), (tab 4, Some 0), (tab 2, None)])
+  assert! \-> positions (&(empty ())) |> .is_empty
+
+test "from_rows rebuilds the sample's shape with fresh ids in row order"
+  (t, ids) = from_rows (&(parents (&(sample ()))))
+  assert_eq! \-> ids \-> tabs (.to_vec ([1, 2, 3, 4, 5]))
+  assert_eq! \-> depth_first (&t) \-> ids
+  assert_eq! \-> roots (&t) \-> tabs (.to_vec ([1, 5]))
+  assert_eq! \-> children_of (&t) (tab 1) \-> tabs (.to_vec ([2, 4]))
+  assert_eq! \-> children_of (&t) (tab 2) \-> tabs (.to_vec ([3]))
+  invariants (&t)
+  -- the next tab opened gets the next fresh id
+  (_, six) = open_root (&t)
+  assert_eq! \-> six \-> tab 6
+
+test "from_rows makes a row whose parent is not an earlier row a root"
+  (t, ids) = from_rows (&([Some 0, None, Some 5, Some 1]))
+  assert_eq! \-> roots (&t) \-> .to_vec ([ids[0], ids[1], ids[2]])
+  assert_eq! \-> children_of (&t) (ids[1]) \-> .to_vec ([ids[3]])
+  invariants (&t)
+  (none, no_ids) = from_rows (&(Vec::new ()))
+  assert! \-> is_empty (&none)
+  assert! \-> no_ids.is_empty ()
+
+test "from_rows of positions keeps every random tree's shape (seeded LCG, 64 runs of 120 ops)"
+  for run in 0 .. 64
+    mut t = empty ()
+    mut s = lcg (run + 1000)
+    for _ in 0 .. 120
+      s := lcg s
+      (stepped, _, _) = random_step (&t) (s / 4294967296)
+      t := stepped
+      shape = parents (&t)
+      (u, ids) = from_rows (&shape)
+      invariants (&u)
+      assert_eq! \-> parents (&u) \-> shape
+      assert_eq! \-> depth_first (&u) \-> ids
+      n = u64::try_from (len (&t)) |> .unwrap_or 0
+      fresh = (1 .. n + 1) |> .map tab |> .collect : Vec<TabId>
+      assert_eq! \-> ids \-> fresh
+  ()
+
+test "index_in_parent: the place among the siblings"
+  t = sample ()
+  assert_eq! \-> index_in_parent (&t) (tab 4) \-> Some 1
+  assert_eq! \-> index_in_parent (&t) (tab 2) \-> Some 1
+  assert_eq! \-> index_in_parent (&t) (tab 5) \-> Some 0
+  assert_eq! \-> index_in_parent (&t) (tab 99) \-> None
+
+test "open_at puts a tab back at its index under its parent, else among the roots"
+  (a, six) = open_at (&(sample ())) (Some (tab 1)) 1
+  assert_eq! \-> six \-> tab 6
+  assert_eq! \-> children_of (&a) (tab 1) \-> tabs (.to_vec ([3, 6, 4]))
+  assert_eq! \-> parent_of (&a) six \-> Some (tab 1)
+  (b, _) = open_at (&(sample ())) (Some (tab 1)) 99
+  assert_eq! \-> children_of (&b) (tab 1) \-> tabs (.to_vec ([3, 4, 6]))
+  (c, _) = open_at (&(sample ())) (Some (tab 42)) 1
+  assert_eq! \-> roots (&c) \-> tabs (.to_vec ([1, 6, 2]))
+  (d, _) = open_at (&(sample ())) None 0
+  assert_eq! \-> roots (&d) \-> tabs (.to_vec ([6, 1, 2]))
+  invariants (&a)
+  invariants (&c)
