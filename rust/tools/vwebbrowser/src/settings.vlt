@@ -9,7 +9,13 @@
 --   4. VWEBBROWSER_HOMEPAGE, VWEBBROWSER_SEARCH_TEMPLATE,
 --      VWEBBROWSER_HARDWARE_ACCELERATION, VWEBBROWSER_DEVELOPER_EXTRAS,
 --      VWEBBROWSER_FILTER_DIR (the environment only: the package wrapper sets
---      it to its own filter lists; empty turns blocking off)
+--      it to its own filter lists; empty turns blocking off),
+--      VWEBBROWSER_DOWNLOAD_DIR, VWEBBROWSER_DOWNLOAD_ASK
+--
+-- Downloads: `download_dir` (absolute) is where they are saved; unset, it
+-- is the XDG download directory (XDG_DOWNLOAD_DIR in
+-- $XDG_CONFIG_HOME/user-dirs.dirs), else ~/Downloads. `download_ask = true`
+-- asks where to save each one instead, starting there.
 --
 -- A missing file is no file. The NixOS feature writes the system file
 -- (/etc/xdg/vwebbrowser/config.toml), e.g. SearXNG as the search template.
@@ -46,10 +52,10 @@ export data HwAccel
 
 -- The resolved settings: a capability (`need::<Settings>()`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-export data Settings { export homepage String, export search_template String, export hardware_acceleration HwAccel, export developer_extras bool, export filter_dir Option<String> }
+export data Settings { export homepage String, export search_template String, export hardware_acceleration HwAccel, export developer_extras bool, export filter_dir Option<String>, export download_dir Option<String>, export download_ask bool }
 
 export defaults : Settings
-defaults = Settings { homepage = .to_string DEFAULT_HOMEPAGE, search_template = .to_string DEFAULT_SEARCH_TEMPLATE, hardware_acceleration = HwAccel::Always, developer_extras = false, filter_dir = None }
+defaults = Settings { homepage = .to_string DEFAULT_HOMEPAGE, search_template = .to_string DEFAULT_SEARCH_TEMPLATE, hardware_acceleration = HwAccel::Always, developer_extras = false, filter_dir = None, download_dir = None, download_ask = false }
 
 -- The search URL for `query` (already percent-encoded by the caller).
 export search_url : &Settings -> &str -> String
@@ -77,11 +83,11 @@ instance From ConfigError SettingsError
 -- "environment") is for messages; it is never read from the document.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-export data Partial { #[serde(skip)] export origin String, export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<bool>, #[serde(skip)] export filter_dir Option<String> }
+export data Partial { #[serde(skip)] export origin String, export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<bool>, #[serde(skip)] export filter_dir Option<String>, export download_dir Option<String>, export download_ask Option<bool> }
 
 -- The environment variables settings read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-export data EnvVars { export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<String>, export filter_dir Option<String>, export config_dirs Option<String>, export config_home Option<String>, export home Option<String> }
+export data EnvVars { export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<String>, export filter_dir Option<String>, export download_dir Option<String>, export download_ask Option<String>, export config_dirs Option<String>, export config_home Option<String>, export home Option<String> }
 
 -- Pure core
 
@@ -132,7 +138,10 @@ env_partial vars =
   extras = case &vars.developer_extras of
     Some raw -> Some ((parse_bool "VWEBBROWSER_DEVELOPER_EXTRAS" raw)?)
     None -> None
-  Ok (Partial { origin = .to_string "environment", homepage = vars.homepage.clone (), search_template = vars.search_template.clone (), hardware_acceleration = vars.hardware_acceleration.clone (), developer_extras = extras, filter_dir = vars.filter_dir.clone () |> .filter (\d -> !d.is_empty ()) })
+  ask = case &vars.download_ask of
+    Some raw -> Some ((parse_bool "VWEBBROWSER_DOWNLOAD_ASK" raw)?)
+    None -> None
+  Ok (Partial { origin = .to_string "environment", homepage = vars.homepage.clone (), search_template = vars.search_template.clone (), hardware_acceleration = vars.hardware_acceleration.clone (), developer_extras = extras, filter_dir = vars.filter_dir.clone () |> .filter (\d -> !d.is_empty ()), download_dir = vars.download_dir.clone () |> .filter (\d -> !d.is_empty ()), download_ask = ask })
 
 -- Each source's fields over the previous, then validation against the
 -- source that set the value.
@@ -141,7 +150,7 @@ resolve layers =
   mut s = defaults ()
   for p in layers
     (check p)?
-    s := Settings { homepage = p.homepage.clone () |> .unwrap_or (s.homepage.clone ()), search_template = p.search_template.clone () |> .unwrap_or (s.search_template.clone ()), hardware_acceleration = (hw_over p s.hardware_acceleration)?, developer_extras = p.developer_extras |> .unwrap_or s.developer_extras, filter_dir = p.filter_dir.clone () |> .or (s.filter_dir.clone ()) }
+    s := Settings { homepage = p.homepage.clone () |> .unwrap_or (s.homepage.clone ()), search_template = p.search_template.clone () |> .unwrap_or (s.search_template.clone ()), hardware_acceleration = (hw_over p s.hardware_acceleration)?, developer_extras = p.developer_extras |> .unwrap_or s.developer_extras, filter_dir = p.filter_dir.clone () |> .or (s.filter_dir.clone ()), download_dir = p.download_dir.clone () |> .or (s.download_dir.clone ()), download_ask = p.download_ask |> .unwrap_or s.download_ask }
   Ok s
 
 -- A source's hardware_acceleration over the current one.
@@ -153,12 +162,51 @@ hw_over p was = case &p.hardware_acceleration of
 -- A source's values that need more than their type.
 check : &Partial -> Result<(), SettingsError>
 check p =
+  (check_download_dir p)?
   case &p.search_template of
     Some t -> if t.contains QUERY_PLACEHOLDER
       Ok (())
     else
       Err (SettingsError::Invalid { field = .to_string "search_template", detail = "#{t:?} from #{p.origin} has no {query} placeholder (e.g. https://duckduckgo.com/?q={query})" })
     None -> Ok (())
+
+check_download_dir : &Partial -> Result<(), SettingsError>
+check_download_dir p = case &p.download_dir of
+  Some d -> if d.starts_with "/"
+    Ok (())
+  else
+    Err (SettingsError::Invalid { field = .to_string "download_dir", detail = "#{d:?} from #{p.origin} is not an absolute path" })
+  None -> Ok (())
+
+-- The XDG download directory a user-dirs.dirs document names
+-- (XDG_DOWNLOAD_DIR="$HOME/Downloads", $HOME expanded), when it names an
+-- absolute one; the last such line wins, as in the shell.
+export user_download_dir : &str -> &str -> Option<String>
+user_download_dir text home = text.lines () |> .filter_map (\l -> download_line l home) |> .next_back
+
+download_line : &str -> &str -> Option<String>
+download_line line home =
+  value = (line.trim ().strip_prefix "XDG_DOWNLOAD_DIR=")?
+  dir = value.trim () |> .trim_matches '"' |> .replace "$HOME" (home.trim_end_matches '/')
+  if dir.starts_with "/" && dir.trim_end_matches '/' != home.trim_end_matches '/'
+    Some (dir.trim_end_matches '/' |> .to_string)
+  else
+    None
+
+-- The user-dirs.dirs file: $XDG_CONFIG_HOME, else ~/.config.
+export user_dirs_path : &EnvVars -> Option<String>
+user_dirs_path vars = absolute (&vars.config_home) |> .or_else (\-> absolute (&vars.home) |> .map (\h -> "#{h.trim_end_matches '/'}/.config")) |> .map (\d -> "#{d.trim_end_matches '/'}/user-dirs.dirs")
+
+-- Where downloads go when no source set download_dir: the XDG download
+-- directory (from `user_dirs`, the user-dirs.dirs text), else ~/Downloads;
+-- None with no home at all.
+export default_download_dir : &EnvVars -> Option<String> -> Option<String>
+default_download_dir vars user_dirs =
+  home = absolute (&vars.home)
+  from_file = case (&user_dirs, &home) of
+    (Some text, Some h) -> user_download_dir text h
+    _ -> None
+  from_file |> .or_else (\-> home |> .map (\h -> "#{h.trim_end_matches '/'}/Downloads"))
 
 hw_of : &str -> &str -> Result<HwAccel, SettingsError>
 hw_of origin raw =
@@ -222,12 +270,14 @@ type EnvTuple = (Option<String>, Option<String>, Option<String>, Option<String>,
 
 env_config : Config<EnvVars>
 env_config =
-  Config::all ((Config::optional_string "VWEBBROWSER_HOMEPAGE", Config::optional_string "VWEBBROWSER_SEARCH_TEMPLATE", Config::optional_string "VWEBBROWSER_HARDWARE_ACCELERATION", Config::optional_string "VWEBBROWSER_DEVELOPER_EXTRAS", Config::optional_string "VWEBBROWSER_FILTER_DIR", Config::optional_string "XDG_CONFIG_DIRS", Config::optional_string "XDG_CONFIG_HOME", Config::optional_string "HOME")) |> .map env_vars_of
+  base = Config::all ((Config::optional_string "VWEBBROWSER_HOMEPAGE", Config::optional_string "VWEBBROWSER_SEARCH_TEMPLATE", Config::optional_string "VWEBBROWSER_HARDWARE_ACCELERATION", Config::optional_string "VWEBBROWSER_DEVELOPER_EXTRAS", Config::optional_string "VWEBBROWSER_FILTER_DIR", Config::optional_string "XDG_CONFIG_DIRS", Config::optional_string "XDG_CONFIG_HOME", Config::optional_string "HOME"))
+  downloads = Config::all ((Config::optional_string "VWEBBROWSER_DOWNLOAD_DIR", Config::optional_string "VWEBBROWSER_DOWNLOAD_ASK"))
+  Config::all ((base, downloads)) |> .map env_vars_of
 
-env_vars_of : EnvTuple -> EnvVars
+env_vars_of : (EnvTuple, (Option<String>, Option<String>)) -> EnvVars
 env_vars_of fields =
-  (homepage, search_template, hardware_acceleration, developer_extras, filter_dir, config_dirs, config_home, home) = fields
-  EnvVars { homepage, search_template, hardware_acceleration, developer_extras, filter_dir, config_dirs, config_home, home }
+  ((homepage, search_template, hardware_acceleration, developer_extras, filter_dir, config_dirs, config_home, home), (download_dir, download_ask)) = fields
+  EnvVars { homepage, search_template, hardware_acceleration, developer_extras, filter_dir, download_dir, download_ask, config_dirs, config_home, home }
 
 -- Every file, read in path order, then the merge. Blocking reads: the one
 -- effect that touches files.
@@ -240,7 +290,17 @@ resolved files vars =
   for path in config_paths vars
     text = (files.0.read_text (&path))?
     texts.push ((path, text))
-  resolve (&((sources_of vars texts)?))
+  s = (resolve (&((sources_of vars texts)?)))?
+  case s.download_dir of
+    Some _ -> Ok s
+    None -> with_default_download_dir files vars s
+
+with_default_download_dir : &Files -> &EnvVars -> Settings -> Result<Settings, SettingsError>
+with_default_download_dir files vars s =
+  user_dirs = case user_dirs_path vars of
+    Some path -> (files.0.read_text (&path))?
+    None -> None
+  Ok (Settings { download_dir = default_download_dir vars user_dirs, ...s })
 
 lifted : Result<Settings, SettingsError> -> Effect<Settings, SettingsError, HNil>
 lifted r = case r of
@@ -317,6 +377,10 @@ env_with pairs =
       v.hardware_acceleration := val
     else if k == "VWEBBROWSER_FILTER_DIR"
       v.filter_dir := val
+    else if k == "VWEBBROWSER_DOWNLOAD_DIR"
+      v.download_dir := val
+    else if k == "VWEBBROWSER_DOWNLOAD_ASK"
+      v.download_ask := val
     else
       v.developer_extras := val
   v
@@ -410,7 +474,7 @@ test "the Settings layer, built from injected env and files, provides the merged
   files = files_of (.to_vec ([("/etc/xdg/vwebbrowser/config.toml", "search_template = \"http://localhost:4001/search?q={query}\"\n"), ("/cfg/vwebbrowser/config.toml", "homepage = \"https://start.example\"\n")]))
   program = current () : Effect<Settings, SettingsError, SettingsEnv>
   exit = run_test (program.provide_layer (layer_from vars files))
-  expected = Settings { homepage = .to_string "https://start.example", search_template = .to_string "http://localhost:4001/search?q={query}", hardware_acceleration = HwAccel::Always, developer_extras = true, filter_dir = None }
+  expected = Settings { homepage = .to_string "https://start.example", search_template = .to_string "http://localhost:4001/search?q={query}", hardware_acceleration = HwAccel::Always, developer_extras = true, filter_dir = None, download_dir = None, download_ask = false }
   assert_exit_success (&exit) (&expected)
 
 test "the Settings layer fails with the typed error when a file is malformed"
@@ -419,3 +483,36 @@ test "the Settings layer fails with the typed error when a file is malformed"
   exit = run_test (program.provide_layer (layer_from (Vec::new ()) files)) : Exit<Settings, SettingsError>
   e = expect_exit_failure exit
   assert! \-> matches!(e, SettingsError::Malformed { path, .. } if path == "/etc/xdg/vwebbrowser/config.toml")
+
+test "downloads: ~/Downloads by default; the XDG download directory when user-dirs names one"
+  plain = resolve_with (env_with (.to_vec ([("HOME", "/home/u")]))) (Vec::new ())
+  assert_eq! \-> plain.unwrap ().download_dir \-> Some (.to_string "/home/u/Downloads")
+  dirs = "# written by xdg-user-dirs-update\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_DOWNLOAD_DIR=\"$HOME/Fetched\"\n"
+  xdg = resolve_with (env_with (.to_vec ([("HOME", "/home/u")]))) (.to_vec ([("/home/u/.config/user-dirs.dirs", dirs)]))
+  r = xdg.unwrap ()
+  assert_eq! \-> r.download_dir \-> Some (.to_string "/home/u/Fetched")
+  assert! \-> !r.download_ask
+  homeless = resolve_with (no_env ()) (Vec::new ()) |> .unwrap
+  assert_eq! \-> homeless.download_dir \-> None
+
+test "downloads: user-dirs lines that name no directory are ignored"
+  assert_eq! \-> user_download_dir "XDG_DOWNLOAD_DIR=\"$HOME/\"\n" "/home/u" \-> None
+  assert_eq! \-> user_download_dir "XDG_DOWNLOAD_DIR=\"relative\"\n" "/home/u" \-> None
+  assert_eq! \-> user_download_dir "XDG_DOWNLOAD_DIR=\"/srv/dl/\"\n" "/home/u" \-> Some (.to_string "/srv/dl")
+
+test "downloads: the file, then the environment, set the directory and the ask mode"
+  file = "download_dir = \"/data/dl\"\ndownload_ask = true\n"
+  f = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", file)]))
+  r = f.unwrap ()
+  assert_eq! \-> r.download_dir \-> Some (.to_string "/data/dl")
+  assert! \-> r.download_ask
+  e = resolve_with (env_with (.to_vec ([("HOME", "/h"), ("VWEBBROWSER_DOWNLOAD_DIR", "/env/dl"), ("VWEBBROWSER_DOWNLOAD_ASK", "no")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", file)]))
+  over = e.unwrap ()
+  assert_eq! \-> over.download_dir \-> Some (.to_string "/env/dl")
+  assert! \-> !over.download_ask
+
+test "downloads: a relative directory or a non-boolean ask is Invalid"
+  rel = resolve_with (env_with (.to_vec ([("VWEBBROWSER_DOWNLOAD_DIR", "Downloads")]))) (Vec::new ())
+  assert! \-> matches!(&rel, Err(SettingsError::Invalid { field, .. }) if field == "download_dir")
+  ask = resolve_with (env_with (.to_vec ([("VWEBBROWSER_DOWNLOAD_ASK", "sometimes")]))) (Vec::new ())
+  assert! \-> matches!(&ask, Err(SettingsError::Invalid { field, .. }) if field == "VWEBBROWSER_DOWNLOAD_ASK")

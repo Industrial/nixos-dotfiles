@@ -152,7 +152,7 @@ page_of uri =
     None
   else
     (_, rest) = (uri.split_once ':')?
-    path = rest.split (\c : char -> c == '?' || c == '#') |> .next |> .unwrap_or ""
+    path = rest.split (['?', '#']) |> .next |> .unwrap_or ""
     Some (path.trim_matches '/' |> .to_ascii_lowercase)
 
 -- An action from an internal page.

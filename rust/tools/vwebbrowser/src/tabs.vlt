@@ -62,8 +62,8 @@ export type NodeEnv = caps!(ProcessNode)
 
 -- What the service runs in: the window, its events, the settings, the log,
 -- the state store (the per-site blocking switch),
--- the node tab machines run on, and the tabs.
-export type TabsEnv = caps!(Ui, UiEvents, Settings, Log, crate::state::State, ProcessNode, Tabs)
+-- the node tab machines run on, the tabs, and the downloads.
+export type TabsEnv = caps!(Ui, UiEvents, Settings, Log, crate::state::State, ProcessNode, Tabs, crate::downloads::Downloads)
 
 -- `tabs` as a layer (a test keeps a clone to read the State back).
 export layer : given <E: Send + 'static> Tabs -> Layer<TabsCell, E>
@@ -79,7 +79,8 @@ node_layer node = Layer::succeed (hlist![node])
 --            dropped, at debug
 --   NavDown  the tab's machine did not answer: logged, the tab keeps the
 --            state it last had
---   Store    the site settings could not be read or written: logged
+--   Store    the state store (site settings, downloads) could not be read
+--            or written: logged
 --   Window   the window refused a command: the program ends (exit 1)
 export data TabsError
   = Stale TabId
@@ -93,7 +94,7 @@ instance std::fmt::Display TabsError
   fmt self f = case self of
     TabsError::Stale tab -> write! \-> f \-> "no open tab with id #{tab.id}"
     TabsError::NavDown tab why -> write! \-> f \-> "tab #{tab.id}: #{why}"
-    TabsError::Store why -> write! \-> f \-> "site settings: #{why}"
+    TabsError::Store why -> write! \-> f \-> "state store: #{why}"
     TabsError::Window e -> write! \-> f \-> "#{e}"
 
 instance std::error::Error TabsError
@@ -513,10 +514,24 @@ each_cmd cmds = Stream::from_iterable cmds |> .run_for_each_effect cmd
 
 -- Internal pages (pages.vlt).
 
+-- The open tabs showing the internal page `page`.
+export showing : &State -> &str -> Vec<TabId>
+showing st page = st.tabs |> .iter |> .filter (\e -> crate::pages::page_of (&e.1.uri) == Some (page.to_string ())) |> .map (\e -> *e.0) |> .collect
+
 -- The HTML for an internal address: each page's service renders its own;
 -- an address no page answers to gets the not-found page.
 page_html : String -> Effect<String, TabsError, TabsEnv>
-page_html uri = succeed (crate::pages::not_found (&uri))
+page_html uri = case crate::pages::page_of (&uri) of
+  Some page -> if page == crate::downloads::PAGE
+    downloads_page ()
+  else
+    succeed (crate::pages::not_found (&uri))
+  None -> succeed (crate::pages::not_found (&uri))
+
+downloads_page : Effect<String, TabsError, TabsEnv>
+downloads_page =
+  effect!
+    ~crate::downloads::page_now::<TabsError>()
 
 internal_page : TabId -> u64 -> String -> Effect<Flow, TabsError, TabsEnv>
 internal_page tab request uri =
@@ -533,7 +548,18 @@ internal_action tab uri = case crate::pages::action_of (&uri) of
   None -> warn_on ("tab #{tab.id}: ignoring a malformed internal action")
 
 acted : TabId -> crate::pages::Action -> Effect<Flow, TabsError, TabsEnv>
-acted tab action = warn_on ("tab #{tab.id}: no internal page offers the action #{action.page}/#{action.verb}")
+acted tab action =
+  if action.page == crate::downloads::PAGE
+    download_action action
+  else
+    warn_on ("tab #{tab.id}: no internal page offers the action #{action.page}/#{action.verb}")
+
+download_action : crate::pages::Action -> Effect<Flow, TabsError, TabsEnv>
+download_action action =
+  effect!
+    ~crate::downloads::act::<TabsError>(action);
+    ~refresh_downloads();
+    Flow::Continue
 
 -- A web page tried to open an internal page or run one of its actions.
 -- Only the scheme is logged: the rest of the address is the page's.
@@ -541,6 +567,59 @@ refused_internal : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
 refused_internal tab uri =
   scheme = crate::pages::scheme_of (&uri) |> .unwrap_or_default
   warn_on ("tab #{tab.id}: refused a #{scheme}: address from a web page (internal pages and their actions open only from the browser)")
+
+-- Downloads (downloads.vlt).
+
+-- Every tab showing vwb:downloads reloads, so it shows the change.
+refresh_downloads : Effect<(), TabsError, TabsEnv>
+refresh_downloads =
+  effect!
+    let st = ~now();
+    ~each_cmd(showing(&st, crate::downloads::PAGE).into_iter().map(UiCmd::Reload).collect())
+
+-- A download event: the service's step, then (for a change the page lists,
+-- not mere progress, which the page refreshes for itself) the open pages.
+downloaded : Effect<(), TabsError, crate::downloads::DownloadsEnv> -> bool -> Effect<Flow, TabsError, TabsEnv>
+downloaded change refresh =
+  effect!
+    ~change;
+    ~refreshed_if(refresh);
+    Flow::Continue
+
+refreshed_if : bool -> Effect<(), TabsError, TabsEnv>
+refreshed_if refresh =
+  if refresh
+    refresh_downloads ()
+  else
+    succeed (())
+
+-- Ctrl+J: the tab showing vwb:downloads, else a new one.
+show_downloads : Effect<Flow, TabsError, TabsEnv>
+show_downloads =
+  effect!
+    let st = ~now();
+    ~downloads_in(showing(&st, crate::downloads::PAGE).first().copied())
+
+downloads_in : Option<TabId> -> Effect<Flow, TabsError, TabsEnv>
+downloads_in tab = case tab of
+  Some id -> select_tab id
+  None -> open_top (crate::pages::href_text (&(crate::pages::page_href crate::downloads::PAGE)) |> .to_string)
+
+-- The downloads an earlier run left, at start. A store that cannot answer
+-- must not stop the browser: it starts with an empty list.
+downloads_loaded : Effect<(), TabsError, TabsEnv>
+downloads_loaded =
+  effect!
+    let outcome = ~loaded_or_not();
+    ~load_noted(outcome)
+
+loaded_or_not : Effect<Result<(), TabsError>, TabsError, crate::downloads::DownloadsEnv>
+loaded_or_not = (crate::downloads::load ()).map (\_ -> Ok (())) |> .catch (\e -> succeed (Err e))
+
+load_noted : Result<(), TabsError> -> Effect<(), TabsError, TabsEnv>
+load_noted outcome = case outcome of
+  Ok _ -> succeed (())
+  Err e -> (warn_on ("downloads: #{e}; earlier downloads are not listed")).map (\_ -> ())
 
 -- One event from the window.
 export handle : UiEvent -> Effect<Flow, TabsError, TabsEnv>
@@ -575,6 +654,14 @@ handle event = case event of
   UiEvent::InternalPageRequested { tab, request, uri } -> internal_page tab request uri
   UiEvent::InternalAction { tab, uri } -> internal_action tab uri
   UiEvent::InternalRefused { tab, uri } -> refused_internal tab uri
+  UiEvent::DownloadsRequested -> show_downloads ()
+  UiEvent::DownloadStarted { key, uri } -> downloaded (crate::downloads::started key uri) true
+  UiEvent::DownloadDestination { key, suggested } -> downloaded (crate::downloads::destination key suggested) false
+  UiEvent::DownloadCreated { key, path } -> downloaded (crate::downloads::created key path) true
+  UiEvent::DownloadProgress { key, received, total } -> downloaded (crate::downloads::progress key received total) false
+  UiEvent::DownloadFinished { key, received } -> downloaded (crate::downloads::finished key received) true
+  UiEvent::DownloadFailed { key, why, cancelled } -> downloaded (crate::downloads::failed key why cancelled) true
+  UiEvent::LaunchFailed why -> warn_on ("cannot open the download: #{why}")
 
 -- An event that failed: dropped (stale tab, silent machine) or, when the
 -- window refused a command, the end of the program.
@@ -583,7 +670,7 @@ recovered e = case e of
   TabsError::Window why -> fail (TabsError::Window why)
   TabsError::Stale tab -> debug_on ("dropping an event for tab #{tab.id}, which is not open")
   TabsError::NavDown tab why -> warn_on ("tab #{tab.id}: #{why}")
-  TabsError::Store why -> warn_on ("site settings: #{why}")
+  TabsError::Store why -> warn_on ("state store: #{why}")
 
 handled : UiEvent -> Effect<Flow, TabsError, TabsEnv>
 handled event = (handle event).catch recovered
@@ -596,6 +683,7 @@ start argv =
     let settings = ~Settings;
     ~cmd(UiCmd::Configure(view_config(&settings)));
     ~crate::blocker::load::<TabsError>(settings.filter_dir.clone());
+    ~downloads_loaded();
     let url = ~first_url(argv, settings.homepage.clone(), settings.search_template.clone());
     ~open_top(url);
     ()

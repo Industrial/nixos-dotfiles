@@ -46,10 +46,16 @@ const SET_SITE_SQL : &str = "INSERT INTO site_settings (host, json, updated_at) 
 rust """
   /// The migrations, embedded at compile time: `(file name, script)`, one per
   /// file in `migrations/`. A new migration is a new file and a new line here.
-  pub const MIGRATIONS: &[(&str, &str)] = &[(
-      "0001_site_settings.sql",
-      include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/0001_site_settings.sql")),
-  )];
+  pub const MIGRATIONS: &[(&str, &str)] = &[
+      (
+          "0001_site_settings.sql",
+          include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/0001_site_settings.sql")),
+      ),
+      (
+          "0002_downloads.sql",
+          include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/0002_downloads.sql")),
+      ),
+  ];
 """
 
 -- Errors
@@ -438,10 +444,11 @@ memory_client = connected (SqlitePoolConfig::memory ()) (.to_string ":memory:")
 tables_of : Arc<dyn SqlClient> -> Effect<Vec<String>, StateError, HNil>
 tables_of client = client.query "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name" (&[]) |> .map_err StateError::from |> .map (\rows -> rows.iter () |> .map (\r -> r.get "name" |> .expect "a name") |> .collect)
 
-test "the embedded migrations parse and start at version 1"
+test "the embedded migrations parse, start at version 1 and end at 2 (downloads)"
   m = migrator |> .expect "the migrations parse"
-  assert_eq! \-> latest (m.migrations ()) \-> 1
+  assert_eq! \-> latest (m.migrations ()) \-> 2
   assert_eq! \-> m.migrations ()[0].description () \-> "site settings"
+  assert_eq! \-> m.migrations ()[1].description () \-> "downloads"
 
 test "pending: ascending, only newer versions; a newer database is refused"
   m = Migrator::from_files (.to_vec ([("0002_b.sql", "SELECT 2"), ("0001_a.sql", "SELECT 1")])) |> .expect "parse"
@@ -456,19 +463,19 @@ test "state_path: XDG_DATA_HOME, else ~/.local/share, else none"
   assert_eq! \-> state_path (Some (.to_string "rel")) (Some (.to_string "/h")) \-> Some (.to_string "/h/.local/share/vwebbrowser/state.db")
   assert_eq! \-> state_path None None \-> None
 
-test "migrate up from empty creates meta and site_settings at the latest version"
+test "migrate up from empty creates meta, site_settings and downloads at the latest version"
   program = memory_client.flat_map (\c -> (migrate (Arc::clone (&c))).flat_map (move \applied -> (schema_version (Arc::clone (&c))).flat_map (move \v -> (tables_of c).map (move \t -> (applied, v, t)))))
   (applied, version, tables) = ok (on_tokio program)
-  assert_eq! \-> applied \-> .to_vec ([1])
-  assert_eq! \-> version \-> 1
-  assert_eq! \-> tables \-> .to_vec ([.to_string "meta", .to_string "site_settings"])
+  assert_eq! \-> applied \-> .to_vec ([1, 2])
+  assert_eq! \-> version \-> 2
+  assert_eq! \-> tables \-> .to_vec ([.to_string "downloads", .to_string "meta", .to_string "site_settings"])
 
 test "rerunning the migrations is idempotent: nothing applied, version unchanged"
   program = memory_client.flat_map (\c -> (migrate (Arc::clone (&c))).flat_map (move \first -> (migrate (Arc::clone (&c))).flat_map (move \second -> (schema_version c).map (move \v -> (first, second, v)))))
   (first, second, version) = ok (on_tokio program)
-  assert_eq! \-> first \-> .to_vec ([1])
+  assert_eq! \-> first \-> .to_vec ([1, 2])
   assert! \-> second.is_empty ()
-  assert_eq! \-> version \-> 1
+  assert_eq! \-> version \-> 2
 
 test "a later migration applies on top; a failing one leaves the version before it"
   good = Migrator::from_files (.to_vec ([("0001_a.sql", "CREATE TABLE a (x INTEGER); CREATE TABLE a2 (y INTEGER);"), ("0002_b.sql", "CREATE TABLE b (x INTEGER)")])) |> .expect "parse"
@@ -598,7 +605,7 @@ test "a corrupt file and a newer schema fall back to memory too"
   bump = (open_file (newer.clone ())).flat_map (\st -> bumped st 99)
   ok (on_tokio bump)
   refused = ok (on_tokio ((attempt (Some newer)) : Effect<Result<State, StateError>, StateError, HNil>))
-  assert_eq! \-> refused.err () \-> Some (StateError::Newer { found = 99, known = 1 })
+  assert_eq! \-> refused.err () \-> Some (StateError::Newer { found = 99, known = 2 })
   std::fs::remove_dir_all (&dir) |> .ok
 
 -- The schema version of `st` set to `v` by hand (a newer browser's database), then closed.

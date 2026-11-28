@@ -1,0 +1,284 @@
+//! Downloads on the GTK side (`src/downloads.vlt` decides).
+//!
+//! - The shared session's `download-started` gives every download a fresh
+//!   edge-local key; its signals become `UiEvent`s under that key.
+//!   `decide-destination` is answered later (WebKit waits): the program sends
+//!   `SetDownloadDestination`, or `AskDownloadDestination` (a save dialog;
+//!   dismissing it cancels the download).
+//! - Progress is reported at each whole percent (each MiB while the size is
+//!   unknown), not on every chunk.
+//! - A main-frame response that is an attachment, or that WebKit cannot
+//!   show, is downloaded instead (`response`, from `decide-policy`).
+//! - Open and Show in folder go through `gtk::FileLauncher` (the desktop
+//!   portal when there is one); a failure is reported as `LaunchFailed`.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gtk::{gio, glib};
+use gtk4 as gtk;
+use webkit6::prelude::*;
+use webkit6::{Download, DownloadError, NetworkSession, PolicyDecision, ResponsePolicyDecision};
+
+use super::Shared;
+use crate::ui::UiEvent;
+
+/// One download in progress.
+struct Running {
+    download: Download,
+    failed: Cell<bool>,
+    /// The last progress mark reported (see [`step`]).
+    mark: Cell<u64>,
+}
+
+/// The downloads in progress, by key.
+#[derive(Default)]
+pub(super) struct Downloads {
+    running: RefCell<HashMap<u64, Rc<Running>>>,
+}
+
+impl Downloads {
+    fn get(&self, key: u64) -> Option<Rc<Running>> {
+        self.running.borrow().get(&key).cloned()
+    }
+
+    fn download(&self, key: u64) -> Option<Download> {
+        self.get(key).map(|r| r.download.clone())
+    }
+}
+
+/// The progress mark `received` bytes reach: whole percent of a known
+/// `total`, else whole MiB. Reported only when it moves past `mark`.
+pub(super) fn step(mark: u64, received: u64, total: u64) -> Option<u64> {
+    let now = received
+        .saturating_mul(100)
+        .checked_div(total)
+        .unwrap_or(received >> 20);
+    (now > mark).then_some(now)
+}
+
+/// Whether a `Content-Disposition` value asks for a download.
+pub(super) fn is_attachment(disposition: Option<&str>) -> bool {
+    disposition.is_some_and(|d| {
+        d.trim_start()
+            .get(..10)
+            .is_some_and(|head| head.eq_ignore_ascii_case("attachment"))
+    })
+}
+
+/// A destination WebKit reports, as a path (WebKitGTK 6 gives a path; a
+/// `file://` URI is accepted too).
+fn path_of(destination: &str) -> String {
+    if destination.starts_with("file://") {
+        glib::filename_from_uri(destination)
+            .map(|(path, _)| path.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| destination.to_string())
+    } else {
+        destination.to_string()
+    }
+}
+
+/// Every download of `session` is reported (once, when the session is made).
+pub(super) fn wire_session(session: &NetworkSession, shared: &Rc<Shared>) {
+    let s = Rc::clone(shared);
+    session.connect_download_started(move |_, download| started(&s, download));
+}
+
+fn started(shared: &Rc<Shared>, download: &Download) {
+    let key = shared.next_nonce();
+    let uri = download
+        .request()
+        .and_then(|r| r.uri())
+        .map(|u| u.to_string())
+        .unwrap_or_default();
+    shared.downloads.running.borrow_mut().insert(
+        key,
+        Rc::new(Running {
+            download: download.clone(),
+            failed: Cell::new(false),
+            mark: Cell::new(0),
+        }),
+    );
+    shared.outbox.emit(UiEvent::DownloadStarted { key, uri });
+
+    let s = Rc::clone(shared);
+    download.connect_decide_destination(move |_, suggested| {
+        let suggested = suggested.to_string();
+        s.outbox
+            .emit(UiEvent::DownloadDestination { key, suggested });
+        // WebKit waits for set_destination (or a cancel).
+        true
+    });
+
+    let s = Rc::clone(shared);
+    download.connect_created_destination(move |_, destination| {
+        let path = path_of(destination);
+        s.outbox.emit(UiEvent::DownloadCreated { key, path });
+    });
+
+    let s = Rc::clone(shared);
+    download.connect_received_data(move |download, _| {
+        let Some(running) = s.downloads.get(key) else {
+            return;
+        };
+        let received = download.received_data_length();
+        let total = download.response().map_or(0, |r| r.content_length());
+        if let Some(mark) = step(running.mark.get(), received, total) {
+            running.mark.set(mark);
+            s.outbox.emit(UiEvent::DownloadProgress {
+                key,
+                received,
+                total,
+            });
+        }
+    });
+
+    let s = Rc::clone(shared);
+    download.connect_failed(move |_, error| {
+        if let Some(running) = s.downloads.get(key) {
+            running.failed.set(true);
+        }
+        let cancelled = error.matches(DownloadError::CancelledByUser);
+        let why = error.message().to_string();
+        s.outbox.emit(UiEvent::DownloadFailed {
+            key,
+            why,
+            cancelled,
+        });
+    });
+
+    // `finished` follows `failed` too: only a download that did not fail
+    // finished.
+    let s = Rc::clone(shared);
+    download.connect_finished(move |download| {
+        let running = s.downloads.running.borrow_mut().remove(&key);
+        if running.is_some_and(|r| !r.failed.get()) {
+            let received = download.received_data_length();
+            s.outbox.emit(UiEvent::DownloadFinished { key, received });
+        }
+    });
+}
+
+/// `decide-policy` for a response: an attachment, or a type WebKit cannot
+/// show, in the main frame is downloaded. True when the edge decided.
+pub(super) fn response(decision: &PolicyDecision) -> bool {
+    let Some(r) = decision.downcast_ref::<ResponsePolicyDecision>() else {
+        return false;
+    };
+    if !r.is_main_frame_main_resource() {
+        return false;
+    }
+    let disposition = r
+        .response()
+        .and_then(|resp| resp.http_headers())
+        .and_then(|h| h.one("Content-Disposition"))
+        .map(|v| v.to_string());
+    if is_attachment(disposition.as_deref()) || !r.is_mime_type_supported() {
+        decision.download();
+        true
+    } else {
+        false
+    }
+}
+
+/// `SetDownloadDestination`.
+pub(super) fn set_destination(shared: &Shared, key: u64, path: &str) {
+    if let Some(download) = shared.downloads.download(key) {
+        download.set_destination(path);
+    }
+}
+
+/// `AskDownloadDestination`: a save dialog over `window`, in `folder`.
+pub(super) fn ask_destination(
+    shared: &Shared,
+    window: &gtk::ApplicationWindow,
+    key: u64,
+    folder: &str,
+    name: &str,
+) {
+    let Some(download) = shared.downloads.download(key) else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(folder);
+    let dialog = gtk::FileDialog::new();
+    dialog.set_title("Save download");
+    dialog.set_modal(true);
+    dialog.set_initial_folder(Some(&gio::File::for_path(folder)));
+    dialog.set_initial_name(Some(name));
+    dialog.save(Some(window), None::<&gio::Cancellable>, move |chosen| {
+        match chosen.ok().and_then(|file| file.path()) {
+            Some(path) => {
+                // The dialog asked before replacing a file.
+                download.set_allow_overwrite(true);
+                download.set_destination(&path.to_string_lossy());
+            }
+            None => download.cancel(),
+        }
+    });
+}
+
+/// `CancelDownload`.
+pub(super) fn cancel(shared: &Shared, key: u64) {
+    if let Some(download) = shared.downloads.download(key) {
+        download.cancel();
+    }
+}
+
+/// `OpenFile` (`folder` false) and `ShowInFolder` (true).
+pub(super) fn launch(
+    shared: &Rc<Shared>,
+    window: &gtk::ApplicationWindow,
+    path: &str,
+    folder: bool,
+) {
+    let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(path)));
+    let (s, shown) = (Rc::clone(shared), path.to_string());
+    let done = move |outcome: Result<(), glib::Error>| {
+        if let Err(e) = outcome {
+            s.outbox
+                .emit(UiEvent::LaunchFailed(format!("{shown}: {}", e.message())));
+        }
+    };
+    if folder {
+        launcher.open_containing_folder(Some(window), None::<&gio::Cancellable>, done);
+    } else {
+        launcher.launch(Some(window), None::<&gio::Cancellable>, done);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_is_reported_per_percent_or_per_mib() {
+        assert_eq!(step(0, 0, 1000), None);
+        assert_eq!(step(0, 10, 1000), Some(1));
+        assert_eq!(step(1, 15, 1000), None);
+        assert_eq!(step(1, 1000, 1000), Some(100));
+        assert_eq!(step(0, (1 << 20) - 1, 0), None);
+        assert_eq!(step(0, 3 << 20, 0), Some(3));
+    }
+
+    #[test]
+    fn attachments_are_recognised_case_insensitively() {
+        assert!(is_attachment(Some("attachment; filename=\"file.bin\"")));
+        assert!(is_attachment(Some("  Attachment")));
+        assert!(!is_attachment(Some("inline")));
+        assert!(!is_attachment(Some("attach")));
+        assert!(!is_attachment(None));
+    }
+
+    #[test]
+    fn destinations_are_paths() {
+        assert_eq!(
+            path_of("/home/u/Downloads/a.bin"),
+            "/home/u/Downloads/a.bin"
+        );
+        assert_eq!(
+            path_of("file:///home/u/Downloads/a%20b.bin"),
+            "/home/u/Downloads/a b.bin"
+        );
+    }
+}

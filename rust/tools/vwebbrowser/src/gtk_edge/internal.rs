@@ -56,6 +56,7 @@ pub(super) fn decide(
         PolicyDecisionType::NavigationAction | PolicyDecisionType::NewWindowAction => {
             navigation(tag, shared, decision)
         }
+        PolicyDecisionType::Response => super::downloads::response(decision),
         _ => false,
     }
 }

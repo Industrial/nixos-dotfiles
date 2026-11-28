@@ -56,6 +56,13 @@ export data TreeSnapshot { export rows Vec<TabRow>, export selected Option<TabId
 --                  (from the next request on); the shield shows it
 --   InternalPageResponse  the HTML for an InternalPageRequested, served as
 --                  text/html with pages::CSP
+--   SetDownloadDestination  the download `key` is saved at `path`
+--   AskDownloadDestination  a save dialog for `key`, in `folder`, named
+--                  `name`; dismissed, the download is cancelled
+--   CancelDownload, StartDownload (an address, in the shared session),
+--   OpenFile, ShowInFolder (a path, through the desktop's launcher)
+--   ShowDownloads  the toolbar indicator: active downloads (hidden at 0)
+--                  and their joint progress
 --   Quit           close the window and end the GTK main loop
 export data UiCmd
   = OpenTab { id TabId, url String }
@@ -75,6 +82,13 @@ export data UiCmd
   | LoadFilters (Vec<FilterList>)
   | SetBlocking { tab TabId, enabled bool }
   | InternalPageResponse { request u64, html String }
+  | SetDownloadDestination { key u64, path String }
+  | AskDownloadDestination { key u64, folder String, name String }
+  | CancelDownload u64
+  | StartDownload String
+  | OpenFile String
+  | ShowInFolder String
+  | ShowDownloads { active usize, progress Option<f64> }
   | Quit
   deriving (Debug, Clone, PartialEq)
 
@@ -95,6 +109,14 @@ export data UiCmd
 -- edge-local). InternalAction is a `vwb-action:` link followed on an
 -- internal page. InternalRefused is an internal address a web page tried to
 -- load or trigger: the gate refused it and nothing happened.
+--
+-- Downloads (downloads.vlt), keyed by an edge-local `key` per download:
+-- DownloadStarted (the address), DownloadDestination (WebKit waits until
+-- SetDownloadDestination, AskDownloadDestination's dialog or a cancel),
+-- DownloadCreated (the file, at its final path), DownloadProgress (bytes;
+-- `total` 0 while unknown), then DownloadFinished or DownloadFailed
+-- (`cancelled` when the user cancelled it). LaunchFailed: OpenFile or
+-- ShowInFolder could not run. DownloadsRequested: Ctrl+J or the indicator.
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -126,6 +148,14 @@ export data UiEvent
   | InternalPageRequested { tab TabId, request u64, uri String }
   | InternalAction { tab TabId, uri String }
   | InternalRefused { tab TabId, uri String }
+  | DownloadsRequested
+  | DownloadStarted { key u64, uri String }
+  | DownloadDestination { key u64, suggested String }
+  | DownloadCreated { key u64, path String }
+  | DownloadProgress { key u64, received u64, total u64 }
+  | DownloadFinished { key u64, received u64 }
+  | DownloadFailed { key u64, why String, cancelled bool }
+  | LaunchFailed String
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all
