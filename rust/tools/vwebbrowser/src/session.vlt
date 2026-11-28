@@ -1,0 +1,188 @@
+-- The saved session: the tab tree as rows of the store's `session_tabs`
+-- table (migration 0003), one per tab in sidebar order.
+--
+--   SessionTab  one tab: its parent's position (None for a top-level tab),
+--               its address and title, whether it was selected, and
+--               whether its children were collapsed (reserved: the GTK
+--               sidebar keeps collapse, so this is false for now)
+--   save        the whole tree, rewritten in one transaction (the old rows
+--               deleted, the new ones inserted), so a crash mid-save keeps
+--               the session before it
+--   load        the rows, in position order
+--
+-- The Tabs service turns its State into rows (tabs::session_of), saves them
+-- a second after the tree last changed (tabs::run, a debounced stream of
+-- the Tabs cell's changes), and rebuilds the tree from them at start
+-- (tabtree::from_rows).
+
+import std::collections::BTreeMap
+import std::sync::Arc
+import id_effect::{Effect, HNil, effect, fail, succeed, suspend}
+import id_effect_sql::{SqlRow, SqlTransaction, SqlValue, with_transaction}
+import crate::state::{State, StateEnv, StateError}
+
+-- How long the tree must stay unchanged before it is saved.
+export const SAVE_DELAY_MS : u64 = 1000
+
+export const LOAD_SQL : &str = "SELECT pos, parent_pos, url, title, selected, collapsed FROM session_tabs ORDER BY pos"
+
+export const CLEAR_SQL : &str = "DELETE FROM session_tabs"
+
+export const INSERT_SQL : &str = "INSERT INTO session_tabs (pos, parent_pos, url, title, selected, collapsed) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+
+-- One saved tab; its position is its index in the list.
+export data SessionTab { export parent Option<usize>, export url String, export title String, export selected bool, export collapsed bool }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- Every row's parent position, in order: what tabtree::from_rows takes.
+export parents_of : &[SessionTab] -> Vec<Option<usize>>
+parents_of tabs = tabs |> .iter |> .map (\t -> t.parent) |> .collect
+
+-- The position of the selected tab: the first marked selected, else the
+-- first tab; None for no tabs.
+export selected_of : &[SessionTab] -> Option<usize>
+selected_of tabs =
+  marked = tabs |> .iter |> .position (\t -> t.selected)
+  if marked.is_some () || tabs.is_empty ()
+    marked
+  else
+    Some 0
+
+rust """
+  fn int(n: usize) -> SqlValue {
+      SqlValue::I64(i64::try_from(n).unwrap_or(i64::MAX))
+  }
+
+  fn flag(b: bool) -> SqlValue {
+      SqlValue::I64(i64::from(b))
+  }
+
+  /// A SessionTab as INSERT_SQL's parameters, at position `pos`.
+  pub fn params_of(pos: usize, tab: &SessionTab) -> Vec<SqlValue> {
+      vec![
+          int(pos),
+          tab.parent.map_or(SqlValue::Null, int),
+          SqlValue::Text(tab.url.clone()),
+          SqlValue::Text(tab.title.clone()),
+          flag(tab.selected),
+          flag(tab.collapsed),
+      ]
+  }
+
+  /// The stored rows (in pos order) as SessionTabs. Positions are renumbered
+  /// from 0 and parents follow them; a parent that is not a stored pos
+  /// becomes None.
+  pub fn tabs_of(rows: &[SqlRow]) -> Result<Vec<SessionTab>, StateError> {
+      let mut read = Vec::with_capacity(rows.len());
+      for r in rows {
+          let pos: i64 = r.get("pos")?;
+          let parent: Option<i64> = r.get("parent_pos")?;
+          let selected: i64 = r.get("selected")?;
+          let collapsed: i64 = r.get("collapsed")?;
+          let url: String = r.get("url")?;
+          let title: String = r.get("title")?;
+          read.push((pos, parent, url, title, selected != 0, collapsed != 0));
+      }
+      let at: BTreeMap<i64, usize> = read.iter().enumerate().map(|(i, r)| (r.0, i)).collect();
+      Ok(read
+          .into_iter()
+          .map(|(_, parent, url, title, selected, collapsed)| SessionTab {
+              parent: parent.and_then(|p| at.get(&p).copied()),
+              url,
+              title,
+              selected,
+              collapsed,
+          })
+          .collect())
+  }
+
+  /// The old rows deleted and `tabs` inserted, in `tx`.
+  fn written(tx: Arc<dyn SqlTransaction>, tabs: Vec<SessionTab>) -> Effect<(), StateError, HNil> {
+      let first = tx.execute(CLEAR_SQL, &[]).map(|_| ()).map_err(StateError::from);
+      tabs.into_iter().enumerate().fold(first, |done, (pos, tab)| {
+          let tx = Arc::clone(&tx);
+          done.flat_map(move |()| {
+              tx.execute(INSERT_SQL, &params_of(pos, &tab)).map(|_| ()).map_err(StateError::from)
+          })
+      })
+  }
+"""
+
+lifted : given <A: Send + 'static> Result<A, StateError> -> Effect<A, StateError, HNil>
+lifted r = case r of
+  Ok a -> succeed a
+  Err e -> fail e
+
+-- The whole session, replacing the one stored, in one transaction.
+export save : given <E: From<StateError> + Send + 'static> Vec<SessionTab> -> Effect<(), E, StateEnv>
+save tabs =
+  effect!
+    let st = ~State;
+    ~with_transaction::<(), StateError, _>(crate::state::client_of(&st), move |tx| written(tx, tabs));
+    ()
+
+-- The stored session, in position order (empty when none was saved).
+export load : given <E: From<StateError> + Send + 'static> Effect<Vec<SessionTab>, E, StateEnv>
+load =
+  effect!
+    let st = ~State;
+    let rows = ~crate::state::client_of(&st).query(LOAD_SQL, &[]).map_err(StateError::from);
+    ~suspend(move || lifted(tabs_of(&rows)))
+
+-- Tests
+
+#[cfg(test)]
+import id_effect::Exit
+#[cfg(test)]
+import id_effect_tokio::TokioRuntime
+
+#[cfg(test)]
+on_tokio : given <A: Send + 'static> Effect<A, StateError, HNil> -> Exit<A, StateError>
+on_tokio eff =
+  rt = TokioRuntime::new_current_thread () |> .expect "a tokio runtime"
+  rt.block_on (rt.run eff)
+
+#[cfg(test)]
+tab : Option<usize> -> &str -> bool -> SessionTab
+tab parent url selected = SessionTab { parent, url = .to_string url, title = "title of #{url}", selected, collapsed = false }
+
+#[cfg(test)]
+three_levels : Vec<SessionTab>
+three_levels = .to_vec ([tab None "https://a.test/" false, tab (Some 0) "https://b.test/" true, tab (Some 1) "https://c.test/" false, tab None "https://d.test/" false])
+
+-- What the store answered before, after a save, and after a second save.
+#[cfg(test)]
+type Loads = (Vec<SessionTab>, Vec<SessionTab>, Vec<SessionTab>)
+
+#[cfg(test)]
+saved_twice : Effect<Loads, StateError, StateEnv>
+saved_twice =
+  effect!
+    let before = ~load::<StateError>();
+    ~save::<StateError>(three_levels());
+    let first = ~load::<StateError>();
+    ~save::<StateError>(vec![tab(None, "https://only.test/", true)]);
+    let second = ~load::<StateError>();
+    (before, first, second)
+
+test "a saved session loads back as saved; a later save replaces it whole"
+  program = (saved_twice ()).provide_layer (crate::state::temp_file_layer ())
+  (before, first, second) = case on_tokio program of
+    Exit::Success v -> v
+    Exit::Failure cause -> panic! \-> "expected success, got #{cause:?}"
+  assert! \-> before.is_empty ()
+  assert_eq! \-> first \-> three_levels ()
+  assert_eq! \-> second \-> .to_vec ([tab None "https://only.test/" true])
+
+test "selected_of: the marked tab, else the first, else none"
+  assert_eq! \-> selected_of (&(three_levels ())) \-> Some 1
+  assert_eq! \-> selected_of (&([tab None "x" false, tab None "y" false])) \-> Some 0
+  assert_eq! \-> selected_of (&(Vec::new ())) \-> None
+  assert_eq! \-> parents_of (&(three_levels ())) \-> .to_vec ([None, Some 0, Some 1, None])
+
+test "stored rows with gaps in pos are renumbered, parents following them"
+  rows = .to_vec ([SqlRow::from_pairs (.to_vec ([("pos", SqlValue::I64 4), ("parent_pos", SqlValue::Null), ("url", SqlValue::Text (.to_string "a")), ("title", SqlValue::Text (.to_string "A")), ("selected", SqlValue::I64 0), ("collapsed", SqlValue::I64 0)])), SqlRow::from_pairs (.to_vec ([("pos", SqlValue::I64 9), ("parent_pos", SqlValue::I64 4), ("url", SqlValue::Text (.to_string "b")), ("title", SqlValue::Text (.to_string "B")), ("selected", SqlValue::I64 1), ("collapsed", SqlValue::I64 0)])), SqlRow::from_pairs (.to_vec ([("pos", SqlValue::I64 10), ("parent_pos", SqlValue::I64 77), ("url", SqlValue::Text (.to_string "c")), ("title", SqlValue::Text (.to_string "C")), ("selected", SqlValue::I64 0), ("collapsed", SqlValue::I64 1)]))])
+  got = tabs_of (&rows) |> .expect "rows read"
+  assert_eq! \-> parents_of (&got) \-> .to_vec ([None, Some 0, None])
+  assert! \-> got[1].selected
+  assert! \-> got[2].collapsed

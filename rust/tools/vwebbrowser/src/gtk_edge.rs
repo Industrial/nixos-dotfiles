@@ -254,7 +254,12 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
         return;
     };
     match cmd {
-        UiCmd::OpenTab { id, url } => view::load(&shared, &open_tab(reg, w, id), &url),
+        UiCmd::OpenTab { id, url, load } => {
+            let view = open_tab(reg, w, id);
+            if load {
+                view::load(&shared, &view, &url);
+            }
+        }
         UiCmd::AdoptChild { nonce, id } => adopt(reg, w, nonce, id),
         UiCmd::CloseTab(tab) => {
             if let Some(view) = reg.tabs.remove(&tab) {

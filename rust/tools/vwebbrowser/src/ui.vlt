@@ -38,7 +38,9 @@ export data TreeSnapshot { export rows Vec<TabRow>, export selected Option<TabId
 
 -- What the program asks of the window.
 --
---   OpenTab        a new web view for `id`, loading `url`
+--   OpenTab        a new web view for `id`, loading `url` when `load` (a
+--                  restored tab that is not selected is made unloaded: it
+--                  loads by a Navigate the first time it is selected)
 --   AdoptChild     the view the edge made for a ChildRequested (stashed
 --                  under `nonce`) is the tab `id` from now on
 --   CloseTab       drop the tab's view
@@ -65,7 +67,7 @@ export data TreeSnapshot { export rows Vec<TabRow>, export selected Option<TabId
 --                  and their joint progress
 --   Quit           close the window and end the GTK main loop
 export data UiCmd
-  = OpenTab { id TabId, url String }
+  = OpenTab { id TabId, url String, load bool }
   | AdoptChild { nonce u64, id TabId }
   | CloseTab TabId
   | Navigate TabId String
