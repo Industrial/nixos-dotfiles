@@ -29,6 +29,8 @@ or the window, exits 0. A usage error exits 2, and a failure exits 1.
 | Ctrl+T | New tab |
 | Ctrl+W | Close tab (the last one quits) |
 | Ctrl+L | Focus the address bar |
+| Ctrl+Shift+T | Reopen the last closed tab, in its old place |
+| Ctrl+H | History (`vwb:history`) |
 | Ctrl+J | Downloads (`vwb:downloads`) |
 | F5, Ctrl+R | Reload |
 | Alt+Left / Alt+Right | Back / Forward |
@@ -65,7 +67,7 @@ The log is JSON lines in `$XDG_STATE_HOME/vwebbrowser/log` (default
 `~/.local/state`). URLs are reduced
 to their origin at info level.
 
-State (site settings and downloads now; history, sessions and bookmarks later) is a SQLite
+State (site settings, downloads, history and the session; bookmarks later) is a SQLite
 database at `$XDG_DATA_HOME/vwebbrowser/state.db` (default `~/.local/share`),
 migrated on start from `migrations/`. If it cannot be opened, the browser
 warns in the log and keeps state in memory for that run.
@@ -110,10 +112,29 @@ the desktop's launcher (the XDG portal when there is one). Downloads are kept
 in the state database (`downloads` table), so the list survives a restart. A
 download that a closed browser left unfinished shows as failed.
 
+## Session and history
+
+The tab tree (its structure, order, addresses, titles and the selected tab)
+is saved a second after it last changed, and once more as the browser
+closes (`session_tabs`, rewritten whole in one transaction). The next start
+restores it. Only the selected tab loads; the others load the first time
+they are selected. An address given on the command line opens as an extra
+top-level tab after the restored ones, selected. Ctrl+Shift+T reopens the
+last closed tab (up to 25 are remembered for the run) at its old index under
+its parent, or among the top-level tabs when the parent is gone. Collapsed
+sidebar parents are not restored yet.
+
+Every page load that commits is recorded (`visits`: address, title, host,
+time); `vwb:` pages, `about:` and `data:` are not. Ctrl+H opens
+`vwb:history`, newest first and grouped by day (UTC). Its search box
+(`vwb:history?q=…`) lists the visits whose title or address contains the
+text, ignoring ASCII case. Each entry can be opened or deleted. History is
+kept until deleted, and clearing data on exit will not touch it.
+
 ## Internal pages
 
-The browser's own pages use the `vwb:` scheme (`vwb:downloads`; history,
-bookmarks and settings come later). Their links to actions use
+The browser's own pages use the `vwb:` scheme (`vwb:downloads`,
+`vwb:history`; bookmarks and settings come later). Their links to actions use
 `vwb-action:<page>/<verb>?<args>` (`src/pages.vlt`). A web page cannot open,
 frame or read a `vwb:` page, and cannot follow a `vwb-action:` link: every
 navigation passes a gate in WebKit's `decide-policy`, and the scheme is
@@ -131,7 +152,10 @@ names, URLs) is escaped.
   a tracker request blocked by default and allowed once the shield switches
   blocking off for the site, across a restart, a download landing byte for
   byte in `~/Downloads` and listed by Ctrl+J, a web page refused `vwb:` and
-  `vwb-action:`, and the ask mode's save dialog cancelling when closed).
+  `vwb-action:`, the ask mode's save dialog cancelling when closed, and a
+  three-level tab tree restored after a restart with only the selected tab
+  loaded, Ctrl+Shift+T putting a closed tab back in place, and history
+  search by title and by address).
   CI does not run VM tests on pull requests, so run this by hand.
 
 ## Known gaps (for 0.2)

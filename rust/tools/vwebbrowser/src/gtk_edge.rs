@@ -254,7 +254,12 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
         return;
     };
     match cmd {
-        UiCmd::OpenTab { id, url } => view::load(&shared, &open_tab(reg, w, id), &url),
+        UiCmd::OpenTab { id, url, load } => {
+            let view = open_tab(reg, w, id);
+            if load {
+                view::load(&shared, &view, &url);
+            }
+        }
         UiCmd::AdoptChild { nonce, id } => adopt(reg, w, nonce, id),
         UiCmd::CloseTab(tab) => {
             if let Some(view) = reg.tabs.remove(&tab) {
@@ -306,9 +311,7 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
         UiCmd::Configure(config) => view::configure(shared.settings(), &config),
         UiCmd::LoadFilters(lists) => view::load_filters(&shared, lists),
         UiCmd::SetBlocking { tab, enabled } => {
-            if let Some(view) = view_of(reg, tab) {
-                view::set_blocking(&shared, &view, tab, enabled);
-            }
+            view::set_blocking(&shared, view_of(reg, tab).as_ref(), tab, enabled);
             if shared.selected.get() == Some(tab) {
                 shared.show_shield(enabled);
             }
@@ -357,7 +360,7 @@ fn open_tab(reg: &mut Registry, w: &Widgets, tab: TabId) -> WebView {
     let session = session(reg);
     let view = WebView::builder()
         .network_session(&session)
-        .user_content_manager(&view::content_manager(&reg.shared))
+        .user_content_manager(&view::content_manager(&reg.shared, Some(tab)))
         .settings(reg.shared.settings())
         .hexpand(true)
         .vexpand(true)
@@ -466,6 +469,12 @@ fn shortcuts(window: &gtk::ApplicationWindow, shared: &Rc<Shared>) {
     });
     shortcut(&c, "<Control>w", shared, |s| {
         s.emit_for_selected(UiEvent::CloseRequested)
+    });
+    shortcut(&c, "<Control><Shift>t|<Control><Shift>T", shared, |s| {
+        s.outbox.emit(UiEvent::ReopenClosedRequested)
+    });
+    shortcut(&c, "<Control>h", shared, |s| {
+        s.outbox.emit(UiEvent::HistoryRequested)
     });
     shortcut(&c, "<Control>j", shared, |s| {
         s.outbox.emit(UiEvent::DownloadsRequested)

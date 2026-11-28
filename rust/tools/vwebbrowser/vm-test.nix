@@ -30,6 +30,14 @@
 # vwb: link: none may load (its title must stay INTERNAL-TRIED). In ask mode
 # the download opens a save dialog; closing it cancels the download.
 #
+# Session and history (src/session.vlt, src/history.vlt): tree.html builds a
+# three-level tree (r [r1 [r11], r2]); after a close and a relaunch with no
+# address it comes back with r1 selected, and only r1 is requested from the
+# server until the others are selected. Ctrl+Tab walks it in the old order,
+# Ctrl+W then Ctrl+Shift+T puts r11 back under r1, and the stored tree has the
+# same shape. vwb:history (Ctrl+H, then ?q= searches by title and by address)
+# lists as many visits as the visits table has for each.
+#
 # CI does not build VM tests on pull requests (only the STIG job, on main), so
 # this is run by hand, e.g. on drakkar through .tmp/vnla/vmtest.sh.
 {pkgs}: let
@@ -90,7 +98,7 @@
     export VWEBBROWSER_HARDWARE_ACCELERATION=never
     export VWEBBROWSER_FILTER_DIR=${filters}
     rm -f /tmp/vwb.exit
-    ${lib.getExe vwebbrowser} "$1" > /tmp/vwb.log 2>&1
+    ${lib.getExe vwebbrowser} "$@" > /tmp/vwb.log 2>&1
     echo $? > /tmp/vwb.exit
   '';
 in
@@ -108,6 +116,10 @@ in
           root = site;
           locations."= /file.bin".extraConfig = ''
             add_header Content-Disposition 'attachment; filename="file.bin"';
+          '';
+          # Never cached, so every load of a tab is a request in the log.
+          locations."= /tree.html".extraConfig = ''
+            add_header Cache-Control no-store;
           '';
         };
         # The "tracker": pixel.gif, each request counted in its own log.
@@ -156,7 +168,14 @@ in
                   raise Exception(f"fixture failed: {t} (wanted {want})")
               return t == want
           with client.nested(f"waiting for the window title {want!r}"):
-              retry(seen, timeout)
+              try:
+                  retry(seen, timeout)
+              except Exception:
+                  # What the window and the browser said, for the failure.
+                  client.execute(f"echo 'window title: {title()}' >&2")
+                  client.execute("cat /tmp/vwb.exit /tmp/vwb.log >&2")
+                  client.execute("tail -n 40 /home/alice/.local/state/vwebbrowser/log >&2")
+                  raise
 
       def key(combo: str) -> None:
           client.succeed(as_alice(f"xdotool key --clearmodifiers {combo}"))
@@ -291,5 +310,107 @@ in
               client.execute(f"tail -n 20 {vwb_log} >&2")
           client.fail(f"test -e '{downloads_dir}/file (1).bin'")
           close_and_wait("vwebbrowser")
+
+      tree = "https://${host}/tree.html"
+      tree_pages = ["/tree.html", "/tree.html?r1", "/tree.html?r11", "/tree.html?r2"]
+
+      def click_page() -> None:
+          client.succeed(as_alice(
+              "sh -c 'eval $(xdotool getactivewindow getwindowgeometry --shell);"
+              " xdotool mousemove --window $WINDOW $((WIDTH * 3 / 4)) $((HEIGHT * 2 / 3)) click 1'"
+          ))
+
+      def requests_for(path: str) -> int:
+          out = server.succeed(f"grep -c 'GET {path} ' /var/log/nginx/access.log || true").strip()
+          return int(out or "0")
+
+      def as_alice_sql(query: str) -> str:
+          # As alice: the browser must still be able to write the database after.
+          return client.succeed(as_alice(stored(query))).strip()
+
+      # (pos, parent pos, address) of the first four stored tabs.
+      tree_shape = "\n".join([
+          f"0|-|{tree}",
+          f"1|0|{tree}?r1",
+          f"2|1|{tree}?r11",
+          f"3|0|{tree}?r2",
+      ])
+      shape_query = "select pos, ifnull(parent_pos, '-'), url from session_tabs where pos < 4 order by pos"
+
+      with subtest("a three-level tab tree is saved as the window closes"):
+          as_alice_sql("delete from session_tabs")
+          client.succeed(as_alice(f"${launch} {tree} >/dev/null 2>&1 &"))
+          wait_title("T-r")
+          click_page()
+          wait_title("T-r/1")
+          click_page()
+          wait_title("T-r/2")
+          key("ctrl+Tab")
+          wait_title("T-r1")
+          click_page()
+          wait_title("T-r1/1")
+          client.screenshot("session-tree")
+          close_and_wait("T-r1/1")
+          saved = as_alice_sql(shape_query)
+          assert saved == tree_shape, f"saved tree:\n{saved}"
+          assert as_alice_sql("select pos from session_tabs where selected = 1") == "1"
+
+      with subtest("a relaunch restores the tree and its selection; only the selected tab loads"):
+          before = {p: requests_for(p) for p in tree_pages}
+          client.succeed(as_alice("${launch} >/dev/null 2>&1 &"))
+          wait_title("T-r1")
+          client.sleep(5)
+          after = {p: requests_for(p) for p in tree_pages}
+          assert after["/tree.html?r1"] == before["/tree.html?r1"] + 1, f"r1: {before} -> {after}"
+          for p in ["/tree.html", "/tree.html?r11", "/tree.html?r2"]:
+              assert after[p] == before[p], f"{p} loaded before it was selected: {before} -> {after}"
+          # Depth-first from r1: r11, r2, r (wrapping), r1; each loads as it is selected.
+          for t in ["T-r11", "T-r2", "T-r", "T-r1"]:
+              key("ctrl+Tab")
+              wait_title(t)
+
+      with subtest("Ctrl+W then Ctrl+Shift+T puts the closed tab back in its place"):
+          key("ctrl+Tab")
+          wait_title("T-r11")
+          key("ctrl+w")
+          # r11 had no siblings: its parent takes the selection.
+          wait_title("T-r1")
+          key("ctrl+shift+t")
+          wait_title("T-r11")
+          # Back between r1 and r2.
+          key("ctrl+Tab")
+          wait_title("T-r2")
+          key("ctrl+shift+Tab")
+          wait_title("T-r11")
+          key("ctrl+shift+Tab")
+          wait_title("T-r1")
+
+      def wait_history(prefix: str) -> str:
+          with client.nested(f"waiting for a window title starting {prefix!r}"):
+              retry(lambda _last: title().startswith(prefix), 120)
+          return title()
+
+      def visits_matching(text: str) -> str:
+          return as_alice_sql(f"select count(*) from visits where title like '%{text}%' or url like '%{text}%'")
+
+      with subtest("Ctrl+H lists the visits; the search matches titles and addresses"):
+          key("ctrl+h")
+          listed = wait_history("History (")
+          total = as_alice_sql("select min(count(*), 500) from visits")
+          assert listed == f"History ({total})", f"{listed} for {total} visits"
+          client.screenshot("history")
+          for q in ["T-r2", "?r11"]:
+              key("ctrl+l")
+              client.succeed(as_alice(f"xdotool type --delay 20 'vwb:history?q={q}'"))
+              key("Return")
+              found = wait_history(f"History: {q} (")
+              n = visits_matching(q)
+              assert int(n) >= 1, f"no visit matches {q}"
+              assert found == f"History: {q} ({n})", f"{found} for {n} visits matching {q}"
+          close_and_wait("History:")
+
+      with subtest("the reopened tab is stored in its old place"):
+          saved = as_alice_sql(shape_query)
+          assert saved == tree_shape, f"saved tree:\n{saved}"
     '';
   }

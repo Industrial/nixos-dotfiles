@@ -63,7 +63,7 @@ export root : Option<String> -> Effect<(), AppError, AppEnv>
 root address =
   effect!
     ~crate::tabs::start(address);
-    ~crate::tabs::consume()
+    ~crate::tabs::run()
 
 -- Asking the window to quit cannot fail the program: a window that is gone
 -- already has nothing left to quit.
@@ -113,6 +113,8 @@ import id_effect_sql::SqlClient
 import crate::tabs::TabsError
 #[cfg(test)]
 import crate::ui::{TabId, TabRow, TreeSnapshot, UiEvent, UiPort, ViewConfig, new_events, offer}
+#[cfg(test)]
+import id_effect_sql::{SqlRow, SqlValue}
 
 #[cfg(test)]
 data FakeUi { sent Arc<Mutex<Vec<UiCmd>>>, refuse bool, trap Arc<Mutex<Option<UiCmd>>> }
@@ -173,7 +175,12 @@ with_refuse refuse sc = Scenario { refuse, trap = sc.trap, vars = sc.vars, argv 
 
 #[cfg(test)]
 ran : Scenario -> Run
-ran s =
+ran s = ran_on s (id_effect_sql::TestSqlClient::new ())
+
+-- `s` over a store client the test scripted (queries it answers).
+#[cfg(test)]
+ran_on : Scenario -> id_effect_sql::TestSqlClient -> Run
+ran_on s sql =
   sent = Arc::new (Mutex::new (Vec::new ()))
   ui = Ui (Arc::new (FakeUi { sent = Arc::clone (&sent), refuse = s.refuse, trap = Arc::new (Mutex::new s.trap) }))
   events = new_events ()
@@ -187,7 +194,6 @@ ran s =
   (log, memory) = crate::log::memory LogLevel::Debug
   tabs = crate::tabs::fresh ()
   downloads = crate::downloads::fresh ()
-  sql = id_effect_sql::TestSqlClient::new ()
   assert_exit_success (&(run_test (sql.connect ()))) (&())
   graph = (crate::ui::layer ui events) |> .merge (crate::settings::layer_from s.vars (BTreeMap::new ())) |> .merge (crate::log::layer log) |> .merge (crate::state::layer (crate::state::over (Arc::new (sql.clone ())))) |> .merge (crate::tabs::node_layer node) |> .merge (crate::tabs::layer (tabs.clone ())) |> .merge (crate::downloads::layer (downloads.clone ()))
   exit = run_test_on (&exec) ((program s.argv).provide_layer graph)
@@ -263,18 +269,18 @@ test "startup: view settings, the homepage in tab 1, the tree; a closed window e
   assert_eq! \-> exit_byte (&r.exit) \-> 0
   tree = TreeSnapshot { rows = .to_vec ([blank_row 1 0 "https://home.example/" false]), selected = Some (tab 1) }
   config = ViewConfig { hardware_acceleration = true, developer_extras = false }
-  assert_eq! \-> r.sent \-> .to_vec ([UiCmd::Configure config, UiCmd::LoadFilters (Vec::new ()), UiCmd::OpenTab { id = tab 1, url = s "https://home.example/" }, UiCmd::Select (tab 1), UiCmd::RenderTree tree, UiCmd::Quit])
+  assert_eq! \-> r.sent \-> .to_vec ([UiCmd::Configure config, UiCmd::LoadFilters (Vec::new ()), UiCmd::SetBlocking { tab = tab 1, enabled = true }, UiCmd::OpenTab { id = tab 1, url = s "https://home.example/", load = true }, UiCmd::Select (tab 1), UiCmd::RenderTree tree, UiCmd::Quit])
 
 test "startup: the command-line address goes through the omnibox"
   sc = with_argv (Some (s "example.org")) (scenario (.to_vec ([UiEvent::WindowClosed])))
   r = ran sc
   assert_exit_success (&r.exit) (&())
-  assert_eq! \-> r.sent[2] \-> UiCmd::OpenTab { id = tab 1, url = s "https://example.org" }
+  assert_eq! \-> r.sent[3] \-> UiCmd::OpenTab { id = tab 1, url = s "https://example.org", load = true }
 
 test "startup: a refused command-line address opens the homepage instead, with a warning"
   sc = with_argv (Some (s "javascript:alert(1)")) (with_vars (homepage_vars ()) (scenario (.to_vec ([UiEvent::WindowClosed]))))
   r = ran sc
-  assert_eq! \-> r.sent[2] \-> UiCmd::OpenTab { id = tab 1, url = s "https://home.example/" }
+  assert_eq! \-> r.sent[3] \-> UiCmd::OpenTab { id = tab 1, url = s "https://home.example/", load = true }
   assert! \-> logged (&r) "not loading the command-line address"
 
 test "ChildRequested: the new tab goes under its parent, in the background, and AdoptChild carries the nonce"
@@ -382,8 +388,8 @@ test "blocking: a load sets the tab's filters from its site's switch before the 
   r = ran (scenario (.to_vec ([UiEvent::LoadStarted t (s "https://site.test/blocking.html"), UiEvent::LoadRedirected t (s "about:blank"), UiEvent::WindowClosed])))
   assert_exit_success (&r.exit) (&())
   on = UiCmd::SetBlocking { tab = t, enabled = true }
-  assert_eq! \-> r.sent |> .iter |> .filter (\c -> **c == on) |> .count \-> 2
-  at = r.sent |> .iter |> .position (\c -> *c == on) |> .expect "SetBlocking was sent"
+  assert_eq! \-> r.sent |> .iter |> .filter (\c -> **c == on) |> .count \-> 3
+  at = r.sent |> .iter |> .rposition (\c -> *c == on) |> .expect "SetBlocking was sent"
   assert! \-> matches!(r.sent[at + 1], UiCmd::SetProgress(_, Some(_)))
 
 test "blocking: the shield stores the switch for the site, applies it to the tab and reloads it"
@@ -515,10 +521,169 @@ test "downloads: Ctrl+J opens vwb:downloads once, then selects it; the page list
   asked = UiEvent::InternalPageRequested { tab = tab 2, request = 1, uri = page.clone () }
   r = ran (scenario (.to_vec ([UiEvent::DownloadsRequested, UiEvent::UriChanged (tab 2) (page.clone ()), UiEvent::SelectRequested (tab 1), UiEvent::DownloadsRequested, started_ev 4, asked, UiEvent::WindowClosed])))
   assert_exit_success (&r.exit) (&())
-  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = page.clone () }))
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = page.clone (), load = true }))
   assert_eq! \-> r.sent |> .iter |> .filter (\c -> matches!(c, UiCmd::OpenTab { .. })) |> .count \-> 2
   assert_eq! \-> selects (&r) |> .last |> .copied \-> Some (tab 2)
   assert! \-> r.sent.contains (&(UiCmd::Reload (tab 2)))
   answers = r.sent |> .iter |> .filter_map response_of |> .collect : Vec<(u64, String)>
   assert! \-> answers[0].1.contains "<title>Downloads (1)</title>"
   assert! \-> answers[0].1.contains "file.bin"
+
+-- Session (session.vlt): restore, lazy loading, saving.
+
+#[cfg(test)]
+flag : bool -> i64
+flag b =
+  if b
+    1
+  else
+    0
+
+#[cfg(test)]
+saved_row : i64 -> Option<i64> -> &str -> bool -> SqlRow
+saved_row pos parent url selected = SqlRow::from_pairs (.to_vec ([("pos", SqlValue::I64 pos), ("parent_pos", parent |> .map (\p -> SqlValue::I64 p) |> .unwrap_or SqlValue::Null), ("url", SqlValue::Text (s url)), ("title", SqlValue::Text ("T #{url}")), ("selected", SqlValue::I64 (flag selected)), ("collapsed", SqlValue::I64 0)]))
+
+-- a [b [c]], d; b selected.
+#[cfg(test)]
+saved_session : id_effect_sql::TestSqlClient
+saved_session =
+  sql = id_effect_sql::TestSqlClient::new ()
+  sql.script_query crate::session::LOAD_SQL (.to_vec ([saved_row 0 None "https://a.test/" false, saved_row 1 (Some 0) "https://b.test/" true, saved_row 2 (Some 1) "https://c.test/" false, saved_row 3 None "https://d.test/" false]))
+  sql
+
+#[cfg(test)]
+navigate_of : &UiCmd -> Option<(u64, String)>
+navigate_of c = case c of
+  UiCmd::Navigate id url -> Some ((id.id, url.clone ()))
+  _ -> None
+
+#[cfg(test)]
+navigations : &Run -> Vec<(u64, String)>
+navigations r = r.sent |> .iter |> .filter_map navigate_of |> .collect
+
+#[cfg(test)]
+open_of : &UiCmd -> Option<(u64, String, bool)>
+open_of c = case c of
+  UiCmd::OpenTab { id, url, load } -> Some ((id.id, url.clone (), *load))
+  _ -> None
+
+#[cfg(test)]
+opens : &Run -> Vec<(u64, String, bool)>
+opens r = r.sent |> .iter |> .filter_map open_of |> .collect
+
+test "a saved session is restored: its tree with fresh ids and titles, only the selected tab loaded"
+  r = ran_on (scenario (.to_vec ([UiEvent::WindowClosed]))) (saved_session ())
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> opens (&r) \-> .to_vec ([(1, s "https://a.test/", false), (2, s "https://b.test/", true), (3, s "https://c.test/", false), (4, s "https://d.test/", false)])
+  assert_eq! \-> selects (&r) \-> .to_vec ([tab 2])
+  assert! \-> r.sent.contains (&(UiCmd::SetAddress (tab 3) (s "https://c.test/")))
+  snap = last_render (&r)
+  assert_eq! \-> shape (&snap) \-> .to_vec ([(1, 0), (2, 1), (3, 2), (4, 0)])
+  assert_eq! \-> snap.rows[2].title \-> s "T https://c.test/"
+  assert_eq! \-> snap.selected \-> Some (tab 2)
+  assert! \-> navigations (&r) |> .is_empty
+
+test "a restored tab loads the first time it is selected, and only then"
+  r = ran_on (scenario (.to_vec ([UiEvent::SelectRequested (tab 3), UiEvent::SelectRequested (tab 1), UiEvent::SelectRequested (tab 3), UiEvent::NextTabRequested, UiEvent::WindowClosed]))) (saved_session ())
+  assert_exit_success (&r.exit) (&())
+  -- 3, then 1, then 3 again (loaded already), then the next after 3: 4
+  assert_eq! \-> navigations (&r) \-> .to_vec ([(3, s "https://c.test/"), (1, s "https://a.test/"), (4, s "https://d.test/")])
+
+test "an address on the command line opens after the restored tabs, selected; none of them loads"
+  r = ran_on (with_argv (Some (s "https://new.example/")) (scenario (.to_vec ([UiEvent::WindowClosed])))) (saved_session ())
+  assert_exit_success (&r.exit) (&())
+  loaded = opens (&r) |> .into_iter |> .filter (\o -> o.2) |> .collect : Vec<(u64, String, bool)>
+  assert_eq! \-> loaded \-> .to_vec ([(5, s "https://new.example/", true)])
+  assert_eq! \-> selects (&r) \-> .to_vec ([tab 5])
+  assert_eq! \-> shape (&(last_render (&r))) \-> .to_vec ([(1, 0), (2, 1), (3, 2), (4, 0), (5, 0)])
+
+test "the session is saved before the program quits: the whole tree, in one transaction"
+  child = UiEvent::ChildRequested { parent = tab 1, nonce = 7, uri = s "https://child.example/" }
+  r = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([child, UiEvent::WindowClosed]))))
+  assert_exit_success (&r.exit) (&())
+  writes = r.sql.recorded_executes () |> .into_iter |> .filter (\e -> e.0.contains "session_tabs") |> .collect : Vec<(String, Vec<SqlValue>)>
+  n = writes.len ()
+  assert! \-> n >= 3
+  -- the last save: the old rows cleared, then one row per tab in sidebar order
+  assert_eq! \-> writes[n - 3].0 \-> s crate::session::CLEAR_SQL
+  assert_eq! \-> writes[n - 2].1 \-> .to_vec ([SqlValue::I64 0, SqlValue::Null, SqlValue::Text (s "https://home.example/"), SqlValue::Text (String::new ()), SqlValue::I64 1, SqlValue::I64 0])
+  assert_eq! \-> writes[n - 1].1 \-> .to_vec ([SqlValue::I64 1, SqlValue::I64 0, SqlValue::Text (s "https://child.example/"), SqlValue::Text (String::new ()), SqlValue::I64 0, SqlValue::I64 0])
+  assert! \-> r.sql.commits () >= 1
+  assert_eq! \-> r.sql.open_transactions () \-> 0
+
+-- Closed tabs: Ctrl+Shift+T.
+
+#[cfg(test)]
+child_of : u64 -> u64 -> UiEvent
+child_of parent n = UiEvent::ChildRequested { parent = tab parent, nonce = n, uri = "https://child.example/#{n}" }
+
+test "Ctrl+Shift+T reopens the last closed tab at its index under its parent, selected and loading"
+  r = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([child_of 1 2, child_of 1 3, UiEvent::CloseRequested (tab 2), UiEvent::ReopenClosedRequested, UiEvent::WindowClosed]))))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 4, url = s "https://child.example/2", load = true }))
+  assert_eq! \-> selects (&r) |> .last |> .copied \-> Some (tab 4)
+  assert_eq! \-> shape (&(last_render (&r))) \-> .to_vec ([(1, 0), (4, 1), (3, 1)])
+
+test "a reopened tab whose parent is gone goes back to the top level at its old index"
+  r = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([child_of 1 2, child_of 1 3, UiEvent::CloseRequested (tab 2), UiEvent::CloseRequested (tab 1), UiEvent::ReopenClosedRequested, UiEvent::ReopenClosedRequested, UiEvent::ReopenClosedRequested, UiEvent::WindowClosed]))))
+  assert_exit_success (&r.exit) (&())
+  -- tab 1 back first (a root, index 0, before the promoted 3), then tab 2
+  -- (its parent 1 is gone: a root at index 0); the third finds nothing
+  assert_eq! \-> shape (&(last_render (&r))) \-> .to_vec ([(5, 0), (4, 0), (3, 0)])
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 4, url = s "https://home.example/", load = true }))
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 5, url = s "https://child.example/2", load = true }))
+  assert! \-> logged (&r) "no closed tab to reopen"
+
+-- History (history.vlt).
+
+#[cfg(test)]
+query_texts : &Run -> Vec<(String, Vec<SqlValue>)>
+query_texts r = r.sql.recorded_queries ()
+
+test "a committed web page is recorded and its row follows the title; vwb: pages and empty titles are not"
+  sql = id_effect_sql::TestSqlClient::new ()
+  sql.script_query crate::history::INSERT_SQL (.to_vec ([SqlRow::from_pairs (.to_vec ([("id", SqlValue::I64 42)]))]))
+  t = tab 1
+  events = .to_vec ([UiEvent::LoadStarted t (s "https://home.example/"), UiEvent::LoadCommitted t, UiEvent::TitleChanged t (s "Home"), UiEvent::LoadFinished t, UiEvent::TitleChanged t (String::new ()), UiEvent::LoadStarted t (s "vwb:history"), UiEvent::LoadCommitted t, UiEvent::TitleChanged t (s "History (1)"), UiEvent::WindowClosed])
+  r = ran_on (with_vars (homepage_vars ()) (scenario events)) sql
+  assert_exit_success (&r.exit) (&())
+  inserts = query_texts (&r) |> .into_iter |> .filter (\q -> q.0 == crate::history::INSERT_SQL) |> .collect : Vec<(String, Vec<SqlValue>)>
+  assert_eq! \-> inserts.len () \-> 1
+  assert_eq! \-> inserts[0].1 \-> .to_vec ([SqlValue::Text (s "https://home.example/"), SqlValue::Text (String::new ()), SqlValue::Text (s "home.example")])
+  retitles = r.sql.recorded_executes () |> .into_iter |> .filter (\e -> e.0 == crate::history::RETITLE_SQL) |> .map (\e -> e.1) |> .collect : Vec<Vec<SqlValue>>
+  assert_eq! \-> retitles \-> .to_vec ([.to_vec ([SqlValue::I64 42, SqlValue::Text (s "Home")])])
+
+test "Ctrl+H opens vwb:history; a search loads the page for its query in the tab; a delete reloads the history pages"
+  t = tab 2
+  page = s "vwb:history"
+  searched = s "vwb:history?q=rust"
+  events = .to_vec ([UiEvent::HistoryRequested, UiEvent::UriChanged t (page.clone ()), UiEvent::InternalAction { tab = t, uri = s "vwb-action:history/search?q=rust" }, UiEvent::UriChanged t (searched.clone ()), UiEvent::InternalAction { tab = t, uri = s "vwb-action:history/delete?id=3" }, UiEvent::InternalPageRequested { tab = t, request = 1, uri = searched.clone () }, UiEvent::HistoryRequested, UiEvent::WindowClosed])
+  r = ran (scenario events)
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = t, url = page.clone (), load = true }))
+  assert_eq! \-> r.sent |> .iter |> .filter (\c -> matches!(c, UiCmd::OpenTab { .. })) |> .count \-> 2
+  assert! \-> r.sent.contains (&(UiCmd::Navigate t (searched.clone ())))
+  assert! \-> r.sent.contains (&(UiCmd::Reload t))
+  assert! \-> r.sql.recorded_executes () |> .iter |> .any (\e -> e.0 == crate::history::DELETE_SQL && e.1 == vec![SqlValue::I64(3)])
+  assert! \-> query_texts (&r) |> .iter |> .any (\q -> q.0 == crate::history::SEARCH_SQL && q.1 == vec![SqlValue::Text("%rust%".to_string())])
+  answers = r.sent |> .iter |> .filter_map response_of |> .collect : Vec<(u64, String)>
+  assert! \-> answers[0].1.contains "<title>History: rust (0)</title>"
+  assert_eq! \-> selects (&r) |> .last |> .copied \-> Some (t)
+
+#[cfg(test)]
+before_open : &Run -> u64 -> bool
+before_open r id =
+  primed = r.sent |> .iter |> .position (\c -> *c == UiCmd::SetBlocking { tab = tab id, enabled = true })
+  opened = r.sent |> .iter |> .position (\c -> matches!(c, UiCmd::OpenTab { id: t, .. } if t.id == id))
+  matches!((primed, opened), (Some(p), Some(o)) if p < o)
+
+test "the site's blocking switch is sent before a tab the browser opens starts loading"
+  restored = ran_on (scenario (.to_vec ([UiEvent::SelectRequested (tab 3), UiEvent::WindowClosed]))) (saved_session ())
+  assert! \-> before_open (&restored) 2
+  -- a woken tab: the switch, then its Navigate
+  primed = restored.sent |> .iter |> .position (\c -> *c == UiCmd::SetBlocking { tab = tab 3, enabled = true }) |> .expect "primed"
+  woke = restored.sent |> .iter |> .position (\c -> matches!(c, UiCmd::Navigate(t, _) if t.id == 3)) |> .expect "woken"
+  assert! \-> primed < woke
+  reopened = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([child_of 1 2, UiEvent::CloseRequested (tab 2), UiEvent::ReopenClosedRequested, UiEvent::WindowClosed]))))
+  assert! \-> before_open (&reopened) 1
+  assert! \-> before_open (&reopened) 3
