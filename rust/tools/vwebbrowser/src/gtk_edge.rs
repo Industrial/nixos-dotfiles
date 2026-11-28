@@ -8,19 +8,33 @@
 //! - Effects -> GTK: [`GtkUi`] is the live `UiPort`. `send(cmd)` is an
 //!   effect that hands the plain-data command to the main context with
 //!   `MainContext::invoke`; [`apply`] runs it on the GTK thread against the
-//!   thread-local [`Registry`], where the widgets live keyed by `TabId`.
+//!   thread-local [`Registry`], where the web views live keyed by `TabId`.
 //! - GTK -> effects: signal handlers offer a `UiEvent` to the `UiEvents`
 //!   queue with `try_offer`, a synchronous node that `Runtime::try_block_on`
 //!   settles inline (the GTK thread is outside any tokio context, so the
 //!   call is allowed, and it never parks).
 //!
+//! Signal handlers never borrow the registry: a WebKit or GTK call made
+//! while a command is applied can emit a signal synchronously. What they
+//! need (the outbox, the selected tab, the widgets, the views made for
+//! `create`) is in [`Shared`], whose cells are only borrowed briefly.
+//!
+//! The window: a horizontal `Paned`, the tab tree on the left
+//! ([`sidebar`]), and on the right a toolbar (Back, Forward, Reload/Stop,
+//! the address bar with the load progress) over a `Stack` of web views
+//! ([`view`]), one per tab. Plain GTK4.
+//!
 //! No widget ever crosses: the `.vlt` modules see `Ui`, `UiEvents`, `TabId`,
 //! `UiCmd` and `UiEvent` only.
 
-use std::cell::RefCell;
+mod sidebar;
+mod view;
+
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gtk::gio::ApplicationHoldGuard;
@@ -38,6 +52,8 @@ use crate::ui::{self, TabId, Ui, UiCmd, UiEvent, UiEvents, UiPort};
 
 /// The application id (GApplication, the desktop entry, the Wayland app id).
 pub const APP_ID: &str = "org.industrial.vwebbrowser";
+
+const WINDOW_TITLE: &str = "vwebbrowser";
 
 /// The live window as a `UiPort`: every command goes to the GTK thread.
 #[derive(Debug, Clone, Copy, Default)]
@@ -73,14 +89,85 @@ impl Outbox {
     }
 }
 
+/// The window's widgets, built once on `activate`.
+struct Widgets {
+    window: gtk::ApplicationWindow,
+    stack: gtk::Stack,
+    entry: gtk::Entry,
+    reload: gtk::Button,
+    selection: gtk::SingleSelection,
+}
+
+/// What signal handlers may read and update (main thread only).
+struct Shared {
+    outbox: Outbox,
+    widgets: OnceCell<Widgets>,
+    settings: OnceCell<webkit6::Settings>,
+    /// The tab the program last selected.
+    selected: Cell<Option<TabId>>,
+    /// Whether the selected tab is loading (the Reload button stops it then).
+    loading: Cell<bool>,
+    /// Set while the edge itself changes the sidebar's model or selection,
+    /// so the change is not reported as the user's.
+    syncing: Cell<bool>,
+    nonce: Cell<u64>,
+    /// Views made for `create`, waiting for their `AdoptChild`.
+    stash: RefCell<HashMap<u64, (WebView, view::Tag)>>,
+    rows: sidebar::Rows,
+}
+
+impl Shared {
+    fn settings(&self) -> &webkit6::Settings {
+        self.settings.get_or_init(view::new_settings)
+    }
+
+    fn next_nonce(&self) -> u64 {
+        let nonce = self.nonce.get() + 1;
+        self.nonce.set(nonce);
+        nonce
+    }
+
+    fn title_window(&self, title: &str) {
+        if let Some(w) = self.widgets.get() {
+            w.window.set_title(Some(if title.is_empty() {
+                WINDOW_TITLE
+            } else {
+                title
+            }));
+        }
+    }
+
+    fn emit_for_selected(&self, event: impl FnOnce(TabId) -> UiEvent) {
+        if let Some(id) = self.selected.get() {
+            self.outbox.emit(event(id));
+        }
+    }
+
+    fn show_loading(&self, loading: bool) {
+        self.loading.set(loading);
+        if let Some(w) = self.widgets.get() {
+            let (icon, tip) = if loading {
+                ("process-stop-symbolic", "Stop loading")
+            } else {
+                ("view-refresh-symbolic", "Reload")
+            };
+            w.reload.set_icon_name(icon);
+            w.reload.set_tooltip_text(Some(tip));
+        }
+    }
+}
+
 /// The GTK thread's state. Only [`apply`] and the `activate` handler touch
 /// it, both on the main thread.
 struct Registry {
     app: gtk::Application,
-    outbox: Outbox,
-    window: Option<gtk::ApplicationWindow>,
+    shared: Rc<Shared>,
     session: Option<NetworkSession>,
     tabs: HashMap<TabId, WebView>,
+    /// The address bar text and load progress per tab, shown on selection.
+    addresses: HashMap<TabId, String>,
+    progress: HashMap<TabId, f64>,
+    tree: sidebar::Tree,
     /// Commands that arrived before the window existed, replayed on activate
     /// (the view settings, the first tab, its selection, the first tree).
     pending: Vec<UiCmd>,
@@ -103,120 +190,350 @@ fn with_registry(f: impl FnOnce(&mut Registry)) {
 /// One command, on the GTK thread. Commands that arrive before the window
 /// exists (the root starts before `activate`) wait in `pending`.
 fn apply(cmd: UiCmd) {
-    with_registry(|reg| match cmd {
-        UiCmd::Quit => {
+    with_registry(|reg| {
+        if matches!(cmd, UiCmd::Quit) {
             reg.hold = None;
             reg.app.quit();
+        } else if reg.shared.widgets.get().is_none() {
+            reg.pending.push(cmd);
+        } else {
+            command(reg, cmd);
         }
-        cmd if reg.window.is_none() => reg.pending.push(cmd),
-        UiCmd::OpenTab { id, url } => open_url(reg, id, &url),
+    });
+}
+
+fn view_of(reg: &Registry, tab: TabId) -> Option<WebView> {
+    reg.tabs.get(&tab).cloned()
+}
+
+fn command(reg: &mut Registry, cmd: UiCmd) {
+    let shared = Rc::clone(&reg.shared);
+    let Some(w) = shared.widgets.get() else {
+        return;
+    };
+    match cmd {
+        UiCmd::OpenTab { id, url } => open_tab(reg, w, id).load_uri(&url),
+        UiCmd::AdoptChild { nonce, id } => adopt(reg, w, nonce, id),
+        UiCmd::CloseTab(tab) => {
+            if let Some(view) = reg.tabs.remove(&tab) {
+                w.stack.remove(&view);
+            }
+            reg.addresses.remove(&tab);
+            reg.progress.remove(&tab);
+            shared.rows.forget(tab);
+            if shared.selected.get() == Some(tab) {
+                shared.selected.set(None);
+            }
+        }
         UiCmd::Navigate(tab, url) => {
-            if let Some(view) = reg.tabs.get(&tab) {
+            if let Some(view) = view_of(reg, tab) {
                 view.load_uri(&url);
             }
         }
-        UiCmd::Select(tab) => show(reg, tab),
-        UiCmd::CloseTab(tab) => {
-            if let Some(view) = reg.tabs.remove(&tab)
-                && let Some(window) = &reg.window
-                && window.child().as_ref() == Some(view.upcast_ref())
-            {
-                window.set_child(None::<&gtk::Widget>);
-            }
+        UiCmd::Reload(tab) => view_of(reg, tab).iter().for_each(|v| v.reload()),
+        UiCmd::Stop(tab) => view_of(reg, tab).iter().for_each(|v| v.stop_loading()),
+        UiCmd::GoBack(tab) => view_of(reg, tab).iter().for_each(|v| v.go_back()),
+        UiCmd::GoForward(tab) => view_of(reg, tab).iter().for_each(|v| v.go_forward()),
+        UiCmd::Select(tab) => select(reg, w, tab),
+        UiCmd::RenderTree(snap) => {
+            sidebar::render(&mut reg.tree, &snap, &w.selection, &shared);
+            let loading = shared
+                .selected
+                .get()
+                .and_then(|id| reg.tree.row(id))
+                .is_some_and(|row| row.loading);
+            shared.show_loading(loading);
         }
-        // gtk-shell leaf: the related view stashed for ChildRequested.
-        UiCmd::AdoptChild { .. } => {}
-        // gtk-shell leaf: the web view's own navigation.
-        UiCmd::Reload(_) | UiCmd::Stop(_) | UiCmd::GoBack(_) | UiCmd::GoForward(_) => {}
-        // gtk-shell leaf: the sidebar, the address bar and the load bar.
-        UiCmd::RenderTree(_)
-        | UiCmd::SetAddress(..)
-        | UiCmd::SetProgress(..)
-        | UiCmd::FocusAddress => {}
-        // gtk-shell leaf: WebKit settings per view.
-        UiCmd::Configure(_) => {}
-    });
-}
-
-/// One window, one visible WebView: the selected tab's.
-fn show(reg: &mut Registry, tab: TabId) {
-    if let (Some(window), Some(view)) = (&reg.window, reg.tabs.get(&tab))
-        && window.child().as_ref() != Some(view.upcast_ref())
-    {
-        window.set_child(Some(view));
+        UiCmd::SetAddress(tab, text) => {
+            // Shown for the selected tab, unless the user is typing there.
+            if shared.selected.get() == Some(tab) && !focus_within(&w.entry) {
+                w.entry.set_text(&text);
+            }
+            reg.addresses.insert(tab, text);
+        }
+        UiCmd::SetProgress(tab, fraction) => {
+            let fraction = fraction.unwrap_or(0.0);
+            if shared.selected.get() == Some(tab) {
+                w.entry.set_progress_fraction(fraction);
+            }
+            reg.progress.insert(tab, fraction);
+        }
+        UiCmd::FocusAddress => focus_address(&w.entry),
+        UiCmd::Configure(config) => view::configure(shared.settings(), &config),
+        UiCmd::Quit => {}
     }
 }
 
-fn open_url(reg: &mut Registry, tab: TabId, url: &str) {
-    let view = match reg.tabs.get(&tab) {
-        Some(view) => view.clone(),
-        None => {
-            let view = new_view(reg, tab);
-            reg.tabs.insert(tab, view.clone());
-            view
-        }
-    };
-    // One window, one WebView for now: the newest tab is shown until the
-    // program selects another.
-    show(reg, tab);
-    view.load_uri(url);
+/// The tab's view, made (in the shared session, with the shared settings)
+/// and put in the stack if it is new.
+fn open_tab(reg: &mut Registry, w: &Widgets, tab: TabId) -> WebView {
+    if let Some(view) = view_of(reg, tab) {
+        return view;
+    }
+    let session = reg.session.get_or_insert_with(persistent_session).clone();
+    let view = WebView::builder()
+        .network_session(&session)
+        .settings(reg.shared.settings())
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    view::wire(&view, &view::Tag::bound(tab), &reg.shared);
+    w.stack.add_child(&view);
+    reg.tabs.insert(tab, view.clone());
+    view
 }
 
-fn new_view(reg: &mut Registry, tab: TabId) -> WebView {
-    let session = reg.session.get_or_insert_with(persistent_session).clone();
-    let view = WebView::builder().network_session(&session).build();
-    let window = reg.window.clone();
-    let outbox = reg.outbox.clone();
-    view.connect_title_notify(move |view| {
-        let title = view.title().map(|t| t.to_string()).unwrap_or_default();
-        if let Some(window) = &window {
-            window.set_title(Some(if title.is_empty() {
-                "vwebbrowser"
-            } else {
-                &title
-            }));
-        }
-        outbox.emit(UiEvent::TitleChanged(tab, title));
-    });
-    let outbox = reg.outbox.clone();
-    view.connect_uri_notify(move |view| {
-        let uri = view.uri().map(|u| u.to_string()).unwrap_or_default();
-        outbox.emit(UiEvent::UriChanged(tab, uri));
-    });
-    view
+/// The view made for a `ChildRequested` is the tab `tab` from now on: what
+/// it reported meanwhile goes out under that id.
+fn adopt(reg: &mut Registry, w: &Widgets, nonce: u64, tab: TabId) {
+    let stashed = reg.shared.stash.borrow_mut().remove(&nonce);
+    let Some((view, tag)) = stashed else {
+        eprintln!("vwebbrowser: no view waits for child request {nonce}");
+        return;
+    };
+    w.stack.add_child(&view);
+    reg.tabs.insert(tab, view.clone());
+    if let Some(favicon) = view.favicon() {
+        reg.shared.rows.set_favicon(tab, Some(favicon));
+    }
+    tag.bind(tab, &reg.shared);
+}
+
+fn select(reg: &mut Registry, w: &Widgets, tab: TabId) {
+    let Some(view) = view_of(reg, tab) else {
+        return;
+    };
+    let shared = &reg.shared;
+    shared.selected.set(Some(tab));
+    // A view made for `create` joins the stack hidden until ready-to-show.
+    if view.is_visible() {
+        w.stack.set_visible_child(&view);
+    }
+    let address = reg
+        .addresses
+        .get(&tab)
+        .cloned()
+        .or_else(|| view.uri().map(|u| u.to_string()))
+        .unwrap_or_default();
+    w.entry.set_text(&address);
+    w.entry
+        .set_progress_fraction(reg.progress.get(&tab).copied().unwrap_or(0.0));
+    shared.title_window(&view.title().map(|t| t.to_string()).unwrap_or_default());
+    shared.show_loading(reg.tree.row(tab).is_some_and(|row| row.loading));
+}
+
+/// Whether the keyboard focus is in `widget` (an `Entry` focuses its inner
+/// text widget, never itself).
+fn focus_within(widget: &impl IsA<gtk::Widget>) -> bool {
+    widget
+        .root()
+        .and_then(|root| root.focus())
+        .is_some_and(|focus| &focus == widget.upcast_ref() || focus.is_ancestor(widget))
+}
+
+fn focus_address(entry: &gtk::Entry) {
+    entry.grab_focus();
+    entry.select_region(0, -1);
 }
 
 fn app_dir(base: PathBuf) -> String {
     base.join("vwebbrowser").to_string_lossy().into_owned()
 }
 
-/// Cookies, local storage and the HTTP cache under the XDG data and cache
-/// directories, so they persist between runs.
+/// Cookies, local storage, favicons and the HTTP cache under the XDG data
+/// and cache directories, so they persist between runs.
 fn persistent_session() -> NetworkSession {
     let data = app_dir(glib::user_data_dir());
     let cache = app_dir(glib::user_cache_dir());
-    NetworkSession::new(Some(&data), Some(&cache))
+    let session = NetworkSession::new(Some(&data), Some(&cache));
+    if let Some(manager) = session.website_data_manager() {
+        manager.set_favicons_enabled(true);
+    }
+    session
 }
 
-fn activate(app: &gtk::Application) {
+/// One window-wide shortcut: `trigger` in GTK's syntax (`|` for
+/// alternatives), handled before the web view or the address bar sees it.
+fn shortcut(
+    controller: &gtk::ShortcutController,
+    trigger: &str,
+    shared: &Rc<Shared>,
+    act: impl Fn(&Shared) + 'static,
+) {
+    let s = Rc::clone(shared);
+    let action = gtk::CallbackAction::new(move |_, _| {
+        act(&s);
+        glib::Propagation::Stop
+    });
+    controller.add_shortcut(gtk::Shortcut::new(
+        gtk::ShortcutTrigger::parse_string(trigger),
+        Some(action),
+    ));
+}
+
+fn shortcuts(window: &gtk::ApplicationWindow, shared: &Rc<Shared>) {
+    let c = gtk::ShortcutController::new();
+    c.set_scope(gtk::ShortcutScope::Global);
+    c.set_propagation_phase(gtk::PropagationPhase::Capture);
+    shortcut(&c, "<Control>t", shared, |s| {
+        s.outbox.emit(UiEvent::NewTabRequested)
+    });
+    shortcut(&c, "<Control>w", shared, |s| {
+        s.emit_for_selected(UiEvent::CloseRequested)
+    });
+    shortcut(&c, "<Control>l", shared, |s| {
+        s.outbox.emit(UiEvent::FocusAddressRequested)
+    });
+    shortcut(&c, "F5|<Control>r", shared, |s| {
+        s.emit_for_selected(UiEvent::ReloadRequested)
+    });
+    shortcut(&c, "<Alt>Left", shared, |s| {
+        s.emit_for_selected(UiEvent::BackRequested)
+    });
+    shortcut(&c, "<Alt>Right", shared, |s| {
+        s.emit_for_selected(UiEvent::ForwardRequested)
+    });
+    shortcut(&c, "<Control>Tab", shared, |s| {
+        s.outbox.emit(UiEvent::NextTabRequested)
+    });
+    shortcut(
+        &c,
+        "<Control><Shift>Tab|<Control><Shift>ISO_Left_Tab",
+        shared,
+        |s| s.outbox.emit(UiEvent::PrevTabRequested),
+    );
+    window.add_controller(c);
+}
+
+fn visible_view(stack: &gtk::Stack) -> Option<WebView> {
+    stack.visible_child().and_downcast::<WebView>()
+}
+
+fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
     let window = gtk::ApplicationWindow::builder()
         .application(app)
-        .title("vwebbrowser")
+        .title(WINDOW_TITLE)
         .default_width(1280)
         .default_height(800)
         .build();
+    let (sidebar, selection) = sidebar::build(shared);
+
+    let back = gtk::Button::from_icon_name("go-previous-symbolic");
+    back.set_tooltip_text(Some("Back"));
+    let forward = gtk::Button::from_icon_name("go-next-symbolic");
+    forward.set_tooltip_text(Some("Forward"));
+    let reload = gtk::Button::from_icon_name("view-refresh-symbolic");
+    reload.set_tooltip_text(Some("Reload"));
+    let entry = gtk::Entry::builder()
+        .hexpand(true)
+        .placeholder_text("Search or enter an address")
+        .input_purpose(gtk::InputPurpose::Url)
+        .build();
+    let toolbar = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(4)
+        .margin_top(4)
+        .margin_bottom(4)
+        .margin_start(4)
+        .margin_end(4)
+        .build();
+    toolbar.append(&back);
+    toolbar.append(&forward);
+    toolbar.append(&reload);
+    toolbar.append(&entry);
+    let stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.append(&toolbar);
+    content.append(&stack);
+    let paned = gtk::Paned::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .start_child(&sidebar)
+        .end_child(&content)
+        .position(260)
+        .resize_start_child(false)
+        .shrink_start_child(false)
+        .build();
+    window.set_child(Some(&paned));
+
+    let s = Rc::clone(shared);
+    back.connect_clicked(move |_| s.emit_for_selected(UiEvent::BackRequested));
+    let s = Rc::clone(shared);
+    forward.connect_clicked(move |_| s.emit_for_selected(UiEvent::ForwardRequested));
+    let s = Rc::clone(shared);
+    reload.connect_clicked(move |_| {
+        if s.loading.get() {
+            s.emit_for_selected(UiEvent::StopRequested)
+        } else {
+            s.emit_for_selected(UiEvent::ReloadRequested)
+        }
+    });
+    // Enter: the program decides what the text means; the focus goes to
+    // the page, so the address bar follows the navigation again.
+    let (s, page) = (Rc::clone(shared), stack.clone());
+    entry.connect_activate(move |entry| {
+        let input = entry.text().to_string();
+        s.emit_for_selected(move |id| UiEvent::AddressEntered(id, input));
+        if let Some(view) = visible_view(&page) {
+            view.grab_focus();
+        }
+    });
+    // Escape in the address bar: back to the page's own address.
+    let escape = gtk::ShortcutController::new();
+    let page = stack.clone();
+    escape.add_shortcut(gtk::Shortcut::new(
+        gtk::ShortcutTrigger::parse_string("Escape"),
+        Some(gtk::CallbackAction::new(move |widget, _| {
+            if let Some(entry) = widget.downcast_ref::<gtk::Entry>() {
+                let uri = visible_view(&page)
+                    .and_then(|v| v.uri())
+                    .map(|u| u.to_string())
+                    .unwrap_or_default();
+                entry.set_text(&uri);
+                entry.select_region(0, -1);
+            }
+            glib::Propagation::Stop
+        })),
+    ));
+    entry.add_controller(escape);
+
+    shortcuts(&window, shared);
+    let s = Rc::clone(shared);
+    window.connect_close_request(move |_| {
+        s.outbox.emit(UiEvent::WindowClosed);
+        glib::Propagation::Proceed
+    });
+
+    Widgets {
+        window,
+        stack,
+        entry,
+        reload,
+        selection,
+    }
+}
+
+fn activate(app: &gtk::Application) {
+    let unbuilt = REGISTRY.with(|cell| {
+        let guard = cell.borrow();
+        let reg = guard.as_ref()?;
+        if reg.shared.widgets.get().is_some() {
+            return None;
+        }
+        Some(Rc::clone(&reg.shared))
+    });
+    let Some(shared) = unbuilt else {
+        return;
+    };
+    let widgets = build_window(app, &shared);
+    let window = widgets.window.clone();
+    if shared.widgets.set(widgets).is_err() {
+        return;
+    }
     let pending = REGISTRY.with(|cell| {
-        let mut guard = cell.borrow_mut();
-        let Some(reg) = guard.as_mut() else {
-            return Vec::new();
-        };
-        let outbox = reg.outbox.clone();
-        window.connect_close_request(move |_| {
-            outbox.emit(UiEvent::WindowClosed);
-            glib::Propagation::Proceed
-        });
-        reg.window = Some(window.clone());
-        std::mem::take(&mut reg.pending)
+        cell.borrow_mut()
+            .as_mut()
+            .map(|reg| std::mem::take(&mut reg.pending))
+            .unwrap_or_default()
     });
     for cmd in pending {
         apply(cmd);
@@ -243,16 +560,29 @@ pub fn run(address: Option<String>) -> ExitCode {
         .build();
     app.connect_activate(activate);
     let hold = app.hold();
+    let shared = Rc::new(Shared {
+        outbox: Outbox {
+            events: events.clone(),
+            runtime: runtime.clone(),
+        },
+        widgets: OnceCell::new(),
+        settings: OnceCell::new(),
+        selected: Cell::new(None),
+        loading: Cell::new(false),
+        syncing: Cell::new(false),
+        nonce: Cell::new(0),
+        stash: RefCell::new(HashMap::new()),
+        rows: sidebar::Rows::default(),
+    });
     REGISTRY.with(|cell| {
         *cell.borrow_mut() = Some(Registry {
             app: app.clone(),
-            outbox: Outbox {
-                events: events.clone(),
-                runtime: runtime.clone(),
-            },
-            window: None,
+            shared,
             session: None,
             tabs: HashMap::new(),
+            addresses: HashMap::new(),
+            progress: HashMap::new(),
+            tree: sidebar::Tree::default(),
             pending: Vec::new(),
             hold: Some(hold),
         })
