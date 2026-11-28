@@ -27,6 +27,7 @@
 //! No widget ever crosses: the `.vlt` modules see `Ui`, `UiEvents`, `TabId`,
 //! `UiCmd` and `UiEvent` only.
 
+mod bookmarks;
 mod downloads;
 mod internal;
 mod sidebar;
@@ -108,6 +109,9 @@ struct Widgets {
     entry: gtk::Entry,
     reload: gtk::Button,
     shield: gtk::ToggleButton,
+    /// The bookmark star and its popover.
+    star: gtk::Button,
+    star_popover: gtk::Popover,
     /// The downloads indicator (hidden while none is active) and its text.
     downloads: gtk::Button,
     downloads_label: gtk::Label,
@@ -141,6 +145,8 @@ struct Shared {
     downloads: downloads::Downloads,
     /// Set while the edge itself sets the shield, so it is not the user's toggle.
     shield_sync: Cell<bool>,
+    /// Which tabs show a bookmarked page (the star).
+    stars: bookmarks::Stars,
 }
 
 impl Shared {
@@ -336,6 +342,23 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
                 None => active.to_string(),
             });
         }
+        UiCmd::SetBookmarked { tab, bookmarked } => {
+            shared.stars.set(tab, bookmarked);
+            if shared.selected.get() == Some(tab) {
+                bookmarks::show(&w.star, bookmarked);
+            }
+        }
+        UiCmd::EditBookmark {
+            tab,
+            id,
+            title,
+            folder,
+            folders,
+        } => {
+            if shared.selected.get() == Some(tab) {
+                bookmarks::edit(&shared, &w.star_popover, id, &title, folder, &folders);
+            }
+        }
         UiCmd::Quit => {}
     }
 }
@@ -409,6 +432,7 @@ fn select(reg: &mut Registry, w: &Widgets, tab: TabId) {
     shared.title_window(&view.title().map(|t| t.to_string()).unwrap_or_default());
     shared.show_loading(reg.tree.row(tab).is_some_and(|row| row.loading));
     shared.show_shield(shared.blocking.borrow().is_on(tab));
+    bookmarks::show(&w.star, shared.stars.is_on(tab));
 }
 
 /// Whether the keyboard focus is in `widget` (an `Entry` focuses its inner
@@ -479,6 +503,12 @@ fn shortcuts(window: &gtk::ApplicationWindow, shared: &Rc<Shared>) {
     shortcut(&c, "<Control>j", shared, |s| {
         s.outbox.emit(UiEvent::DownloadsRequested)
     });
+    shortcut(&c, "<Control>d", shared, |s| {
+        s.emit_for_selected(UiEvent::BookmarkRequested)
+    });
+    shortcut(&c, "<Control><Shift>o|<Control><Shift>O", shared, |s| {
+        s.outbox.emit(UiEvent::BookmarksRequested)
+    });
     shortcut(&c, "<Control>l", shared, |s| {
         s.outbox.emit(UiEvent::FocusAddressRequested)
     });
@@ -539,6 +569,8 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
         .tooltip_text("Downloads (Ctrl+J)")
         .visible(false)
         .build();
+    // The star: whether the selected tab's page is bookmarked; Ctrl+D.
+    let (star, star_popover) = bookmarks::star();
     let entry = gtk::Entry::builder()
         .hexpand(true)
         .placeholder_text("Search or enter an address")
@@ -556,6 +588,7 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
     toolbar.append(&forward);
     toolbar.append(&reload);
     toolbar.append(&entry);
+    toolbar.append(&star);
     toolbar.append(&downloads);
     toolbar.append(&shield);
     let stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
@@ -586,6 +619,8 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
     });
     let s = Rc::clone(shared);
     downloads.connect_clicked(move |_| s.outbox.emit(UiEvent::DownloadsRequested));
+    let s = Rc::clone(shared);
+    star.connect_clicked(move |_| s.emit_for_selected(UiEvent::BookmarkRequested));
     // The program stores the switch for the site and answers SetBlocking.
     let s = Rc::clone(shared);
     shield.connect_toggled(move |button| {
@@ -636,6 +671,8 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
         entry,
         reload,
         shield,
+        star,
+        star_popover,
         downloads,
         downloads_label,
         selection,
@@ -706,6 +743,7 @@ pub fn run(address: Option<String>) -> ExitCode {
         rows: sidebar::Rows::default(),
         blocking: RefCell::new(view::Blocking::default()),
         shield_sync: Cell::new(false),
+        stars: bookmarks::Stars::default(),
         tags: RefCell::new(HashMap::new()),
         requests: RefCell::new(HashMap::new()),
         downloads: downloads::Downloads::default(),

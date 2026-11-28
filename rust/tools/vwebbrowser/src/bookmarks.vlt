@@ -1,0 +1,648 @@
+-- Bookmarks: pages kept in the store's `bookmarks` table, in a tree of
+-- `folders` (migration 0004), and the vwb:bookmarks page.
+--
+--   star     the Tabs service tells the window, on every uri change,
+--            whether the tab's page is bookmarked (`bookmarked`)
+--   Ctrl+D   (or the star) `requested`: the page is bookmarked if it is
+--            not (at the top level, with the page's title), and its Edit
+--            (title, folder, the folders to choose from) opens the star's
+--            popover; the popover's changes come back as `edit` / `remove`
+--   page     vwb:bookmarks, the folder tree; vwb:bookmarks?q= lists the
+--            bookmarks whose title or address contains q (ASCII
+--            case-insensitive), each with its folder
+--   actions  vwb-action:bookmarks/<verb> from the page: search?q=,
+--            open?id=N (the tab loads it), delete?id=N, move?id=N&folder=F
+--            (F empty: the top level), folder?name=&parent=P (a new folder),
+--            unfolder?id=F (the folder goes; what it held moves up to its
+--            parent)
+--
+-- Only web pages and files are bookmarked (history::recorded). Import is
+-- #500.
+
+import std::collections::BTreeSet
+import std::sync::Arc
+import id_effect::{Effect, HNil, effect, fail, succeed, suspend}
+import id_effect_sql::{SqlRow, SqlTransaction, SqlValue, with_transaction}
+import crate::history::Outcome
+import crate::pages::{Action, Html, el, join, link, text, void}
+import crate::state::{State, StateEnv, StateError}
+import crate::ui::FolderChoice
+
+-- The page's name (vwb:bookmarks).
+export const PAGE : &str = "bookmarks"
+
+export const FIND_SQL : &str = "SELECT id, url, title, folder_id FROM bookmarks WHERE url = ?1 ORDER BY id LIMIT 1"
+
+-- A folder id that names no folder is the top level (NULL).
+export const INSERT_SQL : &str = "INSERT INTO bookmarks (url, title, folder_id, position) VALUES (?1, ?2, (SELECT id FROM folders WHERE id = ?3), (SELECT COALESCE(MAX(position), -1) + 1 FROM bookmarks WHERE folder_id IS (SELECT id FROM folders WHERE id = ?3))) RETURNING id"
+
+export const RETITLE_SQL : &str = "UPDATE bookmarks SET title = ?2 WHERE id = ?1"
+
+-- A bookmark moved to another folder goes last there; one that stays keeps
+-- its place.
+export const MOVE_SQL : &str = "UPDATE bookmarks SET position = CASE WHEN folder_id IS (SELECT id FROM folders WHERE id = ?2) THEN position ELSE (SELECT COALESCE(MAX(b.position), -1) + 1 FROM bookmarks b WHERE b.folder_id IS (SELECT id FROM folders WHERE id = ?2)) END, folder_id = (SELECT id FROM folders WHERE id = ?2) WHERE id = ?1"
+
+export const DELETE_SQL : &str = "DELETE FROM bookmarks WHERE id = ?1"
+
+const ALL_SQL : &str = "SELECT id, url, title, folder_id FROM bookmarks ORDER BY position, id"
+
+export const SEARCH_SQL : &str = "SELECT id, url, title, folder_id FROM bookmarks WHERE title LIKE ?1 ESCAPE '!' OR url LIKE ?1 ESCAPE '!' ORDER BY title, id LIMIT 500"
+
+const URL_SQL : &str = "SELECT url FROM bookmarks WHERE id = ?1"
+
+export const FOLDERS_SQL : &str = "SELECT id, parent_id, name FROM folders ORDER BY position, id"
+
+export const FOLDER_INSERT_SQL : &str = "INSERT INTO folders (parent_id, name, position) VALUES ((SELECT id FROM folders WHERE id = ?1), ?2, (SELECT COALESCE(MAX(position), -1) + 1 FROM folders WHERE parent_id IS (SELECT id FROM folders WHERE id = ?1))) RETURNING id"
+
+-- Removing a folder: its bookmarks, then its subfolders, move up to its
+-- parent; then it goes (one transaction).
+const UNFOLDER_BOOKMARKS_SQL : &str = "UPDATE bookmarks SET folder_id = (SELECT parent_id FROM folders WHERE id = ?1) WHERE folder_id = ?1"
+
+const UNFOLDER_FOLDERS_SQL : &str = "UPDATE folders SET parent_id = (SELECT parent_id FROM folders WHERE id = ?1) WHERE parent_id = ?1"
+
+export const FOLDER_DELETE_SQL : &str = "DELETE FROM folders WHERE id = ?1"
+
+-- One bookmark; `folder` None is the top level.
+export data Bookmark { export id u64, export url String, export title String, export folder Option<u64> }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- One folder; `parent` None is the top level.
+export data Folder { export id u64, export parent Option<u64>, export name String }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- What the star's popover edits: the bookmark, and the folders to choose.
+export data Edit { export id u64, export title String, export folder Option<u64>, export folders Vec<FolderChoice> }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- The pure core.
+
+-- The page's address for the search `q` (vwb:bookmarks when empty).
+export address : &str -> String
+address q =
+  wanted = q.trim ()
+  if wanted.is_empty ()
+    "#{crate::pages::SCHEME}:#{PAGE}"
+  else
+    "#{crate::pages::SCHEME}:#{PAGE}?q=#{crate::omnibox::percent_encode (wanted)}"
+
+-- The statement and parameters listing the bookmarks for the search `q`
+-- (empty: all of them, in folder order).
+export query_for : &str -> (&'static str, Vec<SqlValue>)
+query_for q =
+  if q.trim ().is_empty ()
+    (ALL_SQL, Vec::new ())
+  else
+    (SEARCH_SQL, .to_vec ([SqlValue::Text (crate::history::like_pattern (q.trim ()))]))
+
+rust """
+  /// A stored row as a Bookmark.
+  pub fn bookmark_of(r: &SqlRow) -> Result<Bookmark, StateError> {
+      let id: i64 = r.get("id")?;
+      let folder: Option<i64> = r.get("folder_id")?;
+      Ok(Bookmark {
+          id: unsigned(id),
+          url: r.get("url")?,
+          title: r.get("title")?,
+          folder: folder.map(unsigned),
+      })
+  }
+
+  pub fn bookmarks_of(rows: &[SqlRow]) -> Result<Vec<Bookmark>, StateError> {
+      rows.iter().map(bookmark_of).collect()
+  }
+
+  /// A stored row as a Folder.
+  pub fn folder_of(r: &SqlRow) -> Result<Folder, StateError> {
+      let id: i64 = r.get("id")?;
+      let parent: Option<i64> = r.get("parent_id")?;
+      Ok(Folder {
+          id: unsigned(id),
+          parent: parent.map(unsigned),
+          name: r.get("name")?,
+      })
+  }
+
+  pub fn folders_of(rows: &[SqlRow]) -> Result<Vec<Folder>, StateError> {
+      rows.iter().map(folder_of).collect()
+  }
+
+  /// The id an `INSERT … RETURNING id` answered (None for no row).
+  pub fn id_of(rows: &[SqlRow]) -> Option<u64> {
+      let id: i64 = rows.first()?.get("id").ok()?;
+      u64::try_from(id).ok()
+  }
+
+  /// The address URL_SQL answered (None for no row).
+  pub fn url_of(rows: &[SqlRow]) -> Option<String> {
+      rows.first()?.get("url").ok()
+  }
+
+  fn unsigned(n: i64) -> u64 {
+      u64::try_from(n).unwrap_or(0)
+  }
+
+  fn int(n: u64) -> SqlValue {
+      SqlValue::I64(i64::try_from(n).unwrap_or(i64::MAX))
+  }
+
+  fn folder_value(folder: Option<u64>) -> SqlValue {
+      folder.map_or(SqlValue::Null, int)
+  }
+
+  /// The folders depth-first (siblings in stored order), each named by its
+  /// path from the top ("Work / Reading").
+  pub fn choices(folders: &[Folder]) -> Vec<FolderChoice> {
+      let mut out = Vec::new();
+      walk(folders, None, "", 0, &mut out);
+      out
+  }
+
+  fn walk(folders: &[Folder], parent: Option<u64>, prefix: &str, depth: usize, out: &mut Vec<FolderChoice>) {
+      // A depth past the folder count is a cycle in a hand-edited store.
+      if depth > folders.len() {
+          return;
+      }
+      for f in folders.iter().filter(|f| f.parent == parent) {
+          let name = if prefix.is_empty() {
+              f.name.clone()
+          } else {
+              [prefix, " / ", &f.name].concat()
+          };
+          out.push(FolderChoice { id: f.id, name: name.clone() });
+          walk(folders, Some(f.id), &name, depth + 1, out);
+      }
+  }
+
+  /// Where a bookmark is, for the search results.
+  pub fn place_of(choices: &[FolderChoice], folder: Option<u64>) -> String {
+      folder
+          .and_then(|id| choices.iter().find(|c| c.id == id))
+          .map_or_else(|| "Bookmarks".to_string(), |c| ["Bookmarks / ", &c.name].concat())
+  }
+
+  /// The page's title: how many bookmarks it lists, and the search.
+  pub fn title_of(n: usize, q: &str) -> String {
+      if q.is_empty() {
+          ["Bookmarks (", &n.to_string(), ")"].concat()
+      } else {
+          ["Bookmarks: ", q, " (", &n.to_string(), ")"].concat()
+      }
+  }
+
+  fn attr(name: &'static str, value: &str) -> (&'static str, String) {
+      (name, value.to_string())
+  }
+
+  fn div(class: &str, children: Vec<Html>) -> Html {
+      el("div", vec![attr("class", class)], children)
+  }
+
+  fn action(label: &str, verb: &str, args: Vec<(&str, String)>) -> Html {
+      link(text(label), crate::pages::action_href(PAGE, verb, args))
+  }
+
+  /// A GET form to vwb-action:bookmarks/<verb>.
+  fn form(verb: &str, fields: Vec<Html>) -> Html {
+      let target = crate::pages::action_href(PAGE, verb, Vec::new());
+      el(
+          "form",
+          vec![attr("action", crate::pages::href_text(&target)), attr("method", "get"), attr("class", "search")],
+          fields,
+      )
+  }
+
+  fn submit(label: &str) -> Html {
+      el("button", vec![attr("type", "submit")], vec![text(label)])
+  }
+
+  fn option(value: &str, label: &str, selected: bool) -> Html {
+      let mut attrs = vec![attr("value", value)];
+      if selected {
+          attrs.push(attr("selected", "selected"));
+      }
+      el("option", attrs, vec![text(label)])
+  }
+
+  /// A folder picker: the top level ("Bookmarks", value empty), then every folder.
+  fn folder_select(name: &str, choices: &[FolderChoice], chosen: Option<u64>) -> Html {
+      let mut options = vec![option("", "Bookmarks", chosen.is_none())];
+      for c in choices {
+          options.push(option(&c.id.to_string(), &c.name, chosen == Some(c.id)));
+      }
+      el("select", vec![attr("name", name)], options)
+  }
+
+  fn row_html(b: &Bookmark, choices: &[FolderChoice], place: Option<String>) -> Html {
+      let name = if b.title.trim().is_empty() { b.url.clone() } else { b.title.clone() };
+      let id = b.id.to_string();
+      let mut parts = vec![div("name", vec![text(&name)])];
+      if let Some(p) = place {
+          parts.push(div("meta", vec![text(&p)]));
+      }
+      parts.push(div("source", vec![text(&b.url)]));
+      let moving = form(
+          "move",
+          vec![
+              void("input", vec![attr("type", "hidden"), attr("name", "id"), attr("value", &id)]),
+              folder_select("folder", choices, b.folder),
+              submit("Move"),
+          ],
+      );
+      parts.push(div(
+          "actions",
+          vec![action("Open", "open", vec![("id", id.clone())]), action("Delete", "delete", vec![("id", id)]), moving],
+      ));
+      el("li", Vec::new(), parts)
+  }
+
+  /// The bookmarks in `folder`, then its subfolders, each a nested section.
+  fn section(bookmarks: &[Bookmark], folders: &[Folder], choices: &[FolderChoice], folder: Option<u64>, depth: usize) -> Vec<Html> {
+      let rows: Vec<Html> = bookmarks
+          .iter()
+          .filter(|b| b.folder == folder)
+          .map(|b| row_html(b, choices, None))
+          .collect();
+      let mut out = Vec::new();
+      if !rows.is_empty() {
+          out.push(el("ul", vec![attr("class", "rows")], rows));
+      }
+      if depth > folders.len() {
+          return out;
+      }
+      for f in folders.iter().filter(|f| f.parent == folder) {
+          let heading = el(
+              "h2",
+              Vec::new(),
+              vec![text(&f.name), text(" "), action("Delete folder", "unfolder", vec![("id", f.id.to_string())])],
+          );
+          let mut inner = vec![heading];
+          inner.extend(section(bookmarks, folders, choices, Some(f.id), depth + 1));
+          out.push(el("section", vec![attr("class", "folder"), attr("style", "margin-left: 1.5em")], inner));
+      }
+      out
+  }
+
+  fn empty_line(text_: &str) -> Html {
+      el("p", vec![attr("class", "empty")], vec![text(text_)])
+  }
+
+  /// vwb:bookmarks: with no search, the folder tree (a bookmark in a folder
+  /// that is gone shows at the top level); with the search `q`, the matches
+  /// with their folders.
+  pub fn page(bookmarks: &[Bookmark], folders: &[Folder], q: &str) -> String {
+      let choices = choices(folders);
+      let heading = el("h1", Vec::new(), vec![text("Bookmarks")]);
+      let search = form(
+          "search",
+          vec![
+              void("input", vec![attr("type", "search"), attr("name", "q"), attr("value", q), attr("placeholder", "Search titles and addresses")]),
+              submit("Search"),
+          ],
+      );
+      let body = if q.is_empty() {
+          let known: BTreeSet<u64> = folders.iter().map(|f| f.id).collect();
+          let rooted: Vec<Bookmark> = bookmarks
+              .iter()
+              .map(|b| Bookmark { folder: b.folder.filter(|f| known.contains(f)), ..b.clone() })
+              .collect();
+          let new_folder = form(
+              "folder",
+              vec![
+                  void("input", vec![attr("type", "text"), attr("name", "name"), attr("placeholder", "New folder")]),
+                  folder_select("parent", &choices, None),
+                  submit("Add folder"),
+              ],
+          );
+          let listed = if bookmarks.is_empty() && folders.is_empty() {
+              empty_line("No bookmarks yet: Ctrl+D bookmarks the page you are on.")
+          } else {
+              join(section(&rooted, folders, &choices, None, 0))
+          };
+          join(vec![new_folder, listed])
+      } else if bookmarks.is_empty() {
+          empty_line("No bookmarks match.")
+      } else {
+          let rows = bookmarks.iter().map(|b| row_html(b, &choices, Some(place_of(&choices, b.folder)))).collect();
+          el("ul", vec![attr("class", "rows")], rows)
+      };
+      crate::pages::document(&title_of(bookmarks.len(), q), join(vec![heading, search, body]), None)
+  }
+
+  /// A folder's removal, in its transaction.
+  fn unfoldered(tx: Arc<dyn SqlTransaction>, id: u64) -> Effect<(), StateError, HNil> {
+      let (second, third) = (Arc::clone(&tx), Arc::clone(&tx));
+      tx.execute(UNFOLDER_BOOKMARKS_SQL, &[int(id)])
+          .map(|_| ())
+          .map_err(StateError::from)
+          .flat_map(move |()| second.execute(UNFOLDER_FOLDERS_SQL, &[int(id)]).map(|_| ()).map_err(StateError::from))
+          .flat_map(move |()| third.execute(FOLDER_DELETE_SQL, &[int(id)]).map(|_| ()).map_err(StateError::from))
+  }
+"""
+
+-- The Effect face.
+
+lifted : given <A: Send + 'static> Result<A, StateError> -> Effect<A, StateError, HNil>
+lifted r = case r of
+  Ok a -> succeed a
+  Err e -> fail e
+
+-- The first bookmark of `url` (None: not bookmarked).
+export find : given <E: From<StateError> + Send + 'static> String -> Effect<Option<Bookmark>, E, StateEnv>
+find url =
+  effect!
+    let st = ~State;
+    let rows = ~crate::state::client_of(&st).query(FIND_SQL, &[SqlValue::Text(url)]).map_err(StateError::from);
+    let found = ~suspend(move || lifted(bookmarks_of(&rows)));
+    found.into_iter().next()
+
+-- Whether `url` is bookmarked (the star).
+export bookmarked : given <E: From<StateError> + Send + 'static> String -> Effect<bool, E, StateEnv>
+bookmarked url = (find url).map (\b -> b.is_some ())
+
+-- A new bookmark of `url`, last in `folder`: its id.
+export add : given <E: From<StateError> + Send + 'static> String -> String -> Option<u64> -> Effect<Option<u64>, E, StateEnv>
+add url title folder =
+  effect!
+    let st = ~State;
+    let rows = ~crate::state::client_of(&st).query(INSERT_SQL, &[SqlValue::Text(url), SqlValue::Text(title), folder_value(folder)]).map_err(StateError::from);
+    id_of(&rows)
+
+-- The bookmark `id` takes `title`.
+export retitle : given <E: From<StateError> + Send + 'static> u64 -> String -> Effect<(), E, StateEnv>
+retitle id title =
+  effect!
+    let st = ~State;
+    ~crate::state::client_of(&st).execute(RETITLE_SQL, &[int(id), SqlValue::Text(title)]).map_err(StateError::from);
+    ()
+
+-- The bookmark `id` moves to `folder` (None, or a folder that is gone: the
+-- top level).
+export move_to : given <E: From<StateError> + Send + 'static> u64 -> Option<u64> -> Effect<(), E, StateEnv>
+move_to id folder =
+  effect!
+    let st = ~State;
+    ~crate::state::client_of(&st).execute(MOVE_SQL, &[int(id), folder_value(folder)]).map_err(StateError::from);
+    ()
+
+-- The popover's changes: the title, then the folder.
+export edit : given <E: From<StateError> + Send + 'static> u64 -> String -> Option<u64> -> Effect<(), E, StateEnv>
+edit id title folder =
+  effect!
+    ~retitle::<E>(id, title);
+    ~move_to::<E>(id, folder)
+
+-- The bookmark `id` out of the store.
+export remove : given <E: From<StateError> + Send + 'static> u64 -> Effect<(), E, StateEnv>
+remove id =
+  effect!
+    let st = ~State;
+    ~crate::state::client_of(&st).execute(DELETE_SQL, &[int(id)]).map_err(StateError::from);
+    ()
+
+-- A new folder named `name`, last under `parent`: its id.
+export add_folder : given <E: From<StateError> + Send + 'static> String -> Option<u64> -> Effect<Option<u64>, E, StateEnv>
+add_folder name parent =
+  effect!
+    let st = ~State;
+    let rows = ~crate::state::client_of(&st).query(FOLDER_INSERT_SQL, &[folder_value(parent), SqlValue::Text(name)]).map_err(StateError::from);
+    id_of(&rows)
+
+-- The folder `id` goes; its bookmarks and subfolders move up to its parent.
+export remove_folder : given <E: From<StateError> + Send + 'static> u64 -> Effect<(), E, StateEnv>
+remove_folder id =
+  effect!
+    let st = ~State;
+    ~with_transaction::<(), StateError, _>(crate::state::client_of(&st), move |tx| unfoldered(tx, id));
+    ()
+
+-- Every folder, siblings in order.
+export folders : given <E: From<StateError> + Send + 'static> Effect<Vec<Folder>, E, StateEnv>
+folders =
+  effect!
+    let st = ~State;
+    let rows = ~crate::state::client_of(&st).query(FOLDERS_SQL, &[]).map_err(StateError::from);
+    ~suspend(move || lifted(folders_of(&rows)))
+
+-- The bookmarks for the search `q` (empty: all, in folder order).
+export listed : given <E: From<StateError> + Send + 'static> String -> Effect<Vec<Bookmark>, E, StateEnv>
+listed q =
+  effect!
+    let st = ~State;
+    let (sql, params) = query_for(&q);
+    let rows = ~crate::state::client_of(&st).query(sql, &params).map_err(StateError::from);
+    ~suspend(move || lifted(bookmarks_of(&rows)))
+
+-- Ctrl+D on a page at `url` titled `title`: its bookmark (made now if it
+-- has none) as the popover edits it. None for a page that is not
+-- bookmarked (vwb:, about:, data:).
+export requested : given <E: From<StateError> + Send + 'static> String -> String -> Effect<Option<Edit>, E, StateEnv>
+requested url title =
+  if crate::history::recorded (&url)
+    edit_for url title
+  else
+    succeed None
+
+edit_for : given <E: From<StateError> + Send + 'static> String -> String -> Effect<Option<Edit>, E, StateEnv>
+edit_for url title =
+  effect!
+    let found = ~find::<E>(url.clone());
+    let kept = ~kept_or_added::<E>(found, url, title);
+    let all = ~folders::<E>();
+    kept.map(|b| Edit { id: b.id, title: b.title, folder: b.folder, folders: choices(&all) })
+
+kept_or_added : given <E: From<StateError> + Send + 'static> Option<Bookmark> -> String -> String -> Effect<Option<Bookmark>, E, StateEnv>
+kept_or_added found url title = case found of
+  Some b -> succeed (Some b)
+  None -> added url title
+
+added : given <E: From<StateError> + Send + 'static> String -> String -> Effect<Option<Bookmark>, E, StateEnv>
+added url title =
+  effect!
+    let id = ~add::<E>(url.clone(), title.clone(), None);
+    id.map(|id| Bookmark { id, url, title, folder: None })
+
+-- vwb:bookmarks (its `q` argument the search), rendered now.
+export page_now : given <E: From<StateError> + Send + 'static> String -> Effect<String, E, StateEnv>
+page_now uri =
+  effect!
+    let q = crate::pages::query_arg(&uri, "q").unwrap_or_default().trim().to_string();
+    let marks = ~listed::<E>(q.clone());
+    let all = ~folders::<E>();
+    page(&marks, &all, &q)
+
+-- An action from the page.
+export act : given <E: From<StateError> + Send + 'static> Action -> Effect<Outcome, E, StateEnv>
+act action =
+  id = crate::pages::arg_u64 (&action) "id"
+  if action.verb == "search"
+    succeed (Outcome::Show (address (&(action.args.get "q" |> .cloned |> .unwrap_or_default))))
+  else if action.verb == "open"
+    opened id
+  else if action.verb == "delete"
+    deleted id
+  else if action.verb == "move"
+    moved id (crate::pages::arg_u64 (&action) "folder")
+  else if action.verb == "folder"
+    foldered (action.args.get "name" |> .cloned |> .unwrap_or_default) (crate::pages::arg_u64 (&action) "parent")
+  else if action.verb == "unfolder"
+    unfoldered_by id
+  else
+    succeed Outcome::Ignored
+
+opened : given <E: From<StateError> + Send + 'static> Option<u64> -> Effect<Outcome, E, StateEnv>
+opened id = case id of
+  Some n -> (url_at n).map (\u -> shown u)
+  None -> succeed Outcome::Ignored
+
+shown : Option<String> -> Outcome
+shown u = case u of
+  Some url -> Outcome::Show url
+  None -> Outcome::Ignored
+
+url_at : given <E: From<StateError> + Send + 'static> u64 -> Effect<Option<String>, E, StateEnv>
+url_at id =
+  effect!
+    let st = ~State;
+    let rows = ~crate::state::client_of(&st).query(URL_SQL, &[int(id)]).map_err(StateError::from);
+    url_of(&rows)
+
+deleted : given <E: From<StateError> + Send + 'static> Option<u64> -> Effect<Outcome, E, StateEnv>
+deleted id = case id of
+  Some n -> (remove n).map (\_ -> Outcome::Refresh)
+  None -> succeed Outcome::Ignored
+
+moved : given <E: From<StateError> + Send + 'static> Option<u64> -> Option<u64> -> Effect<Outcome, E, StateEnv>
+moved id folder = case id of
+  Some n -> (move_to n folder).map (\_ -> Outcome::Refresh)
+  None -> succeed Outcome::Ignored
+
+foldered : given <E: From<StateError> + Send + 'static> String -> Option<u64> -> Effect<Outcome, E, StateEnv>
+foldered name parent =
+  wanted = name.trim () |> .to_string
+  if wanted.is_empty ()
+    succeed Outcome::Ignored
+  else
+    (add_folder wanted parent).map (\_ -> Outcome::Refresh)
+
+unfoldered_by : given <E: From<StateError> + Send + 'static> Option<u64> -> Effect<Outcome, E, StateEnv>
+unfoldered_by id = case id of
+  Some n -> (remove_folder n).map (\_ -> Outcome::Refresh)
+  None -> succeed Outcome::Ignored
+
+-- Tests
+
+#[cfg(test)]
+import id_effect::{Exit, run_test}
+#[cfg(test)]
+import id_effect_tokio::TokioRuntime
+
+#[cfg(test)]
+on_tokio : given <A: Send + 'static> Effect<A, StateError, HNil> -> Exit<A, StateError>
+on_tokio eff =
+  rt = TokioRuntime::new_current_thread () |> .expect "a tokio runtime"
+  rt.block_on (rt.run eff)
+
+#[cfg(test)]
+bm : u64 -> &str -> &str -> Option<u64> -> Bookmark
+bm id url title folder = Bookmark { id, url = .to_string url, title = .to_string title, folder }
+
+#[cfg(test)]
+fd : u64 -> Option<u64> -> &str -> Folder
+fd id parent name = Folder { id, parent, name = .to_string name }
+
+#[cfg(test)]
+urls : &[Bookmark] -> Vec<String>
+urls marks = marks |> .iter |> .map (\x -> x.url.clone ()) |> .collect
+
+test "folder choices: depth-first, named by their path"
+  tree = .to_vec ([fd 1 None "Work", fd 2 (Some 1) "Reading", fd 3 None "Home"])
+  names = choices (&tree) |> .into_iter |> .map (\c -> (c.id, c.name)) |> .collect : Vec<(u64, String)>
+  assert_eq! \-> names \-> .to_vec ([(1, .to_string "Work"), (2, .to_string "Work / Reading"), (3, .to_string "Home")])
+
+test "address: the page, with the search trimmed and percent-encoded"
+  assert_eq! \-> address "" \-> .to_string "vwb:bookmarks"
+  assert_eq! \-> address " a b " \-> .to_string "vwb:bookmarks?q=a%20b"
+
+test "the page: the tree with nested folders, escaped, with move and delete actions"
+  tree = .to_vec ([fd 1 None "Work", fd 2 (Some 1) "Reading"])
+  marks = .to_vec ([bm 7 "https://a.test/" "<A>" None, bm 8 "https://b.test/" "B" (Some 2), bm 9 "https://c.test/" "" (Some 99)])
+  html = page (&marks) (&tree) ""
+  assert! \-> html.contains "<title>Bookmarks (3)</title>"
+  assert! \-> html.contains "&lt;A&gt;"
+  assert! \-> !(html.contains "<A>")
+  work = html.find "<h2>Work" |> .expect "the Work folder"
+  reading = html.find "<h2>Reading" |> .expect "the Reading folder"
+  b = html.find "https://b.test/" |> .expect "B"
+  assert! \-> work < reading && reading < b
+  assert! \-> html.contains "vwb-action:bookmarks/delete?id=7"
+  assert! \-> html.contains "vwb-action:bookmarks/open?id=8"
+  assert! \-> html.contains "vwb-action:bookmarks/unfolder?id=2"
+  assert! \-> html.contains "action=\"vwb-action:bookmarks/move\""
+  assert! \-> html.contains "action=\"vwb-action:bookmarks/folder\""
+  assert! \-> html.contains "<option value=\"2\" selected=\"selected\">Work / Reading</option>"
+  c = html.find "https://c.test/" |> .expect "C, whose folder is gone"
+  assert! \-> c < work
+  one = .to_vec ([bm 8 "https://b.test/" "B" (Some 2)]) : Vec<Bookmark>
+  found = page (&one) (&tree) "b"
+  assert! \-> found.contains "<title>Bookmarks: b (1)</title>"
+  assert! \-> found.contains "Bookmarks / Work / Reading"
+  none = page (&(Vec::new ())) (&tree) "zzz"
+  assert! \-> none.contains "No bookmarks match."
+
+test "a page that is not a web page or a file is not bookmarked; the search action shows the page for its query"
+  layer = crate::state::layer (crate::state::over (std::sync::Arc::new (id_effect_sql::TestSqlClient::new ())))
+  got = run_test (((requested (.to_string "vwb:history") (String::new ())) : Effect<Option<Edit>, StateError, StateEnv>).provide_layer layer)
+  assert! \-> matches!(got, Exit::Success(None))
+  search = crate::pages::action_of "vwb-action:bookmarks/search?q=rust" |> .expect "an action"
+  layer2 = crate::state::layer (crate::state::over (std::sync::Arc::new (id_effect_sql::TestSqlClient::new ())))
+  shown_q = run_test (((act search) : Effect<Outcome, StateError, StateEnv>).provide_layer layer2)
+  assert! \-> matches!(shown_q, Exit::Success(Outcome::Show(ref u)) if u == "vwb:bookmarks?q=rust")
+
+#[cfg(test)]
+data Trip { first Option<Edit>, again Option<Edit>, edited Vec<Bookmark>, choices Vec<FolderChoice>, unfoldered Vec<Bookmark>, after_folders Vec<Folder>, searched Vec<Bookmark>, page String, moved_page Outcome, star_after bool, other_star bool }
+
+#[cfg(test)]
+round_trip : Effect<Trip, StateError, StateEnv>
+round_trip =
+  effect!
+    let first = ~requested::<StateError>("https://rust.test/book".to_string(), "The Book".to_string());
+    let again = ~requested::<StateError>("https://rust.test/book".to_string(), "Other title".to_string());
+    let id = first.as_ref().map(|e| e.id).unwrap_or(0);
+    let work = ~add_folder::<StateError>("Work".to_string(), None);
+    let reading = ~add_folder::<StateError>("Reading".to_string(), work);
+    ~edit::<StateError>(id, "Rust Book".to_string(), reading);
+    let edited = ~listed::<StateError>(String::new());
+    let all = ~folders::<StateError>();
+    let second = ~add::<StateError>("https://other.test/".to_string(), "Other".to_string(), None);
+    let moved_page = ~act::<StateError>(Action { page: PAGE.to_string(), verb: "move".to_string(), args: [("id".to_string(), second.unwrap_or(0).to_string()), ("folder".to_string(), work.unwrap_or(0).to_string())].into_iter().collect() });
+    ~remove_folder::<StateError>(reading.unwrap_or(0));
+    let unfoldered = ~listed::<StateError>(String::new());
+    let after_folders = ~folders::<StateError>();
+    let searched = ~listed::<StateError>("RUST".to_string());
+    let page = ~page_now::<StateError>("vwb:bookmarks?q=other".to_string());
+    ~remove::<StateError>(id);
+    let star_after = ~bookmarked::<StateError>("https://rust.test/book".to_string());
+    let other_star = ~bookmarked::<StateError>("https://other.test/".to_string());
+    Trip { first, again, edited, choices: choices(&all), unfoldered, after_folders, searched, page, moved_page, star_after, other_star }
+
+test "add, edit, folders, move and remove round-trip through the store"
+  program = (round_trip ()).provide_layer (crate::state::temp_file_layer ())
+  got = case on_tokio program of
+    Exit::Success t -> t
+    Exit::Failure cause -> panic! \-> "expected success, got #{cause:?}"
+  first = got.first.clone () |> .expect "a bookmark made"
+  assert_eq! \-> first.title \-> .to_string "The Book"
+  assert_eq! \-> first.folder \-> None
+  assert_eq! \-> got.again |> .map (\e -> (e.id, e.title)) \-> Some ((first.id, .to_string "The Book"))
+  assert_eq! \-> got.edited \-> .to_vec ([Bookmark { id = first.id, url = .to_string "https://rust.test/book", title = .to_string "Rust Book", folder = got.choices.get 1 |> .map (\c -> c.id) }])
+  names = got.choices |> .iter |> .map (\c -> c.name.clone ()) |> .collect : Vec<String>
+  assert_eq! \-> names \-> .to_vec ([.to_string "Work", .to_string "Work / Reading"])
+  assert_eq! \-> got.moved_page \-> Outcome::Refresh
+  work = got.choices[0].id
+  assert! \-> got.unfoldered |> .iter |> .all (\b -> b.folder == Some work)
+  assert_eq! \-> got.unfoldered.len () \-> 2
+  assert_eq! \-> got.after_folders.len () \-> 1
+  assert_eq! \-> urls (&got.searched) \-> .to_vec ([.to_string "https://rust.test/book"])
+  assert! \-> got.page.contains "<title>Bookmarks: other (1)</title>"
+  assert! \-> !(got.star_after)
+  assert! \-> got.other_star

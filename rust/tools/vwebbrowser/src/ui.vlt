@@ -26,6 +26,11 @@ export data ViewConfig { export hardware_acceleration bool, export developer_ext
 export data FilterList { export id String, export path String }
   deriving (Debug, Clone, PartialEq, Eq)
 
+-- A bookmark folder as the star's popover offers it: its id and its path
+-- from the top ("Work / Reading").
+export data FolderChoice { export id u64, export name String }
+  deriving (Debug, Clone, PartialEq, Eq)
+
 -- One sidebar row. `depth` is the number of ancestors (0 for a top-level
 -- tab); `progress` is the load bar's fill, 0.0..=1.0, while loading.
 export data TabRow { export id TabId, export depth usize, export title String, export uri String, export loading bool, export progress Option<f64>, export crashed bool, export has_children bool }
@@ -65,6 +70,11 @@ export data TreeSnapshot { export rows Vec<TabRow>, export selected Option<TabId
 --   OpenFile, ShowInFolder (a path, through the desktop's launcher)
 --   ShowDownloads  the toolbar indicator: active downloads (hidden at 0)
 --                  and their joint progress
+--   SetBookmarked  whether the tab's page is bookmarked (the star shows it
+--                  for the selected tab); sent on every uri change
+--   EditBookmark   the star's popover for the bookmark `id` of the tab: its
+--                  title and folder (None: the top level) to edit, the
+--                  folders to choose from; shown only while `tab` is selected
 --   Quit           close the window and end the GTK main loop
 export data UiCmd
   = OpenTab { id TabId, url String, load bool }
@@ -91,6 +101,8 @@ export data UiCmd
   | OpenFile String
   | ShowInFolder String
   | ShowDownloads { active usize, progress Option<f64> }
+  | SetBookmarked { tab TabId, bookmarked bool }
+  | EditBookmark { tab TabId, id u64, title String, folder Option<u64>, folders Vec<FolderChoice> }
   | Quit
   deriving (Debug, Clone, PartialEq)
 
@@ -121,6 +133,11 @@ export data UiCmd
 -- ShowInFolder could not run. DownloadsRequested: Ctrl+J or the indicator.
 --
 -- ReopenClosedRequested: Ctrl+Shift+T. HistoryRequested: Ctrl+H.
+--
+-- Bookmarks (bookmarks.vlt): BookmarkRequested is Ctrl+D or the star, for
+-- the tab (the page is bookmarked if it is not, then EditBookmark opens the
+-- popover). BookmarkEdited / BookmarkRemoved come from the popover.
+-- BookmarksRequested: Ctrl+Shift+O.
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -162,6 +179,10 @@ export data UiEvent
   | DownloadFinished { key u64, received u64 }
   | DownloadFailed { key u64, why String, cancelled bool }
   | LaunchFailed String
+  | BookmarkRequested TabId
+  | BookmarkEdited { id u64, title String, folder Option<u64> }
+  | BookmarkRemoved u64
+  | BookmarksRequested
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all

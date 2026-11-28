@@ -670,6 +670,43 @@ test "Ctrl+H opens vwb:history; a search loads the page for its query in the tab
   assert! \-> answers[0].1.contains "<title>History: rust (0)</title>"
   assert_eq! \-> selects (&r) |> .last |> .copied \-> Some (t)
 
+-- Bookmarks (bookmarks.vlt).
+
+#[cfg(test)]
+bookmark_row : i64 -> &str -> SqlRow
+bookmark_row id url = SqlRow::from_pairs (.to_vec ([("id", SqlValue::I64 id), ("url", SqlValue::Text (s url)), ("title", SqlValue::Text (s "B")), ("folder_id", SqlValue::Null)]))
+
+#[cfg(test)]
+executed : &Run -> &str -> Vec<Vec<SqlValue>>
+executed r sql = r.sql.recorded_executes () |> .into_iter |> .filter (\e -> e.0 == sql) |> .map (\e -> e.1) |> .collect
+
+test "the star follows the store on every uri change, a restored tab's too"
+  sql = saved_session ()
+  sql.script_query crate::bookmarks::FIND_SQL (.to_vec ([bookmark_row 9 "https://b.test/"]))
+  restored = ran_on (scenario (.to_vec ([UiEvent::UriChanged (tab 2) (s "https://b.test/"), UiEvent::WindowClosed]))) sql
+  assert_exit_success (&restored.exit) (&())
+  assert! \-> restored.sent.contains (&(UiCmd::SetBookmarked { tab = tab 2, bookmarked = true }))
+  assert! \-> query_texts (&restored) |> .iter |> .any (\q -> q.0 == crate::bookmarks::FIND_SQL && q.1 == vec![SqlValue::Text("https://b.test/".to_string())])
+  plain = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([UiEvent::UriChanged (tab 1) (s "https://home.example/"), UiEvent::WindowClosed]))))
+  assert! \-> plain.sent.contains (&(UiCmd::SetBookmarked { tab = tab 1, bookmarked = false }))
+
+test "Ctrl+D bookmarks the page and opens the popover on it; its edits and Remove reach the store; Ctrl+Shift+O opens vwb:bookmarks"
+  sql = id_effect_sql::TestSqlClient::new ()
+  sql.script_query crate::bookmarks::INSERT_SQL (.to_vec ([SqlRow::from_pairs (.to_vec ([("id", SqlValue::I64 5)]))]))
+  t = tab 1
+  events = .to_vec ([UiEvent::UriChanged t (s "https://home.example/"), UiEvent::TitleChanged t (s "Home"), UiEvent::BookmarkRequested t, UiEvent::BookmarkEdited { id = 5, title = s "Home page", folder = None }, UiEvent::BookmarkRemoved 5, UiEvent::BookmarksRequested, UiEvent::InternalAction { tab = tab 2, uri = s "vwb-action:bookmarks/delete?id=5" }, UiEvent::InternalAction { tab = tab 2, uri = s "vwb-action:bookmarks/search?q=home" }, UiEvent::WindowClosed])
+  r = ran_on (with_vars (homepage_vars ()) (scenario events)) sql
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::EditBookmark { tab = t, id = 5, title = s "Home", folder = None, folders = Vec::new () }))
+  assert! \-> query_texts (&r) |> .iter |> .any (\q -> q.0 == crate::bookmarks::INSERT_SQL && q.1 == vec![SqlValue::Text("https://home.example/".to_string()), SqlValue::Text("Home".to_string()), SqlValue::Null])
+  assert_eq! \-> executed (&r) crate::bookmarks::RETITLE_SQL \-> .to_vec ([.to_vec ([SqlValue::I64 5, SqlValue::Text (s "Home page")])])
+  assert_eq! \-> executed (&r) crate::bookmarks::MOVE_SQL \-> .to_vec ([.to_vec ([SqlValue::I64 5, SqlValue::Null])])
+  assert_eq! \-> executed (&r) crate::bookmarks::DELETE_SQL |> .len \-> 2
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = s "vwb:bookmarks", load = true }))
+  assert! \-> r.sent.contains (&(UiCmd::Navigate (tab 2) (s "vwb:bookmarks?q=home")))
+  stars = r.sent |> .iter |> .filter (\c -> matches!(c, UiCmd::SetBookmarked { tab: x, .. } if x.id == 1)) |> .count
+  assert! \-> stars >= 3
+
 #[cfg(test)]
 before_open : &Run -> u64 -> bool
 before_open r id =
