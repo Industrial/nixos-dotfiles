@@ -30,6 +30,7 @@
 mod bookmarks;
 mod downloads;
 mod internal;
+mod pagetools;
 mod sidebar;
 mod suggest;
 mod view;
@@ -52,7 +53,7 @@ use webkit6::{NetworkSession, URISchemeRequest, WebView};
 
 use crate::app;
 use crate::error::UiError;
-use crate::ui::{self, TabId, Ui, UiCmd, UiEvent, UiEvents, UiPort};
+use crate::ui::{self, TabId, Ui, UiCmd, UiEvent, UiEvents, UiPort, ZoomStep};
 
 /// The application id (GApplication, the desktop entry, the Wayland app id).
 pub const APP_ID: &str = "org.industrial.vwebbrowser";
@@ -119,6 +120,8 @@ struct Widgets {
     downloads: gtk::Button,
     downloads_label: gtk::Label,
     selection: gtk::SingleSelection,
+    /// The find bar, and what fullscreen hides.
+    tools: pagetools::PageTools,
 }
 
 /// What signal handlers may read and update (main thread only).
@@ -368,6 +371,12 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
                 w.dropdown.show(&w.entry, seq, items);
             }
         }
+        UiCmd::SetZoom { tab, level } => view_of(reg, tab)
+            .iter()
+            .for_each(|v| v.set_zoom_level(level)),
+        UiCmd::FetchSource { tab, request } => {
+            pagetools::fetch_source(&shared, view_of(reg, tab), request)
+        }
         UiCmd::Quit => {}
     }
 }
@@ -428,6 +437,7 @@ fn select(reg: &mut Registry, w: &Widgets, tab: TabId) {
     // A view made for `create` joins the stack hidden until ready-to-show.
     if view.is_visible() {
         w.stack.set_visible_child(&view);
+        w.tools.retarget(&view);
     }
     let address = reg
         .addresses
@@ -540,6 +550,63 @@ fn shortcuts(window: &gtk::ApplicationWindow, shared: &Rc<Shared>) {
         shared,
         |s| s.outbox.emit(UiEvent::PrevTabRequested),
     );
+    // Page tools: zoom and view source go through the program, the rest
+    // stays here (gtk_edge/pagetools.rs).
+    let zoom = |step: ZoomStep| {
+        move |s: &Shared| s.emit_for_selected(|id| UiEvent::ZoomRequested(id, step))
+    };
+    shortcut(
+        &c,
+        "<Control>plus|<Control><Shift>plus|<Control>equal|<Control>KP_Add",
+        shared,
+        zoom(ZoomStep::In),
+    );
+    shortcut(
+        &c,
+        "<Control>minus|<Control>KP_Subtract",
+        shared,
+        zoom(ZoomStep::Out),
+    );
+    shortcut(
+        &c,
+        "<Control>0|<Control>KP_0",
+        shared,
+        zoom(ZoomStep::Reset),
+    );
+    shortcut(&c, "<Control>u", shared, |s| {
+        s.emit_for_selected(UiEvent::SourceRequested)
+    });
+    shortcut(&c, "<Control>f", shared, |s| {
+        if let Some(w) = s.widgets.get() {
+            w.tools.open();
+        }
+    });
+    shortcut(&c, "F3", shared, |s| {
+        if let Some(w) = s.widgets.get() {
+            w.tools.step(&w.stack, false);
+        }
+    });
+    shortcut(&c, "<Shift>F3", shared, |s| {
+        if let Some(w) = s.widgets.get() {
+            w.tools.step(&w.stack, true);
+        }
+    });
+    shortcut(&c, "<Control>p", shared, pagetools::print);
+    shortcut(&c, "F11", shared, pagetools::toggle_fullscreen);
+    shortcut(&c, "F12", shared, pagetools::inspector);
+    // Escape leaves the window's fullscreen; otherwise it goes on to the
+    // address bar, the find bar or the page.
+    let s = Rc::clone(shared);
+    c.add_shortcut(gtk::Shortcut::new(
+        gtk::ShortcutTrigger::parse_string("Escape"),
+        Some(gtk::CallbackAction::new(move |_, _| {
+            if pagetools::escape(&s) {
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        })),
+    ));
     window.add_controller(c);
 }
 
@@ -602,8 +669,13 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
     toolbar.append(&downloads);
     toolbar.append(&shield);
     let stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
+    let tools = pagetools::PageTools::build(
+        &stack,
+        vec![sidebar.clone().upcast(), toolbar.clone().upcast()],
+    );
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.append(&toolbar);
+    content.append(tools.bar());
     content.append(&stack);
     let paned = gtk::Paned::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -755,6 +827,7 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
         downloads,
         downloads_label,
         selection,
+        tools,
     }
 }
 

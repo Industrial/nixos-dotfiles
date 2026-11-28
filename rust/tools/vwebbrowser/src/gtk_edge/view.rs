@@ -380,6 +380,7 @@ fn text(value: Option<glib::GString>) -> String {
 
 /// Every WebKit signal the program hears about, routed through `tag`.
 pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
+    super::pagetools::wire(view, shared);
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_title_notify(move |view| {
         let title = text(view.title());
