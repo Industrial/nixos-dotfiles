@@ -67,18 +67,44 @@ database at `$XDG_DATA_HOME/vwebbrowser/state.db` (default `~/.local/share`),
 migrated on start from `migrations/`. If it cannot be opened, the browser
 warns in the log and keeps state in memory for that run.
 
+## Ad and tracker blocking
+
+Blocking is on by default, with EasyList and EasyPrivacy as WebKit content
+filters. The lists are pinned in `default.nix` and converted to WebKit's
+content-blocker JSON at build time by `vwebbrowser-filtergen` (Brave's
+`adblock` engine), into `share/vwebbrowser/filters/`. Nothing is fetched at
+run time. Network rules and generic cosmetic rules (element hiding) are
+converted; scriptlets and procedural cosmetic rules are not.
+
+On the first start WebKit compiles each list into
+`$XDG_CACHE_HOME/vwebbrowser/filters` (about 3 s for both lists). Later starts
+reuse the compiled lists, and a list that changed is compiled again. The log
+says which happened. Until the lists are ready, no page loads, so no page
+ever loads unblocked.
+
+The shield button at the right of the toolbar switches blocking off (or back
+on) for the selected tab's site, then reloads the tab. The switch is stored
+per host in the state database (`site_settings.blocking`) and applies to
+every tab on that host. Pages with no host (`about:`, `file:`) always block.
+
+`VWEBBROWSER_FILTER_DIR` (environment only) replaces the lists with the
+`*.json` files in another directory. Set it to an empty value to turn
+blocking off altogether. The package's wrapper sets it to the packaged lists
+when it is unset.
+
 ## Tests
 
 - `cargo test`: the Voltaic `test` blocks (pure core, and the services against
   a fake UI; no display).
 - `nix build .#checks.x86_64-linux.vwebbrowser-vm -L` (`vm-test.nix`): X11 in a
   VM against fixtures served over HTTPS by a test CA (JavaScript, CSS layout, a
-  web font, VP9 and H.264 video, `target=_blank` child tabs, exit 0 on close).
+  web font, VP9 and H.264 video, `target=_blank` child tabs, exit 0 on close,
+  a tracker request blocked by default and allowed once the shield switches
+  blocking off for the site, across a restart).
   CI does not run VM tests on pull requests, so run this by hand.
 
 ## Known gaps (for 0.2)
 
 - Back and Forward are always enabled, even with no history.
 - `beforeunload` handlers do not run when a tab is closed.
-- No ad or tracker blocking yet.
 - Single instance and `--new-tab` wait on a local transport for id_effect RPC.

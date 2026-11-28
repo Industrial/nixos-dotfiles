@@ -40,6 +40,13 @@ in
     # The migrations are embedded with include_str!: they must be in the source.
     shipsMigrations = assay.eq (builtins.pathExists "${pkg.src}/migrations/0001_site_settings.sql") true;
 
+    # Blocking: the lists are pinned fixed-output fetches (no run-time fetch),
+    # converted in the build, and the wrapper points the browser at them.
+    filterListsArePinned =
+      assay.eq (lib.mapAttrsToList (_: l: [(l.outputHash != "") (lib.hasInfix "/easylist/easylist/17264acf" (builtins.head l.urls))]) pkg.passthru.filterLists) [[true true] [true true]];
+    convertsAtBuildTime = assay.eq (lib.hasInfix "vwebbrowser-filtergen $out/share/vwebbrowser/filters" pkg.postInstall) true;
+    wrapperSetsFilterDir = assay.eq (lib.hasInfix "--set-default VWEBBROWSER_FILTER_DIR" pkg.preFixup) true;
+
     linuxOnly =
       assay.eq [(builtins.all (lib.hasSuffix "-linux") pkg.meta.platforms) (builtins.elem "x86_64-linux" pkg.meta.platforms)] [true true];
   }

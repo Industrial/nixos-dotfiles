@@ -1,0 +1,24 @@
+<!doctype html>
+<!-- Content blocking: asks tracker.test (listed in the VM test's filter list)
+     for an image. Blocked, the request fails at once: BLOCK-OK. Allowed (the
+     site's blocking switched off), the image loads: ALLOW-OK. The query
+     string keeps the HTTP cache out of it. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>LOADING</title>
+</head>
+<body>
+<p>blocking fixture</p>
+<script>
+  if (location.protocol !== "https:") {
+    document.title = "FAIL-blocking-not-https";
+  } else {
+    const img = new Image();
+    img.onload = () => { document.title = "ALLOW-OK"; };
+    img.onerror = () => { document.title = "BLOCK-OK"; };
+    img.src = "https://tracker.test/pixel.gif?" + Date.now();
+  }
+</script>
+</body>
+</html>

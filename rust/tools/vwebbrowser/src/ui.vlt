@@ -20,6 +20,12 @@ export newtype TabId = TabId { export id u64 }
 export data ViewConfig { export hardware_acceleration bool, export developer_extras bool }
   deriving (Debug, Clone, PartialEq, Eq)
 
+-- A content-blocker list for the window's filter store: the JSON file and
+-- the identifier it is compiled under (blocker.vlt: its stem and a hash of
+-- its JSON, so an unchanged list is reused, never compiled twice).
+export data FilterList { export id String, export path String }
+  deriving (Debug, Clone, PartialEq, Eq)
+
 -- One sidebar row. `depth` is the number of ancestors (0 for a top-level
 -- tab); `progress` is the load bar's fill, 0.0..=1.0, while loading.
 export data TabRow { export id TabId, export depth usize, export title String, export uri String, export loading bool, export progress Option<f64>, export crashed bool, export has_children bool }
@@ -43,6 +49,11 @@ export data TreeSnapshot { export rows Vec<TabRow>, export selected Option<TabId
 --   SetProgress    the tab's load bar (None: no bar)
 --   FocusAddress   focus the address bar and select its text
 --   Configure      the settings every web view is built with
+--   LoadFilters    load each list from the filter store, compiling (and
+--                  storing) the ones it does not have; no page loads until
+--                  every list is ready or failed. Sent once, at start.
+--   SetBlocking    whether the tab's web view uses the content filters
+--                  (from the next request on); the shield shows it
 --   Quit           close the window and end the GTK main loop
 export data UiCmd
   = OpenTab { id TabId, url String }
@@ -59,6 +70,8 @@ export data UiCmd
   | SetProgress TabId (Option<f64>)
   | FocusAddress
   | Configure ViewConfig
+  | LoadFilters (Vec<FilterList>)
+  | SetBlocking { tab TabId, enabled bool }
   | Quit
   deriving (Debug, Clone, PartialEq)
 
@@ -69,6 +82,10 @@ export data UiCmd
 -- so the edge makes the related view, stashes it under an edge-local
 -- `nonce` and reports it here; the program answers AdoptChild with the same
 -- nonce and the new tab's id (a child of `parent`).
+--
+-- FilterReady / FilterFailed: one per LoadFilters list. `compiled` is false
+-- when the store already had it; `millis` is how long the load (or the
+-- compile) took. BlockingToggled: the shield, for the selected tab.
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -94,6 +111,9 @@ export data UiEvent
   | BackRequested TabId
   | ForwardRequested TabId
   | FocusAddressRequested
+  | FilterReady { id String, compiled bool, millis u64 }
+  | FilterFailed { id String, why String }
+  | BlockingToggled TabId bool
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all

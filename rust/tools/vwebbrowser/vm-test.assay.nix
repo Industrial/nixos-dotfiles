@@ -18,7 +18,11 @@ in
     # The fixtures are served over HTTPS only, by a CA the client trusts.
     httpsOnly = assay.eq [vhost.onlySSL vhost.addSSL vhost.forceSSL] [true false false];
     clientTrustsTheTestCa = assay.eq hasCa true;
-    siteTestResolves = assay.eq (builtins.elem ["site.test"] (builtins.attrValues client.networking.hosts)) true;
+    siteTestResolves = assay.eq (builtins.elem ["site.test" "tracker.test"] (builtins.attrValues client.networking.hosts)) true;
+
+    # Blocking: the tracker is served over HTTPS too, so an allowed request
+    # loads and only the filters can stop it.
+    trackerHttpsOnly = assay.eq server.services.nginx.virtualHosts."tracker.test".onlySSL true;
 
     # No GPU in the VM: hardware acceleration "always" renders blank pages.
     noHardwareAcceleration = assay.eq client.environment.variables.VWEBBROWSER_HARDWARE_ACCELERATION "never";

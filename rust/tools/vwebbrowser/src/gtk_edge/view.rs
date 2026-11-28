@@ -5,15 +5,20 @@
 //! while a command is being applied may emit a signal synchronously.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
+use std::time::Instant;
 
-use gtk::glib;
+use gtk::{gio, glib};
 use gtk4 as gtk;
 use webkit6::prelude::*;
-use webkit6::{HardwareAccelerationPolicy, LoadEvent, WebView};
+use webkit6::{
+    HardwareAccelerationPolicy, LoadEvent, UserContentFilter, UserContentFilterStore,
+    UserContentManager, WebView,
+};
 
 use super::Shared;
-use crate::ui::{TabId, UiEvent, ViewConfig};
+use crate::ui::{FilterList, TabId, UiEvent, ViewConfig};
 
 /// An event for a tab whose id may not be known yet.
 type Pending = Box<dyn FnOnce(TabId) -> UiEvent>;
@@ -129,6 +134,179 @@ pub(super) fn configure(settings: &webkit6::Settings, config: &ViewConfig) {
     settings.set_enable_developer_extras(config.developer_extras);
 }
 
+/// Ad and tracker blocking on the GTK side: the compiled content filters,
+/// the tabs the program switched them off for, and the page loads that wait
+/// while lists are still being loaded or compiled (so no page loads before
+/// its filters, on the first start too).
+#[derive(Default)]
+pub(super) struct Blocking {
+    filters: Vec<UserContentFilter>,
+    off: HashSet<TabId>,
+    waiting: usize,
+    deferred: Vec<(WebView, String)>,
+}
+
+impl Blocking {
+    /// Whether the content filters are on for `tab` (they are by default).
+    pub(super) fn is_on(&self, tab: TabId) -> bool {
+        !self.off.contains(&tab)
+    }
+
+    pub(super) fn forget(&mut self, tab: TabId) {
+        self.off.remove(&tab);
+    }
+}
+
+/// Every filter on `manager`, or none.
+fn filtered(manager: &UserContentManager, filters: &[UserContentFilter], on: bool) {
+    manager.remove_all_filters();
+    if on {
+        for filter in filters {
+            manager.add_filter(filter);
+        }
+    }
+}
+
+/// A new view's content manager, with the filters that are ready (each view
+/// has its own, so blocking can be switched per tab).
+pub(super) fn content_manager(shared: &Shared) -> UserContentManager {
+    let manager = UserContentManager::new();
+    filtered(&manager, &shared.blocking.borrow().filters, true);
+    manager
+}
+
+/// `view` loads `url`, now or, while filter lists are still loading, once
+/// they all are.
+pub(super) fn load(shared: &Shared, view: &WebView, url: &str) {
+    let mut blocking = shared.blocking.borrow_mut();
+    if blocking.waiting > 0 {
+        blocking.deferred.push((view.clone(), url.to_string()));
+    } else {
+        drop(blocking);
+        view.load_uri(url);
+    }
+}
+
+/// The program's `SetBlocking`: the tab's view uses the filters, or not,
+/// from its next request on.
+pub(super) fn set_blocking(shared: &Shared, view: &WebView, tab: TabId, on: bool) {
+    let filters = {
+        let mut blocking = shared.blocking.borrow_mut();
+        if on {
+            blocking.off.remove(&tab);
+        } else {
+            blocking.off.insert(tab);
+        }
+        blocking.filters.clone()
+    };
+    if let Some(manager) = view.user_content_manager() {
+        filtered(&manager, &filters, on);
+    }
+}
+
+/// Where compiled filters are kept: `$XDG_CACHE_HOME/vwebbrowser/filters`.
+fn store_path() -> String {
+    glib::user_cache_dir()
+        .join("vwebbrowser")
+        .join("filters")
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The program's `LoadFilters`: each list from the filter store, or, when
+/// the store does not have that identifier, compiled from its JSON (and
+/// stored). Each outcome is reported; page loads wait for the last one.
+pub(super) fn load_filters(shared: &Rc<Shared>, lists: Vec<FilterList>) {
+    if lists.is_empty() {
+        return;
+    }
+    shared.blocking.borrow_mut().waiting += lists.len();
+    let store = UserContentFilterStore::new(&store_path());
+    prune(&store, lists.iter().map(|l| l.id.as_str()).collect());
+    for list in lists {
+        let (s, st, started) = (Rc::clone(shared), store.clone(), Instant::now());
+        let FilterList { id, path } = list;
+        let key = id.clone();
+        store.load(
+            &key,
+            None::<&gio::Cancellable>,
+            move |loaded| match loaded {
+                Ok(filter) => finished(&s, id, Ok((filter, false)), started),
+                Err(_) => {
+                    let file = gio::File::for_path(&path);
+                    let key = id.clone();
+                    st.save_from_file(&key, &file, None::<&gio::Cancellable>, move |saved| {
+                        let outcome = saved
+                            .map(|filter| (filter, true))
+                            .map_err(|e| format!("{path}: {}", e.message()));
+                        finished(&s, id, outcome, started)
+                    });
+                }
+            },
+        );
+    }
+}
+
+/// The store's file prefix (WebKit's `ContentRuleList-<identifier>`).
+const STORED_PREFIX: &str = "ContentRuleList-";
+
+/// Compiled lists the store keeps that are not in `keep` (an older list,
+/// from before an update) are removed, so the cache does not grow with
+/// every list update.
+fn prune(store: &UserContentFilterStore, keep: HashSet<&str>) {
+    let Ok(entries) = std::fs::read_dir(store_path()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(id) = name.strip_prefix(STORED_PREFIX)
+            && !keep.contains(id)
+        {
+            store.remove(id, None::<&gio::Cancellable>, |_| {});
+        }
+    }
+}
+
+fn finished(
+    shared: &Shared,
+    id: String,
+    outcome: Result<(UserContentFilter, bool), String>,
+    started: Instant,
+) {
+    let millis = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let event = match outcome {
+        Ok((filter, compiled)) => {
+            shared.blocking.borrow_mut().filters.push(filter);
+            UiEvent::FilterReady {
+                id,
+                compiled,
+                millis,
+            }
+        }
+        Err(why) => UiEvent::FilterFailed { id, why },
+    };
+    shared.outbox.emit(event);
+    let (filters, deferred) = {
+        let mut blocking = shared.blocking.borrow_mut();
+        blocking.waiting = blocking.waiting.saturating_sub(1);
+        if blocking.waiting > 0 {
+            return;
+        }
+        (
+            blocking.filters.clone(),
+            std::mem::take(&mut blocking.deferred),
+        )
+    };
+    // The views made meanwhile have no filters yet; no page has loaded in
+    // them, so none has been switched off.
+    for (view, url) in deferred {
+        if let Some(manager) = view.user_content_manager() {
+            filtered(&manager, &filters, true);
+        }
+        view.load_uri(&url);
+    }
+}
+
 fn text(value: Option<glib::GString>) -> String {
     value.map(|v| v.to_string()).unwrap_or_default()
 }
@@ -217,8 +395,11 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
     // a fresh nonce, and the program decides which tab it is.
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_create(move |opener, action| {
+        // Its own content manager (WebKit would share the opener's), so the
+        // child's site decides its blocking.
         let child = WebView::builder()
             .related_view(opener)
+            .user_content_manager(&content_manager(&s))
             .settings(s.settings())
             .visible(false)
             .hexpand(true)

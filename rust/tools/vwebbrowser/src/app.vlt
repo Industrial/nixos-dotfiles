@@ -107,6 +107,8 @@ import crate::error::UiError
 #[cfg(test)]
 import crate::log::MemoryLog
 #[cfg(test)]
+import id_effect_sql::SqlClient
+#[cfg(test)]
 import crate::tabs::TabsError
 #[cfg(test)]
 import crate::ui::{TabId, TabRow, TreeSnapshot, UiEvent, UiPort, ViewConfig, new_events, offer}
@@ -183,7 +185,9 @@ ran s =
   node = ProcessNode::on_executor (NodeName::new "vwebbrowser@test") (Arc::new (exec.clone ()))
   (log, memory) = crate::log::memory LogLevel::Debug
   tabs = crate::tabs::fresh ()
-  graph = (crate::ui::layer ui events) |> .merge (crate::settings::layer_from s.vars (BTreeMap::new ())) |> .merge (crate::log::layer log) |> .merge (crate::state::layer (crate::state::over (Arc::new (id_effect_sql::TestSqlClient::new ())))) |> .merge (crate::tabs::node_layer node) |> .merge (crate::tabs::layer (tabs.clone ()))
+  sql = id_effect_sql::TestSqlClient::new ()
+  assert_exit_success (&(run_test (sql.connect ()))) (&())
+  graph = (crate::ui::layer ui events) |> .merge (crate::settings::layer_from s.vars (BTreeMap::new ())) |> .merge (crate::log::layer log) |> .merge (crate::state::layer (crate::state::over (Arc::new sql))) |> .merge (crate::tabs::node_layer node) |> .merge (crate::tabs::layer (tabs.clone ()))
   exit = run_test_on (&exec) ((program s.argv).provide_layer graph)
   taken = (sent.lock ().unwrap_or_else PoisonError::into_inner).clone ()
   Run { exit, sent = taken, tabs, log = memory }
@@ -257,18 +261,18 @@ test "startup: view settings, the homepage in tab 1, the tree; a closed window e
   assert_eq! \-> exit_byte (&r.exit) \-> 0
   tree = TreeSnapshot { rows = .to_vec ([blank_row 1 0 "https://home.example/" false]), selected = Some (tab 1) }
   config = ViewConfig { hardware_acceleration = true, developer_extras = false }
-  assert_eq! \-> r.sent \-> .to_vec ([UiCmd::Configure config, UiCmd::OpenTab { id = tab 1, url = s "https://home.example/" }, UiCmd::Select (tab 1), UiCmd::RenderTree tree, UiCmd::Quit])
+  assert_eq! \-> r.sent \-> .to_vec ([UiCmd::Configure config, UiCmd::LoadFilters (Vec::new ()), UiCmd::OpenTab { id = tab 1, url = s "https://home.example/" }, UiCmd::Select (tab 1), UiCmd::RenderTree tree, UiCmd::Quit])
 
 test "startup: the command-line address goes through the omnibox"
   sc = with_argv (Some (s "example.org")) (scenario (.to_vec ([UiEvent::WindowClosed])))
   r = ran sc
   assert_exit_success (&r.exit) (&())
-  assert_eq! \-> r.sent[1] \-> UiCmd::OpenTab { id = tab 1, url = s "https://example.org" }
+  assert_eq! \-> r.sent[2] \-> UiCmd::OpenTab { id = tab 1, url = s "https://example.org" }
 
 test "startup: a refused command-line address opens the homepage instead, with a warning"
   sc = with_argv (Some (s "javascript:alert(1)")) (with_vars (homepage_vars ()) (scenario (.to_vec ([UiEvent::WindowClosed]))))
   r = ran sc
-  assert_eq! \-> r.sent[1] \-> UiCmd::OpenTab { id = tab 1, url = s "https://home.example/" }
+  assert_eq! \-> r.sent[2] \-> UiCmd::OpenTab { id = tab 1, url = s "https://home.example/" }
   assert! \-> logged (&r) "not loading the command-line address"
 
 test "ChildRequested: the new tab goes under its parent, in the background, and AdoptChild carries the nonce"
@@ -370,3 +374,45 @@ test "a window that refuses commands is a typed failure: exit 1, and Quit is sti
   e = expect_exit_failure r.exit
   assert_eq! \-> e \-> AppError::Tabs (TabsError::Window (UiError::Unavailable (s "no window")))
   assert_eq! \-> r.sent \-> .to_vec ([UiCmd::Configure (ViewConfig { hardware_acceleration = true, developer_extras = false }), UiCmd::Quit])
+
+test "blocking: a load sets the tab's filters from its site's switch before the machine steps"
+  t = tab 1
+  r = ran (scenario (.to_vec ([UiEvent::LoadStarted t (s "https://site.test/blocking.html"), UiEvent::LoadRedirected t (s "about:blank"), UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  on = UiCmd::SetBlocking { tab = t, enabled = true }
+  assert_eq! \-> r.sent |> .iter |> .filter (\c -> **c == on) |> .count \-> 2
+  at = r.sent |> .iter |> .position (\c -> *c == on) |> .expect "SetBlocking was sent"
+  assert! \-> matches!(r.sent[at + 1], UiCmd::SetProgress(_, Some(_)))
+
+test "blocking: the shield stores the switch for the site, applies it to the tab and reloads it"
+  t = tab 1
+  r = ran (scenario (.to_vec ([UiEvent::UriChanged t (s "https://Site.Test/blocking.html"), UiEvent::BlockingToggled t false, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  at = r.sent |> .iter |> .position (\c -> *c == UiCmd::SetBlocking { tab = t, enabled = false }) |> .expect "SetBlocking off was sent"
+  assert! \-> r.sent |> .iter |> .skip at |> .any (\c -> *c == UiCmd::Reload t)
+  assert! \-> logged (&r) "blocking switched off for site.test"
+
+test "blocking: the shield on a page with no site is put back on, and nothing reloads"
+  t = tab 1
+  r = ran (scenario (.to_vec ([UiEvent::BlockingToggled t false, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::SetBlocking { tab = t, enabled = true }))
+  assert! \-> !r.sent.contains (&(UiCmd::Reload t))
+
+test "blocking: ready and failed lists are logged; the consumer goes on"
+  ready = UiEvent::FilterReady { id = s "easylist-00ff", compiled = false, millis = 4 }
+  compiled = UiEvent::FilterReady { id = s "easyprivacy-00ee", compiled = true, millis = 900 }
+  failed = UiEvent::FilterFailed { id = s "broken-0011", why = s "invalid rule" }
+  r = ran (scenario (.to_vec ([ready, compiled, failed, UiEvent::TitleChanged (tab 1) (s "after"), UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> logged (&r) "filter list easylist-00ff: reused the compiled cache"
+  assert! \-> logged (&r) "filter list easyprivacy-00ee: compiled in 900 ms"
+  assert! \-> logged (&r) "filter list broken-0011 is not applied: invalid rule"
+  assert_eq! \-> (last_render (&r)).rows[0].title \-> s "after"
+
+test "blocking: an unreadable filter directory loads no lists, with a warning"
+  sc = with_vars (.to_vec ([(s "VWEBBROWSER_FILTER_DIR", s "/nonexistent/vwebbrowser/filters")])) (scenario (.to_vec ([UiEvent::WindowClosed])))
+  r = ran sc
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> r.sent[1] \-> UiCmd::LoadFilters (Vec::new ())
+  assert! \-> logged (&r) "ad and tracker blocking is off"
