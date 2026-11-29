@@ -58,7 +58,9 @@
 # Proceed loads it (PROCEED-OK), and after a restart it is refused again.
 # internal.html also tries vwb-action:error/proceed. secret.html is behind
 # basic auth: a wrong password brings the dialog back ("... again"), the right
-# one loads AUTH-OK, and the password is in no file the browser wrote.
+# one loads AUTH-OK, and the password is in no file under the home (grep -rls
+# names any; no page carries it, #556), also after a sign-in in the Work
+# container and in a private window, each its own network session.
 #
 # Permissions (src/permissions.vlt): a click on perm.html asks for
 # notifications. The inline bar waits (the title stays PERM-asking) until
@@ -492,6 +494,13 @@ in
               f" xdotool type --delay 40 {password}; xdotool key Return'"
           ))
 
+      def assert_no_password() -> None:
+          # Anywhere under the home, by name (#556): no page carries the
+          # password (vm-common.nix checks), so a match is the browser's.
+          _, out = client.execute("grep -rls opensesame /home/alice")
+          files = out.split()
+          assert not files, f"the sign-in password is on disk: {files}"
+
       with subtest("sign-in: a wrong password asks again, the right one loads the page, and nothing keeps it"):
           as_alice_sql("delete from session_tabs")
           client.succeed(as_alice("${launch} https://${host}/secret.html >/dev/null 2>&1 &"))
@@ -499,7 +508,7 @@ in
           sign_in("Sign in to ${host} again", "alice", "opensesame")
           wait_title("AUTH-OK")
           close_and_wait("AUTH-OK")
-          client.fail("grep -rqs opensesame /home/alice/.local /home/alice/.cache")
+          assert_no_password()
 
       untrusted_url = "https://${untrusted}/proceed.html"
       tls_title = "Certificate problem: ${untrusted}"
@@ -625,6 +634,12 @@ in
           key("Return")
           wait_title("COOKIE-SET", timeout=60)
           client.screenshot("containers")
+          # A sign-in in Work's own session keeps nothing either (#556).
+          key("ctrl+l")
+          client.succeed(as_alice("xdotool type --delay 20 'https://${host}/secret.html'"))
+          key("Return")
+          sign_in("Sign in to ${host}", "alice", "opensesame")
+          wait_title("AUTH-OK", timeout=60)
           # Back to the Default tab: the same page there finds neither.
           key("ctrl+Tab")
           wait_title("HINTS-READY", timeout=60)
@@ -636,6 +651,7 @@ in
           client.succeed("test -s /home/alice/.local/share/vwebbrowser/cookies.sqlite")
           retry(lambda _last: as_alice_sql("select container from session_tabs order by pos").split() == ["work"], 30)
           close_and_wait("COOKIE-NONE")
+          assert_no_password()
 
       def jar_cookies() -> str:
           return client.succeed(as_alice("sqlite3 /home/alice/.local/share/vwebbrowser/cookies.sqlite \"select count(*) from moz_cookies where name = 'vwb'\"")).strip()
@@ -669,6 +685,12 @@ in
           key("Return")
           wait_title("COOKIE-SET (private)", timeout=60)
           client.screenshot("private-window")
+          # A sign-in in the private session keeps nothing either (#556).
+          key("ctrl+l")
+          client.succeed(as_alice("xdotool type --delay 20 'https://${host}/secret.html'"))
+          key("Return")
+          sign_in("Sign in to ${host}", "alice", "opensesame")
+          wait_title("AUTH-OK (private)", timeout=60)
           # Saved sessions stay the two normal windows; no visit is recorded.
           client.sleep(3)
           assert as_alice_sql("select count(*) from session_tabs where url like '%cookie%'") == "0"
@@ -679,6 +701,7 @@ in
           assert cookie_visits() == visits_before, (cookie_visits(), visits_before)
           assert jar_cookies() == jar_before, (jar_cookies(), jar_before)
           client.succeed("test ! -e '/home/alice/.local/share/vwebbrowser/containers/:private'")
+          assert_no_password()
 
           # Window 2's tab moves into window 1, which window 2 goes with.
           client.succeed(as_alice("sh -c 'xdotool windowactivate --sync $(xdotool search --name \"^JS-ON$\" | head -1)'"))

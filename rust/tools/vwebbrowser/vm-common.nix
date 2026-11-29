@@ -51,6 +51,12 @@
     ffmpeg -nostdin -loglevel error -f lavfi -i color=c=red:s=1x1 -frames:v 1 $out/pixel.gif
     # The download: ~340 KB of deterministic bytes, served as an attachment.
     seq 1 60000 > $out/file.bin
+    # No page carries the sign-in password: the test's search of the home
+    # for it would otherwise find any stored copy of a page (#556).
+    if grep -rqs opensesame $out; then
+      echo "a served page contains the sign-in password" >&2
+      exit 1
+    fi
   '';
 
   # The filter lists the browser loads: the package's own (EasyList and
