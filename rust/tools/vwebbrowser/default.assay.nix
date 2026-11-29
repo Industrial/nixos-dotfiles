@@ -55,6 +55,14 @@ in
     scriptletsBuiltFromThePin = assay.eq (lib.hasInfix (builtins.unsafeDiscardStringContext "scriptlets.mjs ${pkg.passthru.ublock}") pkg.passthru.scriptletResources.buildCommand) true;
     installsRawLists = assay.eq (lib.hasInfix "/share/vwebbrowser/filters/cosmetic/easylist.txt" pkg.postInstall) true;
     installsScriptlets = assay.eq (lib.hasInfix (builtins.unsafeDiscardStringContext "cp ${pkg.passthru.scriptletResources} $out/share/vwebbrowser/filters/cosmetic/scriptlets.json") pkg.postInstall) true;
+    # Spell checking (#503): the en_US hunspell dictionary by default, on
+    # XDG_DATA_DIRS where enchant's hunspell provider looks (no run-time fetch).
+    shipsEnUsDictionary = assay.eq (names pkg.passthru.spellDictionaries) [(lib.getName pkgs.hunspellDicts.en_US)];
+    wrapperAddsDictionaries =
+      assay.eq (lib.hasInfix (builtins.unsafeDiscardStringContext "--suffix XDG_DATA_DIRS : ${pkgs.hunspellDicts.en_US}/share") pkg.preFixup) true;
+    otherDictionariesByOverride =
+      assay.eq (names (pkg.override {spellDictionaries = [pkgs.hunspellDicts.de_DE];}).passthru.spellDictionaries) [(lib.getName pkgs.hunspellDicts.de_DE)];
+
     # Relicensed GPL-3.0-or-later (owner, 2026-11-29) to ship the GPL-3.0
     # uBlock Origin scriptlets; the manifest says the same.
     licensedGpl3Plus = assay.eq [pkg.meta.license.spdxId manifest.package.license] ["GPL-3.0-or-later" "GPL-3.0-or-later"];
