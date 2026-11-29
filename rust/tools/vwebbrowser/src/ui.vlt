@@ -250,6 +250,9 @@ export data DropPlace
 --                  replacing that group's last one; other groups keep
 --                  theirs) on every view, open and future. Applies from
 --                  each view's next load on
+--   SetKeymap      the window-wide shortcuts become these bindings (the
+--                  whole keymap, already checked: keymap.vlt `remap`),
+--                  at once; until then they are `keymap::bindings`
 --   CosmeticDone   the host of a CosmeticWanted has its content: its held
 --                  navigations go ahead, and it is not asked for again
 --   ShowPalette    the command palette's rows for its edit `seq` (dropped
@@ -306,6 +309,7 @@ export data UiCmd
   | AllowHttp String
   | ClearOnExit (Vec<String>)
   | SetUserContent { group String, items Vec<UserContent> }
+  | SetKeymap (Vec<crate::keymap::Binding>)
   | CosmeticDone String
   | ShowPalette { seq u64, items Vec<PaletteItem> }
   | FindHints TabId

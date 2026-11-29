@@ -623,6 +623,54 @@ test "vwb:settings: a refused save writes nothing and keeps the settings"
   assert_eq! \-> store.files.0.read_text "/h/.config/vwebbrowser/config.toml" \-> Ok None
   assert! \-> logged (&r) "vwb:settings: Not saved: fix the fields marked below."
 
+-- Keymap (keymap.vlt, #498).
+
+#[cfg(test)]
+keyed : Vec<(&str, &str)> -> Tabs
+keyed pairs =
+  keys = pairs |> .into_iter |> .map (\kv -> (kv.0.to_string (), .to_vec ([kv.1.to_string ()]))) |> .collect : BTreeMap<String, Vec<String>>
+  Tabs { saved = id_effect::Ref::new (Some (Settings { keys, ...crate::settings::defaults () })), ...crate::tabs::fresh () }
+
+#[cfg(test)]
+keymaps : &Run -> Vec<Vec<crate::keymap::Binding>>
+keymaps r = r.sent |> .iter |> .filter_map (\c -> case c of
+  UiCmd::SetKeymap t -> Some (t.clone ())
+  _ -> None) |> .collect
+
+#[cfg(test)]
+keys_for : &[crate::keymap::Binding] -> crate::keymap::Action -> Vec<String>
+keys_for table a = table |> .iter |> .find (\b -> b.action == a) |> .map (\b -> b.keys |> .iter |> .map (\c -> crate::keymap::label c) |> .collect) |> .unwrap_or_default
+
+test "keymap: no [keys], no SetKeymap (the window keeps its defaults)"
+  r = ran (scenario (.to_vec ([UiEvent::WindowClosed])))
+  assert! \-> keymaps (&r) |> .is_empty
+
+test "keymap: a [keys] table goes to the window at start"
+  r = ran_tabs (scenario (.to_vec ([UiEvent::WindowClosed]))) (id_effect_sql::TestSqlClient::new ()) (keyed (.to_vec ([("new_tab", "Ctrl+Y")])))
+  assert_exit_success (&r.exit) (&())
+  sent = keymaps (&r)
+  assert_eq! \-> sent.len () \-> 1
+  assert_eq! \-> keys_for (&sent[0]) crate::keymap::Action::NewTab \-> .to_vec ([.to_string "Ctrl+Y"])
+  assert! \-> logged (&r) "keymap: 1 actions remapped"
+
+test "keymap: a table with a conflict leaves the default keys, and says why"
+  r = ran_tabs (scenario (.to_vec ([UiEvent::WindowClosed]))) (id_effect_sql::TestSqlClient::new ()) (keyed (.to_vec ([("new_tab", "Ctrl+W")])))
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> keymaps (&r) \-> .to_vec ([crate::keymap::bindings ()])
+  assert! \-> logged (&r) "keys: Ctrl+W is bound to new_tab and close_tab; the default keys stay"
+
+test "keymap: a save on vwb:settings remaps at once; a refused one sends nothing"
+  store = crate::settings::memory_store (crate::settings::EnvVars { home = Some (s "/h"), ...crate::settings::EnvVars::default () }) (BTreeMap::new ())
+  saving = UiEvent::InternalAction { tab = tab 1, uri = s "vwb-action:settings/save?keys.new_tab=Ctrl%2BY" }
+  refused = UiEvent::InternalAction { tab = tab 1, uri = s "vwb-action:settings/save?keys.new_tab=Ctrl%2BW" }
+  r = ran_tabs (scenario (.to_vec ([saving, refused, UiEvent::WindowClosed]))) (id_effect_sql::TestSqlClient::new ()) (crate::tabs::with_store (store.clone ()))
+  assert_exit_success (&r.exit) (&())
+  sent = keymaps (&r)
+  assert_eq! \-> sent.len () \-> 1
+  assert_eq! \-> keys_for (&sent[0]) crate::keymap::Action::NewTab \-> .to_vec ([.to_string "Ctrl+Y"])
+  text = store.files.0.read_text "/h/.config/vwebbrowser/config.toml" |> .unwrap () |> .expect "the user file"
+  assert! \-> text.contains "[keys]\nnew_tab = [\"Ctrl+Y\"]\n"
+
 -- Error pages and sign-in (errorpages.vlt).
 
 #[cfg(test)]
