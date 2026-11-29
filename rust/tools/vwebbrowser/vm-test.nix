@@ -61,6 +61,13 @@
 # Alt+R (remember) and Alt+A; the page gets PERM-granted and site_settings
 # stores it. After a restart the same request is granted with no bar.
 #
+# Site panel (src/sitepanel.vlt): Ctrl+I opens it on its JavaScript switch.
+# Switched off, nojs.html reloads keeping its static title NOJS (JS-ON when
+# its script runs), also after a restart; switched on, it runs again.
+# cookie.html?set stores a cookie and a localStorage item (COOKIE-SET);
+# "Clear site data" (three Tabs on) empties both, and the reload reads
+# COOKIE-NONE.
+#
 # CI does not build VM tests on pull requests (only the STIG job, on main), so
 # this is run by hand, e.g. on drakkar through .tmp/vnla/vmtest.sh.
 {pkgs}: let
@@ -612,5 +619,51 @@ in
           perm_page()
           wait_title("PERM-granted", timeout=60)
           close_and_wait("PERM-granted")
+
+      def site_panel(keys: str, logged: str) -> None:
+          # Ctrl+I opens the panel with the keyboard on its JavaScript switch
+          # (Return flips a GtkSwitch; space does not);
+          # `keys` then reach a control. A missed key is tried again (Escape
+          # closes a panel that did not get it).
+          def pressed(_last: bool) -> bool:
+              key("ctrl+i")
+              client.sleep(2)
+              key(keys)
+              try:
+                  client.wait_until_succeeds(f"grep -qF '{logged}' {vwb_log}", timeout=10)
+                  return True
+              except Exception:
+                  key("Escape")
+                  return False
+          with client.nested(f"site panel: {keys} until the log says {logged!r}"):
+              retry(pressed, 60)
+
+      def page(path: str, token: str) -> None:
+          as_alice_sql("delete from session_tabs")
+          client.succeed(as_alice(f"${launch} 'https://${host}/{path}' >/dev/null 2>&1 &"))
+          wait_title(token)
+          client.succeed(as_alice(f"sh -c 'xdotool windowactivate --sync $(xdotool search --name \"^{token}$\" | head -1)'"))
+
+      with subtest("site panel: JavaScript off for the site keeps nojs.html's static title, also after a restart; on again runs it"):
+          page("nojs.html", "JS-ON")
+          site_panel("Return", "JavaScript off for site.test")
+          client.screenshot("site-panel")
+          wait_title("NOJS", timeout=60)
+          stored_json = as_alice_sql("select json from site_settings where host = '${host}'")
+          assert '"javascript":false' in stored_json, stored_json
+          close_and_wait("NOJS")
+          page("nojs.html", "NOJS")
+          client.sleep(3)
+          assert title() == "NOJS", title()
+          site_panel("Return", "JavaScript on for site.test")
+          wait_title("JS-ON", timeout=60)
+          close_and_wait("JS-ON")
+
+      with subtest("site panel: clear site data removes the site's cookie and storage; the page reloads without them"):
+          page("cookie.html?set", "COOKIE-SET")
+          # From the JavaScript switch: blocking, keep me logged in, Clear.
+          site_panel("Tab Tab Tab Return", "site data for site.test cleared")
+          wait_title("COOKIE-NONE", timeout=60)
+          close_and_wait("COOKIE-NONE")
     '';
   }
