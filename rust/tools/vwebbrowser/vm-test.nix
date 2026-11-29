@@ -623,6 +623,69 @@ in
           retry(lambda _last: as_alice_sql("select container from session_tabs order by pos").split() == ["work"], 30)
           close_and_wait("COOKIE-NONE")
 
+      def jar_cookies() -> str:
+          return client.succeed(as_alice("sqlite3 /home/alice/.local/share/vwebbrowser/cookies.sqlite \"select count(*) from moz_cookies where name = 'vwb'\"")).strip()
+
+      def cookie_visits() -> str:
+          return as_alice_sql("select count(*) from visits where url like '%cookie.html%'")
+
+      def window_named(name: str) -> bool:
+          return client.execute(as_alice(f"xdotool search --name '^{name}$'"))[0] == 0
+
+      with subtest("windows: Ctrl+N opens a window with its own tree; a private window (Ctrl+Shift+N) leaves no history, cookies or saved session; the palette moves a tab to another window (#501)"):
+          page("hints.html", "HINTS-READY")
+          key("ctrl+n")
+          wait_logged("window 2 opened")
+          client.sleep(2)
+          key("ctrl+l")
+          client.succeed(as_alice("xdotool type --delay 20 'https://${host}/nojs.html'"))
+          key("Return")
+          wait_title("JS-ON", timeout=60)
+          assert window_named("HINTS-READY"), "window 1 is gone"
+          # One saved tree per window.
+          retry(lambda _last: as_alice_sql("select win from session_tabs order by pos").split() == ["0", "1"], 30)
+          client.screenshot("windows")
+
+          jar_before, visits_before = jar_cookies(), cookie_visits()
+          key("ctrl+shift+n")
+          wait_logged("window 3 opened (private)")
+          client.sleep(2)
+          key("ctrl+l")
+          client.succeed(as_alice("xdotool type --delay 20 'https://${host}/cookie.html?set'"))
+          key("Return")
+          wait_title("COOKIE-SET (private)", timeout=60)
+          client.screenshot("private-window")
+          # Saved sessions stay the two normal windows; no visit is recorded.
+          client.sleep(3)
+          assert as_alice_sql("select count(*) from session_tabs where url like '%cookie%'") == "0"
+          assert cookie_visits() == visits_before, (cookie_visits(), visits_before)
+          # Its last tab closes the private window (and its session) only.
+          key("ctrl+w")
+          wait_logged("window 3 closed")
+          assert cookie_visits() == visits_before, (cookie_visits(), visits_before)
+          assert jar_cookies() == jar_before, (jar_cookies(), jar_before)
+          client.succeed("test ! -e '/home/alice/.local/share/vwebbrowser/containers/:private'")
+
+          # Window 2's tab moves into window 1, which window 2 goes with.
+          client.succeed(as_alice("sh -c 'xdotool windowactivate --sync $(xdotool search --name \"^JS-ON$\" | head -1)'"))
+          client.sleep(1)
+          key("ctrl+shift+p")
+          client.sleep(1)
+          client.succeed(as_alice("xdotool type --delay 40 'move tab to window 1'"))
+          client.sleep(1)
+          key("Return")
+          wait_logged("moved to window 1 with 0 more")
+          wait_logged("window 2 closed")
+          wait_title("JS-ON", timeout=60)
+          assert not window_named("HINTS-READY"), "window 1 shows the moved tab"
+          retry(lambda _last: as_alice_sql("select win from session_tabs order by pos").split() == ["0", "0"], 30)
+          # The private cookie never reached the Default jar.
+          key("ctrl+l")
+          client.succeed(as_alice("xdotool type --delay 20 'https://${host}/cookie.html'"))
+          key("Return")
+          wait_title("COOKIE-NONE", timeout=60)
+          close_and_wait("COOKIE-NONE")
+
       with subtest("dark mode: prefers-color-scheme follows the GTK theme; forced dark switches per site in the panel, kept after a restart"):
           page("dark.html", "SCHEME-light-plain")
           close_and_wait("SCHEME-light-plain")
