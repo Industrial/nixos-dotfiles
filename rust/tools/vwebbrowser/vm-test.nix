@@ -69,8 +69,14 @@
 # Switched off, nojs.html reloads keeping its static title NOJS (JS-ON when
 # its script runs), also after a restart; switched on, it runs again.
 # cookie.html?set stores a cookie and a localStorage item (COOKIE-SET);
-# "Clear site data" (three Tabs on) empties both, and the reload reads
+# "Clear site data" (four Tabs on) empties both, and the reload reads
 # COOKIE-NONE.
+#
+# Dark mode (src/darkmode.vlt): dark.html titles itself SCHEME-<dark|light>-
+# <forced|plain>. It is light by default and dark with gtk-interface-color-scheme=dark
+# in the GTK settings file (WebKit reads nothing else);
+# the panel's "Force dark mode" (three Tabs on) applies the forced style
+# sheet, stored, so a light-theme restart still has it, until switched off.
 #
 # HTTPS-only and clear on exit (src/privacy.vlt): http://site.test/index.html
 # lands on https (INDEX-HTTPS-0) with no request on port 80 (whose answer
@@ -95,6 +101,8 @@
 {pkgs}: let
   common = import ./vm-common.nix {inherit pkgs;};
   inherit (common) host tracker untrusted plain launch;
+  # GTK 4.20+ reads the dark preference from here when no portal gives one.
+  darkGtkSettings = pkgs.writeText "gtk-settings.ini" "[Settings]\ngtk-interface-color-scheme=dark\n";
 in
   pkgs.testers.runNixOSTest {
     name = "vwebbrowser";
@@ -541,9 +549,9 @@ in
           with client.nested(f"site panel: {keys} until the log says {logged!r}"):
               retry(pressed, 60)
 
-      def launch_at(url: str, token: str) -> None:
+      def launch_at(url: str, token: str, env: str = "") -> None:
           as_alice_sql("delete from session_tabs")
-          client.succeed(as_alice(f"${launch} '{url}' >/dev/null 2>&1 &"))
+          client.succeed(as_alice(f"{env}${launch} '{url}' >/dev/null 2>&1 &"))
           wait_title(token)
           client.succeed(as_alice(f"sh -c 'xdotool windowactivate --sync $(xdotool search --name \"^{token}$\" | head -1)'"))
 
@@ -567,10 +575,32 @@ in
 
       with subtest("site panel: clear site data removes the site's cookie and storage; the page reloads without them"):
           page("cookie.html?set", "COOKIE-SET")
-          # From the JavaScript switch: blocking, keep me logged in, Clear.
-          site_panel("Tab Tab Tab Return", "site data for site.test cleared")
+          # From the JavaScript switch: blocking, keep me logged in, force dark, Clear.
+          site_panel("Tab Tab Tab Tab Return", "site data for site.test cleared")
           wait_title("COOKIE-NONE", timeout=60)
           close_and_wait("COOKIE-NONE")
+
+      with subtest("dark mode: prefers-color-scheme follows the GTK theme; forced dark switches per site in the panel, kept after a restart"):
+          page("dark.html", "SCHEME-light-plain")
+          close_and_wait("SCHEME-light-plain")
+          # WebKitGTK 2.54 on GTK 4.20+ reads only gtk-interface-color-scheme:
+          # the portal's color-scheme on Wayland; here (X11, no portal) the
+          # user's GTK settings file.
+          gtk_ini = "/home/alice/.config/gtk-4.0/settings.ini"
+          client.succeed(as_alice(f"install -D -m 0644 ${darkGtkSettings} {gtk_ini}"))
+          page("dark.html", "SCHEME-dark-plain")
+          # From the JavaScript switch: blocking, keep me logged in, force dark.
+          site_panel("Tab Tab Tab Return", "forced dark on for ${host}")
+          wait_title("SCHEME-dark-forced", timeout=60)
+          client.screenshot("forced-dark")
+          stored_json = as_alice_sql("select json from site_settings where host = '${host}'")
+          assert '"force_dark":true' in stored_json, stored_json
+          close_and_wait("SCHEME-dark-forced")
+          client.succeed(f"rm {gtk_ini}")
+          page("dark.html", "SCHEME-light-forced")
+          site_panel("Tab Tab Tab Return", "forced dark off for ${host}")
+          wait_title("SCHEME-light-plain", timeout=60)
+          close_and_wait("SCHEME-light-plain")
 
       def http_requests() -> int:
           return int(server.succeed("cat /var/log/nginx/http.log 2>/dev/null | wc -l").strip())

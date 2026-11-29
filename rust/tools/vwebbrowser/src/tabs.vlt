@@ -1414,6 +1414,52 @@ kept_at host keep =
     ~info_noted(format!("keep me logged in {} for {} (clear on exit {} its data)", if keep { "on" } else { "off" }, host, if keep { "keeps" } else { "removes" }));
     Flow::Continue
 
+-- The panel's "force dark": stored for the site, the darkmode group sent
+-- again whole, and every open tab on the site reloads under it.
+dark_toggled : TabId -> bool -> Effect<Flow, TabsError, TabsEnv>
+dark_toggled id on =
+  effect!
+    let host = ~site_of(id);
+    ~dark_for(id, host, on)
+
+dark_for : TabId -> Option<String> -> bool -> Effect<Flow, TabsError, TabsEnv>
+dark_for id host on = case host of
+  Some h -> dark_at h on
+  None -> site_panel id
+
+dark_at : String -> bool -> Effect<Flow, TabsError, TabsEnv>
+dark_at host on =
+  effect!
+    ~crate::darkmode::set_forced_at::<TabsError>(host.clone(), on);
+    let hosts = ~crate::darkmode::forced_hosts::<TabsError>();
+    ~cmd(UiCmd::SetUserContent { group: crate::darkmode::GROUP.to_string(), items: crate::darkmode::content_of(&hosts) });
+    ~crate::log::info::<TabsError>(crate::darkmode::note(&host, on));
+    ~reloaded_on(host)
+
+-- At start: the sites with forced dark, to the edge as the darkmode group
+-- (nothing is sent when there are none). A store that cannot answer must
+-- not stop the browser: no site is forced dark.
+darkmode_primed : Effect<(), TabsError, TabsEnv>
+darkmode_primed =
+  effect!
+    let outcome = ~darkmode_looked_up();
+    ~darkmode_sent(outcome)
+
+darkmode_looked_up : Effect<Result<Vec<String>, TabsError>, TabsError, StateEnv>
+darkmode_looked_up = (crate::darkmode::forced_hosts ()).map (\h -> Ok h) |> .catch (\e -> succeed (Err e))
+
+darkmode_sent : Result<Vec<String>, TabsError> -> Effect<(), TabsError, TabsEnv>
+darkmode_sent outcome = case outcome of
+  Ok hosts -> darkmode_listed hosts
+  Err e -> (warn_on ("#{e}; no site is forced dark")).map (\_ -> ())
+
+darkmode_listed : Vec<String> -> Effect<(), TabsError, TabsEnv>
+darkmode_listed hosts =
+  if hosts.is_empty ()
+    succeed (())
+  else
+    cmd (UiCmd::SetUserContent { group = .to_string crate::darkmode::GROUP, items = crate::darkmode::content_of (&hosts) })
+
 -- A permission revoked in the panel: forgotten for the site (the next
 -- request asks again), and the panel shows the rest.
 revoke : TabId -> PermissionKind -> Effect<Flow, TabsError, TabsEnv>
@@ -2158,6 +2204,7 @@ handle event = case event of
   UiEvent::SitePanelRequested id -> site_panel id
   UiEvent::JavascriptToggled id enabled -> scripts_toggled id enabled
   UiEvent::KeepLoggedInToggled id keep -> keep_toggled id keep
+  UiEvent::ForceDarkToggled id on -> dark_toggled id on
   UiEvent::PermissionRevoked id kind -> revoke id kind
   UiEvent::SiteDataClearRequested id -> clear_site id
   UiEvent::SiteDataCleared { host, removed, error } -> site_cleared host removed error
@@ -2187,6 +2234,7 @@ start argv =
     let settings = ~live_settings();
     ~cmd(UiCmd::Configure(view_config(&settings)));
     ~scripts_primed();
+    ~darkmode_primed();
     ~crate::blocker::load::<TabsError>(settings.filter_dir.clone());
     ~cosmetic_loaded(settings.filter_dir.clone());
     ~user_content_started();

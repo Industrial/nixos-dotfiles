@@ -1307,7 +1307,7 @@ test "site panel: the button shows the site's switches, its remembered permissio
   t = tab 1
   r = ran_on (scenario (.to_vec ([UiEvent::UriChanged t (s "https://site.test/a"), UiEvent::SitePanelRequested t, UiEvent::WindowClosed]))) (site_json "{\"javascript\":false,\"keep_logged_in\":true,\"permissions\":{\"camera\":true}}")
   assert_exit_success (&r.exit) (&())
-  panel = SitePanel { host = Some (s "site.test"), connection = s "Encrypted connection (HTTPS)", javascript = false, blocking = true, keep_logged_in = true, cookies = crate::sitepanel::cookies_text true, permissions = .to_vec ([SitePermission { kind = PermissionKind::Camera, label = s "Camera: allowed" }]) }
+  panel = SitePanel { host = Some (s "site.test"), connection = s "Encrypted connection (HTTPS)", javascript = false, blocking = true, keep_logged_in = true, force_dark = false, cookies = crate::sitepanel::cookies_text true, permissions = .to_vec ([SitePermission { kind = PermissionKind::Camera, label = s "Camera: allowed" }]) }
   assert! \-> r.sent.contains (&(UiCmd::ShowSitePanel { tab = t, panel }))
 
 test "site panel: JavaScript off is stored for the site, the edge gets the sites without it, and the site's tabs reload"
@@ -1328,6 +1328,47 @@ test "site panel: the sites without JavaScript go to the edge at start"
   r = ran_on (scenario (.to_vec ([UiEvent::WindowClosed]))) sql
   assert_exit_success (&r.exit) (&())
   assert_eq! \-> r.sent.get 1 \-> Some (&(UiCmd::ScriptsOff (.to_vec ([s "a.test"]))))
+
+#[cfg(test)]
+dark_group : Vec<String> -> UiCmd
+dark_group hosts = UiCmd::SetUserContent { group = .to_string crate::darkmode::GROUP, items = crate::darkmode::content_of (&hosts) }
+
+test "forced dark: the switch is stored for the site, the edge gets the group with every forced site, and the site's tabs reload"
+  sql = id_effect_sql::TestSqlClient::new ()
+  sql.script_query crate::darkmode::FORCED_SQL (.to_vec ([SqlRow::from_pairs ([("host", "a.test")]), SqlRow::from_pairs ([("host", "site.test")])]))
+  t = tab 1
+  r = ran_on (scenario (.to_vec ([UiEvent::UriChanged t (s "https://site.test/dark.html"), UiEvent::ForceDarkToggled t true, UiEvent::WindowClosed]))) sql
+  assert_exit_success (&r.exit) (&())
+  group = dark_group (.to_vec ([s "a.test", s "site.test"]))
+  at = r.sent |> .iter |> .rposition (\c -> *c == group) |> .expect "the darkmode group was sent"
+  assert! \-> r.sent |> .iter |> .skip at |> .any (\c -> *c == UiCmd::Reload t)
+  assert! \-> (site_json_written (&r)).contains "\\\"force_dark\\\":true"
+  assert! \-> logged (&r) "forced dark on for site.test"
+
+test "forced dark: switched off on the last site, the group is cleared"
+  t = tab 1
+  r = ran (scenario (.to_vec ([UiEvent::UriChanged t (s "https://site.test/"), UiEvent::ForceDarkToggled t false, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(dark_group (Vec::new ())))
+  assert! \-> (site_json_written (&r)).contains "\\\"force_dark\\\":false"
+
+test "forced dark: off by default; the forced sites go to the edge at start, none sends nothing"
+  assert! \-> !(crate::state::SiteSettings::default ()).force_dark
+  sql = id_effect_sql::TestSqlClient::new ()
+  sql.script_query crate::darkmode::FORCED_SQL (.to_vec ([SqlRow::from_pairs ([("host", "a.test")])]))
+  r = ran_on (scenario (.to_vec ([UiEvent::WindowClosed]))) sql
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(dark_group (.to_vec ([s "a.test"]))))
+  plain = ran (scenario (.to_vec ([UiEvent::WindowClosed])))
+  assert! \-> !(plain.sent |> .iter |> .any (\c -> matches!(c, UiCmd::SetUserContent { group, .. } if group == crate::darkmode::GROUP)))
+
+test "forced dark: a page with no site has no switch: the panel comes back, nothing is stored or sent"
+  t = tab 1
+  r = ran (scenario (.to_vec ([UiEvent::UriChanged t (s "about:blank"), UiEvent::ForceDarkToggled t true, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent |> .iter |> .any (\c -> matches!(c, UiCmd::ShowSitePanel { .. }))
+  assert! \-> !(r.sent |> .iter |> .any (\c -> matches!(c, UiCmd::SetUserContent { .. })))
+  assert_eq! \-> site_json_written (&r) \-> "[]"
 
 test "site panel: a page with no site has no switches: the panel comes back unchanged, nothing is stored or cleared"
   t = tab 1

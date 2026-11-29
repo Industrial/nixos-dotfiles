@@ -146,6 +146,7 @@ the panel for the selected tab's site:
   has its own WebKit settings, set for the target's site before every
   navigation, so the switch holds across tabs and restarts;
 - ad and tracker blocking, the same stored switch as the shield;
+- "Force dark mode" (`site_settings.force_dark`, off): see [Dark mode](#dark-mode);
 - "Keep me logged in" (`site_settings.keep_logged_in`): its data survives
   [Clear on exit](#clear-on-exit);
 - the third-party cookie rule, which is global: `block_third_party_cookies`
@@ -349,6 +350,30 @@ navigation passes a gate in WebKit's `decide-policy`, and the scheme is
 registered as local, display-isolated and no-access. Internal pages run no
 script (their CSP forbids it), and everything they show from the web (file
 names, URLs) is escaped.
+
+
+## Dark mode
+
+Pages see `prefers-color-scheme: dark` when GTK's interface color scheme
+is dark. WebKitGTK 2.54, built for GTK 4.20 and later, reads it from GTK
+itself and reads nothing else: only the GtkSettings
+`gtk-interface-color-scheme` (`SystemSettingsManagerProxyGtk.cpp`). On
+Wayland, GTK fills it from the Settings portal's `color-scheme`, which is
+GNOME's `color-scheme = prefer-dark`, and pages follow a change live.
+Elsewhere (X11, no portal) set `gtk-interface-color-scheme=dark` in
+`~/.config/gtk-4.0/settings.ini`. A dark theme name, `GTK_THEME=…:dark`
+and `gtk-application-prefer-dark-theme` do not count any more, and the
+browser uses no libadwaita, so it sets nothing itself. The browser's own
+`vwb:` pages follow the same query.
+
+"Force dark mode" in the [site panel](#site-panel), off by default, is per
+site (`site_settings.force_dark`): a bundled user style sheet
+(`src/darkmode.css`, never fetched) inverts the page and turns its hues
+back, and inverts images, video, canvases and frames again so they show as
+they are. It goes to the edge through the injection path of [user
+scripts and styles](#user-scripts-and-styles), as the group `darkmode`,
+allowed on the forced sites' http and https pages only (`vwb:` pages are
+never touched). `src/darkmode.vlt` decides.
 
 ## User scripts and styles
 
