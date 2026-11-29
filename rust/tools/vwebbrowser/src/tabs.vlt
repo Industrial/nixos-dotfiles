@@ -1654,6 +1654,7 @@ handle event = case event of
   UiEvent::ExitDataCleared { .. } -> debug_on (.to_string "a clear-on-exit answer while running; ignored")
   UiEvent::MoveRequested { tab, target, place } -> moved tab target place
   UiEvent::CollapseToggled id collapsed -> collapse id collapsed
+  UiEvent::HistoryState { tab, can_back, can_forward } -> to_tab tab (UiCmd::SetHistory { tab, back = can_back, forward = can_forward })
 
 -- An event that failed: dropped (stale tab, silent machine) or, when the
 -- window refused a command, the end of the program.

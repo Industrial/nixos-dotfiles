@@ -131,6 +131,9 @@ export data DropPlace
 --                  under `nonce`) is the tab `id` from now on
 --   CloseTab       drop the tab's view
 --   Navigate, Reload, Stop, GoBack, GoForward: the tab's web view
+--   SetHistory     whether the tab can go back / forward: the Back and
+--                  Forward buttons follow it while the tab is selected
+--                  (both off for a tab it was never sent for)
 --   Select         show this tab's view
 --   RenderTree     redraw the sidebar from the snapshot
 --   SetAddress     the address bar text for the tab (shown while selected)
@@ -198,6 +201,7 @@ export data UiCmd
   | Stop TabId
   | GoBack TabId
   | GoForward TabId
+  | SetHistory { tab TabId, back bool, forward bool }
   | Select TabId
   | RenderTree TreeSnapshot
   | SetAddress TabId String
@@ -304,7 +308,9 @@ export data UiCmd
 -- Tab tree: MoveRequested is a tab dragged in the sidebar and dropped at
 -- `place` against the row `target` (None: the empty area below the rows,
 -- which means the end of the top-level tabs). CollapseToggled is the user
--- folding (true) or unfolding a tab's branch in the sidebar.
+-- folding (true) or unfolding a tab's branch in the sidebar. HistoryState
+-- is the tab's back-forward list after a change: whether it can go back,
+-- and forward.
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -367,6 +373,7 @@ export data UiEvent
   | ExitDataCleared { removed usize, kept usize, error Option<String> }
   | MoveRequested { tab TabId, target Option<TabId>, place DropPlace }
   | CollapseToggled TabId bool
+  | HistoryState { tab TabId, can_back bool, can_forward bool }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all
