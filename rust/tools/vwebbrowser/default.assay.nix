@@ -48,6 +48,14 @@ in
       assay.eq (lib.mapAttrsToList (_: l: [(l.outputHash != "") (lib.hasInfix "/easylist/easylist/17264acf" (builtins.head l.urls))]) pkg.passthru.filterLists) [[true true] [true true]];
     convertsAtBuildTime = assay.eq (lib.hasInfix "vwebbrowser-filtergen $out/share/vwebbrowser/filters" pkg.postInstall) true;
     wrapperSetsFilterDir = assay.eq (lib.hasInfix "--set-default VWEBBROWSER_FILTER_DIR" pkg.preFixup) true;
+    # Scriptlets and procedural filters (#523): the raw lists and uBlock
+    # Origin's scriptlets, pinned (a tag and a hash), converted in the build
+    # and installed beside the JSON lists, in filters/cosmetic.
+    ublockIsPinned = assay.eq [pkg.passthru.ublock.tag (pkg.passthru.ublock.outputHash != "")] ["1.77.4" true];
+    scriptletsBuiltFromThePin = assay.eq (lib.hasInfix (builtins.unsafeDiscardStringContext "scriptlets.mjs ${pkg.passthru.ublock}") pkg.passthru.scriptletResources.buildCommand) true;
+    installsRawLists = assay.eq (lib.hasInfix "/share/vwebbrowser/filters/cosmetic/easylist.txt" pkg.postInstall) true;
+    installsScriptlets = assay.eq (lib.hasInfix (builtins.unsafeDiscardStringContext "cp ${pkg.passthru.scriptletResources} $out/share/vwebbrowser/filters/cosmetic/scriptlets.json") pkg.postInstall) true;
+    namesTheBundledLicence = assay.eq (builtins.elem lib.licenses.gpl3Only pkg.meta.license) true;
 
     linuxOnly =
       assay.eq [(builtins.all (lib.hasSuffix "-linux") pkg.meta.platforms) (builtins.elem "x86_64-linux" pkg.meta.platforms)] [true true];
