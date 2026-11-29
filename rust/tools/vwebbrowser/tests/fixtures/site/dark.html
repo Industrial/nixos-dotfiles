@@ -1,0 +1,29 @@
+<!doctype html>
+<!-- Dark mode (src/darkmode.vlt): the title says what the page sees,
+     SCHEME-<dark|light>-<forced|plain>: prefers-color-scheme as WebKit
+     answers it from the GTK theme, and whether the forced-dark style sheet
+     applies (an inverting filter on the root). -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>LOADING</title>
+<style>
+  body { margin: 0; padding: 2em; font: 20px sans-serif; color: #111; }
+  #swatch { width: 120px; height: 60px; background: #c33; }
+</style>
+</head>
+<body>
+<h1>Dark mode fixture</h1>
+<p>A light page with a red swatch.</p>
+<div id="swatch"></div>
+<script>
+  const scheme = matchMedia("(prefers-color-scheme: dark)");
+  const show = () => {
+    const forced = getComputedStyle(document.documentElement).filter.includes("invert");
+    document.title = "SCHEME-" + (scheme.matches ? "dark" : "light") + "-" + (forced ? "forced" : "plain");
+  };
+  scheme.addEventListener("change", show);
+  show();
+</script>
+</body>
+</html>
