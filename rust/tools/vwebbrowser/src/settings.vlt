@@ -42,7 +42,7 @@
 -- happens in one effect, `load`.
 
 import std::collections::BTreeMap
-import std::sync::Arc
+import std::sync::{Arc, Mutex}
 import figment::Figment
 import figment::providers::{Format, Toml}
 import id_effect::{Effect, HCons, HNil, Layer, caps, effect, fail, hlist, succeed, suspend}
@@ -75,10 +75,12 @@ defaults = Settings { homepage = .to_string DEFAULT_HOMEPAGE, search_template = 
 export search_url : &Settings -> &str -> String
 search_url settings query = settings.search_template.replace QUERY_PLACEHOLDER query
 
--- Why the settings could not be resolved. Both name what to fix.
+-- Why the settings could not be resolved (Malformed, Invalid) or saved
+-- (Unwritable). Each names what to fix.
 export data SettingsError
   = Malformed { path String, detail String }
   | Invalid { field String, detail String }
+  | Unwritable { path String, detail String }
   deriving (Debug, Clone, PartialEq, Eq)
 
 instance std::fmt::Display SettingsError
@@ -86,6 +88,7 @@ instance std::fmt::Display SettingsError
   fmt self f = case self of
     SettingsError::Malformed { path, detail } -> write! \-> f \-> "settings file #{path} is not valid: #{detail} (fix or remove the file)"
     SettingsError::Invalid { field, detail } -> write! \-> f \-> "setting #{field} is invalid: #{detail}"
+    SettingsError::Unwritable { path, detail } -> write! \-> f \-> "settings file #{path} was not written: #{detail}"
 
 -- An environment variable that is not UTF-8 (the only failure an optional
 -- string read has) names the variable.
@@ -122,9 +125,13 @@ config_paths vars =
   mut dirs = dirs_var.split ':' |> .filter (\d -> d.starts_with "/") |> .map (\d -> d.trim_end_matches '/' |> .to_string) |> .collect : Vec<String>
   dirs.reverse ()
   mut paths = dirs |> .into_iter |> .map (\d -> "#{d}/#{CONFIG_FILE}") |> .collect : Vec<String>
-  user = absolute (&vars.config_home) |> .or_else (\-> absolute (&vars.home) |> .map (\h -> "#{h.trim_end_matches '/'}/.config"))
-  paths.extend (user |> .map (\dir -> "#{dir.trim_end_matches '/'}/#{CONFIG_FILE}"))
+  paths.extend (user_file vars)
   paths
+
+-- The user's file ($XDG_CONFIG_HOME, else ~/.config), the one vwb:settings
+-- writes; None with no home at all.
+export user_file : &EnvVars -> Option<String>
+user_file vars = absolute (&vars.config_home) |> .or_else (\-> absolute (&vars.home) |> .map (\h -> "#{h.trim_end_matches '/'}/.config")) |> .map (\dir -> "#{dir.trim_end_matches '/'}/#{CONFIG_FILE}")
 
 -- One TOML document. Unknown keys are an error: a typo must not be silently
 -- ignored.
@@ -250,10 +257,12 @@ sources_of vars files =
 
 -- Edge: files
 
--- Text of a file, None when it does not exist. Blocking: called inside
--- `load`'s one `suspend`.
+-- Text of a file, None when it does not exist; and a file's whole text
+-- replaced at once (a reader sees the old text or the new, never a part).
+-- Blocking: called inside one `suspend` (`load`, vwb:settings).
 export class FileSource
   read_text : &self -> &str -> Result<Option<String>, SettingsError>
+  replace_text : &self -> &str -> &str -> Result<(), SettingsError>
 
 export newtype Files = Files (export Arc<dyn FileSource + Send + Sync>)
 
@@ -265,22 +274,97 @@ instance Clone Files
 -- the OS error say what to fix).
 export data DiskFiles
 
-instance FileSource DiskFiles
-  read_text : &self -> &str -> Result<Option<String>, SettingsError>
-  read_text self path =
-    case std::fs::read_to_string path of
-      Ok t -> Ok (Some t)
-      Err e -> if e.kind () == std::io::ErrorKind::NotFound
-        Ok None
-      else
-        Err (SettingsError::Malformed { path = .to_string path, detail = "cannot read it: #{e}" })
-
 -- Files held in memory (tests, and callers that already have the text).
-export data MemoryFiles { export files BTreeMap<String, String> }
+export data MemoryFiles { export files Mutex<BTreeMap<String, String>> }
 
-instance FileSource MemoryFiles
-  read_text : &self -> &str -> Result<Option<String>, SettingsError>
-  read_text self path = Ok (self.files.get path |> .cloned)
+rust """
+  impl FileSource for DiskFiles {
+      fn read_text(&self, path: &str) -> Result<Option<String>, SettingsError> {
+          match std::fs::read_to_string(path) {
+              Ok(t) => Ok(Some(t)),
+              Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+              Err(e) => Err(SettingsError::Malformed { path: path.to_string(), detail: format!("cannot read it: {e}") }),
+          }
+      }
+
+      /// The new text goes to a temporary file beside `path`, is flushed to
+      /// the disk, and is renamed over `path` (atomic on one file system);
+      /// on any failure the temporary file goes and `path` is untouched.
+      fn replace_text(&self, path: &str, text: &str) -> Result<(), SettingsError> {
+          let unwritable = |what: &str, e: std::io::Error| SettingsError::Unwritable { path: path.to_string(), detail: format!("cannot {what}: {e}") };
+          let target = std::path::Path::new(path);
+          let dir = target.parent().ok_or_else(|| SettingsError::Unwritable { path: path.to_string(), detail: "it has no directory".to_string() })?;
+          std::fs::create_dir_all(dir).map_err(|e| unwritable("create its directory", e))?;
+          let temp = dir.join(format!(".config.toml.{}.tmp", std::process::id()));
+          let written = write_synced(&temp, text).and_then(|()| std::fs::rename(&temp, target));
+          if let Err(e) = written {
+              let _ = std::fs::remove_file(&temp);
+              return Err(unwritable("write it", e));
+          }
+          // The rename is durable once the directory is.
+          if let Ok(d) = std::fs::File::open(dir) {
+              let _ = d.sync_all();
+          }
+          Ok(())
+      }
+  }
+
+  fn write_synced(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+      use std::io::Write;
+      let mut f = std::fs::File::create(path)?;
+      f.write_all(text.as_bytes())?;
+      f.sync_all()
+  }
+
+  impl FileSource for MemoryFiles {
+      fn read_text(&self, path: &str) -> Result<Option<String>, SettingsError> {
+          Ok(self.files.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(path).cloned())
+      }
+
+      fn replace_text(&self, path: &str, text: &str) -> Result<(), SettingsError> {
+          self.files.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.to_string(), text.to_string());
+          Ok(())
+      }
+  }
+
+  /// The settings' variables from the process environment, for the live
+  /// store (the Settings layer reads the same names through its provider).
+  pub fn process_vars() -> EnvVars {
+      let var = |name: &str| std::env::var(name).ok();
+      EnvVars {
+          homepage: var("VWEBBROWSER_HOMEPAGE"),
+          search_template: var("VWEBBROWSER_SEARCH_TEMPLATE"),
+          hardware_acceleration: var("VWEBBROWSER_HARDWARE_ACCELERATION"),
+          developer_extras: var("VWEBBROWSER_DEVELOPER_EXTRAS"),
+          filter_dir: var("VWEBBROWSER_FILTER_DIR"),
+          download_dir: var("VWEBBROWSER_DOWNLOAD_DIR"),
+          download_ask: var("VWEBBROWSER_DOWNLOAD_ASK"),
+          block_third_party_cookies: var("VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES"),
+          https_only: var("VWEBBROWSER_HTTPS_ONLY"),
+          clear_on_exit: var("VWEBBROWSER_CLEAR_ON_EXIT"),
+          config_dirs: var("XDG_CONFIG_DIRS"),
+          config_home: var("XDG_CONFIG_HOME"),
+          home: var("HOME"),
+      }
+  }
+"""
+
+-- Files in memory, as the port.
+export memory_files : BTreeMap<String, String> -> Files
+memory_files files = Files (Arc::new (MemoryFiles { files = Mutex::new files }))
+
+-- What vwb:settings reads and writes through: the variables (which files,
+-- and which values the environment overrides) and the files.
+#[derive(Clone)]
+export data SettingsStore { export vars EnvVars, export files Files }
+
+-- Live: the process environment and the disk.
+export live_store : SettingsStore
+live_store = SettingsStore { vars = process_vars (), files = Files (Arc::new DiskFiles) }
+
+-- Tests: variables and files given, nothing real read or written.
+export memory_store : EnvVars -> BTreeMap<String, String> -> SettingsStore
+memory_store vars files = SettingsStore { vars, files = memory_files files }
 
 -- Edge: the effect and the layers
 
@@ -310,7 +394,7 @@ env_vars_of fields =
 read_all : Files -> EnvVars -> Effect<Settings, SettingsError, HNil>
 read_all files vars = suspend (move \-> lifted (resolved (&files) (&vars)))
 
-resolved : &Files -> &EnvVars -> Result<Settings, SettingsError>
+export resolved : &Files -> &EnvVars -> Result<Settings, SettingsError>
 resolved files vars =
   mut texts = Vec::new () : Vec<(String, Option<String>)>
   for path in config_paths vars
@@ -364,7 +448,7 @@ live_layer =
 export layer_from : given <E: From<SettingsError> + Send + 'static> Vec<(String, String)> -> BTreeMap<String, String> -> Layer<SettingsEnv, E>
 layer_from vars files =
   provider = ConfigProviderService::new (MapConfigProvider::from_pairs vars)
-  (sources_layer provider (Files (Arc::new (MemoryFiles { files })))).provide_to (layer ())
+  (sources_layer provider (memory_files files)).provide_to (layer ())
 
 -- The settings in the context, as a value.
 export current : given <E: Send + 'static> Effect<Settings, E, SettingsEnv>
@@ -423,7 +507,7 @@ files_of pairs = pairs |> .into_iter |> .map (\kv -> (kv.0.to_string (), kv.1.to
 
 #[cfg(test)]
 resolve_with : EnvVars -> Vec<(&str, &str)> -> Result<Settings, SettingsError>
-resolve_with vars files = resolved (&(Files (Arc::new (MemoryFiles { files = files_of files })))) (&vars)
+resolve_with vars files = resolved (&(memory_files (files_of files))) (&vars)
 
 test "no files and no variables are the compiled defaults"
   assert_eq! \-> resolve_with (no_env ()) (Vec::new ()) \-> Ok (defaults ())
