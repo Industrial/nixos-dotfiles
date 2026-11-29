@@ -1064,8 +1064,8 @@ test "the session is saved before the program quits: the whole tree, in one tran
   assert! \-> n >= 3
   -- the last save: the old rows cleared, then one row per tab in sidebar order
   assert_eq! \-> writes[n - 3].0 \-> s crate::session::CLEAR_SQL
-  assert_eq! \-> writes[n - 2].1 \-> .to_vec ([SqlValue::I64 0, SqlValue::Null, SqlValue::Text (s "https://home.example/"), SqlValue::Text (String::new ()), SqlValue::I64 1, SqlValue::I64 0])
-  assert_eq! \-> writes[n - 1].1 \-> .to_vec ([SqlValue::I64 1, SqlValue::I64 0, SqlValue::Text (s "https://child.example/"), SqlValue::Text (String::new ()), SqlValue::I64 0, SqlValue::I64 0])
+  assert_eq! \-> writes[n - 2].1 \-> .to_vec ([SqlValue::I64 0, SqlValue::Null, SqlValue::Text (s "https://home.example/"), SqlValue::Text (String::new ()), SqlValue::I64 1, SqlValue::I64 0, SqlValue::Text (String::new ())])
+  assert_eq! \-> writes[n - 1].1 \-> .to_vec ([SqlValue::I64 1, SqlValue::I64 0, SqlValue::Text (s "https://child.example/"), SqlValue::Text (String::new ()), SqlValue::I64 0, SqlValue::I64 0, SqlValue::Text (String::new ())])
   assert! \-> r.sql.commits () >= 1
   assert_eq! \-> r.sql.open_transactions () \-> 0
 
@@ -1738,3 +1738,13 @@ test "containers: reopen in copies the address into a new tab there; clear site 
   assert! \-> r.sent.contains (&(UiCmd::ClearSiteData { host = s "site.test", container = s "work" }))
   assert! \-> r.sent.contains (&(UiCmd::ClearSiteData { host = s "site.test", container = String::new () }))
   assert_eq! \-> containers_of (&r) \-> .to_vec ([(1, String::new ()), (2, s "work")])
+
+test "containers survive a restart: a restored tab reopens in its saved container; an old row is in Default"
+  sql = id_effect_sql::TestSqlClient::new ()
+  work = SqlRow::from_pairs (.to_vec ([("pos", SqlValue::I64 0), ("parent_pos", SqlValue::Null), ("url", SqlValue::Text (s "https://w.test/")), ("title", SqlValue::Text (s "W")), ("selected", SqlValue::I64 1), ("collapsed", SqlValue::I64 0), ("container", SqlValue::Text (s "work"))]))
+  sql.script_query crate::session::LOAD_SQL (.to_vec ([work, saved_row 1 None "https://old.test/" false]))
+  r = ran_tabs (scenario (.to_vec ([UiEvent::WindowClosed]))) sql (contained ())
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 1, url = s "https://w.test/", load = true, container = s "work" }))
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = s "https://old.test/", load = false, container = String::new () }))
+  assert_eq! \-> containers_of (&r) \-> .to_vec ([(1, s "work"), (2, String::new ())])

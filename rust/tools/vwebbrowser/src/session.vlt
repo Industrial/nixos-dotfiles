@@ -1,9 +1,11 @@
 -- The saved session: the tab tree as rows of the store's `session_tabs`
--- table (migration 0003), one per tab in sidebar order.
+-- table (migration 0003; 0006 adds each tab's container), one per tab in
+-- sidebar order.
 --
 --   SessionTab  one tab: its parent's position (None for a top-level tab),
---               its address and title, whether it was selected, and
---               whether its branch was folded in the sidebar
+--               its address and title, whether it was selected, whether
+--               its branch was folded in the sidebar, and its container's
+--               key ("" for Default)
 --   save        the whole tree, rewritten in one transaction (the old rows
 --               deleted, the new ones inserted), so a crash mid-save keeps
 --               the session before it
@@ -23,14 +25,14 @@ import crate::state::{State, StateEnv, StateError}
 -- How long the tree must stay unchanged before it is saved.
 export const SAVE_DELAY_MS : u64 = 1000
 
-export const LOAD_SQL : &str = "SELECT pos, parent_pos, url, title, selected, collapsed FROM session_tabs ORDER BY pos"
+export const LOAD_SQL : &str = "SELECT pos, parent_pos, url, title, selected, collapsed, container FROM session_tabs ORDER BY pos"
 
 export const CLEAR_SQL : &str = "DELETE FROM session_tabs"
 
-export const INSERT_SQL : &str = "INSERT INTO session_tabs (pos, parent_pos, url, title, selected, collapsed) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+export const INSERT_SQL : &str = "INSERT INTO session_tabs (pos, parent_pos, url, title, selected, collapsed, container) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"
 
 -- One saved tab; its position is its index in the list.
-export data SessionTab { export parent Option<usize>, export url String, export title String, export selected bool, export collapsed bool }
+export data SessionTab { export parent Option<usize>, export url String, export title String, export selected bool, export collapsed bool, export container String }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- Every row's parent position, in order: what tabtree::from_rows takes.
@@ -65,6 +67,7 @@ rust """
           SqlValue::Text(tab.title.clone()),
           flag(tab.selected),
           flag(tab.collapsed),
+          SqlValue::Text(tab.container.clone()),
       ]
   }
 
@@ -80,17 +83,20 @@ rust """
           let collapsed: i64 = r.get("collapsed")?;
           let url: String = r.get("url")?;
           let title: String = r.get("title")?;
-          read.push((pos, parent, url, title, selected != 0, collapsed != 0));
+          // A row with no container column (or a NULL) is in Default.
+          let container: Option<String> = r.get("container").unwrap_or(None);
+          read.push((pos, parent, url, title, selected != 0, collapsed != 0, container.unwrap_or_default()));
       }
       let at: BTreeMap<i64, usize> = read.iter().enumerate().map(|(i, r)| (r.0, i)).collect();
       Ok(read
           .into_iter()
-          .map(|(_, parent, url, title, selected, collapsed)| SessionTab {
+          .map(|(_, parent, url, title, selected, collapsed, container)| SessionTab {
               parent: parent.and_then(|p| at.get(&p).copied()),
               url,
               title,
               selected,
               collapsed,
+              container,
           })
           .collect())
   }
@@ -143,7 +149,7 @@ on_tokio eff =
 
 #[cfg(test)]
 tab : Option<usize> -> &str -> bool -> SessionTab
-tab parent url selected = SessionTab { parent, url = .to_string url, title = "title of #{url}", selected, collapsed = false }
+tab parent url selected = SessionTab { parent, url = .to_string url, title = "title of #{url}", selected, collapsed = false, container = String::new () }
 
 #[cfg(test)]
 three_levels : Vec<SessionTab>
@@ -185,3 +191,18 @@ test "stored rows with gaps in pos are renumbered, parents following them"
   assert_eq! \-> parents_of (&got) \-> .to_vec ([None, Some 0, None])
   assert! \-> got[1].selected
   assert! \-> got[2].collapsed
+
+#[cfg(test)]
+contained_saved : Effect<Vec<SessionTab>, StateError, StateEnv>
+contained_saved =
+  effect!
+    ~save::<StateError>(vec![SessionTab { container: "work".to_string(), ..tab(None, "https://w.test/", true) }, tab(Some(0), "https://child.test/", false)]);
+    ~load::<StateError>()
+
+test "each tab's container is saved and loads back (migration 0006's column)"
+  program = (contained_saved ()).provide_layer (crate::state::temp_file_layer ())
+  got = case on_tokio program of
+    Exit::Success v -> v
+    Exit::Failure cause -> panic! \-> "expected success, got #{cause:?}"
+  assert_eq! \-> got[0].container \-> "work"
+  assert_eq! \-> got[1].container \-> ""

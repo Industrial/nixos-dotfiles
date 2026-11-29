@@ -356,8 +356,8 @@ session_of st = crate::tabtree::positions (&st.tree) |> .into_iter |> .map (\p -
 
 session_tab : &State -> TabId -> Option<usize> -> SessionTab
 session_tab st id parent = case st.tabs.get (&id) of
-  Some info -> SessionTab { parent, url = info.uri.clone (), title = info.title.clone (), selected = st.selected == Some id, collapsed = info.collapsed && !(crate::tabtree::children_of (&st.tree) id).is_empty () }
-  None -> SessionTab { parent, url = String::new (), title = String::new (), selected = false, collapsed = false }
+  Some info -> SessionTab { parent, url = info.uri.clone (), title = info.title.clone (), selected = st.selected == Some id, collapsed = info.collapsed && !(crate::tabtree::children_of (&st.tree) id).is_empty (), container = info.container.clone () }
+  None -> SessionTab { parent, url = String::new (), title = String::new (), selected = false, collapsed = false, container = String::new () }
 
 -- `saved` as the State (the tree rebuilt with fresh ids, one machine each
 -- from `machines`, in row order) and the commands that show it: an OpenTab
@@ -379,8 +379,8 @@ restored_state saved machines select =
     id = row.0.0
     tab = row.0.1
     load = selected == Some id
-    tabs.insert id (TabInfo { title = tab.title.clone (), uri = tab.url.clone (), nav = row.1, state = NavState::Blank, pending = !load, visit = None, asks = Vec::new (), collapsed = tab.collapsed, closing = None, retried = false, audio = false, unloaded = false, container = String::new () })
-    cmds.push (UiCmd::OpenTab { id, url = tab.url.clone (), load, container = String::new () })
+    tabs.insert id (TabInfo { title = tab.title.clone (), uri = tab.url.clone (), nav = row.1, state = NavState::Blank, pending = !load, visit = None, asks = Vec::new (), collapsed = tab.collapsed, closing = None, retried = false, audio = false, unloaded = false, container = tab.container.clone () })
+    cmds.push (UiCmd::OpenTab { id, url = tab.url.clone (), load, container = tab.container.clone () })
     cmds.push (UiCmd::SetAddress id (tab.url.clone ()))
   if selected is Some s
     cmds.push (UiCmd::Select s)
