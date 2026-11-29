@@ -543,25 +543,32 @@ test "error pages: Proceed accepts the certificate only after a TLS failure, and
   assert! \-> logged (&r) "the certificate of bad.example is not accepted (unknown issuer)"
   assert! \-> logged (&r) "proceeding to bad.example despite its certificate, for this session"
 
-test "error pages: an interrupted load is tried once more, then shows the failure page; after Stop it is dropped (#532)"
+test "error pages: an interrupted load is tried once more after a pause, then shows the failure page; Stop drops it (#532)"
   t = tab 1
   at = s "https://untrusted.test/p"
   cut = UiEvent::LoadFailed { tab = t, uri = at.clone (), problem = crate::ui::LoadProblem::Interrupted, message = s "Operation was cancelled" }
-  r = ran (scenario (.to_vec ([UiEvent::LoadStarted t (at.clone ()), cut.clone (), UiEvent::LoadStarted t (at.clone ()), cut.clone (), UiEvent::WindowClosed])))
+  due = UiEvent::RetryDue t (at.clone ())
+  again = UiEvent::LoadStarted t (at.clone ())
+  r = ran (scenario (.to_vec ([again.clone (), cut.clone (), due.clone (), again.clone (), cut.clone (), due.clone (), UiEvent::WindowClosed])))
   assert_exit_success (&r.exit) (&())
+  -- One retry only: a second RetryDue after the failure page loads nothing.
   assert_eq! \-> count_of (&r) (&(UiCmd::Navigate t (at.clone ()))) \-> 1
   pages = r.sent |> .iter |> .filter_map error_page_of |> .collect : Vec<(TabId, String, String)>
   assert_eq! \-> pages.len () \-> 1
   assert! \-> pages[0].2.contains "Loading untrusted.test was interrupted"
   assert! \-> logged (&r) "tab 1: loading untrusted.test was interrupted; trying once more"
   -- A new load after a commit gets its own retry.
-  again = ran (scenario (.to_vec ([UiEvent::LoadStarted t (at.clone ()), cut.clone (), UiEvent::LoadStarted t (at.clone ()), UiEvent::LoadCommitted t, UiEvent::LoadStarted t (at.clone ()), cut.clone (), UiEvent::WindowClosed])))
-  assert_eq! \-> count_of (&again) (&(UiCmd::Navigate t (at.clone ()))) \-> 2
-  -- Stop: no retry, no page.
-  stopped = ran (scenario (.to_vec ([UiEvent::LoadStarted t (at.clone ()), UiEvent::StopRequested t, cut, UiEvent::WindowClosed])))
+  fresh = ran (scenario (.to_vec ([again.clone (), cut.clone (), due.clone (), again.clone (), UiEvent::LoadCommitted t, again.clone (), cut.clone (), due.clone (), UiEvent::WindowClosed])))
+  assert_eq! \-> count_of (&fresh) (&(UiCmd::Navigate t (at.clone ()))) \-> 2
+  -- Stop before the interruption, or during the pause: no retry, no page.
+  stopped = ran (scenario (.to_vec ([again.clone (), UiEvent::StopRequested t, cut.clone (), due.clone (), UiEvent::WindowClosed])))
+  paused = ran (scenario (.to_vec ([again.clone (), cut, UiEvent::StopRequested t, due, UiEvent::WindowClosed])))
   assert_exit_success (&stopped.exit) (&())
-  assert_eq! \-> count_of (&stopped) (&(UiCmd::Navigate t at)) \-> 0
+  assert_exit_success (&paused.exit) (&())
+  assert_eq! \-> count_of (&stopped) (&(UiCmd::Navigate t (at.clone ()))) \-> 0
+  assert_eq! \-> count_of (&paused) (&(UiCmd::Navigate t at)) \-> 0
   assert_eq! \-> (stopped.sent |> .iter |> .filter_map error_page_of |> .count) \-> 0
+  assert_eq! \-> (paused.sent |> .iter |> .filter_map error_page_of |> .count) \-> 0
 
 #[cfg(test)]
 connection_of_cmd : &UiCmd -> Option<String>

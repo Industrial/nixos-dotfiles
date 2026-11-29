@@ -329,6 +329,8 @@ export data UiCmd
 -- the user to confirm (the leave-page dialog is up, and the user decides).
 -- CloseOverdue is not the window's: the Tabs service's own watchdog sends
 -- it for a TryClose that got neither answer in time (tabs::CLOSE_TIMEOUT_SECS).
+-- RetryDue is not the window's either: the Tabs service sends it once
+-- tabs::RETRY_DELAY_MS after a load was interrupted, for its one retry.
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -397,6 +399,7 @@ export data UiEvent
   | HistoryState { tab TabId, can_back bool, can_forward bool }
   | CloseAsked TabId
   | CloseOverdue TabId
+  | RetryDue TabId String
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all

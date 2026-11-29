@@ -68,6 +68,11 @@ export data TabInfo { export title String, export uri String, export nav NavHand
 -- or ask the user) before it is taken as hung and closed anyway.
 export const CLOSE_TIMEOUT_SECS : u64 = 10
 
+-- How long an interrupted load waits before its one retry (#532): an
+-- immediate load_uri, or a reload, was cut off again in the VM, while
+-- WebKit's network side settles after the refused connection.
+export const RETRY_DELAY_MS : u64 = 1500
+
 -- A closed tab, as Ctrl+Shift+T reopens it: its address and title, its
 -- parent then (None: a top-level tab) and its index among its siblings.
 export data ClosedTab { export uri String, export title String, export parent Option<TabId>, export index usize }
@@ -1608,15 +1613,40 @@ interruption tab uri message what = case what of
   Interruption::ShowFailure -> failure_shown tab uri crate::ui::LoadProblem::Interrupted message
   Interruption::Drop -> debug_on ("tab #{tab.id}: an interrupted load of a page it has left; dropped")
 
--- The one automatic retry of a load: the tab is marked, so a second
--- interruption shows the failure page instead.
+-- The one automatic retry of a load, RETRY_DELAY_MS later (an id_effect
+-- sleep on a child fiber of the consumer, then RetryDue). The tab is
+-- marked, so a second interruption shows the failure page instead.
 retry_once : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
 retry_once tab uri =
   effect!
     ~crate::log::info::<TabsError>(format!("tab {}: loading {} was interrupted; trying once more", tab.id, crate::errorpages::host_of(&uri)));
     ~retried_set(tab, true);
-    ~cmd(UiCmd::Navigate(tab, uri));
+    let _later = ~retry_later(tab, uri).fork();
     Flow::Continue
+
+retry_later : TabId -> String -> Effect<(), TabsError, TabsEnv>
+retry_later tab uri =
+  effect!
+    ~id_effect::sleep::<TabsError, TabsEnv>(Duration::from_millis(RETRY_DELAY_MS));
+    let events = ~UiEvents;
+    let _ = ~events.0.offer::<TabsError, HNil>(UiEvent::RetryDue(tab, uri));
+    ()
+
+-- The retry is due: the address loads again, unless the tab has moved on
+-- meanwhile (Stop, another address) or is gone.
+retry_due : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
+retry_due tab uri =
+  effect!
+    let st = ~now();
+    let still = st.tabs.get(&tab).is_some_and(|i| i.retried && crate::errorpages::interrupted(&i.state, &uri, false) == Interruption::RetryOnce);
+    ~retry_if(tab, uri, still)
+
+retry_if : TabId -> String -> bool -> Effect<Flow, TabsError, TabsEnv>
+retry_if tab uri still =
+  if still
+    sent (UiCmd::Navigate tab uri)
+  else
+    debug_on ("tab #{tab.id}: its retry is moot; dropped")
 
 -- Whether the tab's current load was retried; cleared once a load commits
 -- or fails for good. Stored only: nothing shows it.
@@ -1779,6 +1809,7 @@ handle event = case event of
   UiEvent::CloseRequested id -> close_requested id
   UiEvent::CloseAsked id -> close_asked id
   UiEvent::CloseOverdue id -> close_overdue id
+  UiEvent::RetryDue id uri -> retry_due id uri
   UiEvent::ReopenClosedRequested -> reopen ()
   UiEvent::SelectRequested id -> select_tab id
   UiEvent::NextTabRequested -> cycle true
