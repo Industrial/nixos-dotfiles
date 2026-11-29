@@ -36,7 +36,7 @@ import id_effect::{Effect, HNil, succeed, suspend}
 import crate::pages::{Html, el, join, text, void}
 import crate::keymap
 import crate::keymap::KeymapError
-import crate::settings::{CONFIG_FILE, DEFAULT_SEARCH_TEMPLATE, HwAccel, Partial, QUERY_PLACEHOLDER, Settings, SettingsError, SettingsStore, config_paths, default_download_dir, env_partial, language_problem, languages_of, parse_file, resolve, resolved, user_dirs_path, user_file}
+import crate::settings::{CONFIG_FILE, DEFAULT_SEARCH_TEMPLATE, HwAccel, Partial, container_problem, containers_of, containers_text, QUERY_PLACEHOLDER, Settings, SettingsError, SettingsStore, config_paths, default_download_dir, env_partial, language_problem, languages_of, parse_file, resolve, resolved, user_dirs_path, user_file}
 
 -- The page's name (vwb:settings).
 export const PAGE : &str = "settings"
@@ -80,7 +80,7 @@ rust """
   /// third-party cookies, HTTPS-only, spelling) to every open view. Hardware
   /// acceleration needs a restart: WebKit picks the compositing mode for a
   /// web process when it starts.
-  pub const FIELDS: [Field; 12] = [
+  pub const FIELDS: [Field; 13] = [
       Field { key: "homepage", label: "Homepage", help: "The address a new window or tab opens. Empty: about:blank.", env: "VWEBBROWSER_HOMEPAGE", widget: Widget::Text, live: true },
       Field { key: "search_template", label: "Search", help: "Where text typed in the address bar is searched; the query goes in place of", env: "VWEBBROWSER_SEARCH_TEMPLATE", widget: Widget::Text, live: true },
       Field { key: "https_only", label: "HTTPS only", help: "Load plain http pages as https; a site without https asks first.", env: "VWEBBROWSER_HTTPS_ONLY", widget: Widget::Toggle, live: true },
@@ -93,6 +93,7 @@ rust """
       Field { key: "download_ask", label: "Ask where to save each download", help: "Open a save dialog, starting in the download folder.", env: "VWEBBROWSER_DOWNLOAD_ASK", widget: Widget::Toggle, live: true },
       Field { key: "developer_extras", label: "Developer tools", help: "The web inspector on every page (F12 turns it on for the session).", env: "VWEBBROWSER_DEVELOPER_EXTRAS", widget: Widget::Toggle, live: true },
       Field { key: "hardware_acceleration", label: "Hardware acceleration", help: "Composite pages on the GPU (always) or not (never).", env: "VWEBBROWSER_HARDWARE_ACCELERATION", widget: Widget::Choice(&["always", "never"]), live: false },
+      Field { key: "containers", label: "Containers", help: "Tab containers, each with its own cookies and storage: name=colour entries separated by commas (Work=#e5484d, Shopping=#30a46c). Default is always there. Renaming one starts it empty.", env: "", widget: Widget::List, live: true },
   ];
 
   /// Where a field's value comes from, when the page may not change it.
@@ -162,6 +163,7 @@ rust """
           "unload_after_minutes" => s.unload_after_minutes.to_string(),
           "spell_check" => on_off(s.spell_check),
           "spell_languages" => s.spell_languages.join(", "),
+          "containers" => containers_text(&s.containers),
           _ => String::new(),
       }
   }
@@ -181,6 +183,7 @@ rust """
           "unload_after_minutes" => p.unload_after_minutes.map(|n| n.to_string()),
           "spell_check" => p.spell_check.map(on_off),
           "spell_languages" => p.spell_languages.as_ref().map(|l| l.join(", ")),
+          "containers" => p.containers.as_deref().map(containers_text),
           _ => None,
       }
   }
@@ -235,6 +238,13 @@ rust """
               } else {
                   p.spell_languages = Some(languages);
               }
+          }
+          "containers" => {
+              let containers = containers_of(v)?;
+              if let Some(why) = container_problem(&containers) {
+                  return Err(format!("{why}."));
+              }
+              p.containers = (!containers.is_empty()).then_some(containers);
           }
           "unload_after_minutes" => {
               p.unload_after_minutes = match given {
@@ -426,7 +436,8 @@ rust """
   /// `p` as a TOML document: one `key = value` line per set field.
   pub fn toml_of(p: &Partial) -> String {
       let mut out = String::from(HEADER);
-      for f in FIELDS.iter() {
+      // Containers are tables, written after every top-level key.
+      for f in FIELDS.iter().filter(|f| f.key != "containers") {
           if let Some(v) = set_by(p, f.key) {
               let value = match f.widget {
                   Widget::Toggle | Widget::Number => v,
@@ -448,6 +459,13 @@ rust """
               out.push_str(&list.join(", "));
               out.push_str("]\n");
           }
+      }
+      for c in p.containers.iter().flatten() {
+          out.push_str("\n[[containers]]\nname = ");
+          out.push_str(&quoted(&c.name));
+          out.push_str("\ncolour = ");
+          out.push_str(&quoted(&c.colour));
+          out.push('\n');
       }
       out
   }
@@ -710,7 +728,7 @@ html_of store = page_of store (&(resolved (&store.files) (&store.vars) |> .unwra
 
 test "every editable setting has a field; filter_dir (environment only) has none"
   keys = FIELDS |> .iter |> .map (\f -> f.key) |> .collect : Vec<&str>
-  assert_eq! \-> keys.len () \-> 12
+  assert_eq! \-> keys.len () \-> 13
   assert! \-> !keys.contains (&"filter_dir")
   store = store_of (vars ()) (Vec::new ())
   html = html_of (&store)
@@ -732,6 +750,23 @@ test "spelling saves as a toggle and a TOML array, and a bad language name is re
   bad = save (&store) (&(args_of (.to_vec ([("spell_languages", "en_US; rm")])))) (&(defaults ()))
   assert! \-> !bad.form.saved
   assert! \-> bad.form.errors.contains_key "spell_languages"
+
+test "containers save as [[containers]] tables, read back, and a bad list is refused"
+  store = store_of (vars ()) (Vec::new ())
+  saved = save (&store) (&(args_of (.to_vec ([("containers", "Work=#e5484d, My Shop = #3a6"), ("spell_check", "false")])))) (&(defaults ()))
+  assert! \-> saved.form.saved
+  text = user_text (&store) |> .unwrap
+  assert! \-> text.contains "\n[[containers]]\nname = \"Work\"\ncolour = \"#e5484d\"\n"
+  assert! \-> text.contains "spell_check = false\n"
+  s = saved.settings |> .unwrap
+  assert_eq! \-> s.containers.len () \-> 2
+  assert_eq! \-> s.containers[1].name \-> "My Shop"
+  assert_eq! \-> crate::settings::container_key (&s.containers[1].name) \-> "my-shop"
+  assert! \-> html_of (&store) |> .contains "value=\"Work=#e5484d, My Shop=#3a6\""
+  for raw in ["Work", "Work=red", "Default=#fff", "Work=#fff, work=#000", "!!=#fff"]
+    bad = save (&store) (&(args_of (.to_vec ([("containers", raw)])))) (&(defaults ()))
+    assert! \-> !bad.form.saved \-> "#{raw} was accepted"
+    assert! \-> bad.form.errors.contains_key "containers"
 
 test "the unload delay saves as a bare number, and anything but a whole number is refused"
   store = store_of (vars ()) (Vec::new ())
