@@ -13,7 +13,8 @@ use gtk::{gio, glib};
 use gtk4 as gtk;
 use webkit6::prelude::*;
 use webkit6::{
-    HardwareAccelerationPolicy, LoadEvent, UserContentFilter, UserContentFilterStore,
+    HardwareAccelerationPolicy, LoadEvent, NavigationPolicyDecision, NavigationType,
+    PolicyDecision, PolicyDecisionType, UserContentFilter, UserContentFilterStore,
     UserContentManager, WebView,
 };
 
@@ -251,8 +252,103 @@ pub(super) fn percent(fraction: f64) -> u8 {
     }
 }
 
-/// The settings every view is built with (one object, shared, so a
-/// `Configure` reaches the open views and the future ones alike).
+/// A view's own settings (each view has its own, so JavaScript can be off
+/// for one site's page and on for another's): WebKit's defaults, then the
+/// program's `Configure`, then the inspector's developer extras once F12
+/// turned them on.
+pub(super) fn settings_for(shared: &Shared) -> webkit6::Settings {
+    let settings = new_settings();
+    if let Some(config) = shared.config.borrow().as_ref() {
+        configure(&settings, config);
+    }
+    if shared.inspecting.get() {
+        settings.set_enable_developer_extras(true);
+    }
+    settings
+}
+
+/// The view's own WebKit settings (not its GTK ones).
+fn own_settings(view: &WebView) -> Option<webkit6::Settings> {
+    WebViewExt::settings(view)
+}
+
+/// Every wired view (tabs and stashed children).
+fn views(shared: &Shared) -> Vec<WebView> {
+    shared.tags.borrow().keys().cloned().collect()
+}
+
+/// `Configure`: kept for the views made from now on, and applied to the
+/// open ones.
+pub(super) fn configure_all(shared: &Shared, config: &ViewConfig) {
+    *shared.config.borrow_mut() = Some(config.clone());
+    for view in views(shared) {
+        if let Some(settings) = own_settings(&view) {
+            configure(&settings, config);
+            if shared.inspecting.get() {
+                settings.set_enable_developer_extras(true);
+            }
+        }
+    }
+}
+
+/// F12: developer extras on for every view, open and future.
+pub(super) fn developer_extras_on(shared: &Shared) {
+    shared.inspecting.set(true);
+    for view in views(shared) {
+        if let Some(settings) = own_settings(&view) {
+            settings.set_enable_developer_extras(true);
+        }
+    }
+}
+
+/// The view's JavaScript, set for the site of `uri` (off when the program
+/// listed it in `ScriptsOff`; a page with no site keeps it on).
+pub(super) fn scripts_for(shared: &Shared, view: &WebView, uri: &str) {
+    let on = crate::blocker::host_of(uri)
+        .is_none_or(|host| !shared.scripts_off.borrow().contains(&host));
+    if let Some(settings) = own_settings(view)
+        && settings.enables_javascript() != on
+    {
+        settings.set_enable_javascript(on);
+    }
+}
+
+/// `ScriptsOff`: the new set, and every view follows it for its page now.
+pub(super) fn scripts_off(shared: &Shared, hosts: Vec<String>) {
+    *shared.scripts_off.borrow_mut() = hosts.into_iter().collect();
+    for view in views(shared) {
+        let uri = text(view.uri());
+        scripts_for(shared, &view, &uri);
+    }
+}
+
+/// Before a navigation the user or the page asked for: the view's
+/// JavaScript follows the target's site. `Other` navigations are skipped:
+/// a frame's own load is one, and must not switch the page it is in (a
+/// main-frame load of that kind is set when it starts, below, and the
+/// browser's own loads in `load`).
+fn scripts_before(
+    shared: &Shared,
+    view: &WebView,
+    decision: &PolicyDecision,
+    kind: PolicyDecisionType,
+) {
+    if kind != PolicyDecisionType::NavigationAction {
+        return;
+    }
+    let Some(action) = decision
+        .downcast_ref::<NavigationPolicyDecision>()
+        .and_then(|d| d.navigation_action())
+    else {
+        return;
+    };
+    if action.navigation_type() != NavigationType::Other {
+        let target = action.request().map(|r| text(r.uri())).unwrap_or_default();
+        scripts_for(shared, view, &target);
+    }
+}
+
+/// WebKit's defaults, with the browser named in the user agent.
 pub(super) fn new_settings() -> webkit6::Settings {
     let settings = webkit6::Settings::new();
     // Appended to WebKit's own user agent, never a replacement for it.
@@ -327,6 +423,7 @@ pub(super) fn load(shared: &Shared, view: &WebView, url: &str) {
     if let Some(tag) = tag {
         tag.gate(|g| g.ask(url));
     }
+    scripts_for(shared, view, url);
     let mut blocking = shared.blocking.borrow_mut();
     if blocking.waiting > 0 {
         blocking.deferred.push((view.clone(), url.to_string()));
@@ -486,6 +583,14 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_load_changed(move |view, event| {
         let uri = text(view.uri());
+        // The main frame's JavaScript follows its site as the load starts,
+        // is redirected and commits (a frame's navigation may have set it).
+        if matches!(
+            event,
+            LoadEvent::Started | LoadEvent::Redirected | LoadEvent::Committed
+        ) {
+            scripts_for(&s, view, &uri);
+        }
         // A generated error page's own load is not reported: the tab stays
         // failed, and its machine knows the address to retry.
         match event {
@@ -529,7 +634,13 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
 
     // Every navigation passes the internal-pages gate (internal.rs).
     let (t, s) = (tag.clone(), shared.clone());
-    view.connect_decide_policy(move |_, decision, kind| internal::decide(&t, &s, decision, kind));
+    view.connect_decide_policy(move |view, decision, kind| {
+        let handled = internal::decide(&t, &s, decision, kind);
+        if !handled {
+            scripts_before(&s, view, decision, kind);
+        }
+        handled
+    });
     shared.tags.borrow_mut().insert(view.clone(), tag.clone());
 
     // Camera, microphone, location, notifications, clipboard: held for the
@@ -571,7 +682,7 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
         let child = WebView::builder()
             .related_view(opener)
             .user_content_manager(&content_manager(&s, None))
-            .settings(s.settings())
+            .settings(&settings_for(&s))
             .visible(false)
             .hexpand(true)
             .vexpand(true)

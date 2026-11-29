@@ -10,12 +10,18 @@
 --      VWEBBROWSER_HARDWARE_ACCELERATION, VWEBBROWSER_DEVELOPER_EXTRAS,
 --      VWEBBROWSER_FILTER_DIR (the environment only: the package wrapper sets
 --      it to its own filter lists; empty turns blocking off),
---      VWEBBROWSER_DOWNLOAD_DIR, VWEBBROWSER_DOWNLOAD_ASK
+--      VWEBBROWSER_DOWNLOAD_DIR, VWEBBROWSER_DOWNLOAD_ASK,
+--      VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES
 --
 -- Downloads: `download_dir` (absolute) is where they are saved; unset, it
 -- is the XDG download directory (XDG_DOWNLOAD_DIR in
 -- $XDG_CONFIG_HOME/user-dirs.dirs), else ~/Downloads. `download_ask = true`
 -- asks where to save each one instead, starting there.
+--
+-- Cookies: `block_third_party_cookies` (default true) refuses every
+-- third-party cookie, for all sites alike (WebKitGTK's accept policy is
+-- per session, so there is no per-site exception); Intelligent Tracking
+-- Prevention is on regardless.
 --
 -- A missing file is no file. The NixOS feature writes the system file
 -- (/etc/xdg/vwebbrowser/config.toml), e.g. SearXNG as the search template.
@@ -52,10 +58,10 @@ export data HwAccel
 
 -- The resolved settings: a capability (`need::<Settings>()`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-export data Settings { export homepage String, export search_template String, export hardware_acceleration HwAccel, export developer_extras bool, export filter_dir Option<String>, export download_dir Option<String>, export download_ask bool }
+export data Settings { export homepage String, export search_template String, export hardware_acceleration HwAccel, export developer_extras bool, export filter_dir Option<String>, export download_dir Option<String>, export download_ask bool, export block_third_party_cookies bool }
 
 export defaults : Settings
-defaults = Settings { homepage = .to_string DEFAULT_HOMEPAGE, search_template = .to_string DEFAULT_SEARCH_TEMPLATE, hardware_acceleration = HwAccel::Always, developer_extras = false, filter_dir = None, download_dir = None, download_ask = false }
+defaults = Settings { homepage = .to_string DEFAULT_HOMEPAGE, search_template = .to_string DEFAULT_SEARCH_TEMPLATE, hardware_acceleration = HwAccel::Always, developer_extras = false, filter_dir = None, download_dir = None, download_ask = false, block_third_party_cookies = true }
 
 -- The search URL for `query` (already percent-encoded by the caller).
 export search_url : &Settings -> &str -> String
@@ -83,11 +89,11 @@ instance From ConfigError SettingsError
 -- "environment") is for messages; it is never read from the document.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-export data Partial { #[serde(skip)] export origin String, export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<bool>, #[serde(skip)] export filter_dir Option<String>, export download_dir Option<String>, export download_ask Option<bool> }
+export data Partial { #[serde(skip)] export origin String, export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<bool>, #[serde(skip)] export filter_dir Option<String>, export download_dir Option<String>, export download_ask Option<bool>, export block_third_party_cookies Option<bool> }
 
 -- The environment variables settings read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-export data EnvVars { export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<String>, export filter_dir Option<String>, export download_dir Option<String>, export download_ask Option<String>, export config_dirs Option<String>, export config_home Option<String>, export home Option<String> }
+export data EnvVars { export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<String>, export filter_dir Option<String>, export download_dir Option<String>, export download_ask Option<String>, export block_third_party_cookies Option<String>, export config_dirs Option<String>, export config_home Option<String>, export home Option<String> }
 
 -- Pure core
 
@@ -141,7 +147,10 @@ env_partial vars =
   ask = case &vars.download_ask of
     Some raw -> Some ((parse_bool "VWEBBROWSER_DOWNLOAD_ASK" raw)?)
     None -> None
-  Ok (Partial { origin = .to_string "environment", homepage = vars.homepage.clone (), search_template = vars.search_template.clone (), hardware_acceleration = vars.hardware_acceleration.clone (), developer_extras = extras, filter_dir = vars.filter_dir.clone () |> .filter (\d -> !d.is_empty ()), download_dir = vars.download_dir.clone () |> .filter (\d -> !d.is_empty ()), download_ask = ask })
+  cookies = case &vars.block_third_party_cookies of
+    Some raw -> Some ((parse_bool "VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES" raw)?)
+    None -> None
+  Ok (Partial { origin = .to_string "environment", homepage = vars.homepage.clone (), search_template = vars.search_template.clone (), hardware_acceleration = vars.hardware_acceleration.clone (), developer_extras = extras, filter_dir = vars.filter_dir.clone () |> .filter (\d -> !d.is_empty ()), download_dir = vars.download_dir.clone () |> .filter (\d -> !d.is_empty ()), download_ask = ask, block_third_party_cookies = cookies })
 
 -- Each source's fields over the previous, then validation against the
 -- source that set the value.
@@ -150,7 +159,7 @@ resolve layers =
   mut s = defaults ()
   for p in layers
     (check p)?
-    s := Settings { homepage = p.homepage.clone () |> .unwrap_or (s.homepage.clone ()), search_template = p.search_template.clone () |> .unwrap_or (s.search_template.clone ()), hardware_acceleration = (hw_over p s.hardware_acceleration)?, developer_extras = p.developer_extras |> .unwrap_or s.developer_extras, filter_dir = p.filter_dir.clone () |> .or (s.filter_dir.clone ()), download_dir = p.download_dir.clone () |> .or (s.download_dir.clone ()), download_ask = p.download_ask |> .unwrap_or s.download_ask }
+    s := Settings { homepage = p.homepage.clone () |> .unwrap_or (s.homepage.clone ()), search_template = p.search_template.clone () |> .unwrap_or (s.search_template.clone ()), hardware_acceleration = (hw_over p s.hardware_acceleration)?, developer_extras = p.developer_extras |> .unwrap_or s.developer_extras, filter_dir = p.filter_dir.clone () |> .or (s.filter_dir.clone ()), download_dir = p.download_dir.clone () |> .or (s.download_dir.clone ()), download_ask = p.download_ask |> .unwrap_or s.download_ask, block_third_party_cookies = p.block_third_party_cookies |> .unwrap_or s.block_third_party_cookies }
   Ok s
 
 -- A source's hardware_acceleration over the current one.
@@ -271,13 +280,16 @@ type EnvTuple = (Option<String>, Option<String>, Option<String>, Option<String>,
 env_config : Config<EnvVars>
 env_config =
   base = Config::all ((Config::optional_string "VWEBBROWSER_HOMEPAGE", Config::optional_string "VWEBBROWSER_SEARCH_TEMPLATE", Config::optional_string "VWEBBROWSER_HARDWARE_ACCELERATION", Config::optional_string "VWEBBROWSER_DEVELOPER_EXTRAS", Config::optional_string "VWEBBROWSER_FILTER_DIR", Config::optional_string "XDG_CONFIG_DIRS", Config::optional_string "XDG_CONFIG_HOME", Config::optional_string "HOME"))
-  downloads = Config::all ((Config::optional_string "VWEBBROWSER_DOWNLOAD_DIR", Config::optional_string "VWEBBROWSER_DOWNLOAD_ASK"))
+  downloads = Config::all ((Config::optional_string "VWEBBROWSER_DOWNLOAD_DIR", Config::optional_string "VWEBBROWSER_DOWNLOAD_ASK", Config::optional_string "VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES"))
   Config::all ((base, downloads)) |> .map env_vars_of
 
-env_vars_of : (EnvTuple, (Option<String>, Option<String>)) -> EnvVars
+-- The download and cookie variables, in env_config's order.
+type MoreTuple = (Option<String>, Option<String>, Option<String>)
+
+env_vars_of : (EnvTuple, MoreTuple) -> EnvVars
 env_vars_of fields =
-  ((homepage, search_template, hardware_acceleration, developer_extras, filter_dir, config_dirs, config_home, home), (download_dir, download_ask)) = fields
-  EnvVars { homepage, search_template, hardware_acceleration, developer_extras, filter_dir, download_dir, download_ask, config_dirs, config_home, home }
+  ((homepage, search_template, hardware_acceleration, developer_extras, filter_dir, config_dirs, config_home, home), (download_dir, download_ask, block_third_party_cookies)) = fields
+  EnvVars { homepage, search_template, hardware_acceleration, developer_extras, filter_dir, download_dir, download_ask, block_third_party_cookies, config_dirs, config_home, home }
 
 -- Every file, read in path order, then the merge. Blocking reads: the one
 -- effect that touches files.
@@ -381,6 +393,8 @@ env_with pairs =
       v.download_dir := val
     else if k == "VWEBBROWSER_DOWNLOAD_ASK"
       v.download_ask := val
+    else if k == "VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES"
+      v.block_third_party_cookies := val
     else
       v.developer_extras := val
   v
@@ -474,7 +488,7 @@ test "the Settings layer, built from injected env and files, provides the merged
   files = files_of (.to_vec ([("/etc/xdg/vwebbrowser/config.toml", "search_template = \"http://localhost:4001/search?q={query}\"\n"), ("/cfg/vwebbrowser/config.toml", "homepage = \"https://start.example\"\n")]))
   program = current () : Effect<Settings, SettingsError, SettingsEnv>
   exit = run_test (program.provide_layer (layer_from vars files))
-  expected = Settings { homepage = .to_string "https://start.example", search_template = .to_string "http://localhost:4001/search?q={query}", hardware_acceleration = HwAccel::Always, developer_extras = true, filter_dir = None, download_dir = None, download_ask = false }
+  expected = Settings { homepage = .to_string "https://start.example", search_template = .to_string "http://localhost:4001/search?q={query}", hardware_acceleration = HwAccel::Always, developer_extras = true, filter_dir = None, download_dir = None, download_ask = false, block_third_party_cookies = true }
   assert_exit_success (&exit) (&expected)
 
 test "the Settings layer fails with the typed error when a file is malformed"
@@ -510,6 +524,17 @@ test "downloads: the file, then the environment, set the directory and the ask m
   over = e.unwrap ()
   assert_eq! \-> over.download_dir \-> Some (.to_string "/env/dl")
   assert! \-> !over.download_ask
+
+test "third-party cookies are blocked by default; the file, then the environment, may allow them"
+  plain = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (Vec::new ()) |> .unwrap
+  assert! \-> plain.block_third_party_cookies
+  file = "block_third_party_cookies = false\n"
+  f = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", file)])) |> .unwrap
+  assert! \-> !f.block_third_party_cookies
+  e = resolve_with (env_with (.to_vec ([("HOME", "/h"), ("VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES", "on")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", file)])) |> .unwrap
+  assert! \-> e.block_third_party_cookies
+  bad = resolve_with (env_with (.to_vec ([("VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES", "some")]))) (Vec::new ())
+  assert! \-> matches!(&bad, Err(SettingsError::Invalid { field, .. }) if field == "VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES")
 
 test "downloads: a relative directory or a non-boolean ask is Invalid"
   rel = resolve_with (env_with (.to_vec ([("VWEBBROWSER_DOWNLOAD_DIR", "Downloads")]))) (Vec::new ())

@@ -145,7 +145,7 @@ export data Flow
 
 -- How web views are set up, from the settings.
 export view_config : &Settings -> ViewConfig
-view_config s = ViewConfig { hardware_acceleration = s.hardware_acceleration == HwAccel::Always, developer_extras = s.developer_extras }
+view_config s = ViewConfig { hardware_acceleration = s.hardware_acceleration == HwAccel::Always, developer_extras = s.developer_extras, block_third_party_cookies = s.block_third_party_cookies }
 
 -- The sidebar's view of `st`.
 export snapshot : &State -> TreeSnapshot
@@ -944,6 +944,155 @@ zoomed_site st host level =
     ~each_cmd(on_host(&st, &host).into_iter().map(|tab| UiCmd::SetZoom { tab, level }).collect());
     ~debug_on(format!("zoom for {host}: {:.0}%", level * 100.0))
 
+-- Site panel (sitepanel.vlt).
+
+-- The site-info button: the panel for the tab's page.
+site_panel : TabId -> Effect<Flow, TabsError, TabsEnv>
+site_panel id =
+  effect!
+    let st = ~now();
+    let info = info_of(&st, id)?;
+    ~panel_for(id, info.uri)
+
+panel_for : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
+panel_for id uri =
+  effect!
+    let settings = ~Settings;
+    let host = crate::blocker::host_of(&uri);
+    let site = ~crate::sitepanel::settings_at::<TabsError>(host.clone());
+    let panel = crate::sitepanel::panel_of(&uri, host, &site, settings.block_third_party_cookies);
+    ~cmd(UiCmd::ShowSitePanel { tab: id, panel });
+    Flow::Continue
+
+-- The tab's site, for a panel control (None: a page with no site).
+site_of : TabId -> Effect<Option<String>, TabsError, TabsEnv>
+site_of id =
+  effect!
+    let st = ~now();
+    let info = info_of(&st, id)?;
+    crate::blocker::host_of(&info.uri)
+
+-- The panel's JavaScript switch: stored for the site, the edge gets the
+-- new set of sites without it, and the site's open tabs reload.
+scripts_toggled : TabId -> bool -> Effect<Flow, TabsError, TabsEnv>
+scripts_toggled id enabled =
+  effect!
+    let host = ~site_of(id);
+    ~scripts_switched(id, host, enabled)
+
+scripts_switched : TabId -> Option<String> -> bool -> Effect<Flow, TabsError, TabsEnv>
+scripts_switched id host enabled = case host of
+  Some h -> scripts_switched_for h enabled
+  None -> site_panel id
+
+scripts_switched_for : String -> bool -> Effect<Flow, TabsError, TabsEnv>
+scripts_switched_for host enabled =
+  effect!
+    ~crate::sitepanel::set_javascript_at::<TabsError>(host.clone(), enabled);
+    let off = ~crate::sitepanel::scripts_off::<TabsError>();
+    ~cmd(UiCmd::ScriptsOff(off));
+    ~crate::log::info::<TabsError>(crate::sitepanel::scripts_note(&host, enabled));
+    ~reloaded_on(host)
+
+-- Every open tab on `host` reloads.
+reloaded_on : String -> Effect<Flow, TabsError, TabsEnv>
+reloaded_on host =
+  effect!
+    let st = ~now();
+    ~reload_each(on_host(&st, &host));
+    Flow::Continue
+
+reload_each : Vec<TabId> -> Effect<(), TabsError, TabsEnv>
+reload_each ids = Stream::from_iterable ids |> .run_for_each_effect reload_one
+
+reload_one : TabId -> Effect<(), TabsError, TabsEnv>
+reload_one id = (nav_and id NavEvent::Reload (UiCmd::Reload id)).map (\_ -> ())
+
+-- The panel's "keep me logged in": stored for the site.
+keep_toggled : TabId -> bool -> Effect<Flow, TabsError, TabsEnv>
+keep_toggled id keep =
+  effect!
+    let host = ~site_of(id);
+    ~kept_for(id, host, keep)
+
+kept_for : TabId -> Option<String> -> bool -> Effect<Flow, TabsError, TabsEnv>
+kept_for id host keep = case host of
+  Some h -> kept_at h keep
+  None -> site_panel id
+
+kept_at : String -> bool -> Effect<Flow, TabsError, TabsEnv>
+kept_at host keep =
+  effect!
+    ~crate::sitepanel::set_keep_logged_in_at::<TabsError>(host, keep);
+    Flow::Continue
+
+-- A permission revoked in the panel: forgotten for the site (the next
+-- request asks again), and the panel shows the rest.
+revoke : TabId -> PermissionKind -> Effect<Flow, TabsError, TabsEnv>
+revoke id kind =
+  effect!
+    let host = ~site_of(id);
+    ~revoked_for(id, host, kind)
+
+revoked_for : TabId -> Option<String> -> PermissionKind -> Effect<Flow, TabsError, TabsEnv>
+revoked_for id host kind = case host of
+  Some h -> revoked_at id h kind
+  None -> site_panel id
+
+revoked_at : TabId -> String -> PermissionKind -> Effect<Flow, TabsError, TabsEnv>
+revoked_at id host kind =
+  effect!
+    ~crate::sitepanel::revoke_at::<TabsError>(host, kind);
+    ~site_panel(id)
+
+-- "Clear site data": the edge removes what WebKit keeps for the site.
+clear_site : TabId -> Effect<Flow, TabsError, TabsEnv>
+clear_site id =
+  effect!
+    let host = ~site_of(id);
+    ~clear_for(id, host)
+
+clear_for : TabId -> Option<String> -> Effect<Flow, TabsError, TabsEnv>
+clear_for id host = case host of
+  Some h -> sent (UiCmd::ClearSiteData h)
+  None -> debug_on (format! ("tab {}: the page has no site to clear data for", id.id))
+
+-- The edge cleared the site's data: its open tabs reload without it.
+site_cleared : String -> usize -> Option<String> -> Effect<Flow, TabsError, TabsEnv>
+site_cleared host removed error = case error of
+  Some why -> warn_on ("site data for #{host} is not cleared: #{why}")
+  None -> cleared_and_reloaded host removed
+
+cleared_and_reloaded : String -> usize -> Effect<Flow, TabsError, TabsEnv>
+cleared_and_reloaded host removed =
+  effect!
+    ~crate::log::info::<TabsError>(crate::sitepanel::cleared_note(&host, removed));
+    ~reloaded_on(host)
+
+-- At start: the sites where JavaScript is off, to the edge (nothing is
+-- sent when there are none). A store that cannot answer must not stop the
+-- browser: JavaScript stays on everywhere.
+scripts_primed : Effect<(), TabsError, TabsEnv>
+scripts_primed =
+  effect!
+    let outcome = ~scripts_looked_up();
+    ~scripts_sent(outcome)
+
+scripts_looked_up : Effect<Result<Vec<String>, TabsError>, TabsError, StateEnv>
+scripts_looked_up = (crate::sitepanel::scripts_off ()).map (\h -> Ok h) |> .catch (\e -> succeed (Err e))
+
+scripts_sent : Result<Vec<String>, TabsError> -> Effect<(), TabsError, TabsEnv>
+scripts_sent outcome = case outcome of
+  Ok hosts -> scripts_listed hosts
+  Err e -> (warn_on ("#{e}; JavaScript stays on everywhere")).map (\_ -> ())
+
+scripts_listed : Vec<String> -> Effect<(), TabsError, TabsEnv>
+scripts_listed hosts =
+  if hosts.is_empty ()
+    succeed (())
+  else
+    cmd (UiCmd::ScriptsOff hosts)
+
 -- Ctrl+U: the tab's source in a new child tab, selected.
 view_source : TabId -> Effect<Flow, TabsError, TabsEnv>
 view_source origin =
@@ -1370,6 +1519,12 @@ handle event = case event of
   UiEvent::SourceFetched { request, uri, source } -> sent (UiCmd::InternalPageResponse { request, html = crate::pagetools::source_page (&uri) source })
   UiEvent::PermissionRequested { tab, nonce, uri, kinds } -> permission_requested tab nonce uri kinds
   UiEvent::PermissionAnswered { tab, nonce, allow, remember } -> permission_answered tab nonce allow remember
+  UiEvent::SitePanelRequested id -> site_panel id
+  UiEvent::JavascriptToggled id enabled -> scripts_toggled id enabled
+  UiEvent::KeepLoggedInToggled id keep -> keep_toggled id keep
+  UiEvent::PermissionRevoked id kind -> revoke id kind
+  UiEvent::SiteDataClearRequested id -> clear_site id
+  UiEvent::SiteDataCleared { host, removed, error } -> site_cleared host removed error
 
 -- An event that failed: dropped (stale tab, silent machine) or, when the
 -- window refused a command, the end of the program.
@@ -1390,6 +1545,7 @@ start argv =
   effect!
     let settings = ~Settings;
     ~cmd(UiCmd::Configure(view_config(&settings)));
+    ~scripts_primed();
     ~crate::blocker::load::<TabsError>(settings.filter_dir.clone());
     ~downloads_loaded();
     let restored = ~restore(argv.is_none());

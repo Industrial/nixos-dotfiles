@@ -47,6 +47,7 @@ or the window, exits 0. A usage error exits 2, and a failure exits 1.
 | F11 | Fullscreen (Escape or F11 leaves; a page's own fullscreen hides the toolbar and sidebar too) |
 | F12 | Open or close the inspector (developer extras are turned on for it) |
 | Alt+A / Alt+D / Alt+R | Permission bar: Allow / Deny / Remember for this site |
+| Ctrl+I | The site panel (the button left of the address bar does the same) |
 
 ## Page tools
 
@@ -74,6 +75,29 @@ desktop notifications. Location needs GeoClue:
 `src/permissions.vlt` decides; `src/gtk_edge/permissions.rs` holds the
 requests and draws the bar.
 
+## Site panel
+
+The button left of the address bar (its lock shows HTTPS) or Ctrl+I opens
+the panel for the selected tab's site:
+
+- the connection (encrypted, not encrypted, a file, a browser page);
+- JavaScript on/off for the site (`site_settings.javascript`): each web view
+  has its own WebKit settings, set for the target's site before every
+  navigation, so the switch holds across tabs and restarts;
+- ad and tracker blocking, the same stored switch as the shield;
+- "Keep me logged in" (`site_settings.keep_logged_in`, kept for the
+  clear-on-exit of #488);
+- the third-party cookie rule, which is global: `block_third_party_cookies`
+  (default on) plus Intelligent Tracking Prevention. WebKitGTK sets the
+  cookie policy per session, so there is no per-site exception;
+- "Clear site data": WebKit's cookies, storage and caches for the site (and
+  the hosts under its domain), then the site's open tabs reload;
+- the remembered permissions, each with Revoke: the next request asks again.
+
+A changed switch is stored for the host, and every open tab on it reloads.
+A page with no site (`about:`, `file:`, `vwb:`) has no switches.
+`src/sitepanel.vlt` decides; `src/gtk_edge/sitepanel.rs` draws the panel.
+
 ## Configuration
 
 Settings are read from these sources, lowest priority first:
@@ -91,6 +115,7 @@ Settings are read from these sources, lowest priority first:
 | `developer_extras` | `VWEBBROWSER_DEVELOPER_EXTRAS` | `false` |
 | `download_dir` | `VWEBBROWSER_DOWNLOAD_DIR` | the XDG download directory, else `~/Downloads` (absolute) |
 | `download_ask` | `VWEBBROWSER_DOWNLOAD_ASK` | `false` (`true`: ask where to save each download) |
+| `block_third_party_cookies` | `VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES` | `true` (every site; tracking prevention is on regardless) |
 
 `search_template` must contain `{query}`. A malformed file is an error that
 names the file. On a host with `features.network.searx` enabled, the feature
@@ -237,7 +262,10 @@ nothing is saved or logged.
   search by title and by address, Ctrl+D listed on `vwb:bookmarks` and
   found by its search, Ctrl+U opening the page's source, the failure page
   and its Retry, the TLS page and its Proceed (gone after a restart), and the
-  sign-in dialog asking again after a wrong password).
+  sign-in dialog asking again after a wrong password, a remembered
+  permission, JavaScript switched off for a site in the site panel (also
+  after a restart) and on again, and Clear site data emptying a page's
+  cookie and storage).
   CI does not run VM tests on pull requests, so run this by hand.
 
 ## Known gaps (for 0.2)

@@ -55,5 +55,6 @@ voltaic!(suggest);
 voltaic!(pagetools);
 voltaic!(errorpages);
 voltaic!(permissions);
+voltaic!(sitepanel);
 
 pub mod gtk_edge;

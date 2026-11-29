@@ -373,6 +373,9 @@ rust """
       /// ("camera", "microphone", "location", "notifications",
       /// "clipboard"): true allowed, false denied, absent asked.
       pub permissions: std::collections::BTreeMap<String, bool>,
+      /// Whether the site's cookies and storage are kept when the browser
+      /// clears data on exit (#488); the site panel (src/sitepanel.vlt) sets it.
+      pub keep_logged_in: bool,
       /// Fields this build does not know, preserved as they are.
       #[serde(flatten)]
       pub extra: id_effect_sql::serde_json::Map<String, Value>,
@@ -380,7 +383,7 @@ rust """
 
   impl Default for SiteSettings {
       fn default() -> Self {
-          Self { zoom: 1.0, javascript: true, blocking: true, permissions: std::collections::BTreeMap::new(), extra: id_effect_sql::serde_json::Map::new() }
+          Self { zoom: 1.0, javascript: true, blocking: true, permissions: std::collections::BTreeMap::new(), keep_logged_in: false, extra: id_effect_sql::serde_json::Map::new() }
       }
   }
 

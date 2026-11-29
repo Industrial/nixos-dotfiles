@@ -325,7 +325,7 @@ pub(super) fn inspector(shared: &Shared) {
     if inspector.web_view().is_some() {
         inspector.close();
     } else {
-        shared.settings().set_enable_developer_extras(true);
+        super::view::developer_extras_on(shared);
         inspector.show();
     }
 }

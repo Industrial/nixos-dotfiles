@@ -34,11 +34,12 @@ mod internal;
 mod pagetools;
 mod permissions;
 mod sidebar;
+mod sitepanel;
 mod suggest;
 mod view;
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -55,7 +56,7 @@ use webkit6::{NetworkSession, URISchemeRequest, WebView};
 
 use crate::app;
 use crate::error::UiError;
-use crate::ui::{self, TabId, Ui, UiCmd, UiEvent, UiEvents, UiPort, ZoomStep};
+use crate::ui::{self, TabId, Ui, UiCmd, UiEvent, UiEvents, UiPort, ViewConfig, ZoomStep};
 
 /// The application id (GApplication, the desktop entry, the Wayland app id).
 pub const APP_ID: &str = "org.industrial.vwebbrowser";
@@ -126,13 +127,20 @@ struct Widgets {
     tools: pagetools::PageTools,
     /// The inline permission bar.
     permission_bar: permissions::Bar,
+    /// The site-info button and its panel.
+    site: sitepanel::Panel,
 }
 
 /// What signal handlers may read and update (main thread only).
 struct Shared {
     outbox: Outbox,
     widgets: OnceCell<Widgets>,
-    settings: OnceCell<webkit6::Settings>,
+    /// The program's `Configure`: every view's own settings start from it.
+    config: RefCell<Option<ViewConfig>>,
+    /// Set once F12 turned developer extras on (for every view).
+    inspecting: Cell<bool>,
+    /// The sites where JavaScript is off (`ScriptsOff`).
+    scripts_off: RefCell<HashSet<String>>,
     /// The tab the program last selected.
     selected: Cell<Option<TabId>>,
     /// Whether the selected tab is loading (the Reload button stops it then).
@@ -164,10 +172,6 @@ struct Shared {
 }
 
 impl Shared {
-    fn settings(&self) -> &webkit6::Settings {
-        self.settings.get_or_init(view::new_settings)
-    }
-
     fn next_nonce(&self) -> u64 {
         let nonce = self.nonce.get() + 1;
         self.nonce.set(nonce);
@@ -319,6 +323,9 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
             if shared.selected.get() == Some(tab) && !focus_within(&w.entry) {
                 w.dropdown.set_text(&w.entry, &text);
             }
+            if shared.selected.get() == Some(tab) {
+                w.site.icon_for(&text);
+            }
             reg.addresses.insert(tab, text);
         }
         UiCmd::SetProgress(tab, fraction) => {
@@ -329,13 +336,17 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
             reg.progress.insert(tab, fraction);
         }
         UiCmd::FocusAddress => focus_address(&w.entry),
-        UiCmd::Configure(config) => view::configure(shared.settings(), &config),
+        UiCmd::Configure(config) => {
+            view::configure_all(&shared, &config);
+            sitepanel::cookie_policy(&session(reg), config.block_third_party_cookies);
+        }
         UiCmd::LoadFilters(lists) => view::load_filters(&shared, lists),
         UiCmd::SetBlocking { tab, enabled } => {
             view::set_blocking(&shared, view_of(reg, tab).as_ref(), tab, enabled);
             if shared.selected.get() == Some(tab) {
                 shared.show_shield(enabled);
             }
+            w.site.blocking_set(tab, enabled);
         }
         UiCmd::InternalPageResponse { request, html } => internal::respond(&shared, request, html),
         UiCmd::SetDownloadDestination { key, path } => {
@@ -407,6 +418,13 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
             message,
         } => permissions::ask(&shared, tab, nonce, message),
         UiCmd::ResolvePermission { nonce, allow } => permissions::resolve(&shared, nonce, allow),
+        UiCmd::ShowSitePanel { tab, panel } => {
+            if shared.selected.get() == Some(tab) {
+                w.site.show(&shared, tab, &panel);
+            }
+        }
+        UiCmd::ScriptsOff(hosts) => view::scripts_off(&shared, hosts),
+        UiCmd::ClearSiteData(host) => sitepanel::clear(&shared, &session(reg), host),
         UiCmd::Quit => {}
     }
 }
@@ -432,7 +450,7 @@ fn open_tab(reg: &mut Registry, w: &Widgets, tab: TabId) -> WebView {
     let view = WebView::builder()
         .network_session(&session)
         .user_content_manager(&view::content_manager(&reg.shared, Some(tab)))
-        .settings(reg.shared.settings())
+        .settings(&view::settings_for(&reg.shared))
         .hexpand(true)
         .vexpand(true)
         .build();
@@ -477,6 +495,8 @@ fn select(reg: &mut Registry, w: &Widgets, tab: TabId) {
         .unwrap_or_default();
     w.dropdown.close();
     w.dropdown.set_text(&w.entry, &address);
+    w.site.close();
+    w.site.icon_for(&address);
     w.entry
         .set_progress_fraction(reg.progress.get(&tab).copied().unwrap_or(0.0));
     shared.title_window(&view.title().map(|t| t.to_string()).unwrap_or_default());
@@ -513,6 +533,9 @@ fn persistent_session() -> NetworkSession {
     if let Some(manager) = session.website_data_manager() {
         manager.set_favicons_enabled(true);
     }
+    // Intelligent Tracking Prevention, always; the third-party cookie rule
+    // is the program's (Configure, sitepanel::cookie_policy).
+    session.set_itp_enabled(true);
     session
 }
 
@@ -607,6 +630,11 @@ fn shortcuts(window: &gtk::ApplicationWindow, shared: &Rc<Shared>) {
         shared,
         zoom(ZoomStep::Reset),
     );
+    // The site panel (no Alt mnemonics: they clash with the capture-phase
+    // Alt shortcuts, #490).
+    shortcut(&c, "<Control>i", shared, |s| {
+        s.emit_for_selected(UiEvent::SitePanelRequested)
+    });
     shortcut(&c, "<Control>u", shared, |s| {
         s.emit_for_selected(UiEvent::SourceRequested)
     });
@@ -718,6 +746,9 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
     toolbar.append(&back);
     toolbar.append(&forward);
     toolbar.append(&reload);
+    // The site-info button: the per-site panel (sitepanel.rs).
+    let site = sitepanel::Panel::build(shared);
+    toolbar.append(site.button());
     toolbar.append(&entry);
     toolbar.append(&star);
     toolbar.append(&downloads);
@@ -885,6 +916,7 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
         selection,
         tools,
         permission_bar,
+        site,
     }
 }
 
@@ -943,7 +975,9 @@ pub fn run(address: Option<String>) -> ExitCode {
             runtime: runtime.clone(),
         },
         widgets: OnceCell::new(),
-        settings: OnceCell::new(),
+        config: RefCell::new(None),
+        inspecting: Cell::new(false),
+        scripts_off: RefCell::new(HashSet::new()),
         selected: Cell::new(None),
         loading: Cell::new(false),
         syncing: Cell::new(false),
