@@ -139,6 +139,8 @@ struct Widgets {
     site: sitepanel::Panel,
     /// The command palette (Ctrl+Shift+P).
     palette: palette::Palette,
+    /// The window-wide shortcut controllers (SetKeymap rebinds them).
+    keys: Keys,
 }
 
 /// What signal handlers may read and update (main thread only).
@@ -494,6 +496,7 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
         UiCmd::EndHints { tab, click } => {
             hints::end(&shared, view_of(reg, tab).as_ref(), tab, click)
         }
+        UiCmd::SetKeymap(table) => bind(&w.keys, &shared, &table),
         UiCmd::Quit => {}
     }
 }
@@ -760,19 +763,46 @@ fn act(s: &Shared, action: Action) -> bool {
     true
 }
 
-/// The window-wide shortcuts, built from the keymap (src/keymap.vlt): one
-/// controller per phase, so capture-phase keys reach us before the page
-/// and bubble-phase keys only when the focused widget left them.
-fn shortcuts(window: &gtk::ApplicationWindow, shared: &Rc<Shared>) {
+/// The window's two shortcut controllers, one per phase.
+struct Keys {
+    capture: gtk::ShortcutController,
+    bubble: gtk::ShortcutController,
+}
+
+/// The window-wide shortcuts, built from the default keymap
+/// (src/keymap.vlt): one controller per phase, so capture-phase keys reach
+/// us before the page and bubble-phase keys only when the focused widget
+/// left them. SetKeymap rebinds the same controllers (`bind`), so their
+/// place among the window's controllers stays.
+fn shortcuts(window: &gtk::ApplicationWindow, shared: &Rc<Shared>) -> Keys {
     let controller = |phase: gtk::PropagationPhase| {
         let c = gtk::ShortcutController::new();
         c.set_scope(gtk::ShortcutScope::Global);
         c.set_propagation_phase(phase);
         c
     };
-    let capture = controller(gtk::PropagationPhase::Capture);
-    let bubble = controller(gtk::PropagationPhase::Bubble);
-    for b in keymap::bindings() {
+    let keys = Keys {
+        capture: controller(gtk::PropagationPhase::Capture),
+        bubble: controller(gtk::PropagationPhase::Bubble),
+    };
+    bind(&keys, shared, &keymap::bindings());
+    window.add_controller(keys.capture.clone());
+    window.add_controller(keys.bubble.clone());
+    keys
+}
+
+/// Every shortcut of `keys` replaced by one per binding of `table`.
+fn bind(keys: &Keys, shared: &Rc<Shared>, table: &[keymap::Binding]) {
+    for c in [&keys.capture, &keys.bubble] {
+        while let Some(old) = c.item(0).and_downcast::<gtk::Shortcut>() {
+            c.remove_shortcut(&old);
+        }
+    }
+    let (capture, bubble) = (&keys.capture, &keys.bubble);
+    for b in table {
+        if b.keys.is_empty() && b.aliases.is_empty() {
+            continue;
+        }
         let triggers: Vec<String> = b.keys.iter().chain(&b.aliases).map(trigger).collect();
         let s = Rc::clone(shared);
         let action = b.action;
@@ -792,8 +822,6 @@ fn shortcuts(window: &gtk::ApplicationWindow, shared: &Rc<Shared>) {
             Phase::Bubble => bubble.add_shortcut(shortcut),
         }
     }
-    window.add_controller(capture);
-    window.add_controller(bubble);
 }
 
 fn visible_view(stack: &gtk::Stack) -> Option<WebView> {
@@ -1006,7 +1034,7 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
     palette::wire(&palette, shared);
     // Hint mode's keys first, then the shortcuts.
     hints::keys(&window, shared);
-    shortcuts(&window, shared);
+    let keys = shortcuts(&window, shared);
     let s = Rc::clone(shared);
     window.connect_close_request(move |_| {
         s.outbox.emit(UiEvent::WindowClosed);
@@ -1031,6 +1059,7 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
         permission_bar,
         site,
         palette,
+        keys,
     }
 }
 
@@ -1206,5 +1235,35 @@ mod tests {
             want,
             "README.md's Shortcuts table differs from src/keymap.vlt; paste this table:\n{want}"
         );
+    }
+
+    /// keymap.vlt's accelerator grammar is the one source of truth for
+    /// `[keys]`; every key it accepts must be a key GDK knows, so each
+    /// accepted chord becomes a trigger.
+    #[test]
+    fn every_key_name_a_remap_accepts_is_a_gdk_key() {
+        let mut names: Vec<String> = keymap::KEY_NAMES.iter().map(|n| n.to_string()).collect();
+        names.extend((1..=24).map(|n| format!("F{n}")));
+        names.extend(('a'..='z').chain('0'..='9').map(String::from));
+        for name in names {
+            let chord = keymap::chord_of(&format!("Ctrl+{name}")).expect("accepted");
+            assert!(
+                gtk::gdk::Key::from_name(&chord.key).is_some(),
+                "{name} is accepted by keymap::chord_of but GDK has no key {}",
+                chord.key
+            );
+        }
+    }
+
+    #[test]
+    fn the_readme_names_every_remappable_action() {
+        let readme = include_str!("../README.md");
+        for b in keymap::bindings() {
+            let name = keymap::name_of(b.action);
+            assert!(
+                readme.contains(&format!("`{name}`")),
+                "README.md does not name the action `{name}`"
+            );
+        }
     }
 }

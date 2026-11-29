@@ -111,6 +111,44 @@ In the address bar, Up and Down move through the suggestions. Enter opens
 the selected suggestion, or else what was typed. Escape closes the
 suggestions and restores the page's address.
 
+### Remapping shortcuts
+
+A `[keys]` table in `config.toml` (or the "Keyboard shortcuts" section of
+`vwb:settings`) gives an action its own keys, replacing its defaults:
+
+```toml
+[keys]
+new_tab = ["Ctrl+Y"]
+reload = ["F5", "Ctrl+Shift+R"]
+print = []            # no key at all
+```
+
+An accelerator is Ctrl (or Control), Shift and Alt, then one key: a letter
+or digit (either case), F1 to F24, PgUp, PgDn, or a GDK key name (`Left`,
+`Home`, `Page_Up`, `plus`, `minus`, `equal`, `Escape`, `Tab`, `space`, ...),
+spelled in any case. Each file's entries win over the earlier files' per
+action, as other settings do; an action set in `/etc/xdg` is managed by the
+system and read-only on `vwb:settings`.
+
+The table is checked when it is read and when `vwb:settings` saves it: an
+unknown action, an accelerator that is not one, a key that types a
+character without Ctrl or Alt on an action the browser takes before the page,
+and a key bound to two actions are errors. A table with any error is not
+applied: the default keys stay, the log says why, and `vwb:settings` shows
+each error on its action (a save with an error writes nothing). A saved
+change applies at once, without a restart.
+
+The actions, in the table's order: `new_tab`, `close_tab`,
+`reopen_closed`, `focus_address`, `reload`, `back`, `forward`, `home`,
+`next_tab`, `prev_tab`, `select_tab_1`, `select_tab_2`, `select_tab_3`,
+`select_tab_4`, `select_tab_5`, `select_tab_6`, `select_tab_7`,
+`select_tab_8`, `select_last`, `history`, `bookmark`, `bookmarks`,
+`downloads`, `find`, `find_next`, `find_prev`, `zoom_in`, `zoom_out`,
+`zoom_reset`, `print`, `source`, `site_panel`, `fullscreen`, `inspector`,
+`escape`, `allow`, `deny`, `remember`, `palette`, `hints`, `hints_child`.
+The table above lists the defaults. Link hints (`hints`, `hints_child`) take
+every key while their labels show, whatever the hint keys are.
+
 ## Page tools
 
 Zoom is stored per host in `site_settings.zoom` and applied to every load

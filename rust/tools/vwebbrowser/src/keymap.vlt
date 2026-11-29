@@ -214,6 +214,222 @@ table bs =
     out.push_str (&"| #{keys} | #{doc} |\n")
   out
 
+-- Remapping (#498): the settings' `[keys]` table, action name -> the
+-- accelerators it takes, over the defaults. An action's accelerators
+-- replace its keys (and its aliases: they spell the old keys). A table with
+-- any error is not applied at all: the defaults stay, and the errors say
+-- what to fix (vwb:settings shows them per action).
+--
+--   names        an action's name is its constructor in snake_case
+--                (new_tab, select_tab_1, zoom_reset): `name_of`.
+--   accelerators "Ctrl+Shift+T": Ctrl (or Control), Shift and Alt, then one
+--                key: a letter or digit (either case), F1 to F24, PgUp /
+--                PgDn, or a GDK key name from KEY_NAMES (Page_Up, Left,
+--                plus, Escape, ...), any case. `chord_of`; `label` writes
+--                one back. A test checks every name against GDK (gtk_edge.rs).
+--   checks       an unknown action, an accelerator that does not parse, a
+--                capture-phase key without Ctrl or Alt that types a
+--                character (it would take the letter from every text
+--                field), and one chord on two actions (`Conflict`).
+rust """
+  /// The GDK key names an accelerator may use besides letters, digits and
+  /// F1 to F24 (gtk_edge.rs checks each against GDK).
+  pub const KEY_NAMES: &[&str] = &[
+      "Tab", "ISO_Left_Tab", "Return", "Escape", "BackSpace", "Delete", "Insert", "Home", "End",
+      "Page_Up", "Page_Down", "Left", "Right", "Up", "Down", "Menu", "Pause",
+      "space", "plus", "minus", "equal", "comma", "period", "slash", "backslash", "semicolon",
+      "apostrophe", "grave", "bracketleft", "bracketright",
+      "KP_Add", "KP_Subtract", "KP_Multiply", "KP_Divide", "KP_Enter", "KP_Decimal",
+      "KP_0", "KP_1", "KP_2", "KP_3", "KP_4", "KP_5", "KP_6", "KP_7", "KP_8", "KP_9",
+  ];
+
+  /// The names that type a character (with no modifier, or Shift only).
+  const TYPED: &[&str] = &[
+      "space", "plus", "minus", "equal", "comma", "period", "slash", "backslash", "semicolon",
+      "apostrophe", "grave", "bracketleft", "bracketright",
+  ];
+
+  /// Why a `[keys]` table was not applied.
+  #[derive(Debug, Clone, PartialEq, Eq)]
+  pub enum KeymapError {
+      /// No action has this name.
+      UnknownAction(String),
+      /// An accelerator for `action` is not one.
+      BadAccelerator { action: String, accel: String, detail: String },
+      /// One chord, several actions.
+      Conflict { accel: String, actions: Vec<String> },
+  }
+
+  impl std::fmt::Display for KeymapError {
+      fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+          match self {
+              KeymapError::UnknownAction(name) => write!(f, "keys: there is no action {name:?} (the README lists them)"),
+              KeymapError::BadAccelerator { action, accel, detail } => write!(f, "keys: {accel:?} for {action}: {detail}"),
+              KeymapError::Conflict { accel, actions } => write!(f, "keys: {accel} is bound to {}", actions.join(" and ")),
+          }
+      }
+  }
+
+  /// An action's name in `[keys]`: its constructor in snake_case, a
+  /// number appended (SelectTab 1: select_tab_1).
+  pub fn name_of(action: Action) -> String {
+      let mut out = String::new();
+      let mut digit = false;
+      for c in format!("{action:?}").chars() {
+          if c.is_ascii_uppercase() {
+              if !out.is_empty() {
+                  out.push('_');
+              }
+              out.push(c.to_ascii_lowercase());
+          } else if c.is_ascii_digit() && !digit {
+              out.push('_');
+              out.push(c);
+          } else if c.is_ascii_alphanumeric() {
+              out.push(c);
+          }
+          digit = c.is_ascii_digit();
+      }
+      out
+  }
+
+  /// A key as the keymap spells it, or None.
+  fn key_of(k: &str) -> Option<String> {
+      let mut chars = k.chars();
+      if let (Some(c), None) = (chars.next(), chars.next()) {
+          return c.is_ascii_alphanumeric().then(|| c.to_ascii_lowercase().to_string());
+      }
+      match k.to_ascii_lowercase().as_str() {
+          "pgup" => return Some("Page_Up".to_string()),
+          "pgdn" => return Some("Page_Down".to_string()),
+          _ => {}
+      }
+      if let Some(n) = k.strip_prefix(['F', 'f']).filter(|n| !n.starts_with('0')).and_then(|n| n.parse::<u8>().ok()) {
+          return (1..=24).contains(&n).then(|| format!("F{n}"));
+      }
+      KEY_NAMES.iter().find(|n| n.eq_ignore_ascii_case(k)).map(|n| n.to_string())
+  }
+
+  /// "Ctrl+Shift+T" as a chord, or what is wrong with it.
+  pub fn chord_of(text: &str) -> Result<Chord, String> {
+      let t = text.trim();
+      if t.is_empty() {
+          return Err("no key given".to_string());
+      }
+      let parts: Vec<&str> = t.split('+').map(str::trim).collect();
+      let (key, mods) = parts.split_last().unwrap_or((&"", &[]));
+      let (mut ctrl, mut shift, mut alt) = (false, false, false);
+      for m in mods {
+          let flag = match m.to_ascii_lowercase().as_str() {
+              "ctrl" | "control" => &mut ctrl,
+              "shift" => &mut shift,
+              "alt" => &mut alt,
+              "" => return Err("an empty part (the + key is written plus)".to_string()),
+              _ => return Err(format!("{m:?} is not a modifier (use Ctrl, Shift or Alt)")),
+          };
+          if *flag {
+              return Err(format!("{m} is given twice"));
+          }
+          *flag = true;
+      }
+      if key.is_empty() {
+          return Err("no key after the modifiers (the + key is written plus)".to_string());
+      }
+      let key = key_of(key).ok_or_else(|| format!("{key:?} is not a key (a letter, a digit, F1 to F24, PgUp, PgDn, or a name such as Left, Home, plus, Escape)"))?;
+      Ok(Chord { ctrl, shift, alt, key })
+  }
+
+  /// Whether `c` may run in `phase`: a capture-phase key must not be one
+  /// that types a character, or no text field would get it.
+  pub fn fits(c: &Chord, phase: Phase) -> Result<(), String> {
+      let typed = c.key.chars().count() == 1 || TYPED.contains(&c.key.as_str());
+      if phase == Phase::Capture && typed && !c.ctrl && !c.alt {
+          Err(format!("{} types a character, so it needs Ctrl or Alt for this action", label(c)))
+      } else {
+          Ok(())
+      }
+  }
+
+  /// Every chord that two or more actions take, as a Conflict naming them.
+  pub fn conflicts(bs: &[Binding]) -> Vec<KeymapError> {
+      let mut by: Vec<(Chord, Vec<String>)> = Vec::new();
+      for b in bs {
+          let name = name_of(b.action);
+          for c in b.keys.iter().chain(&b.aliases) {
+              let k = folded(c);
+              match by.iter_mut().find(|e| e.0 == k) {
+                  Some(e) => {
+                      if !e.1.contains(&name) {
+                          e.1.push(name.clone());
+                      }
+                  }
+                  None => by.push((k, vec![name.clone()])),
+              }
+          }
+      }
+      by.into_iter().filter(|e| e.1.len() > 1).map(|(c, actions)| KeymapError::Conflict { accel: label(&c), actions }).collect()
+  }
+
+  /// One action's accelerators as chords (each once), or an error per one
+  /// that is not accepted.
+  pub fn chords_for(name: &str, phase: Phase, accels: &[String]) -> Result<Vec<Chord>, Vec<KeymapError>> {
+      let mut chords: Vec<Chord> = Vec::new();
+      let mut errors = Vec::new();
+      for a in accels {
+          match chord_of(a).and_then(|c| fits(&c, phase).map(|()| c)) {
+              Ok(c) => {
+                  if !chords.iter().any(|d| folded(d) == folded(&c)) {
+                      chords.push(c);
+                  }
+              }
+              Err(detail) => errors.push(KeymapError::BadAccelerator { action: name.to_string(), accel: a.clone(), detail }),
+          }
+      }
+      if errors.is_empty() { Ok(chords) } else { Err(errors) }
+  }
+
+  /// `keys` over `defaults`: the whole new keymap, or every error (and
+  /// nothing applied).
+  pub fn remap(defaults: &[Binding], keys: &std::collections::BTreeMap<String, Vec<String>>) -> Result<Vec<Binding>, Vec<KeymapError>> {
+      let mut out = defaults.to_vec();
+      let mut errors = Vec::new();
+      for (name, accels) in keys {
+          let Some(b) = out.iter_mut().find(|b| name_of(b.action) == *name) else {
+              errors.push(KeymapError::UnknownAction(name.clone()));
+              continue;
+          };
+          match chords_for(name, b.phase, accels) {
+              Ok(chords) => {
+                  b.keys = chords;
+                  b.aliases = Vec::new();
+              }
+              Err(es) => errors.extend(es),
+          }
+      }
+      errors.extend(conflicts(&out));
+      if errors.is_empty() { Ok(out) } else { Err(errors) }
+  }
+
+  /// The keymap in effect for a `[keys]` table: remapped, or the defaults
+  /// and why the table was not applied.
+  pub fn effective(keys: &std::collections::BTreeMap<String, Vec<String>>) -> (Vec<Binding>, Vec<KeymapError>) {
+      match remap(&bindings(), keys) {
+          Ok(bs) => (bs, Vec::new()),
+          Err(es) => (bindings(), es),
+      }
+  }
+
+  /// A binding's keys as the settings page writes them ("F5, Ctrl+R").
+  pub fn keys_text(b: &Binding) -> String {
+      b.keys.iter().map(label).collect::<Vec<_>>().join(", ")
+  }
+
+  /// A comma-separated list of accelerators, each trimmed, empty ones
+  /// dropped.
+  pub fn accels_of(text: &str) -> Vec<String> {
+      text.split(',').map(str::trim).filter(|a| !a.is_empty()).map(str::to_string).collect()
+  }
+"""
+
 -- Tests
 
 test "the keymap binds no chord twice"
@@ -262,3 +478,85 @@ test "labels: modifiers in order, letters in capitals, PgUp / PgDn"
 test "the table: one row per run of equal words, keys joined"
   bs = .to_vec ([reserved Action::Reload (.to_vec ([bare "F5", with_ctrl "r"])) "Reload", reserved (Action::SelectTab 1) (.to_vec ([with_ctrl "1"])) "Nth", reserved (Action::SelectTab 2) (.to_vec ([with_ctrl "2"])) "Nth"])
   assert_eq! \-> table (&bs) \-> "| Keys | Action |\n|---|---|\n| F5, Ctrl+R | Reload |\n| Ctrl+1, Ctrl+2 | Nth |\n"
+
+#[cfg(test)]
+import std::collections::BTreeMap
+
+#[cfg(test)]
+keys_of : Vec<(&str, Vec<&str>)> -> BTreeMap<String, Vec<String>>
+keys_of pairs = pairs |> .into_iter |> .map (\kv -> (kv.0.to_string (), kv.1 |> .into_iter |> .map (\a -> a.to_string ()) |> .collect : Vec<String>)) |> .collect
+
+test "action names: snake_case constructors, numbers appended, each once"
+  assert_eq! \-> name_of Action::NewTab \-> "new_tab"
+  assert_eq! \-> name_of (Action::SelectTab 3) \-> "select_tab_3"
+  assert_eq! \-> name_of Action::ZoomReset \-> "zoom_reset"
+  names = bindings () |> .iter |> .map (\b -> name_of b.action) |> .collect : Vec<String>
+  mut unique = names.clone ()
+  unique.sort ()
+  unique.dedup ()
+  assert_eq! \-> unique.len () \-> names.len ()
+
+test "accelerators parse in the README's spelling, any case, and every default label reads back"
+  assert_eq! \-> chord_of "Ctrl+Shift+T" \-> Ok (with_ctrl_shift "t")
+  assert_eq! \-> chord_of " control + pgdn " \-> Ok (with_ctrl "Page_Down")
+  assert_eq! \-> chord_of "alt+left" \-> Ok (with_alt "Left")
+  assert_eq! \-> chord_of "f12" \-> Ok (bare "F12")
+  for b in bindings ().iter ()
+    for c in b.keys.iter ()
+      assert_eq! \-> chord_of (&label c) \-> Ok (c.clone ())
+
+test "a bad accelerator says what is wrong"
+  assert! \-> chord_of "" |> .is_err
+  assert! \-> chord_of "Ctrl+" |> .unwrap_err |> .contains "no key"
+  assert! \-> chord_of "Hyper+T" |> .unwrap_err |> .contains "not a modifier"
+  assert! \-> chord_of "Ctrl+Ctrl+T" |> .unwrap_err |> .contains "twice"
+  assert! \-> chord_of "Ctrl+Banana" |> .unwrap_err |> .contains "not a key"
+  assert! \-> chord_of "F25" |> .is_err
+
+test "a remap replaces the action's keys and aliases; the rest stay"
+  bs = remap (&bindings ()) (&(keys_of (.to_vec ([("new_tab", .to_vec (["Ctrl+Y"])), ("zoom_in", .to_vec (["Alt+Up", "alt+UP"]))])))) |> .unwrap ()
+  find = \a -> bs |> .iter |> .find (\b -> b.action == a) |> .cloned |> .unwrap ()
+  assert_eq! \-> (find Action::NewTab).keys \-> .to_vec ([with_ctrl "y"])
+  zoom = find Action::ZoomIn
+  assert_eq! \-> zoom.keys \-> .to_vec ([with_alt "Up"])
+  assert! \-> zoom.aliases.is_empty ()
+  assert_eq! \-> find Action::CloseTab \-> (bindings () |> .into_iter |> .find (\b -> b.action == Action::CloseTab) |> .unwrap ())
+  assert_eq! \-> bs.len () \-> bindings ().len ()
+
+test "an empty list unbinds the action"
+  bs = remap (&bindings ()) (&(keys_of (.to_vec ([("print", Vec::new ())])))) |> .unwrap ()
+  assert! \-> bs |> .iter |> .any (\b -> b.action == Action::Print && b.keys.is_empty ())
+
+test "an unknown action is an error, and nothing is applied"
+  errs = remap (&bindings ()) (&(keys_of (.to_vec ([("new_tab", .to_vec (["Ctrl+Y"])), ("launch_rockets", .to_vec (["Ctrl+K"]))])))) |> .unwrap_err
+  assert_eq! \-> errs \-> .to_vec ([KeymapError::UnknownAction (.to_string "launch_rockets")])
+  (keymap, why) = effective (&(keys_of (.to_vec ([("launch_rockets", .to_vec (["Ctrl+K"]))]))))
+  assert_eq! \-> keymap \-> bindings ()
+  assert_eq! \-> why.len () \-> 1
+
+test "a bad accelerator is an error naming the action"
+  errs = remap (&bindings ()) (&(keys_of (.to_vec ([("reload", .to_vec (["F5", "Ctrl+Banana"]))])))) |> .unwrap_err
+  case &errs[0] of
+    KeymapError::BadAccelerator { action, accel, detail } ->
+      assert_eq! \-> action \-> "reload"
+      assert_eq! \-> accel \-> "Ctrl+Banana"
+      assert! \-> detail.contains "not a key"
+    other -> panic! \-> "#{other:?}"
+  assert_eq! \-> errs.len () \-> 1
+
+test "a capture-phase key that types a letter needs Ctrl or Alt; a page-first one may be bare"
+  errs = remap (&bindings ()) (&(keys_of (.to_vec ([("new_tab", .to_vec (["t"])), ("find", .to_vec (["Shift+slash"]))])))) |> .unwrap_err
+  assert_eq! \-> errs.len () \-> 2
+  assert! \-> errs[0].to_string () |> .contains "types a character"
+  assert! \-> remap (&bindings ()) (&(keys_of (.to_vec ([("new_tab", .to_vec (["F2"])), ("source", .to_vec (["u"]))])))) |> .is_ok
+
+test "a chord on two actions is a conflict naming both, whatever the case; a swap is fine"
+  errs = remap (&bindings ()) (&(keys_of (.to_vec ([("new_tab", .to_vec (["Ctrl+W"]))])))) |> .unwrap_err
+  assert_eq! \-> errs \-> .to_vec ([KeymapError::Conflict { accel = .to_string "Ctrl+W", actions = .to_vec ([.to_string "new_tab", .to_string "close_tab"]) }])
+  assert_eq! \-> errs[0].to_string () \-> "keys: Ctrl+W is bound to new_tab and close_tab"
+  assert! \-> remap (&bindings ()) (&(keys_of (.to_vec ([("new_tab", .to_vec (["Ctrl+W"])), ("close_tab", .to_vec (["Ctrl+T"]))])))) |> .is_ok
+
+test "the settings page's text: keys joined, a list split"
+  b = bindings () |> .into_iter |> .find (\b -> b.action == Action::Reload) |> .unwrap ()
+  assert_eq! \-> keys_text (&b) \-> "F5, Ctrl+R"
+  assert_eq! \-> accels_of " F5 ,, Ctrl+R ," \-> .to_vec ([.to_string "F5", .to_string "Ctrl+R"])

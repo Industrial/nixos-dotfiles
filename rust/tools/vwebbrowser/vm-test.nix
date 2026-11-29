@@ -89,6 +89,8 @@
 # bookmarks survive. vwb:settings saves a typed homepage (title "Settings:
 # saved"); Ctrl+T then opens it (HOME-OK), and so does a restart; the key the
 # client's /etc/xdg file sets (developer_extras, locked) is never written.
+# Its keymap row for New tab saved as Ctrl+Y opens a tab at once (no
+# restart), and the next start applies the [keys] table again.
 # With VWEBBROWSER_UNLOAD_AFTER_MINUTES=1 a background tab is unloaded (the
 # log says so, and one WebKitWebProcess fewer runs); Ctrl+Tab back loads it
 # again (one more request for its page).
@@ -683,6 +685,49 @@ in
           as_alice_sql("delete from session_tabs")
           client.succeed(as_alice("${launch} >/dev/null 2>&1 &"))
           wait_title("HOME-OK")
+          close_and_wait("HOME-OK")
+          client.succeed(f"rm -f {user_cfg}")
+
+      with subtest("vwb:settings: a remapped New Tab key works at once, without a restart (#498)"):
+          page("home.html", "HOME-OK")
+          key("ctrl+l")
+          client.succeed(as_alice("xdotool type --delay 20 vwb:settings"))
+          key("Return")
+          wait_title("Settings")
+          key("ctrl+a")
+          client.succeed(as_alice("xdotool type --delay 20 https://${host}/home.html"))
+          # The eight free settings fields (developer_extras is locked by
+          # /etc/xdg, hardware acceleration by the environment), then the
+          # first keymap row: New tab.
+          for _ in range(8):
+              key("Tab")
+          key("ctrl+a")
+          client.succeed(as_alice("xdotool type --delay 20 Ctrl+Y"))
+          key("Return")
+          wait_title("Settings: saved")
+          client.screenshot("settings-keys")
+          client.succeed(f"grep -qx 'new_tab = \\[\"Ctrl+Y\"\\]' {user_cfg}")
+          # Live: Ctrl+Y opens a new tab (on the saved homepage) in this
+          # same browser.
+          key("ctrl+y")
+          wait_title("HOME-OK")
+          client.succeed(f"grep -q 'vwb:settings: Saved to {user_cfg}' {vwb_log}")
+          close_and_wait("HOME-OK")
+          # At the next start the table is applied from the file.
+          as_alice_sql("delete from session_tabs")
+          client.succeed(as_alice("${launch} >/dev/null 2>&1 &"))
+          wait_title("HOME-OK")
+          # Ctrl+Y makes a second tab: it goes to tree.html, and closing it
+          # leaves the first (had Ctrl+Y done nothing, Ctrl+W would close the
+          # only tab and quit).
+          key("ctrl+y")
+          key("ctrl+l")
+          client.succeed(as_alice("xdotool type --delay 20 https://${host}/tree.html"))
+          key("Return")
+          wait_title("T-r")
+          key("ctrl+w")
+          wait_title("HOME-OK")
+          client.succeed(f"grep -q 'keymap: 1 actions remapped' {vwb_log}")
           close_and_wait("HOME-OK")
           client.succeed(f"rm -f {user_cfg}")
 

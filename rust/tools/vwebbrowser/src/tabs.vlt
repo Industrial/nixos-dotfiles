@@ -1096,7 +1096,10 @@ palette_typed tab seq text =
     let outcome = ~palette_outcome(text.clone());
     let found = ~candidates_noted(outcome);
     let st = ~now();
-    let items = crate::palette::items(&crate::keymap::bindings(), &open_tabs(&st), tab, &found, &text);
+    let settings = ~live_settings();
+    // The keys in effect, so a remapped action shows its own key.
+    let (keymap, _) = crate::keymap::effective(&settings.keys);
+    let items = crate::palette::items(&keymap, &open_tabs(&st), tab, &found, &text);
     ~cmd(UiCmd::ShowPalette { seq, items });
     Flow::Continue
 
@@ -1986,11 +1989,46 @@ settings_saved args =
   effect!
     let tabs = ~Tabs;
     let before = ~live_settings();
-    let saved = ~crate::settingspage::save_now::<TabsError>(tabs.store.clone(), args, before);
+    let saved = ~crate::settingspage::save_now::<TabsError>(tabs.store.clone(), args, Settings::clone(&before));
     ~tabs.form.set::<TabsError, HNil>(saved.form.clone());
+    let rekeyed = saved.settings.as_ref().filter(|s| s.keys != before.keys).map(|s| s.keys.clone());
     ~settings_applied(saved.settings, saved.form.notice.unwrap_or_default());
+    ~keymap_rekeyed(rekeyed);
     ~refresh_page(crate::settingspage::PAGE);
     Flow::Continue
+
+-- Keymap (keymap.vlt): the settings' [keys] to the window. At start only
+-- when there is a table (the edge starts with the defaults); after a save
+-- whenever the table changed. A table that does not check out leaves the
+-- defaults, each error logged (vwb:settings shows them too).
+keymap_primed : Effect<(), TabsError, TabsEnv>
+keymap_primed =
+  effect!
+    let s = ~live_settings();
+    let keys = if s.keys.is_empty() { None } else { Some(s.keys.clone()) };
+    ~keymap_rekeyed(keys)
+
+keymap_rekeyed : Option<BTreeMap<String, Vec<String>>> -> Effect<(), TabsError, TabsEnv>
+keymap_rekeyed keys = case keys of
+  Some k -> keymap_sent k
+  None -> succeed (())
+
+keymap_sent : BTreeMap<String, Vec<String>> -> Effect<(), TabsError, TabsEnv>
+keymap_sent keys =
+  effect!
+    let (table, errors) = crate::keymap::effective(&keys);
+    let ok = errors.is_empty();
+    let note = if ok { format!("keymap: {} actions remapped", keys.len()) } else { format!("{}; the default keys stay", errors.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; ")) };
+    ~keymap_noted(ok, note);
+    ~cmd(UiCmd::SetKeymap(table))
+
+keymap_noted : bool -> String -> Effect<(), TabsError, TabsEnv>
+keymap_noted ok note =
+  if ok
+    effect!
+      ~crate::log::info::<TabsError>(note)
+  else
+    (warn_on note).map (\_ -> ())
 
 settings_applied : Option<Settings> -> String -> Effect<(), TabsError, TabsEnv>
 settings_applied next notice = case next of
@@ -2339,6 +2377,7 @@ start argv =
     ~cmd(UiCmd::Configure(view_config(&settings)));
     ~scripts_primed();
     ~darkmode_primed();
+    ~keymap_primed();
     ~crate::blocker::load::<TabsError>(settings.filter_dir.clone());
     ~cosmetic_loaded(settings.filter_dir.clone());
     ~user_content_started();
