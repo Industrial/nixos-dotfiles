@@ -1,0 +1,195 @@
+-- Privacy (#488): HTTPS-only, and what the session knows about the sites it
+-- let through insecurely. All pure; tabs.vlt keeps the Guard (in memory,
+-- never stored) and the edge applies the upgrade (gtk_edge/internal.rs).
+--
+--   HTTPS-only    a plain http page load is loaded as https instead
+--                 (`upgrade_of`): localhost, *.localhost and IP literals
+--                 are left alone. When the upgraded load fails, the tab
+--                 shows the interstitial (`interstitial`) in its place:
+--                 Retry, or "Continue to http (this session)", which lets
+--                 that host load over http until the browser exits.
+--   Guard         per session: the tabs whose load was upgraded (and from
+--                 which http address), the hosts whose certificate was
+--                 accepted with Proceed (#485), the hosts allowed over http.
+--                 The site panel says "Not secure" for both
+--                 (`connection_note`).
+--
+-- The interstitial's actions are `vwb-action:error/<verb>` (errorpages.vlt's
+-- page), so the edge trusts the generated page for them exactly as for the
+-- other error pages; Continue is honoured only for the tab's own failed
+-- upgrade (`continued`), never for an address a page supplies.
+
+import std::collections::{BTreeMap, BTreeSet}
+import url::Host
+import crate::nav::NavState
+import crate::pages::{Html, action_href, el, generated, join, link, text}
+import crate::ui::TabId
+
+-- The interstitial's "Continue to http" (`vwb-action:error/http`).
+export const CONTINUE : &str = "http"
+
+export const OVERRIDE_NOTE : &str = "Not secure: certificate accepted manually"
+
+export const HTTP_NOTE : &str = "Not secure: plain http allowed for this session"
+
+-- What the session let through: tab -> the http address its load was
+-- upgraded from (until a load commits), the hosts past a certificate
+-- warning, the hosts allowed over http.
+export data Guard { export upgrades BTreeMap<TabId, String>, export overridden BTreeSet<String>, export http BTreeSet<String> }
+  deriving (Debug, Clone, Default, PartialEq, Eq)
+
+-- Whether `u` is local: no host, localhost (or under .localhost), or an IP
+-- address.
+is_local : &url::Url -> bool
+is_local u = case u.host () of
+  Some (Host::Domain d) -> d.eq_ignore_ascii_case "localhost" || d.to_ascii_lowercase ().ends_with ".localhost"
+  Some _ -> true
+  None -> true
+
+-- The https address HTTPS-only loads in place of `uri`: None unless it is a
+-- plain http address of a site that is not local.
+export upgrade_of : &str -> Option<String>
+upgrade_of uri = case url::Url::parse uri of
+  Ok u -> upgraded (&u)
+  Err _ -> None
+
+upgraded : &url::Url -> Option<String>
+upgraded u =
+  if u.scheme () != "http" || is_local u
+    None
+  else
+    Some (format!("https{}", &u.as_str()[4..]))
+
+-- The host of an address, lower-cased ("" without one).
+export host_of : &str -> String
+host_of uri = crate::errorpages::host_of uri |> .to_ascii_lowercase
+
+-- `tab`'s load was upgraded from `from`.
+export upgraded_in : &Guard -> TabId -> String -> Guard
+upgraded_in g tab from =
+  mut next = g.clone ()
+  next.upgrades.insert tab from
+  next
+
+-- A load committed in `tab` (or the tab closed): no upgrade is pending.
+export settled_in : &Guard -> TabId -> Guard
+settled_in g tab =
+  mut next = g.clone ()
+  next.upgrades.remove (&tab)
+  next
+
+-- Proceed accepted the certificate of `host`.
+export overridden_for : &Guard -> String -> Guard
+overridden_for g host =
+  mut next = g.clone ()
+  next.overridden.insert host
+  next
+
+-- Continue allowed `host` over http.
+export http_for : &Guard -> String -> Guard
+http_for g host =
+  mut next = g.clone ()
+  next.http.insert host
+  next
+
+-- The http address `tab` was upgraded from, when `failed` (the address its
+-- load failed on) is that upgrade: same host. None for any other failure.
+export failed_upgrade : &Guard -> TabId -> &str -> Option<String>
+failed_upgrade g tab failed = case g.upgrades.get (&tab) of
+  Some from -> if host_of from == host_of failed && !(host_of failed).is_empty ()
+    Some (from.clone ())
+  else
+    None
+  None -> None
+
+-- What Continue does in a tab whose machine is in `state`: the http address
+-- to load, only while the tab failed on its own upgrade.
+export continued : &Guard -> TabId -> &NavState -> Option<String>
+continued g tab state = case state of
+  NavState::Failed { uri, .. } -> failed_upgrade g tab uri
+  NavState::TlsFailed { uri } -> failed_upgrade g tab uri
+  _ -> None
+
+-- The site panel's connection line when the session let the page's site
+-- through insecurely (None: the scheme tells the truth).
+export connection_note : &Guard -> &str -> Option<String>
+connection_note g uri =
+  host = host_of uri
+  scheme = crate::pages::scheme_of uri |> .unwrap_or_default
+  if scheme == "https" && g.overridden.contains (&host)
+    Some (.to_string OVERRIDE_NOTE)
+  else if scheme == "http" && g.http.contains (&host)
+    Some (.to_string HTTP_NOTE)
+  else
+    None
+
+-- The interstitial
+
+-- Its title (the window shows it).
+export interstitial_title : &str -> String
+interstitial_title host = "HTTPS-ONLY: #{host}"
+
+para : &'static str -> Vec<Html> -> Html
+para kind content = el "p" (.to_vec ([("class", .to_string kind)])) content
+
+-- The page for a tab whose upgrade of `from` failed: why, the address, and
+-- Retry (https again) or Continue (http, for the session).
+export interstitial : &str -> String
+interstitial from =
+  host = host_of from
+  title = interstitial_title (&host)
+  heading = el "h1" (Vec::new ()) (.to_vec ([text (&title)]))
+  why = el "p" (Vec::new ()) (.to_vec ([text "This site did not answer over HTTPS, the encrypted connection. Over plain http, what you send and receive can be read and changed on the way."]))
+  address = para "meta" (.to_vec ([el "code" (Vec::new ()) (.to_vec ([text from]))]))
+  retry = link (text "Retry") (action_href crate::errorpages::PAGE crate::errorpages::RETRY (Vec::new ()))
+  onward = link (text "Continue to http (this session)") (action_href crate::errorpages::PAGE CONTINUE (Vec::new ()))
+  actions = para "actions" (.to_vec ([retry, text " ", onward]))
+  generated (&title) (join (.to_vec ([heading, why, address, actions])))
+
+#[cfg(test)]
+s : &str -> String
+s x = x.to_string ()
+
+test "plain http is upgraded to https; local addresses and other schemes are not"
+  assert_eq! \-> upgrade_of "http://site.test/a?b=1#c" \-> Some (s "https://site.test/a?b=1#c")
+  assert_eq! \-> upgrade_of "HTTP://Site.Test" \-> Some (s "https://site.test/")
+  assert_eq! \-> upgrade_of "http://site.test:8080/" \-> Some (s "https://site.test:8080/")
+  assert_eq! \-> upgrade_of "https://site.test/" \-> None
+  assert_eq! \-> upgrade_of "http://localhost:4001/search?q=x" \-> None
+  assert_eq! \-> upgrade_of "http://app.localhost/" \-> None
+  assert_eq! \-> upgrade_of "http://127.0.0.1/" \-> None
+  assert_eq! \-> upgrade_of "http://[::1]:8000/" \-> None
+  assert_eq! \-> upgrade_of "http://10.0.0.2/" \-> None
+  assert_eq! \-> upgrade_of "vwb:history" \-> None
+  assert_eq! \-> upgrade_of "about:blank" \-> None
+  assert_eq! \-> upgrade_of "not a url" \-> None
+
+test "a failure is the tab's upgrade only on the upgraded host; a commit settles it"
+  t = TabId { id = 1 }
+  g = upgraded_in (&(Guard::default ())) t (s "http://plain.test/")
+  assert_eq! \-> failed_upgrade (&g) t "https://plain.test/" \-> Some (s "http://plain.test/")
+  assert_eq! \-> failed_upgrade (&g) t "https://other.test/" \-> None
+  assert_eq! \-> failed_upgrade (&g) (TabId { id = 2 }) "https://plain.test/" \-> None
+  assert_eq! \-> failed_upgrade (&(settled_in (&g) t)) t "https://plain.test/" \-> None
+
+test "Continue answers only a tab that failed on its own upgrade"
+  t = TabId { id = 3 }
+  g = upgraded_in (&(Guard::default ())) t (s "http://plain.test/x")
+  failed = NavState::Failed { uri = s "https://plain.test/x", reason = s "refused" }
+  assert_eq! \-> continued (&g) t (&failed) \-> Some (s "http://plain.test/x")
+  assert_eq! \-> continued (&g) t (&(NavState::Loaded { uri = s "https://plain.test/x" })) \-> None
+  assert_eq! \-> continued (&(Guard::default ())) t (&failed) \-> None
+
+test "the panel says Not secure for a certificate accepted manually and for allowed http"
+  g = http_for (&(overridden_for (&(Guard::default ())) (s "untrusted.test"))) (s "plain.test")
+  assert_eq! \-> connection_note (&g) "https://untrusted.test/p" \-> Some (s OVERRIDE_NOTE)
+  assert_eq! \-> connection_note (&g) "http://plain.test/" \-> Some (s HTTP_NOTE)
+  assert_eq! \-> connection_note (&g) "https://site.test/" \-> None
+  assert_eq! \-> connection_note (&g) "https://plain.test/" \-> None
+
+test "the interstitial names the host and links only its own actions"
+  page = interstitial "http://plain.test/p?a=<b>"
+  assert! \-> page.contains "<title>HTTPS-ONLY: plain.test</title>"
+  assert! \-> page.contains "vwb-action:error/retry"
+  assert! \-> page.contains "vwb-action:error/http"
+  assert! \-> !page.contains "<b>"

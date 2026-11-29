@@ -80,7 +80,9 @@ requests and draws the bar.
 The button left of the address bar (its lock shows HTTPS) or Ctrl+I opens
 the panel for the selected tab's site:
 
-- the connection (encrypted, not encrypted, a file, a browser page);
+- the connection (encrypted, not encrypted, a file, a browser page; "Not
+  secure" for a certificate accepted with Proceed or http allowed by the
+  HTTPS-only page);
 - JavaScript on/off for the site (`site_settings.javascript`): each web view
   has its own WebKit settings, set for the target's site before every
   navigation, so the switch holds across tabs and restarts;
@@ -234,6 +236,20 @@ registered as local, display-isolated and no-access. Internal pages run no
 script (their CSP forbids it), and everything they show from the web (file
 names, URLs) is escaped.
 
+## HTTPS-only
+
+On by default (`https_only`). A plain `http://` page load is never made:
+the browser loads the `https://` address instead. That covers typed and
+restored addresses, links, forms, back and forward, and redirects
+(`decide-policy`), plus a script's main-frame navigation, which is stopped
+as it starts. Localhost, `*.localhost` and IP addresses are left alone.
+When the https load fails, the tab shows "HTTPS-ONLY: <host>" with Retry and
+"Continue to http (this session)". Continue lets that host load over http
+until the browser exits. It is never stored, and the site panel and its
+button say "Not secure" for it. The same goes for a site whose certificate
+was accepted with Proceed. `src/privacy.vlt` decides, and
+`src/gtk_edge/internal.rs` upgrades.
+
 ## Error pages and sign-in
 
 A page that does not load shows why (the site did not answer, no such file,
@@ -276,5 +292,10 @@ nothing is saved or logged.
 ## Known gaps (for 0.2)
 
 - Back and Forward are always enabled, even with no history.
+- WebKitGTK's `decide-policy` cannot tell a frame's navigation from the
+  page's. A link clicked inside an iframe to a site with JavaScript off
+  turns the page's JavaScript off until the next main-frame load. A plain
+  http link or form inside a frame is upgraded as a page load, and the tab
+  goes there.
 - `beforeunload` handlers do not run when a tab is closed.
 - Single instance and `--new-tab` wait on a local transport for id_effect RPC.

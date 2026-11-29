@@ -18,8 +18,9 @@ export newtype TabId = TabId { export id u64 }
 
 -- How every web view is set up, from the Settings (sent once, at start).
 -- `block_third_party_cookies` is the session's cookie policy, for every
--- site alike.
-export data ViewConfig { export hardware_acceleration bool, export developer_extras bool, export block_third_party_cookies bool }
+-- site alike. `https_only`: plain http page loads are loaded as https
+-- (privacy.vlt), except for the hosts AllowHttp let through.
+export data ViewConfig { export hardware_acceleration bool, export developer_extras bool, export block_third_party_cookies bool, export https_only bool }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- A content-blocker list for the window's filter store: the JSON file and
@@ -171,6 +172,8 @@ export data TreeSnapshot { export rows Vec<TabRow>, export selected Option<TabId
 --                  before each navigation (and at once for its page)
 --   ClearSiteData  remove the cookies, storage and caches WebKit keeps for
 --                  the site `host`; answered by SiteDataCleared
+--   AllowHttp      plain http is allowed for `host` until the browser exits
+--                  (the HTTPS-only interstitial's Continue; never stored)
 --   Quit           close the window and end the GTK main loop
 export data UiCmd
   = OpenTab { id TabId, url String, load bool }
@@ -210,6 +213,7 @@ export data UiCmd
   | ShowSitePanel { tab TabId, panel SitePanel }
   | ScriptsOff (Vec<String>)
   | ClearSiteData String
+  | AllowHttp String
   | Quit
   deriving (Debug, Clone, PartialEq)
 
@@ -275,6 +279,10 @@ export data UiCmd
 -- tab's site (its blocking switch is BlockingToggled, like the shield).
 -- SiteDataCleared answers ClearSiteData: how many of WebKit's records for
 -- the site were removed, or why it failed.
+--
+-- HTTPS-only (privacy.vlt): HttpsUpgraded is a plain http page load of
+-- the tab that the edge loaded as https instead; `from` is the http
+-- address (the interstitial offers it when the https load fails).
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -333,6 +341,7 @@ export data UiEvent
   | PermissionRevoked TabId PermissionKind
   | SiteDataClearRequested TabId
   | SiteDataCleared { host String, removed usize, error Option<String> }
+  | HttpsUpgraded { tab TabId, from String }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all

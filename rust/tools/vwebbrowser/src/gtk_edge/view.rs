@@ -417,7 +417,23 @@ pub(super) fn content_manager(shared: &Shared, tab: Option<TabId>) -> UserConten
 
 /// `view` loads `url`, now or, while filter lists are still loading, once
 /// they all are.
+/// A plain http address is loaded as https under HTTPS-only (HttpsUpgraded).
 pub(super) fn load(shared: &Shared, view: &WebView, url: &str) {
+    match internal::upgraded(shared, url) {
+        Some(https) => {
+            let tag = shared.tags.borrow().get(view).cloned();
+            if let Some(tag) = tag {
+                let from = url.to_string();
+                tag.emit(shared, move |tab| UiEvent::HttpsUpgraded { tab, from });
+            }
+            load_as_is(shared, view, &https);
+        }
+        None => load_as_is(shared, view, url),
+    }
+}
+
+/// `load`, with no HTTPS-only check (`url` is already the upgrade).
+pub(super) fn load_as_is(shared: &Shared, view: &WebView, url: &str) {
     // The browser's own load: the gate lets an internal page through.
     let tag = shared.tags.borrow().get(view).cloned();
     if let Some(tag) = tag {
@@ -583,6 +599,19 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_load_changed(move |view, event| {
         let uri = text(view.uri());
+        // HTTPS-only, for the main frame (load-changed is its alone): a
+        // plain http load that got past decide-policy (a script's, or a
+        // frame-like `Other` navigation) is stopped before it commits and
+        // loaded as https, once the signal has returned.
+        if matches!(event, LoadEvent::Started | LoadEvent::Redirected)
+            && let Some(https) = internal::upgraded(&s, &uri)
+        {
+            view.stop_loading();
+            t.emit(&s, move |tab| UiEvent::HttpsUpgraded { tab, from: uri });
+            let (s2, v) = (s.clone(), view.clone());
+            glib::idle_add_local_once(move || load_as_is(&s2, &v, &https));
+            return;
+        }
         // The main frame's JavaScript follows its site as the load starts,
         // is redirected and commits (a frame's navigation may have set it).
         if matches!(
@@ -635,7 +664,7 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
     // Every navigation passes the internal-pages gate (internal.rs).
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_decide_policy(move |view, decision, kind| {
-        let handled = internal::decide(&t, &s, decision, kind);
+        let handled = internal::decide(view, &t, &s, decision, kind);
         if !handled {
             scripts_before(&s, view, decision, kind);
         }

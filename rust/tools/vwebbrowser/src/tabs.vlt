@@ -36,7 +36,8 @@ import std::collections::BTreeMap
 import std::sync::Arc
 import std::sync::atomic::{AtomicU64, Ordering}
 import std::time::Duration
-import id_effect::{Effect, ExitKind, HNil, Layer, Queue, Scope, Stream, SubscriptionRef, SupervisorPolicy, caps, effect, fail, hlist, succeed, supervised}
+import id_effect::{Effect, ExitKind, HNil, Layer, Queue, Ref, Scope, Stream, SubscriptionRef, SupervisorPolicy, caps, effect, fail, hlist, succeed, supervised}
+import crate::privacy::Guard
 import id_effect_process::{ExitReason, ProcessNode}
 import crate::error::UiError
 import crate::log::Log
@@ -76,13 +77,14 @@ export initial : State
 initial = State { tree = crate::tabtree::empty (), tabs = BTreeMap::new (), selected = None, closed = Vec::new () }
 
 -- The capability: the one cell the State lives in, and the address bar's
--- edits waiting for their suggestions (suggest.vlt).
+-- edits waiting for their suggestions (suggest.vlt), and what the session
+-- let through insecurely (privacy.vlt; in memory only, never saved).
 #[derive(Clone)]
-export data Tabs { export cell SubscriptionRef<State>, export typed crate::suggest::Typed }
+export data Tabs { export cell SubscriptionRef<State>, export typed crate::suggest::Typed, export lenience Ref<Guard> }
 
 -- A fresh, empty Tabs.
 export fresh : Tabs
-fresh = Tabs { cell = SubscriptionRef::new (initial ()), typed = crate::suggest::fresh () }
+fresh = Tabs { cell = SubscriptionRef::new (initial ()), typed = crate::suggest::fresh (), lenience = Ref::new (Guard::default ()) }
 
 export type TabsCell = caps!(Tabs)
 
@@ -145,7 +147,7 @@ export data Flow
 
 -- How web views are set up, from the settings.
 export view_config : &Settings -> ViewConfig
-view_config s = ViewConfig { hardware_acceleration = s.hardware_acceleration == HwAccel::Always, developer_extras = s.developer_extras, block_third_party_cookies = s.block_third_party_cookies }
+view_config s = ViewConfig { hardware_acceleration = s.hardware_acceleration == HwAccel::Always, developer_extras = s.developer_extras, block_third_party_cookies = s.block_third_party_cookies, https_only = s.https_only }
 
 -- The sidebar's view of `st`.
 export snapshot : &State -> TreeSnapshot
@@ -526,6 +528,7 @@ committed id =
     let info = info_of(&st, id)?;
     let now_committed = matches!(info.state, NavState::Committed { .. });
     let uri = crate::nav::display_uri(&info.state).to_string();
+    ~relaxed(move |g| crate::privacy::settled_in(&g, id));
     ~visit_noted(id, uri.clone(), now_committed);
     ~zoom_applied(id, uri);
     flow
@@ -961,8 +964,81 @@ panel_for id uri =
     let host = crate::blocker::host_of(&uri);
     let site = ~crate::sitepanel::settings_at::<TabsError>(host.clone());
     let panel = crate::sitepanel::panel_of(&uri, host, &site, settings.block_third_party_cookies);
-    ~cmd(UiCmd::ShowSitePanel { tab: id, panel });
+    let g = ~lenient();
+    let note = crate::privacy::connection_note(&g, &uri);
+    ~noted_panel(id, &uri, note.clone());
+    let connection = note.unwrap_or(panel.connection.clone());
+    ~cmd(UiCmd::ShowSitePanel { tab: id, panel: crate::ui::SitePanel { connection, ..panel } });
     Flow::Continue
+
+-- A panel that says "Not secure" for what the session let through is
+-- logged (the host and the line), so it can be checked.
+noted_panel : TabId -> &str -> Option<String> -> Effect<(), TabsError, TabsEnv>
+noted_panel id uri note = case note of
+  Some line -> info_noted ("tab #{id.id}: site panel for #{crate::privacy::host_of uri}: #{line}")
+  None -> succeed (())
+
+-- HTTPS-only (privacy.vlt).
+
+-- The session's Guard.
+lenient : Effect<Guard, TabsError, TabsEnv>
+lenient =
+  effect!
+    let tabs = ~Tabs;
+    ~tabs.lenience.get::<TabsError, HNil>()
+
+-- The Guard, changed by `f`.
+relaxed : given <F: FnOnce(Guard) -> Guard + Send + 'static> F -> Effect<(), TabsError, TabsEnv>
+relaxed f =
+  effect!
+    let tabs = ~Tabs;
+    ~tabs.lenience.update::<TabsError, HNil>(f)
+
+-- The edge loaded https in place of the tab's http address `from`.
+https_upgraded : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
+https_upgraded tab from =
+  effect!
+    ~crate::log::debug::<TabsError>(format!("tab {}: {} upgraded to https", tab.id, crate::privacy::host_of(&from)));
+    ~relaxed(move |g| crate::privacy::upgraded_in(&g, tab, from));
+    Flow::Continue
+
+-- The page a failed load shows: the interstitial when it was the tab's
+-- upgrade, else `page` (the error page).
+failure_html : TabId -> String -> String -> Effect<String, TabsError, TabsEnv>
+failure_html tab uri page =
+  effect!
+    let g = ~lenient();
+    ~upgrade_page(tab, crate::privacy::failed_upgrade(&g, tab, &uri), page)
+
+upgrade_page : TabId -> Option<String> -> String -> Effect<String, TabsError, TabsEnv>
+upgrade_page tab from page = case from of
+  Some http -> (info_noted ("tab #{tab.id}: #{crate::privacy::host_of (&http)} has no https; asking before plain http")).map (move \_ -> crate::privacy::interstitial (&http))
+  None -> succeed page
+
+-- The interstitial's Continue: the host is allowed over http for the
+-- session, and the tab loads the http address it was upgraded from.
+http_continue : TabId -> Effect<Flow, TabsError, TabsEnv>
+http_continue tab =
+  effect!
+    let st = ~now();
+    let info = info_of(&st, tab)?;
+    let g = ~lenient();
+    ~http_allowed(tab, crate::privacy::continued(&g, tab, &info.state))
+
+http_allowed : TabId -> Option<String> -> Effect<Flow, TabsError, TabsEnv>
+http_allowed tab from = case from of
+  Some http -> allow_http tab http
+  None -> debug_on ("tab #{tab.id}: nothing to continue to here; the page has moved on")
+
+allow_http : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
+allow_http tab http =
+  effect!
+    let host = crate::privacy::host_of(&http);
+    ~crate::log::warn::<TabsError>(format!("tab {}: plain http allowed for {}, for this session", tab.id, host));
+    let h = host.clone();
+    ~relaxed(move |g| crate::privacy::http_for(&g, h));
+    ~cmd(UiCmd::AllowHttp(host));
+    ~sent(UiCmd::Navigate(tab, http))
 
 -- The tab's site, for a panel control (None: a page with no site).
 site_of : TabId -> Effect<Option<String>, TabsError, TabsEnv>
@@ -1350,7 +1426,7 @@ load_failed tab uri problem message =
   effect!
     let flow = ~nav_event(tab, NavEvent::LoadFailed(format!("{}: {}", uri, message)));
     ~crate::log::info::<TabsError>(format!("tab {}: {} did not load ({:?}): {}", tab.id, crate::errorpages::host_of(&uri), problem, message));
-    let html = crate::errorpages::failure_page(&uri, problem, &message);
+    let html = ~failure_html(tab, uri.clone(), crate::errorpages::failure_page(&uri, problem, &message));
     ~cmd(UiCmd::ShowErrorPage { tab, uri, html });
     flow
 
@@ -1361,7 +1437,7 @@ tls_failed tab uri certificate problems =
   effect!
     let flow = ~nav_event(tab, NavEvent::TlsError);
     ~crate::log::warn::<TabsError>(format!("tab {}: the certificate of {} is not accepted ({})", tab.id, crate::errorpages::host_of(&uri), crate::errorpages::problem_names(&problems)));
-    let html = crate::errorpages::tls_page(&uri, &certificate, &problems);
+    let html = ~failure_html(tab, uri.clone(), crate::errorpages::tls_page(&uri, &certificate, &problems));
     ~cmd(UiCmd::ShowErrorPage { tab, uri, html });
     flow
 
@@ -1369,6 +1445,13 @@ tls_failed tab uri certificate problems =
 -- address is the one it failed on, and Proceed needs a TLS failure.
 error_action : TabId -> crate::pages::Action -> Effect<Flow, TabsError, TabsEnv>
 error_action tab action =
+  if action.verb == crate::privacy::CONTINUE
+    http_continue tab
+  else
+    error_answer tab action
+
+error_answer : TabId -> crate::pages::Action -> Effect<Flow, TabsError, TabsEnv>
+error_answer tab action =
   effect!
     let st = ~now();
     let info = info_of(&st, tab)?;
@@ -1384,6 +1467,8 @@ proceeded : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
 proceeded tab host =
   effect!
     ~crate::log::warn::<TabsError>(format!("tab {}: proceeding to {} despite its certificate, for this session", tab.id, host));
+    let h = host.to_ascii_lowercase();
+    ~relaxed(move |g| crate::privacy::overridden_for(&g, h));
     ~sent(UiCmd::AllowCertificate(tab))
 
 -- A site asks for a user name and password: the dialog, with its words.
@@ -1525,6 +1610,7 @@ handle event = case event of
   UiEvent::PermissionRevoked id kind -> revoke id kind
   UiEvent::SiteDataClearRequested id -> clear_site id
   UiEvent::SiteDataCleared { host, removed, error } -> site_cleared host removed error
+  UiEvent::HttpsUpgraded { tab, from } -> https_upgraded tab from
 
 -- An event that failed: dropped (stale tab, silent machine) or, when the
 -- window refused a command, the end of the program.

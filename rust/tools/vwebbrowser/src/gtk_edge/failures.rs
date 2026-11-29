@@ -177,6 +177,10 @@ pub(super) fn allow(shared: &Shared, view: &WebView) {
     if let Some(session) = view.network_session() {
         session.allow_tls_certificate_for_host(&certificate, &host);
     }
+    shared
+        .overridden
+        .borrow_mut()
+        .insert(host.to_ascii_lowercase());
     view::load(shared, view, &uri);
 }
 

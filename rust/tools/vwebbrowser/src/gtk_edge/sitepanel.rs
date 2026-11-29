@@ -22,9 +22,15 @@ use webkit6::{
 use super::Shared;
 use crate::ui::{SitePanel, TabId, UiEvent};
 
-/// The button's icon and tooltip, by how the page is connected.
-fn icon_of(uri: &str) -> (&'static str, &'static str) {
-    if uri.starts_with("https://") {
+/// The button's icon and tooltip, by how the page is connected:
+/// `overridden` when its site's certificate was accepted with Proceed.
+fn icon_of(uri: &str, overridden: bool) -> (&'static str, &'static str) {
+    if uri.starts_with("https://") && overridden {
+        (
+            "channel-insecure-symbolic",
+            "Site settings: not secure, certificate accepted manually (Ctrl+I)",
+        )
+    } else if uri.starts_with("https://") {
         (
             "channel-secure-symbolic",
             "Site settings: encrypted connection (Ctrl+I)",
@@ -52,7 +58,7 @@ pub(super) struct Panel {
 
 impl Panel {
     pub(super) fn build(shared: &Rc<Shared>) -> Self {
-        let (icon, tip) = icon_of("");
+        let (icon, tip) = icon_of("", false);
         let button = gtk::Button::from_icon_name(icon);
         button.set_tooltip_text(Some(tip));
         let popover = gtk::Popover::new();
@@ -73,8 +79,10 @@ impl Panel {
     }
 
     /// The icon for the selected tab's address.
-    pub(super) fn icon_for(&self, uri: &str) {
-        let (icon, tip) = icon_of(uri);
+    pub(super) fn icon_for(&self, shared: &Shared, uri: &str) {
+        let host = crate::privacy::host_of(uri);
+        let overridden = shared.overridden.borrow().contains(&host);
+        let (icon, tip) = icon_of(uri, overridden);
         self.button.set_icon_name(icon);
         self.button.set_tooltip_text(Some(tip));
     }
@@ -340,8 +348,21 @@ mod tests {
 
     #[test]
     fn the_icon_follows_the_connection() {
-        assert_eq!(icon_of("https://site.test/").0, "channel-secure-symbolic");
-        assert_eq!(icon_of("http://site.test/").0, "channel-insecure-symbolic");
-        assert_eq!(icon_of("vwb:history").0, "dialog-information-symbolic");
+        assert_eq!(
+            icon_of("https://site.test/", false).0,
+            "channel-secure-symbolic"
+        );
+        assert_eq!(
+            icon_of("https://site.test/", true).0,
+            "channel-insecure-symbolic"
+        );
+        assert_eq!(
+            icon_of("http://site.test/", false).0,
+            "channel-insecure-symbolic"
+        );
+        assert_eq!(
+            icon_of("vwb:history", false).0,
+            "dialog-information-symbolic"
+        );
     }
 }

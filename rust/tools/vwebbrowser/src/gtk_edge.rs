@@ -169,6 +169,12 @@ struct Shared {
     auths: RefCell<failures::Auths>,
     /// Permission requests waiting for the program, and the bar's asks.
     permissions: permissions::Pending,
+    /// HTTPS-only: the hosts `AllowHttp` let load over plain http (this
+    /// session only).
+    http_allowed: RefCell<HashSet<String>>,
+    /// The hosts whose certificate was accepted with Proceed (this session
+    /// only): the site button shows them as not secure.
+    overridden: RefCell<HashSet<String>>,
 }
 
 impl Shared {
@@ -324,7 +330,7 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
                 w.dropdown.set_text(&w.entry, &text);
             }
             if shared.selected.get() == Some(tab) {
-                w.site.icon_for(&text);
+                w.site.icon_for(&shared, &text);
             }
             reg.addresses.insert(tab, text);
         }
@@ -425,6 +431,9 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
         }
         UiCmd::ScriptsOff(hosts) => view::scripts_off(&shared, hosts),
         UiCmd::ClearSiteData(host) => sitepanel::clear(&shared, &session(reg), host),
+        UiCmd::AllowHttp(host) => {
+            shared.http_allowed.borrow_mut().insert(host);
+        }
         UiCmd::Quit => {}
     }
 }
@@ -496,7 +505,7 @@ fn select(reg: &mut Registry, w: &Widgets, tab: TabId) {
     w.dropdown.close();
     w.dropdown.set_text(&w.entry, &address);
     w.site.close();
-    w.site.icon_for(&address);
+    w.site.icon_for(shared, &address);
     w.entry
         .set_progress_fraction(reg.progress.get(&tab).copied().unwrap_or(0.0));
     shared.title_window(&view.title().map(|t| t.to_string()).unwrap_or_default());
@@ -992,6 +1001,8 @@ pub fn run(address: Option<String>) -> ExitCode {
         tags: RefCell::new(HashMap::new()),
         requests: RefCell::new(HashMap::new()),
         downloads: downloads::Downloads::default(),
+        http_allowed: RefCell::new(HashSet::new()),
+        overridden: RefCell::new(HashSet::new()),
     });
     REGISTRY.with(|cell| {
         *cell.borrow_mut() = Some(Registry {
