@@ -55,6 +55,7 @@ use webkit6::prelude::*;
 use webkit6::{NetworkSession, URISchemeRequest, WebView};
 
 use crate::app;
+use crate::keymap::{self, Action, Chord, Phase};
 use crate::error::UiError;
 use crate::ui::{self, TabId, Ui, UiCmd, UiEvent, UiEvents, UiPort, ViewConfig, ZoomStep};
 
@@ -586,157 +587,110 @@ fn persistent_session() -> NetworkSession {
     session
 }
 
-/// One window-wide shortcut: `trigger` in GTK's syntax (`|` for
-/// alternatives), handled before the web view or the address bar sees it.
-fn shortcut(
-    controller: &gtk::ShortcutController,
-    trigger: &str,
-    shared: &Rc<Shared>,
-    act: impl Fn(&Shared) + 'static,
-) {
-    let s = Rc::clone(shared);
-    let action = gtk::CallbackAction::new(move |_, _| {
-        act(&s);
-        glib::Propagation::Stop
-    });
-    controller.add_shortcut(gtk::Shortcut::new(
-        gtk::ShortcutTrigger::parse_string(trigger),
-        Some(action),
-    ));
+/// A keymap chord in GTK's trigger syntax; a letter matches either case
+/// (`|` separates the alternatives).
+fn trigger(chord: &Chord) -> String {
+    let mods = format!(
+        "{}{}{}",
+        if chord.ctrl { "<Control>" } else { "" },
+        if chord.shift { "<Shift>" } else { "" },
+        if chord.alt { "<Alt>" } else { "" },
+    );
+    let key = chord.key.as_str();
+    let letter = key.len() == 1 && key.chars().all(|c| c.is_ascii_alphabetic());
+    if letter {
+        format!(
+            "{mods}{}|{mods}{}",
+            key.to_ascii_lowercase(),
+            key.to_ascii_uppercase()
+        )
+    } else {
+        format!("{mods}{key}")
+    }
 }
 
-/// A permission-bar key: true when the bar took it.
-type BarKey = fn(&Shared) -> bool;
+/// What a keymap action does; false when the key is not ours this time
+/// (it goes on to the focused widget or the page).
+fn act(s: &Shared, action: Action) -> bool {
+    match action {
+        Action::NewTab => s.outbox.emit(UiEvent::NewTabRequested),
+        Action::CloseTab => s.emit_for_selected(UiEvent::CloseRequested),
+        Action::ReopenClosed => s.outbox.emit(UiEvent::ReopenClosedRequested),
+        Action::FocusAddress => s.outbox.emit(UiEvent::FocusAddressRequested),
+        Action::Reload => s.emit_for_selected(UiEvent::ReloadRequested),
+        Action::Back => s.emit_for_selected(UiEvent::BackRequested),
+        Action::Forward => s.emit_for_selected(UiEvent::ForwardRequested),
+        Action::Home => s.emit_for_selected(UiEvent::HomeRequested),
+        Action::NextTab => s.outbox.emit(UiEvent::NextTabRequested),
+        Action::PrevTab => s.outbox.emit(UiEvent::PrevTabRequested),
+        Action::SelectTab(n) => s.outbox.emit(UiEvent::SelectNthRequested(n)),
+        Action::SelectLast => s.outbox.emit(UiEvent::SelectLastRequested),
+        Action::History => s.outbox.emit(UiEvent::HistoryRequested),
+        Action::Downloads => s.outbox.emit(UiEvent::DownloadsRequested),
+        Action::Bookmark => s.emit_for_selected(UiEvent::BookmarkRequested),
+        Action::Bookmarks => s.outbox.emit(UiEvent::BookmarksRequested),
+        // Zoom and view source go through the program, the other page
+        // tools stay here (gtk_edge/pagetools.rs).
+        Action::ZoomIn => s.emit_for_selected(|id| UiEvent::ZoomRequested(id, ZoomStep::In)),
+        Action::ZoomOut => s.emit_for_selected(|id| UiEvent::ZoomRequested(id, ZoomStep::Out)),
+        Action::ZoomReset => s.emit_for_selected(|id| UiEvent::ZoomRequested(id, ZoomStep::Reset)),
+        Action::Source => s.emit_for_selected(UiEvent::SourceRequested),
+        Action::SitePanel => s.emit_for_selected(UiEvent::SitePanelRequested),
+        Action::Find => {
+            if let Some(w) = s.widgets.get() {
+                w.tools.open();
+            }
+        }
+        Action::FindNext | Action::FindPrev => {
+            if let Some(w) = s.widgets.get() {
+                w.tools.step(&w.stack, action == Action::FindPrev);
+            }
+        }
+        Action::Print => pagetools::print(s),
+        Action::Fullscreen => pagetools::toggle_fullscreen(s),
+        Action::Inspector => pagetools::inspector(s),
+        // The permission bar's keys, while it shows a request.
+        Action::Allow => return permissions::answer(s, true),
+        Action::Deny => return permissions::answer(s, false),
+        Action::Remember => return permissions::toggle_remember(s),
+        Action::Escape => return pagetools::escape(s),
+    }
+    true
+}
 
+/// The window-wide shortcuts, built from the keymap (src/keymap.vlt): one
+/// controller per phase, so capture-phase keys reach us before the page
+/// and bubble-phase keys only when the focused widget left them.
 fn shortcuts(window: &gtk::ApplicationWindow, shared: &Rc<Shared>) {
-    let c = gtk::ShortcutController::new();
-    c.set_scope(gtk::ShortcutScope::Global);
-    c.set_propagation_phase(gtk::PropagationPhase::Capture);
-    shortcut(&c, "<Control>t", shared, |s| {
-        s.outbox.emit(UiEvent::NewTabRequested)
-    });
-    shortcut(&c, "<Control>w", shared, |s| {
-        s.emit_for_selected(UiEvent::CloseRequested)
-    });
-    shortcut(&c, "<Control><Shift>t|<Control><Shift>T", shared, |s| {
-        s.outbox.emit(UiEvent::ReopenClosedRequested)
-    });
-    shortcut(&c, "<Control>h", shared, |s| {
-        s.outbox.emit(UiEvent::HistoryRequested)
-    });
-    shortcut(&c, "<Control>j", shared, |s| {
-        s.outbox.emit(UiEvent::DownloadsRequested)
-    });
-    shortcut(&c, "<Control>d", shared, |s| {
-        s.emit_for_selected(UiEvent::BookmarkRequested)
-    });
-    shortcut(&c, "<Control><Shift>o|<Control><Shift>O", shared, |s| {
-        s.outbox.emit(UiEvent::BookmarksRequested)
-    });
-    shortcut(&c, "<Control>l", shared, |s| {
-        s.outbox.emit(UiEvent::FocusAddressRequested)
-    });
-    shortcut(&c, "F5|<Control>r", shared, |s| {
-        s.emit_for_selected(UiEvent::ReloadRequested)
-    });
-    shortcut(&c, "<Alt>Left", shared, |s| {
-        s.emit_for_selected(UiEvent::BackRequested)
-    });
-    shortcut(&c, "<Alt>Right", shared, |s| {
-        s.emit_for_selected(UiEvent::ForwardRequested)
-    });
-    shortcut(&c, "<Control>Tab", shared, |s| {
-        s.outbox.emit(UiEvent::NextTabRequested)
-    });
-    shortcut(
-        &c,
-        "<Control><Shift>Tab|<Control><Shift>ISO_Left_Tab",
-        shared,
-        |s| s.outbox.emit(UiEvent::PrevTabRequested),
-    );
-    // Page tools: zoom and view source go through the program, the rest
-    // stays here (gtk_edge/pagetools.rs).
-    let zoom = |step: ZoomStep| {
-        move |s: &Shared| s.emit_for_selected(|id| UiEvent::ZoomRequested(id, step))
+    let controller = |phase: gtk::PropagationPhase| {
+        let c = gtk::ShortcutController::new();
+        c.set_scope(gtk::ShortcutScope::Global);
+        c.set_propagation_phase(phase);
+        c
     };
-    shortcut(
-        &c,
-        "<Control>plus|<Control><Shift>plus|<Control>equal|<Control>KP_Add",
-        shared,
-        zoom(ZoomStep::In),
-    );
-    shortcut(
-        &c,
-        "<Control>minus|<Control>KP_Subtract",
-        shared,
-        zoom(ZoomStep::Out),
-    );
-    shortcut(
-        &c,
-        "<Control>0|<Control>KP_0",
-        shared,
-        zoom(ZoomStep::Reset),
-    );
-    // The site panel (no Alt mnemonics: they clash with the capture-phase
-    // Alt shortcuts, #490).
-    shortcut(&c, "<Control>i", shared, |s| {
-        s.emit_for_selected(UiEvent::SitePanelRequested)
-    });
-    shortcut(&c, "<Control>u", shared, |s| {
-        s.emit_for_selected(UiEvent::SourceRequested)
-    });
-    shortcut(&c, "<Control>f", shared, |s| {
-        if let Some(w) = s.widgets.get() {
-            w.tools.open();
-        }
-    });
-    shortcut(&c, "F3", shared, |s| {
-        if let Some(w) = s.widgets.get() {
-            w.tools.step(&w.stack, false);
-        }
-    });
-    shortcut(&c, "<Shift>F3", shared, |s| {
-        if let Some(w) = s.widgets.get() {
-            w.tools.step(&w.stack, true);
-        }
-    });
-    shortcut(&c, "<Control>p", shared, pagetools::print);
-    shortcut(&c, "F11", shared, pagetools::toggle_fullscreen);
-    shortcut(&c, "F12", shared, pagetools::inspector);
-    // The permission bar's Allow / Deny / Remember, while it shows a
-    // request (the keys go on to the page otherwise).
-    let bar_keys: [(&str, BarKey); 3] = [
-        ("<Alt>a|<Alt>A", |s| permissions::answer(s, true)),
-        ("<Alt>d|<Alt>D", |s| permissions::answer(s, false)),
-        ("<Alt>r|<Alt>R", permissions::toggle_remember),
-    ];
-    for (trigger, act) in bar_keys {
+    let capture = controller(gtk::PropagationPhase::Capture);
+    let bubble = controller(gtk::PropagationPhase::Bubble);
+    for b in keymap::bindings() {
+        let triggers: Vec<String> = b.keys.iter().chain(&b.aliases).map(trigger).collect();
         let s = Rc::clone(shared);
-        c.add_shortcut(gtk::Shortcut::new(
-            gtk::ShortcutTrigger::parse_string(trigger),
+        let action = b.action;
+        let shortcut = gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string(&triggers.join("|")),
             Some(gtk::CallbackAction::new(move |_, _| {
-                if act(&s) {
+                if act(&s, action) {
                     glib::Propagation::Stop
                 } else {
                     glib::Propagation::Proceed
                 }
             })),
-        ));
+        );
+        match b.phase {
+            Phase::Capture => capture.add_shortcut(shortcut),
+            Phase::Bubble => bubble.add_shortcut(shortcut),
+        }
     }
-    // Escape leaves the window's fullscreen; otherwise it goes on to the
-    // address bar, the find bar or the page.
-    let s = Rc::clone(shared);
-    c.add_shortcut(gtk::Shortcut::new(
-        gtk::ShortcutTrigger::parse_string("Escape"),
-        Some(gtk::CallbackAction::new(move |_, _| {
-            if pagetools::escape(&s) {
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        })),
-    ));
-    window.add_controller(c);
+    window.add_controller(capture);
+    window.add_controller(bubble);
 }
 
 fn visible_view(stack: &gtk::Stack) -> Option<WebView> {
@@ -1087,4 +1041,55 @@ pub fn run(address: Option<String>) -> ExitCode {
         eprintln!("vwebbrowser: {cause:?}");
     }
     id_effect_cli::exit_code_for_exit(exit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chord(ctrl: bool, shift: bool, alt: bool, key: &str) -> Chord {
+        Chord {
+            ctrl,
+            shift,
+            alt,
+            key: key.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_chord_is_gtk_trigger_syntax_and_a_letter_matches_either_case() {
+        assert_eq!(
+            trigger(&chord(true, true, false, "t")),
+            "<Control><Shift>t|<Control><Shift>T"
+        );
+        assert_eq!(trigger(&chord(false, false, true, "a")), "<Alt>a|<Alt>A");
+        assert_eq!(trigger(&chord(true, false, false, "Page_Down")), "<Control>Page_Down");
+        assert_eq!(trigger(&chord(false, false, false, "F5")), "F5");
+        assert_eq!(trigger(&chord(true, false, false, "1")), "<Control>1");
+    }
+
+    /// The README's table under "## Shortcuts", one line per row.
+    fn readme_table(readme: &str) -> String {
+        let after = readme
+            .split_once("\n## Shortcuts\n")
+            .map(|(_, rest)| rest)
+            .expect("the README has a Shortcuts section");
+        after
+            .lines()
+            .skip_while(|l| !l.starts_with('|'))
+            .take_while(|l| l.starts_with('|'))
+            .map(|l| format!("{l}\n"))
+            .collect()
+    }
+
+    #[test]
+    fn the_readme_shortcut_table_is_the_keymap() {
+        let readme = include_str!("../README.md");
+        let want = keymap::table(&keymap::bindings());
+        assert_eq!(
+            readme_table(readme),
+            want,
+            "README.md's Shortcuts table differs from src/keymap.vlt; paste this table:\n{want}"
+        );
+    }
 }

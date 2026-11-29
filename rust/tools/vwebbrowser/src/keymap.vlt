@@ -1,0 +1,251 @@
+-- The keymap: every window-wide shortcut, as data. The edge
+-- (gtk_edge.rs `fn shortcuts`) builds its shortcut controllers from
+-- `bindings`, one shortcut per binding, and maps each Action to what it
+-- does; nothing else binds a window-wide key. The README's shortcut table
+-- is `table (bindings ())`, checked by a test (gtk_edge.rs).
+--
+-- A Chord is a key name as GDK spells it ("t", "Page_Up", "F5", "plus")
+-- with its modifiers; a letter matches either case (the edge binds both).
+-- `keys` are the chords the README shows, `aliases` the extra spellings of
+-- the same keys (Ctrl+=, the keypad), bound but not listed.
+--
+-- The phase (decided for #490):
+--   Capture  before the page sees the key, so a page cannot swallow it: tab
+--            and window management, navigation, zoom, find (Ctrl+F opens
+--            our find bar on pages that bind Ctrl+F too), fullscreen, the
+--            inspector, the permission bar and Escape.
+--   Bubble   the page first, then us when it did not take the key: the
+--            shortcuts whose keys web editors use for themselves (Ctrl+U
+--            underline, Ctrl+I italic, Ctrl+H replace, Ctrl+D, Ctrl+J,
+--            Ctrl+Shift+O, Ctrl+P a web app's own print).
+--
+-- The permission bar's Allow / Deny / Remember are Alt+A / Alt+D / Alt+R
+-- here and nowhere else: the bar's buttons carry no mnemonics, so one
+-- mechanism answers them (two raced, and a quick Alt+A after Alt+R was
+-- missed, #490).
+
+-- When a shortcut runs, relative to the page.
+export data Phase
+  = Capture
+  | Bubble
+  deriving (Debug, Clone, Copy, PartialEq, Eq)
+
+-- What a shortcut does (the edge maps each to an event or an edge action).
+export data Action
+  = NewTab
+  | CloseTab
+  | ReopenClosed
+  | FocusAddress
+  | Reload
+  | Back
+  | Forward
+  | Home
+  | NextTab
+  | PrevTab
+  | SelectTab usize
+  | SelectLast
+  | History
+  | Downloads
+  | Bookmark
+  | Bookmarks
+  | ZoomIn
+  | ZoomOut
+  | ZoomReset
+  | Find
+  | FindNext
+  | FindPrev
+  | Print
+  | Source
+  | Fullscreen
+  | Inspector
+  | SitePanel
+  | Allow
+  | Deny
+  | Remember
+  | Escape
+  deriving (Debug, Clone, Copy, PartialEq, Eq)
+
+-- One key with its modifiers.
+export data Chord { export ctrl bool, export shift bool, export alt bool, export key String }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- One shortcut: its action, keys, phase and the README's words for it.
+export data Binding { export action Action, export keys Vec<Chord>, export aliases Vec<Chord>, export phase Phase, export doc String }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+chord : bool -> bool -> bool -> &str -> Chord
+chord ctrl shift alt key = Chord { ctrl, shift, alt, key = .to_string key }
+
+bare : &str -> Chord
+bare key = chord false false false key
+
+with_shift : &str -> Chord
+with_shift key = chord false true false key
+
+with_ctrl : &str -> Chord
+with_ctrl key = chord true false false key
+
+with_ctrl_shift : &str -> Chord
+with_ctrl_shift key = chord true true false key
+
+with_alt : &str -> Chord
+with_alt key = chord false false true key
+
+bind : Action -> Vec<Chord> -> Vec<Chord> -> Phase -> &str -> Binding
+bind action keys aliases phase doc = Binding { action, keys, aliases, phase, doc = .to_string doc }
+
+-- A binding with no aliases, in the capture phase.
+reserved : Action -> Vec<Chord> -> &str -> Binding
+reserved action keys doc = bind action keys (Vec::new ()) Phase::Capture doc
+
+-- A binding with no aliases that the page sees first.
+page_first : Action -> Vec<Chord> -> &str -> Binding
+page_first action keys doc = bind action keys (Vec::new ()) Phase::Bubble doc
+
+-- Every window-wide shortcut, in the README's order. Bindings next to each
+-- other with the same words share a README row.
+#[allow(clippy::vec_init_then_push)]
+export bindings : Vec<Binding>
+bindings =
+  mut out = Vec::new () : Vec<Binding>
+  out.push (reserved Action::NewTab (.to_vec ([with_ctrl "t"])) "New tab")
+  out.push (reserved Action::CloseTab (.to_vec ([with_ctrl "w"])) "Close tab (the last one quits)")
+  out.push (reserved Action::ReopenClosed (.to_vec ([with_ctrl_shift "t"])) "Reopen the last closed tab, in its old place")
+  out.push (reserved Action::FocusAddress (.to_vec ([with_ctrl "l"])) "Focus the address bar")
+  out.push (reserved Action::Reload (.to_vec ([bare "F5", with_ctrl "r"])) "Reload")
+  out.push (reserved Action::Back (.to_vec ([with_alt "Left"])) "Back")
+  out.push (reserved Action::Forward (.to_vec ([with_alt "Right"])) "Forward")
+  out.push (reserved Action::Home (.to_vec ([with_alt "Home"])) "The homepage, in the selected tab")
+  out.push (bind Action::NextTab (.to_vec ([with_ctrl "Tab", with_ctrl "Page_Down"])) (Vec::new ()) Phase::Capture "Next tab, depth-first through the tree (the last wraps to the first)")
+  out.push (bind Action::PrevTab (.to_vec ([with_ctrl_shift "Tab", with_ctrl "Page_Up"])) (.to_vec ([with_ctrl_shift "ISO_Left_Tab"])) Phase::Capture "Previous tab (the first wraps to the last)")
+  for n in 1..9
+    out.push (reserved (Action::SelectTab n) (.to_vec ([with_ctrl (&n.to_string ())])) "The 1st to 8th tab in tree order")
+  out.push (reserved Action::SelectLast (.to_vec ([with_ctrl "9"])) "The last tab")
+  out.push (page_first Action::History (.to_vec ([with_ctrl "h"])) "History (`vwb:history`)")
+  out.push (page_first Action::Bookmark (.to_vec ([with_ctrl "d"])) "Bookmark the page, or edit its bookmark (the star does the same)")
+  out.push (page_first Action::Bookmarks (.to_vec ([with_ctrl_shift "o"])) "Bookmarks (`vwb:bookmarks`)")
+  out.push (page_first Action::Downloads (.to_vec ([with_ctrl "j"])) "Downloads (`vwb:downloads`)")
+  out.push (reserved Action::Find (.to_vec ([with_ctrl "f"])) "Find in page (Enter: next, Shift+Enter: previous, Escape closes)")
+  out.push (reserved Action::FindNext (.to_vec ([bare "F3"])) "Next match (opens the find bar when it is closed)")
+  out.push (reserved Action::FindPrev (.to_vec ([with_shift "F3"])) "Previous match")
+  out.push (bind Action::ZoomIn (.to_vec ([with_ctrl "plus"])) (.to_vec ([with_ctrl_shift "plus", with_ctrl "equal", with_ctrl "KP_Add"])) Phase::Capture "Zoom in, remembered per site (Ctrl+= too)")
+  out.push (bind Action::ZoomOut (.to_vec ([with_ctrl "minus"])) (.to_vec ([with_ctrl "KP_Subtract"])) Phase::Capture "Zoom out")
+  out.push (bind Action::ZoomReset (.to_vec ([with_ctrl "0"])) (.to_vec ([with_ctrl "KP_0"])) Phase::Capture "Zoom back to 100%")
+  out.push (page_first Action::Print (.to_vec ([with_ctrl "p"])) "Print")
+  out.push (page_first Action::Source (.to_vec ([with_ctrl "u"])) "View the page's source (`vwb:source?tab=N`, a child tab)")
+  out.push (page_first Action::SitePanel (.to_vec ([with_ctrl "i"])) "The site panel (the button left of the address bar does the same)")
+  out.push (reserved Action::Fullscreen (.to_vec ([bare "F11"])) "Fullscreen (Escape or F11 leaves; a page's own fullscreen hides the toolbar and sidebar too)")
+  out.push (reserved Action::Inspector (.to_vec ([bare "F12"])) "Open or close the inspector (developer extras are turned on for it)")
+  out.push (reserved Action::Escape (.to_vec ([bare "Escape"])) "Leave the window's fullscreen; else, while the page loads and has the keyboard, stop it; else close the find bar or a popover")
+  out.push (reserved Action::Allow (.to_vec ([with_alt "a"])) "Permission bar: Allow")
+  out.push (reserved Action::Deny (.to_vec ([with_alt "d"])) "Permission bar: Deny")
+  out.push (reserved Action::Remember (.to_vec ([with_alt "r"])) "Permission bar: Remember for this site")
+  out
+
+-- How the README writes a key name: letters in capitals, PgUp / PgDn.
+shown_key : &str -> String
+shown_key key =
+  if key == "Page_Up"
+    .to_string "PgUp"
+  else if key == "Page_Down"
+    .to_string "PgDn"
+  else if key.len () == 1
+    key.to_uppercase ()
+  else
+    .to_string key
+
+-- A chord as the README writes it ("Ctrl+Shift+T", "Alt+Home").
+export label : &Chord -> String
+label c =
+  mut s = String::new ()
+  if c.ctrl
+    s.push_str "Ctrl+"
+  if c.shift
+    s.push_str "Shift+"
+  if c.alt
+    s.push_str "Alt+"
+  s.push_str (&shown_key (&c.key))
+  s
+
+-- A chord with its key in one case (a letter matches either).
+folded : &Chord -> Chord
+folded c = Chord { ctrl = c.ctrl, shift = c.shift, alt = c.alt, key = c.key.to_lowercase () }
+
+-- Every chord that more than one binding (or one binding twice) takes,
+-- each once. Empty for a sound keymap.
+export duplicates : &[Binding] -> Vec<Chord>
+duplicates table =
+  mut seen = Vec::new () : Vec<Chord>
+  mut twice = Vec::new () : Vec<Chord>
+  for b in table.iter ()
+    for c in b.keys.iter ().chain (b.aliases.iter ())
+      k = folded c
+      if seen.contains (&k)
+        if !twice.contains (&k)
+          twice.push k
+      else
+        seen.push k
+  twice
+
+-- The README's shortcut table (header included, one line per row, each
+-- ending in a newline): bindings next to each other with the same words
+-- share a row, their keys joined with ", ".
+export table : &[Binding] -> String
+table bs =
+  mut rows = Vec::new () : Vec<(Vec<String>, String)>
+  for i in 0..bs.len ()
+    b = &bs[i]
+    labels = b.keys |> .iter |> .map (\c -> label c) |> .collect : Vec<String>
+    if i > 0 && bs[i - 1].doc == b.doc
+      if rows.last_mut () is Some r
+        r.0.extend labels
+    else
+      rows.push ((labels, b.doc.clone ()))
+  mut out = .to_string "| Keys | Action |\n|---|---|\n"
+  for r in rows.iter ()
+    keys = r.0.join ", "
+    doc = &r.1
+    out.push_str (&"| #{keys} | #{doc} |\n")
+  out
+
+-- Tests
+
+test "the keymap binds no chord twice"
+  assert_eq! \-> duplicates (&bindings ()) \-> Vec::new ()
+
+test "a chord taken twice is found, whatever the letter's case"
+  mut bs = bindings ()
+  bs.push (reserved Action::Print (.to_vec ([with_ctrl "T"])) "again")
+  assert_eq! \-> duplicates (&bs) \-> .to_vec ([with_ctrl "t"])
+
+test "every action of #475's list has a key"
+  bs = bindings ()
+  has = \a -> bs |> .iter |> .any (\b -> b.action == a)
+  for a in .to_vec ([Action::ReopenClosed, Action::SelectLast, Action::NextTab, Action::PrevTab, Action::Find, Action::FindNext, Action::FindPrev, Action::ZoomIn, Action::ZoomOut, Action::ZoomReset, Action::Print, Action::Source, Action::Fullscreen, Action::Inspector, Action::Bookmark, Action::Bookmarks, Action::Downloads, Action::History, Action::Home, Action::Escape])
+    assert! \-> has a \-> "#{a:?} has no key"
+  for n in 1..9
+    assert! \-> has (Action::SelectTab n)
+
+test "Ctrl+PgDn / Ctrl+PgUp step the tabs as Ctrl+Tab / Ctrl+Shift+Tab do"
+  bs = bindings ()
+  keys_of = \a -> bs |> .iter |> .find (\b -> b.action == a) |> .map (\b -> b.keys |> .iter |> .map (\c -> label c) |> .collect : Vec<String>)
+  assert_eq! \-> keys_of Action::NextTab \-> Some (.to_vec ([.to_string "Ctrl+Tab", .to_string "Ctrl+PgDn"]))
+  assert_eq! \-> keys_of Action::PrevTab \-> Some (.to_vec ([.to_string "Ctrl+Shift+Tab", .to_string "Ctrl+PgUp"]))
+
+test "Ctrl+F is ours before the page's; Ctrl+U goes to the page first"
+  bs = bindings ()
+  phase = \a -> bs |> .iter |> .find (\b -> b.action == a) |> .map (\b -> b.phase)
+  assert_eq! \-> phase Action::Find \-> Some Phase::Capture
+  assert_eq! \-> phase Action::Allow \-> Some Phase::Capture
+  assert_eq! \-> phase Action::Source \-> Some Phase::Bubble
+
+test "labels: modifiers in order, letters in capitals, PgUp / PgDn"
+  assert_eq! \-> label (&with_ctrl_shift "t") \-> "Ctrl+Shift+T"
+  assert_eq! \-> label (&with_ctrl "Page_Up") \-> "Ctrl+PgUp"
+  assert_eq! \-> label (&with_alt "Home") \-> "Alt+Home"
+  assert_eq! \-> label (&bare "F5") \-> "F5"
+  assert_eq! \-> label (&with_ctrl "plus") \-> "Ctrl+plus"
+
+test "the table: one row per run of equal words, keys joined"
+  bs = .to_vec ([reserved Action::Reload (.to_vec ([bare "F5", with_ctrl "r"])) "Reload", reserved (Action::SelectTab 1) (.to_vec ([with_ctrl "1"])) "Nth", reserved (Action::SelectTab 2) (.to_vec ([with_ctrl "2"])) "Nth"])
+  assert_eq! \-> table (&bs) \-> "| Keys | Action |\n|---|---|\n| F5, Ctrl+R | Reload |\n| Ctrl+1, Ctrl+2 | Nth |\n"

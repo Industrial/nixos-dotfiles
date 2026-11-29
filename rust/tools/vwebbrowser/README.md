@@ -33,30 +33,50 @@ usage error exits 2, and a failure exits 1.
 
 ## Shortcuts
 
+Every window-wide shortcut comes from one keymap table, `src/keymap.vlt`;
+a test checks this table against it. Most keys reach the browser before the
+page, so a page cannot take them (Ctrl+F opens the find bar on pages that
+bind Ctrl+F too). Ctrl+H, Ctrl+D, Ctrl+Shift+O, Ctrl+J, Ctrl+P, Ctrl+U and
+Ctrl+I go to the page first, because web editors use them for their own
+work.
+
 | Keys | Action |
 |---|---|
 | Ctrl+T | New tab |
 | Ctrl+W | Close tab (the last one quits) |
-| Ctrl+L | Focus the address bar |
 | Ctrl+Shift+T | Reopen the last closed tab, in its old place |
+| Ctrl+L | Focus the address bar |
+| F5, Ctrl+R | Reload |
+| Alt+Left | Back |
+| Alt+Right | Forward |
+| Alt+Home | The homepage, in the selected tab |
+| Ctrl+Tab, Ctrl+PgDn | Next tab, depth-first through the tree (the last wraps to the first) |
+| Ctrl+Shift+Tab, Ctrl+PgUp | Previous tab (the first wraps to the last) |
+| Ctrl+1, Ctrl+2, Ctrl+3, Ctrl+4, Ctrl+5, Ctrl+6, Ctrl+7, Ctrl+8 | The 1st to 8th tab in tree order |
+| Ctrl+9 | The last tab |
 | Ctrl+H | History (`vwb:history`) |
 | Ctrl+D | Bookmark the page, or edit its bookmark (the star does the same) |
 | Ctrl+Shift+O | Bookmarks (`vwb:bookmarks`) |
 | Ctrl+J | Downloads (`vwb:downloads`) |
-| F5, Ctrl+R | Reload |
-| Alt+Left / Alt+Right | Back / Forward |
-| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab, depth-first through the tree |
-| Up / Down (address bar) | Move through the suggestions |
-| Enter (address bar) | Open the selected suggestion, else what was typed |
-| Escape (address bar) | Close the suggestions and restore the page's address |
-| Ctrl+F | Find in page (Enter or F3: next, Shift+Enter or Shift+F3: previous, Escape closes) |
-| Ctrl+plus / Ctrl+minus / Ctrl+0 | Zoom in / out / reset, remembered per site |
+| Ctrl+F | Find in page (Enter: next, Shift+Enter: previous, Escape closes) |
+| F3 | Next match (opens the find bar when it is closed) |
+| Shift+F3 | Previous match |
+| Ctrl+plus | Zoom in, remembered per site (Ctrl+= too) |
+| Ctrl+minus | Zoom out |
+| Ctrl+0 | Zoom back to 100% |
 | Ctrl+P | Print |
 | Ctrl+U | View the page's source (`vwb:source?tab=N`, a child tab) |
+| Ctrl+I | The site panel (the button left of the address bar does the same) |
 | F11 | Fullscreen (Escape or F11 leaves; a page's own fullscreen hides the toolbar and sidebar too) |
 | F12 | Open or close the inspector (developer extras are turned on for it) |
-| Alt+A / Alt+D / Alt+R | Permission bar: Allow / Deny / Remember for this site |
-| Ctrl+I | The site panel (the button left of the address bar does the same) |
+| Escape | Leave the window's fullscreen; else, while the page loads and has the keyboard, stop it; else close the find bar or a popover |
+| Alt+A | Permission bar: Allow |
+| Alt+D | Permission bar: Deny |
+| Alt+R | Permission bar: Remember for this site |
+
+In the address bar, Up and Down move through the suggestions. Enter opens
+the selected suggestion, or else what was typed. Escape closes the
+suggestions and restores the page's address.
 
 ## Page tools
 
