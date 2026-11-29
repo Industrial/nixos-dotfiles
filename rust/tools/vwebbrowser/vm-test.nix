@@ -77,7 +77,9 @@
 # After Proceed on untrusted.test the site panel logs "Not secure". A cookie
 # set on site.test is gone after a restart (COOKIE-NONE), and kept
 # (COOKIE-SET) once the panel's "Keep me logged in" is on; history and
-# bookmarks survive.
+# bookmarks survive. vwb:settings saves a typed homepage (title "Settings:
+# saved"); Ctrl+T then opens it (HOME-OK), and so does a restart; the key the
+# client's /etc/xdg file sets (developer_extras, locked) is never written.
 #
 # CI does not build VM tests on pull requests (only the STIG job, on main), so
 # this is run by hand, e.g. on drakkar through .tmp/vnla/vmtest.sh.
@@ -93,7 +95,11 @@ in
 
     nodes.server = common.server;
 
-    nodes.client = common.client;
+    # A system setting (as the NixOS feature writes one) for vwb:settings to lock.
+    nodes.client = {
+      imports = [common.client];
+      environment.etc."xdg/vwebbrowser/config.toml".text = "developer_extras = false\n";
+    };
 
     testScript = ''
       ${common.prelude}
@@ -590,6 +596,37 @@ in
           close_and_wait("COOKIE-SET")
           assert int(as_alice_sql("select count(*) from visits")) >= visits_before
           assert bookmarked_count() == bookmarks_before
+
+      with subtest("vwb:settings: a saved homepage opens in the next new tab and after a restart; the /etc/xdg key is locked and never written"):
+          user_cfg = "/home/alice/.config/vwebbrowser/config.toml"
+          client.succeed(f"rm -f {user_cfg}")
+          page("home.html", "HOME-OK")
+          # Typed in the address bar, so the page gets the keyboard; its first
+          # editable field, the homepage, has the focus (autofocus).
+          key("ctrl+l")
+          client.succeed(as_alice("xdotool type --delay 20 vwb:settings"))
+          key("Return")
+          wait_title("Settings")
+          key("ctrl+a")
+          client.succeed(as_alice("xdotool type --delay 20 https://${host}/home.html"))
+          key("Return")
+          wait_title("Settings: saved")
+          client.screenshot("settings")
+          client.succeed(f"grep -qx 'homepage = \"https://${host}/home.html\"' {user_cfg}")
+          # developer_extras is set in /etc/xdg (locked); hardware acceleration by the environment.
+          client.fail(f"grep -q developer_extras {user_cfg}")
+          client.fail(f"grep -q hardware_acceleration {user_cfg}")
+          client.succeed(f"grep -q 'vwb:settings: Saved to {user_cfg}' {vwb_log}")
+          # Live: the next new tab opens the new homepage.
+          key("ctrl+t")
+          wait_title("HOME-OK")
+          close_and_wait("HOME-OK")
+          # Kept: with no address and no session, a restart opens it too.
+          as_alice_sql("delete from session_tabs")
+          client.succeed(as_alice("${launch} >/dev/null 2>&1 &"))
+          wait_title("HOME-OK")
+          close_and_wait("HOME-OK")
+          client.succeed(f"rm -f {user_cfg}")
 
       with subtest("beforeunload: Ctrl+W lets the page ask; Escape (stay) keeps the tab, past the 10 s watchdog"):
           page("unload.html", "UNLOAD-READY")
