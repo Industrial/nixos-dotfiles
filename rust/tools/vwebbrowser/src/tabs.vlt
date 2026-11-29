@@ -1679,20 +1679,22 @@ interrupted_load tab uri message =
 
 interruption : TabId -> String -> String -> Interruption -> Effect<Flow, TabsError, TabsEnv>
 interruption tab uri message what = case what of
-  Interruption::RetryOnce -> retry_once tab uri
+  Interruption::RetryOnce -> retry_once tab uri message
   Interruption::ShowFailure -> failure_shown tab uri crate::ui::LoadProblem::Interrupted message
   Interruption::Drop -> debug_on ("tab #{tab.id}: an interrupted load of a page it has left; dropped")
 
 -- The one automatic retry of a load, RETRY_DELAY_MS later (an id_effect
--- sleep on a child fiber of the consumer, then RetryDue). The tab is
--- marked, so a second interruption shows the failure page instead.
-retry_once : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
-retry_once tab uri =
+-- sleep on a child fiber of the consumer, then RetryDue). The tab shows
+-- the interrupted page meanwhile, never a blank tab, and is marked, so a
+-- second interruption only shows the page again.
+retry_once : TabId -> String -> String -> Effect<Flow, TabsError, TabsEnv>
+retry_once tab uri message =
   effect!
     ~crate::log::info::<TabsError>(format!("tab {}: loading {} was interrupted; trying once more", tab.id, crate::errorpages::host_of(&uri)));
+    let flow = ~failure_shown(tab, uri.clone(), crate::ui::LoadProblem::Interrupted, message);
     ~retried_set(tab, true);
     let _later = ~retry_later(tab, uri).fork();
-    Flow::Continue
+    flow
 
 retry_later : TabId -> String -> Effect<(), TabsError, TabsEnv>
 retry_later tab uri =
@@ -1702,21 +1704,32 @@ retry_later tab uri =
     let _ = ~events.0.offer::<TabsError, HNil>(UiEvent::RetryDue(tab, uri));
     ()
 
--- The retry is due: the address loads again, unless the tab has moved on
--- meanwhile (Stop, another address) or is gone.
+-- The retry is due: the interrupted page is reloaded, unless the tab has
+-- moved on meanwhile (Stop, Retry, another address) or is gone. A reload
+-- loads the page's unreachable address again without WebKit's server
+-- preconnect, whose certificate refusal is what cuts a load off as
+-- "cancelled" (#541); a new Navigate would race it again.
 retry_due : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
 retry_due tab uri =
   effect!
     let st = ~now();
-    let still = st.tabs.get(&tab).is_some_and(|i| i.retried && crate::errorpages::interrupted(&i.state, &uri, false) == Interruption::RetryOnce);
-    ~retry_if(tab, uri, still)
+    let still = st.tabs.get(&tab).is_some_and(|i| crate::errorpages::retry_pending(&i.state, &uri, i.retried));
+    ~retry_if(tab, still)
 
-retry_if : TabId -> String -> bool -> Effect<Flow, TabsError, TabsEnv>
-retry_if tab uri still =
+retry_if : TabId -> bool -> Effect<Flow, TabsError, TabsEnv>
+retry_if tab still =
   if still
-    sent (UiCmd::Navigate tab uri)
+    nav_and tab NavEvent::Reload (UiCmd::Reload tab)
   else
     debug_on ("tab #{tab.id}: its retry is moot; dropped")
+
+-- Stop: the machine steps, the view stops, and a pending retry is off.
+stop_requested : TabId -> Effect<Flow, TabsError, TabsEnv>
+stop_requested id =
+  effect!
+    let flow = ~nav_and(id, NavEvent::Stop, UiCmd::Stop(id));
+    ~retried_set(id, false);
+    flow
 
 -- Whether the tab's current load was retried; cleared once a load commits
 -- or fails for good. Stored only: nothing shows it.
@@ -1896,7 +1909,7 @@ handle event = case event of
   UiEvent::HomeRequested id -> go_home id
   UiEvent::AddressEntered id input -> address id input
   UiEvent::ReloadRequested id -> nav_and id NavEvent::Reload (UiCmd::Reload id)
-  UiEvent::StopRequested id -> nav_and id NavEvent::Stop (UiCmd::Stop id)
+  UiEvent::StopRequested id -> stop_requested id
   UiEvent::BackRequested id -> to_tab id (UiCmd::GoBack id)
   UiEvent::ForwardRequested id -> to_tab id (UiCmd::GoForward id)
   UiEvent::FocusAddressRequested -> sent UiCmd::FocusAddress

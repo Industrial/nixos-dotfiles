@@ -50,6 +50,14 @@ interrupted state failed retried = case state of
   NavState::Committed { uri, .. } -> once (uri.as_str () == failed) retried
   _ -> Interruption::Drop
 
+-- Whether a tab's one retry is still due (#541): it shows the interrupted
+-- page for `failed` and was marked retried. Stop clears the mark; another
+-- load (Retry, a new address) moves the tab off that page.
+export retry_pending : &NavState -> &str -> bool -> bool
+retry_pending state failed retried = case state of
+  NavState::Failed { uri, .. } -> retried && uri.as_str () == failed
+  _ -> false
+
 once : bool -> bool -> Interruption
 once here retried =
   if !here
@@ -289,6 +297,17 @@ test "an interrupted load is retried once while the tab still loads it, then sho
   assert_eq! \-> interrupted (&stopped) (&at) false \-> Interruption::Drop
   assert_eq! \-> interrupted (&(NavState::Blank)) (&at) false \-> Interruption::Drop
   assert_eq! \-> failure_title LoadProblem::Interrupted "untrusted.test" \-> "Loading untrusted.test was interrupted"
+
+test "a retry is due only while the tab shows that address's interrupted page, marked retried (#541)"
+  at = s "https://untrusted.test/p"
+  shown = NavState::Failed { uri = at.clone (), reason = s "cancelled" }
+  other = NavState::Failed { uri = s "https://other.test/", reason = s "cancelled" }
+  loading = NavState::Loading { uri = at.clone (), progress = 0 }
+  assert! \-> retry_pending (&shown) (&at) true
+  assert! \-> !retry_pending (&shown) (&at) false
+  assert! \-> !retry_pending (&other) (&at) true
+  assert! \-> !retry_pending (&loading) (&at) true
+  assert! \-> !retry_pending (&(NavState::Loaded { uri = at.clone () })) (&at) true
 
 test "sign-in words: the host, the realm, a refused answer and an unencrypted connection"
   assert_eq! \-> sign_in_title "site.test" false \-> "Sign in to site.test"
