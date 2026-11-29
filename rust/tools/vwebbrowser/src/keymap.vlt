@@ -63,6 +63,9 @@ export data Action
   | Deny
   | Remember
   | Escape
+  | Palette
+  | Hints
+  | HintsChild
   deriving (Debug, Clone, Copy, PartialEq, Eq)
 
 -- One key with its modifiers.
@@ -140,6 +143,9 @@ bindings =
   out.push (reserved Action::Allow (.to_vec ([with_alt "a"])) "Permission bar: Allow")
   out.push (reserved Action::Deny (.to_vec ([with_alt "d"])) "Permission bar: Deny")
   out.push (reserved Action::Remember (.to_vec ([with_alt "r"])) "Permission bar: Remember for this site")
+  out.push (reserved Action::Palette (.to_vec ([with_ctrl_shift "p"])) "Command palette: every shortcut's action, the open tabs, bookmarks and history, fuzzy-filtered")
+  out.push (page_first Action::Hints (.to_vec ([bare "f"])) "Link hints: type a link's label to follow it (Escape cancels)")
+  out.push (page_first Action::HintsChild (.to_vec ([with_shift "f"])) "Link hints: the link opens as a background child tab")
   out
 
 -- How the README writes a key name: letters in capitals, PgUp / PgDn.
@@ -238,6 +244,13 @@ test "Ctrl+F is ours before the page's; Ctrl+U goes to the page first"
   assert_eq! \-> phase Action::Find \-> Some Phase::Capture
   assert_eq! \-> phase Action::Allow \-> Some Phase::Capture
   assert_eq! \-> phase Action::Source \-> Some Phase::Bubble
+
+test "the palette is ours before the page's; f / Shift+F go to the page first, so a text field keeps its letters"
+  bs = bindings ()
+  keys_of = \a -> bs |> .iter |> .find (\b -> b.action == a) |> .map (\b -> (b.keys |> .iter |> .map (\c -> label c) |> .collect : Vec<String>, b.phase))
+  assert_eq! \-> keys_of Action::Palette \-> Some ((.to_vec ([.to_string "Ctrl+Shift+P"]), Phase::Capture))
+  assert_eq! \-> keys_of Action::Hints \-> Some ((.to_vec ([.to_string "F"]), Phase::Bubble))
+  assert_eq! \-> keys_of Action::HintsChild \-> Some ((.to_vec ([.to_string "Shift+F"]), Phase::Bubble))
 
 test "labels: modifiers in order, letters in capitals, PgUp / PgDn"
   assert_eq! \-> label (&with_ctrl_shift "t") \-> "Ctrl+Shift+T"

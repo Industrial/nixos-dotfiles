@@ -738,6 +738,54 @@ in
           client.succeed(f"rm -rf {cfg}/scripts {cfg}/styles")
           as_alice_sql("delete from user_content")
 
+      with subtest("Ctrl+Shift+P: the palette finds an action by fuzzy letters and Enter runs it"):
+          page("hints.html", "HINTS-READY")
+          key("ctrl+shift+p")
+          client.sleep(1)
+          client.succeed(as_alice("xdotool type --delay 40 dwnlds"))
+          client.sleep(1)
+          client.screenshot("palette")
+          key("Return")
+          retry(lambda _last: title().startswith("Downloads ("), 60)
+          close_and_wait("Downloads")
+
+      def hint_lines() -> int:
+          return int(client.succeed(f"grep -c 'link hints: 2 links' {vwb_log} || true").strip() or "0")
+
+      # hints.html logs every keydown it sees into its title (HINTS-<keys>).
+      # F reaches the page first (so a text field keeps its letters); the
+      # keys after it are the hints', never the page's.
+      with subtest("link hints: F labels the links; Escape cancels unseen by the page; a label follows its link; Shift+F opens a background child"):
+          page("hints.html", "HINTS-READY")
+          click_page()
+          seen = hint_lines()
+          key("f")
+          wait_title("HINTS-f")
+          retry(lambda _last: hint_lines() > seen, 30)
+          key("Escape")
+          client.sleep(1)
+          key("x")
+          wait_title("HINTS-fx")
+          key("f")
+          wait_title("HINTS-fxf")
+          retry(lambda _last: hint_lines() > seen + 1, 30)
+          client.screenshot("hints")
+          key("s")
+          wait_title("HOME-OK", timeout=60)
+          close_and_wait("HOME-OK")
+          page("hints.html", "HINTS-READY")
+          click_page()
+          seen = hint_lines()
+          key("shift+f")
+          wait_title("HINTS-ShiftF")
+          retry(lambda _last: hint_lines() > seen, 30)
+          key("a")
+          client.sleep(2)
+          assert title() == "HINTS-ShiftF", title()
+          key("ctrl+Tab")
+          wait_title("BM-1", timeout=60)
+          close_and_wait("BM-1")
+
       with subtest("beforeunload: Ctrl+W lets the page ask; Escape (stay) keeps the tab, past the 10 s watchdog"):
           page("unload.html", "UNLOAD-READY")
           click_page()

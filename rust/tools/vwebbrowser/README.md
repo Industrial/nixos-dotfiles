@@ -103,6 +103,9 @@ work.
 | Alt+A | Permission bar: Allow |
 | Alt+D | Permission bar: Deny |
 | Alt+R | Permission bar: Remember for this site |
+| Ctrl+Shift+P | Command palette: every shortcut's action, the open tabs, bookmarks and history, fuzzy-filtered |
+| F | Link hints: type a link's label to follow it (Escape cancels) |
+| Shift+F | Link hints: the link opens as a background child tab |
 
 In the address bar, Up and Down move through the suggestions. Enter opens
 the selected suggestion, or else what was typed. Escape closes the
@@ -338,6 +341,23 @@ offered as "Switch to tab". The lookup waits until typing pauses for 80 ms,
 and an answer for older text is never shown over newer text. The dropdown
 never takes the keyboard focus: Up/Down move its selection, Enter or a click
 opens a row, and Escape closes it.
+
+## Command palette and link hints
+
+Ctrl+Shift+P opens the command palette: one list of every shortcut's
+action, the other open tabs, the bookmarks and the history. Typing filters
+it fuzzily (the letters in order, anywhere in a row's name or address; word
+starts and runs rank first). Up and Down pick a row, Enter or a click runs
+it: an action as its shortcut would, a tab is switched to, a page loads in
+the selected tab. Escape closes the palette.
+
+F shows link hints on the page: each visible link gets a label (home-row
+letters). Typing a label follows its link; Shift+F opens it as a background
+child tab instead. Escape cancels; BackSpace takes a letter back. F and
+Shift+F go to the page first, so typing into a text field never starts
+hints. While hints show, every key goes to the hints and none to the page.
+The hint script is part of the browser (never fetched) and runs in its own
+script world, out of the page's scripts' reach.
 
 ## Internal pages
 

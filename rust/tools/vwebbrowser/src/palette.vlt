@@ -1,0 +1,193 @@
+-- The command palette (Ctrl+Shift+P, #497): one list over every keymap
+-- action (the action registry is the keymap table, keymap.vlt), the open
+-- tabs, the bookmarks and the history, fuzzy-filtered by what is typed.
+--
+-- The edge opens it and reports every edit (PaletteTyping, numbered like
+-- the address bar's); the Tabs service answers ShowPalette with `items`.
+-- Choosing a row is the edge's: an action runs as its shortcut would, a
+-- tab is switched to, an address loads in the selected tab.
+--
+-- Fuzzy: every typed character (spaces ignored, any case) must appear in
+-- the row's title or second line, in order. Word starts and runs of
+-- consecutive characters score higher; ties keep the list's order (the
+-- actions, then the tabs, the bookmarks and the history). The store is
+-- asked for the visits matching the text (anywhere in the whole history),
+-- the newest visited addresses and the bookmarks, and the fuzzy match runs
+-- over all of them.
+
+import id_effect::{Effect, effect}
+import crate::keymap::{Action, Binding}
+import crate::state::{StateEnv, StateError}
+import crate::suggest::Candidate
+import crate::ui::{PaletteItem, Pick, TabId}
+
+-- At most this many rows.
+export const MAX_ITEMS : usize = 100
+
+rust """
+  /// How well `q` matches `text`: None unless every character of `q`
+  /// (spaces ignored, any case) appears in `text` in that order. Higher is
+  /// better: each character scores, more at a word's start and more again
+  /// right after the previous one; an earlier first match breaks ties.
+  pub fn score(text: &str, q: &str) -> Option<u64> {
+      let hay: Vec<char> = text.to_lowercase().chars().collect();
+      let mut total: u64 = 0;
+      let mut at = 0usize;
+      let mut first: Option<usize> = None;
+      let mut prev: Option<usize> = None;
+      for w in q.to_lowercase().chars().filter(|c| !c.is_whitespace()) {
+          let i = at + hay.get(at..)?.iter().position(|c| *c == w)?;
+          let start = i == 0 || !hay[i - 1].is_alphanumeric();
+          total += 1;
+          if start {
+              total += 8;
+          }
+          if prev.is_some_and(|p| p + 1 == i) {
+              total += 5;
+          }
+          first.get_or_insert(i);
+          prev = Some(i);
+          at = i + 1;
+      }
+      let early = 255u64.saturating_sub(u64::try_from(first.unwrap_or(0)).unwrap_or(255));
+      Some(total * 256 + early)
+  }
+
+  /// The rows `q` matches, best first (ties in their order), at most
+  /// MAX_ITEMS of them.
+  pub fn ranked(items: Vec<crate::ui::PaletteItem>, q: &str) -> Vec<crate::ui::PaletteItem> {
+      let mut scored: Vec<(u64, usize, crate::ui::PaletteItem)> = items
+          .into_iter()
+          .enumerate()
+          .filter_map(|(i, item)| {
+              score(&format!("{} {}", item.title, item.detail), q).map(|s| (s, i, item))
+          })
+          .collect();
+      scored.sort_by_key(|(s, i, _)| (std::cmp::Reverse(*s), *i));
+      scored.truncate(MAX_ITEMS);
+      scored.into_iter().map(|(_, _, item)| item).collect()
+  }
+"""
+
+-- A binding's row title: its README words without the code marks; the
+-- nth-tab bindings by their number.
+title_of : &Binding -> String
+title_of b = case b.action of
+  Action::SelectTab n -> "Tab #{n} in tree order"
+  _ -> b.doc.replace "`" ""
+
+keys_of : &Binding -> String
+keys_of b =
+  labels = b.keys |> .iter |> .map (\c -> crate::keymap::label c) |> .collect : Vec<String>
+  labels.join ", "
+
+-- One row per keymap binding: every action is reachable from the palette.
+export actions : &[Binding] -> Vec<PaletteItem>
+actions bs = bs |> .iter |> .map (\b -> PaletteItem { title = title_of b, detail = keys_of b, pick = Pick::Run b.action }) |> .collect
+
+-- The open tabs (id, title, address) but `current`, each a switch.
+export tabs_of : &[(TabId, String, String)] -> TabId -> Vec<PaletteItem>
+tabs_of open current = open |> .iter |> .filter (\t -> t.0 != current) |> .map (\t -> PaletteItem { title = named (&t.1) (&t.2), detail = "Switch to tab · #{t.2}", pick = Pick::SwitchTo t.0 }) |> .collect
+
+named : &str -> &str -> String
+named title url =
+  if title.trim ().is_empty ()
+    .to_string url
+  else
+    .to_string title
+
+-- The bookmarks and visits, but the addresses an open tab shows (those
+-- are its tab's row), each loaded in the selected tab.
+export pages_of : &[Candidate] -> &[(TabId, String, String)] -> Vec<PaletteItem>
+pages_of found open = found |> .iter |> .filter (\c -> !(open.iter ().any (\t -> t.2 == c.url))) |> .map (\c -> PaletteItem { title = named (&c.title) (&c.url), detail = page_detail c, pick = Pick::Load (c.url.clone ()) }) |> .collect
+
+page_detail : &Candidate -> String
+page_detail c =
+  if c.bookmarked
+    "★ #{c.url}"
+  else
+    c.url.clone ()
+
+-- The palette's rows for `q`: actions, then the other tabs, then the
+-- bookmarks and history, fuzzy-filtered and ranked.
+export items : &[Binding] -> &[(TabId, String, String)] -> TabId -> &[Candidate] -> &str -> Vec<PaletteItem>
+items bs open current found q =
+  mut all = actions bs
+  all.extend (tabs_of open current)
+  all.extend (pages_of found open)
+  ranked all q
+
+-- `extra` after `first`, an address once.
+joined : Vec<Candidate> -> Vec<Candidate> -> Vec<Candidate>
+joined first extra =
+  mut out = first
+  for c in extra
+    if !(out.iter ().any (\x -> x.url == c.url))
+      out.push c
+  out
+
+-- The store's part: the visits matching `q` anywhere, the newest visited
+-- addresses, and the bookmarks (each address once, bookmarks flagged).
+export found : given <E: From<StateError> + Send + 'static> String -> Effect<Vec<Candidate>, E, StateEnv>
+found q =
+  effect!
+    let near = ~crate::suggest::visits_for::<E>(q.clone());
+    let recent = ~crate::suggest::visits_for::<E>(String::new());
+    let marks = ~crate::bookmarks::listed::<E>(String::new());
+    crate::suggest::merged(joined(near, recent), &marks)
+
+-- Tests
+
+#[cfg(test)]
+tab : u64 -> TabId
+tab n = TabId { id = n }
+
+#[cfg(test)]
+cand : &str -> &str -> bool -> Candidate
+cand url title bookmarked = Candidate { url = .to_string url, title = .to_string title, visits = Vec::new (), bookmarked }
+
+#[cfg(test)]
+picks : &[PaletteItem] -> Vec<Pick>
+picks rows = rows |> .iter |> .map (\r -> r.pick.clone ()) |> .collect
+
+test "fuzzy: the characters in order, any case, spaces ignored"
+  assert! \-> (score "Reopen the last closed tab" "rlct").is_some ()
+  assert! \-> (score "Reopen the last closed tab" "RE OPEN").is_some ()
+  assert! \-> (score "Reopen the last closed tab" "tabr").is_none ()
+  assert! \-> (score "anything" "").is_some ()
+
+test "fuzzy: word starts and runs beat scattered matches"
+  run = score "Downloads (vwb:downloads)" "down"
+  scattered = score "Bookmark the page, or edit its bookmark" "down"
+  assert! \-> scattered.is_none () || run > scattered
+  assert! \-> score "New tab" "nt" > score "Print" "nt"
+
+test "every keymap action has a row, titled by its words, the nth tabs by number"
+  bs = crate::keymap::bindings ()
+  rows = actions (&bs)
+  for b in bs.iter ()
+    assert! \-> rows.iter ().any (\r -> r.pick == Pick::Run b.action) \-> "#{b.action:?} is not in the palette"
+  assert! \-> rows.iter ().any (\r -> r.title == "Tab 3 in tree order" && r.detail == "Ctrl+3")
+  assert! \-> rows.iter ().any (\r -> r.title == "History (vwb:history)" && r.detail == "Ctrl+H")
+
+test "rows: actions first, then the other tabs, then pages; an open address is its tab's row"
+  open = .to_vec ([(tab 1, .to_string "Here", .to_string "https://here.test/"), (tab 2, .to_string "", .to_string "https://there.test/")])
+  found = .to_vec ([cand "https://there.test/" "There" false, cand "https://mark.test/" "Mark" true, cand "https://seen.test/" "Seen" false])
+  rows = items (&crate::keymap::bindings ()) (&open) (tab 1) (&found) ""
+  n = crate::keymap::bindings ().len ()
+  assert_eq! \-> rows.len () \-> n + 3
+  rest = rows |> .iter |> .skip n |> .cloned |> .collect : Vec<PaletteItem>
+  assert_eq! \-> picks (&rest) \-> .to_vec ([Pick::SwitchTo (tab 2), Pick::Load (.to_string "https://mark.test/"), Pick::Load (.to_string "https://seen.test/")])
+  assert_eq! \-> rows[n].title \-> "https://there.test/"
+  assert_eq! \-> rows[n + 1].detail \-> "★ https://mark.test/"
+
+test "typing ranks the best match first and drops the rest"
+  found = .to_vec ([cand "https://example.org/" "Example Domain" false])
+  rows = items (&crate::keymap::bindings ()) (&Vec::new ()) (tab 1) (&found) "reopen"
+  assert_eq! \-> rows[0].pick \-> Pick::Run Action::ReopenClosed
+  pages = items (&crate::keymap::bindings ()) (&Vec::new ()) (tab 1) (&found) "exdom"
+  assert_eq! \-> picks (&pages) \-> .to_vec ([Pick::Load (.to_string "https://example.org/")])
+
+test "an address found twice is listed once"
+  out = joined (.to_vec ([cand "https://a.test/" "A" false])) (.to_vec ([cand "https://a.test/" "A" false, cand "https://b.test/" "B" false]))
+  assert_eq! \-> out.len () \-> 2
