@@ -39,14 +39,19 @@ pub(super) struct Asking {
 pub(super) type Auths = HashMap<u64, Asking>;
 
 /// What a failed load was, or None when it is not a failure of the page: a
-/// load superseded by another (a click mid-load, Stop) or turned into a
-/// download.
+/// load superseded by another (a click mid-load, Stop: WebKit's own
+/// Cancelled) or turned into a download.
+///
+/// A GIO cancellation is no one's Stop: WebKit's network side gave up on
+/// the load (#532 saw it for a refused certificate on a first load). It is
+/// `Interrupted`, which the program tries once more.
 pub(super) fn problem_of(error: &glib::Error) -> Option<LoadProblem> {
     if error.matches(NetworkError::Cancelled)
-        || error.matches(gio::IOErrorEnum::Cancelled)
         || error.matches(PolicyError::FrameLoadInterruptedByPolicyChange)
     {
         None
+    } else if error.matches(gio::IOErrorEnum::Cancelled) {
+        Some(LoadProblem::Interrupted)
     } else if error.matches(NetworkError::FileDoesNotExist) {
         Some(LoadProblem::NotFound)
     } else if error.matches(NetworkError::UnknownProtocol)
@@ -340,13 +345,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn superseded_loads_and_downloads_are_not_failures() {
+    fn superseded_loads_and_downloads_are_not_failures_a_gio_cancel_is() {
         let cancelled = glib::Error::new(NetworkError::Cancelled, "x");
         let io_cancelled = glib::Error::new(gio::IOErrorEnum::Cancelled, "x");
         let download = glib::Error::new(PolicyError::FrameLoadInterruptedByPolicyChange, "x");
         assert_eq!(problem_of(&cancelled), None);
-        assert_eq!(problem_of(&io_cancelled), None);
         assert_eq!(problem_of(&download), None);
+        // No one's Stop: the program tries it once more.
+        assert_eq!(problem_of(&io_cancelled), Some(LoadProblem::Interrupted));
     }
 
     #[test]

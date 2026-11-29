@@ -56,12 +56,15 @@ export data ZoomStep
   deriving (Debug, Clone, Copy, PartialEq, Eq)
 -- Why a page did not load (errorpages.vlt words it): the site did not
 -- answer or broke off, there is no such file, the browser cannot open that
--- kind of address, or it does not connect to that port.
+-- kind of address, or it does not connect to that port. Interrupted: the
+-- load was cancelled by no one (a GIO cancellation; WebKit's own Cancelled,
+-- for Stop or a newer load, is not a failure), so tabs.vlt retries it once.
 export data LoadProblem
   = Unreachable
   | NotFound
   | Unsupported
   | Blocked
+  | Interrupted
   deriving (Debug, Clone, Copy, PartialEq, Eq)
 
 -- What is wrong with a site's certificate (GTlsCertificateFlags).

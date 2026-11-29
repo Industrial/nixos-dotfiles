@@ -33,6 +33,32 @@ export data Answer
   | Proceed String
   deriving (Debug, Clone, PartialEq, Eq)
 
+
+-- A load that was interrupted (LoadProblem::Interrupted, #532): retried
+-- once while the tab still loads that address, shown as a failure once it
+-- was retried, and dropped when the tab has moved on (Stop, another
+-- address). At most one retry per load: never a loop.
+export data Interruption
+  = RetryOnce
+  | ShowFailure
+  | Drop
+  deriving (Debug, Clone, Copy, PartialEq, Eq)
+
+export interrupted : &NavState -> &str -> bool -> Interruption
+interrupted state failed retried = case state of
+  NavState::Loading { uri, .. } -> once (uri.as_str () == failed) retried
+  NavState::Committed { uri, .. } -> once (uri.as_str () == failed) retried
+  _ -> Interruption::Drop
+
+once : bool -> bool -> Interruption
+once here retried =
+  if !here
+    Interruption::Drop
+  else if retried
+    Interruption::ShowFailure
+  else
+    Interruption::RetryOnce
+
 -- The host of `uri` ("" without one).
 export host_of : &str -> String
 host_of uri = url::Url::parse uri |> .ok |> .and_then (\u -> u.host_str () |> .map (\h -> h.to_string ())) |> .unwrap_or_default
@@ -72,6 +98,7 @@ failure_title problem host = case problem of
   LoadProblem::NotFound -> .to_string "File not found"
   LoadProblem::Unsupported -> .to_string "Can't open this address"
   LoadProblem::Blocked -> .to_string "Address blocked"
+  LoadProblem::Interrupted -> "Loading #{host} was interrupted"
 
 explanation : LoadProblem -> &'static str
 explanation problem = case problem of
@@ -79,6 +106,7 @@ explanation problem = case problem of
   LoadProblem::NotFound -> "There is no file at this address."
   LoadProblem::Unsupported -> "The browser cannot open this kind of address."
   LoadProblem::Blocked -> "The browser does not connect to this port: it belongs to another kind of service."
+  LoadProblem::Interrupted -> "The load was cut off before the page arrived, also when tried again. Try again later."
 
 para : &'static str -> Html -> Html
 para kind content = el "p" (.to_vec ([("class", .to_string kind)])) (.to_vec ([content]))
@@ -247,6 +275,20 @@ test "answers: Retry after any failure, Proceed only after a TLS failure, nothin
   assert_eq! \-> answer PROCEED (&loaded) \-> None
   assert_eq! \-> answer RETRY (&loaded) \-> None
   assert_eq! \-> answer "delete" (&tls) \-> None
+
+test "an interrupted load is retried once while the tab still loads it, then shown; Stop or another address drops it"
+  at = s "https://untrusted.test/p"
+  loading = NavState::Loading { uri = at.clone (), progress = 0 }
+  committed = NavState::Committed { uri = at.clone (), progress = 40 }
+  elsewhere = NavState::Loading { uri = s "https://other.test/", progress = 0 }
+  stopped = NavState::Failed { uri = at.clone (), reason = s "stopped" }
+  assert_eq! \-> interrupted (&loading) (&at) false \-> Interruption::RetryOnce
+  assert_eq! \-> interrupted (&committed) (&at) false \-> Interruption::RetryOnce
+  assert_eq! \-> interrupted (&loading) (&at) true \-> Interruption::ShowFailure
+  assert_eq! \-> interrupted (&elsewhere) (&at) false \-> Interruption::Drop
+  assert_eq! \-> interrupted (&stopped) (&at) false \-> Interruption::Drop
+  assert_eq! \-> interrupted (&(NavState::Blank)) (&at) false \-> Interruption::Drop
+  assert_eq! \-> failure_title LoadProblem::Interrupted "untrusted.test" \-> "Loading untrusted.test was interrupted"
 
 test "sign-in words: the host, the realm, a refused answer and an unencrypted connection"
   assert_eq! \-> sign_in_title "site.test" false \-> "Sign in to site.test"
