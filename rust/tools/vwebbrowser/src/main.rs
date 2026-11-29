@@ -1,5 +1,6 @@
 //! Entry point: the command line, then the GTK edge. The program itself is
-//! `src/app.vlt`; `gtk_edge::run` hosts it.
+//! `src/app.vlt`; `gtk_edge::run` hosts it (or, in a second invocation,
+//! hands the command line to the running one).
 
 use std::process::ExitCode;
 
@@ -12,8 +13,8 @@ fn main() -> ExitCode {
             println!("{}", app::USAGE);
             ExitCode::SUCCESS
         }
-        Ok(Start::Browse(address)) => vwebbrowser::gtk_edge::run(address),
-        // Usage errors exit 2, before anything starts.
+        Ok(Start::Browse(launch)) => vwebbrowser::gtk_edge::run(launch, &args),
+        // Usage errors exit 2, before anything starts (or is contacted).
         Err(e) => {
             eprintln!("vwebbrowser: {e}");
             ExitCode::from(2)
