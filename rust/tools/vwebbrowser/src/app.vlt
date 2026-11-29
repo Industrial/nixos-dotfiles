@@ -1683,3 +1683,12 @@ test "Shift+F on a javascript: link clicks it; no links ends the hints at once"
   assert_exit_success (&r.exit) (&())
   assert! \-> r.sent.contains (&(UiCmd::EndHints { tab = t, click = Some 1 }))
   assert! \-> r.sent.contains (&(UiCmd::EndHints { tab = t, click = None }))
+
+test "keymap: the palette shows an action's remapped key"
+  events = .to_vec ([UiEvent::PaletteTyping { tab = tab 1, seq = 1, text = s "" }, UiEvent::WindowClosed])
+  r = ran_tabs (scenario events) (id_effect_sql::TestSqlClient::new ()) (keyed (.to_vec ([("new_tab", "Ctrl+Y")])))
+  assert_exit_success (&r.exit) (&())
+  answers = r.sent |> .iter |> .filter_map palette_of |> .collect : Vec<(u64, Vec<crate::ui::PaletteItem>)>
+  row = answers[0].1 |> .iter |> .find (\i -> i.pick == crate::ui::Pick::Run crate::keymap::Action::NewTab) |> .cloned |> .expect "a New tab row"
+  assert! \-> row.detail.contains "Ctrl+Y" \-> "#{row.detail}"
+  assert! \-> !row.detail.contains "Ctrl+T"

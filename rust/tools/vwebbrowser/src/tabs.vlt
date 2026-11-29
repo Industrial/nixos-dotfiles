@@ -1096,7 +1096,10 @@ palette_typed tab seq text =
     let outcome = ~palette_outcome(text.clone());
     let found = ~candidates_noted(outcome);
     let st = ~now();
-    let items = crate::palette::items(&crate::keymap::bindings(), &open_tabs(&st), tab, &found, &text);
+    let settings = ~live_settings();
+    // The keys in effect, so a remapped action shows its own key.
+    let (keymap, _) = crate::keymap::effective(&settings.keys);
+    let items = crate::palette::items(&keymap, &open_tabs(&st), tab, &found, &text);
     ~cmd(UiCmd::ShowPalette { seq, items });
     Flow::Continue
 

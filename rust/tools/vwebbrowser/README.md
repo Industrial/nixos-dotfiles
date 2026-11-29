@@ -145,7 +145,9 @@ The actions, in the table's order: `new_tab`, `close_tab`,
 `select_tab_8`, `select_last`, `history`, `bookmark`, `bookmarks`,
 `downloads`, `find`, `find_next`, `find_prev`, `zoom_in`, `zoom_out`,
 `zoom_reset`, `print`, `source`, `site_panel`, `fullscreen`, `inspector`,
-`escape`, `allow`, `deny`, `remember`. The table above lists the defaults.
+`escape`, `allow`, `deny`, `remember`, `palette`, `hints`, `hints_child`.
+The table above lists the defaults. Link hints (`hints`, `hints_child`) take
+every key while their labels show, whatever the hint keys are.
 
 ## Page tools
 
