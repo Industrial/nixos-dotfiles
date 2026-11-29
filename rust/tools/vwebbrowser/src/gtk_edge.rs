@@ -937,10 +937,12 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
     toolbar.append(site.button());
     toolbar.append(&entry);
     toolbar.append(&star);
-    toolbar.append(&downloads);
-    toolbar.append(&shield);
+    // The container menu (hidden with none configured); the shield stays
+    // the last button (the VM test clicks it at the top right).
     let containers = containers::Menu::build();
     toolbar.append(containers.button());
+    toolbar.append(&downloads);
+    toolbar.append(&shield);
     let stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
     let tools = pagetools::PageTools::build(
         &stack,
