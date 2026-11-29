@@ -628,7 +628,9 @@ than one automatic retry per load, and Stop cancels it.
 
 A site asking for HTTP basic or digest sign-in gets a dialog; a refused
 answer asks again. What is typed goes to that one request and nowhere else:
-nothing is saved or logged.
+nothing is saved or logged. No network session (Default, a container, a
+private window) has WebKit's persistent credential store on, so a password
+cannot reach the desktop's keyring either (#556).
 
 ## Tests
 

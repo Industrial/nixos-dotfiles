@@ -460,7 +460,9 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
 
 /// PresentWindow: the window up and focused (a remote open landed in it).
 fn present_window(reg: &Registry, window: WindowId) {
-    if let Some(w) = window_state(reg, window).and_then(|s| s.widgets.get().map(|w| w.window.clone())) {
+    if let Some(w) =
+        window_state(reg, window).and_then(|s| s.widgets.get().map(|w| w.window.clone()))
+    {
         w.present();
     }
 }
@@ -970,13 +972,22 @@ fn app_dir(base: PathBuf) -> PathBuf {
     base.join("vwebbrowser")
 }
 
-/// The private windows' session: ephemeral (WebKit keeps its cookies,
-/// storage and cache in memory, gone with the session), with Intelligent
-/// Tracking Prevention as every session.
-fn private_session() -> NetworkSession {
-    let session = NetworkSession::new_ephemeral();
+/// What every network session gets (Default, each container, private):
+/// Intelligent Tracking Prevention, and no credential store. WebKit keeps a
+/// persistent one by default (the desktop's keyring); the sign-in dialog
+/// answers with `CredentialPersistence::None` and offers nothing to keep,
+/// and with this a password cannot reach a store even so (#556).
+fn hardened(session: NetworkSession) -> NetworkSession {
     session.set_itp_enabled(true);
+    session.set_persistent_credential_storage_enabled(false);
     session
+}
+
+/// The private windows' session: ephemeral (WebKit keeps its cookies,
+/// storage and cache in memory, gone with the session), hardened as every
+/// session.
+fn private_session() -> NetworkSession {
+    hardened(NetworkSession::new_ephemeral())
 }
 
 /// Cookies, local storage, favicons and the HTTP cache under the XDG data
@@ -988,6 +999,11 @@ fn persistent_session(key: &str) -> NetworkSession {
         &app_dir(glib::user_cache_dir()),
         key,
     );
+    stored_session(&data, &cache)
+}
+
+/// A session keeping its data under `data` and its HTTP cache under `cache`.
+fn stored_session(data: &std::path::Path, cache: &std::path::Path) -> NetworkSession {
     let (data, cache) = (
         data.to_string_lossy().into_owned(),
         cache.to_string_lossy().into_owned(),
@@ -1005,10 +1021,9 @@ fn persistent_session(key: &str) -> NetworkSession {
             webkit6::CookiePersistentStorage::Sqlite,
         );
     }
-    // Intelligent Tracking Prevention, always; the third-party cookie rule
-    // is the program's (Configure, sitepanel::cookie_policy).
-    session.set_itp_enabled(true);
-    session
+    // The third-party cookie rule is the program's (Configure,
+    // sitepanel::cookie_policy).
+    hardened(session)
 }
 
 /// A keymap chord in GTK's trigger syntax; a letter matches either case
@@ -1625,6 +1640,19 @@ pub fn run(launch: app::Launch, args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_network_session_keeps_credentials() {
+        // A container's stored session (Default's is the same constructor)
+        // and the private one (#556).
+        let dir = std::env::temp_dir().join(format!("vwb-test-session-{}", std::process::id()));
+        let stored = stored_session(&dir.join("data"), &dir.join("cache"));
+        for session in [stored, private_session()] {
+            assert!(!session.is_persistent_credential_storage_enabled());
+            assert!(session.is_itp_enabled());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn chord(ctrl: bool, shift: bool, alt: bool, key: &str) -> Chord {
         Chord {
