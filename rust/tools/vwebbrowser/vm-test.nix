@@ -68,6 +68,16 @@
 # "Clear site data" (three Tabs on) empties both, and the reload reads
 # COOKIE-NONE.
 #
+# HTTPS-only and clear on exit (src/privacy.vlt): http://site.test/index.html
+# lands on https (INDEX-HTTPS-0) with no request on port 80 (whose answer
+# would be FAIL-plain-http), and an https redirect to http is upgraded too.
+# plain.test (the client's own nginx, http only) shows "HTTPS-ONLY:
+# plain.test"; Continue loads PLAIN-OK, and after a restart it asks again.
+# After Proceed on untrusted.test the site panel logs "Not secure". A cookie
+# set on site.test is gone after a restart (COOKIE-NONE), and kept
+# (COOKIE-SET) once the panel's "Keep me logged in" is on; history and
+# bookmarks survive.
+#
 # CI does not build VM tests on pull requests (only the STIG job, on main), so
 # this is run by hand, e.g. on drakkar through .tmp/vnla/vmtest.sh.
 {pkgs}: let
@@ -78,6 +88,8 @@
   tracker = "tracker.test";
   # Self-signed, by no CA the client trusts (the TLS error page).
   untrusted = "untrusted.test";
+  # Plain http only, served by the client itself (HTTPS-only's interstitial).
+  plain = "plain.test";
 
   # A test CA and a leaf for site.test, generated at build time. GnuTLS
   # (glib-networking) wants the CA's basicConstraints and keyUsage explicit.
@@ -143,7 +155,7 @@ in
     name = "vwebbrowser";
 
     nodes.server = {
-      networking.firewall.allowedTCPPorts = [443];
+      networking.firewall.allowedTCPPorts = [80 443];
       services.nginx = {
         enable = true;
         virtualHosts.${host} = {
@@ -163,6 +175,24 @@ in
             if (!-f /var/lib/vwb-up) { return 444; }
           '';
           locations."= /secret.html".basicAuthFile = "${certs}/htpasswd";
+          # An https page that redirects to plain http (HTTPS-only upgrades it).
+          locations."= /to-http".return = "302 http://${host}/index.html";
+        };
+        # site.test over plain http: any request here is one HTTPS-only
+        # should never have made (counted in http.log; its page fails).
+        virtualHosts."${host}-http" = {
+          serverName = host;
+          listen = [
+            {
+              addr = "0.0.0.0";
+              port = 80;
+            }
+          ];
+          extraConfig = "access_log /var/log/nginx/http.log;";
+          locations."/" = {
+            return = "200 '<!doctype html><title>FAIL-plain-http</title>'";
+            extraConfig = "default_type text/html;";
+          };
         };
         virtualHosts.${untrusted} = {
           onlySSL = true;
@@ -195,6 +225,21 @@ in
         cores = 2;
       };
       networking.hosts.${nodes.server.networking.primaryIPAddress} = [host tracker untrusted];
+      # plain.test is this machine, where nothing answers https (port 443
+      # refuses), and its nginx serves plain.html over http.
+      networking.hosts."127.0.0.1" = [plain];
+      services.nginx = {
+        enable = true;
+        virtualHosts.${plain} = {
+          listen = [
+            {
+              addr = "127.0.0.1";
+              port = 80;
+            }
+          ];
+          root = site;
+        };
+      };
       security.pki.certificateFiles = ["${certs}/ca.pem"];
       fonts.packages = [pkgs.dejavu_fonts pkgs.noto-fonts];
       environment.variables.VWEBBROWSER_HARDWARE_ACCELERATION = "never";
@@ -638,11 +683,14 @@ in
           with client.nested(f"site panel: {keys} until the log says {logged!r}"):
               retry(pressed, 60)
 
-      def page(path: str, token: str) -> None:
+      def launch_at(url: str, token: str) -> None:
           as_alice_sql("delete from session_tabs")
-          client.succeed(as_alice(f"${launch} 'https://${host}/{path}' >/dev/null 2>&1 &"))
+          client.succeed(as_alice(f"${launch} '{url}' >/dev/null 2>&1 &"))
           wait_title(token)
           client.succeed(as_alice(f"sh -c 'xdotool windowactivate --sync $(xdotool search --name \"^{token}$\" | head -1)'"))
+
+      def page(path: str, token: str) -> None:
+          launch_at(f"https://${host}/{path}", token)
 
       with subtest("site panel: JavaScript off for the site keeps nojs.html's static title, also after a restart; on again runs it"):
           page("nojs.html", "JS-ON")
@@ -665,5 +713,58 @@ in
           site_panel("Tab Tab Tab Return", "site data for site.test cleared")
           wait_title("COOKIE-NONE", timeout=60)
           close_and_wait("COOKIE-NONE")
+
+      def http_requests() -> int:
+          return int(server.succeed("cat /var/log/nginx/http.log 2>/dev/null | wc -l").strip())
+
+      with subtest("HTTPS-only: http://site.test lands on https with no plain request; a redirect to http is upgraded"):
+          launch_at("http://${host}/index.html", "INDEX-HTTPS-0")
+          assert http_requests() == 0, "a plain http request reached site.test"
+          close_and_wait("INDEX-HTTPS-0")
+          launch_at("https://${host}/to-http", "INDEX-HTTPS-0")
+          client.execute("echo " + shlex.quote(f"plain http requests after the redirect: {http_requests()}") + " >&2")
+          close_and_wait("INDEX-HTTPS-0")
+
+      with subtest("HTTPS-only: plain.test shows HTTPS-ONLY; Continue loads it over http, for this session only"):
+          launch_at("http://${plain}/plain.html", "HTTPS-ONLY: ${plain}")
+          client.screenshot("https-only")
+          # Retry, then Continue.
+          error_action(2)
+          wait_title("PLAIN-OK")
+          client.succeed(f"grep -q 'plain http allowed for ${plain}, for this session' {vwb_log}")
+          close_and_wait("PLAIN-OK")
+          launch_at("http://${plain}/plain.html", "HTTPS-ONLY: ${plain}")
+          close_and_wait("HTTPS-ONLY")
+
+      with subtest("after Proceed on untrusted.test the site panel says Not secure"):
+          as_alice_sql("delete from session_tabs")
+          client.succeed(as_alice(f"${launch} {untrusted_url} >/dev/null 2>&1 &"))
+          wait_tls_page()
+          error_action(2)
+          wait_title("PROCEED-OK")
+          client.succeed(as_alice("sh -c 'xdotool windowactivate --sync $(xdotool search --name \"^PROCEED-OK$\" | head -1)'"))
+          site_panel("Escape", "site panel for ${untrusted}: Not secure: certificate accepted manually")
+          client.screenshot("not-secure")
+          close_and_wait("PROCEED-OK")
+
+      with subtest("clear on exit: a cookie is gone after a restart, kept for a keep-logged-in site; history and bookmarks stay"):
+          visits_before = int(as_alice_sql("select count(*) from visits"))
+          bookmarks_before = bookmarked_count()
+          assert visits_before > 0 and bookmarks_before != "0", (visits_before, bookmarks_before)
+          page("cookie.html?set", "COOKIE-SET")
+          close_and_wait("COOKIE-SET")
+          client.succeed(f"grep -q 'clear on exit: [0-9]* site records removed' {vwb_log}")
+          page("cookie.html", "COOKIE-NONE")
+          close_and_wait("COOKIE-NONE")
+          page("cookie.html?set", "COOKIE-SET")
+          # From the JavaScript switch: blocking, then keep me logged in.
+          site_panel("Tab Tab Return", "keep me logged in on for ${host}")
+          stored_json = as_alice_sql("select json from site_settings where host = '${host}'")
+          assert '"keep_logged_in":true' in stored_json, stored_json
+          close_and_wait("COOKIE-SET")
+          page("cookie.html", "COOKIE-SET")
+          close_and_wait("COOKIE-SET")
+          assert int(as_alice_sql("select count(*) from visits")) >= visits_before
+          assert bookmarked_count() == bookmarks_before
     '';
   }
