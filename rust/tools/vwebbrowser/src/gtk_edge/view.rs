@@ -757,6 +757,9 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
     // a fresh nonce, and the program decides which tab it is.
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_create(move |opener, action| {
+        if let Some(id) = t.id() {
+            s.related.borrow_mut().insert(id);
+        }
         // Its own content manager (WebKit would share the opener's), so the
         // child's site decides its blocking.
         let child = WebView::builder()

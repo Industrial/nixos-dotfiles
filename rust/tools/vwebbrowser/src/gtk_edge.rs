@@ -161,6 +161,10 @@ struct Shared {
     /// Every wired view's tag (its tab and its internal-pages gate), for
     /// the handlers that only have the view (the scheme handler, `load`).
     tags: RefCell<HashMap<WebView, view::Tag>>,
+    /// Tabs whose view may share its web process with another's: an opener
+    /// of a `create`d view, and the adopted child (an unload must not end
+    /// that process).
+    related: RefCell<HashSet<TabId>>,
     /// Internal-page requests waiting for the program's HTML.
     requests: RefCell<HashMap<u64, URISchemeRequest>>,
     /// The downloads in progress.
@@ -499,8 +503,11 @@ fn probe_unload(view: &WebView, tab: TabId) {
 }
 
 /// The probe's answer: a clean page whose tab is still in the background,
-/// in the same view, loses its view (WebKit ends its web process with its
-/// last page); the tab keeps its address, favicon and blocking switch.
+/// in the same view, loses its view; the tab keeps its address, favicon
+/// and blocking switch. Its web process is ended too: dropped, WebKit would
+/// keep it in its process cache (one per site, for reuse), and the memory
+/// with it. Not for a view related to another (`create`): they may share
+/// the process, and the other's page would crash; that view is dropped.
 fn unload_answered(reg: &mut Registry, tab: TabId, probed: Option<WebView>, clean: bool) {
     let shared = Rc::clone(&reg.shared);
     let same = probed.is_some() && view_of(reg, tab) == probed;
@@ -516,6 +523,9 @@ fn unload_answered(reg: &mut Registry, tab: TabId, probed: Option<WebView>, clea
             tag.retire();
         }
         view.stop_loading();
+        if !shared.related.borrow().contains(&tab) {
+            view.terminate_web_process();
+        }
         w.stack.remove(&view);
     }
     reg.progress.remove(&tab);
@@ -564,6 +574,7 @@ fn adopt(reg: &mut Registry, w: &Widgets, nonce: u64, tab: TabId) {
     };
     w.stack.add_child(&view);
     reg.tabs.insert(tab, view.clone());
+    reg.shared.related.borrow_mut().insert(tab);
     if let Some(favicon) = view.favicon() {
         reg.shared.rows.set_favicon(tab, Some(favicon));
     }
@@ -1053,6 +1064,7 @@ pub fn run(address: Option<String>) -> ExitCode {
         auths: RefCell::default(),
         permissions: permissions::Pending::default(),
         tags: RefCell::new(HashMap::new()),
+        related: RefCell::new(HashSet::new()),
         requests: RefCell::new(HashMap::new()),
         downloads: downloads::Downloads::default(),
         http_allowed: RefCell::new(HashSet::new()),
