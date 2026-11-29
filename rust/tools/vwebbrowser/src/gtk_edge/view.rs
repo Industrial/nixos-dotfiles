@@ -416,9 +416,11 @@ fn filtered(manager: &UserContentManager, filters: &[UserContentFilter], on: boo
 
 /// A new view's content manager, with the filters that are ready unless
 /// blocking is off for `tab` (each view has its own, so blocking can be
-/// switched per tab). None: a view not yet bound to a tab (blocking on).
+/// switched per tab), and the injected scripts and styles (injection.rs).
+/// None: a view not yet bound to a tab (blocking on).
 pub(super) fn content_manager(shared: &Shared, tab: Option<TabId>) -> UserContentManager {
     let manager = UserContentManager::new();
+    super::injection::apply(shared, &manager);
     let blocking = shared.blocking.borrow();
     filtered(
         &manager,

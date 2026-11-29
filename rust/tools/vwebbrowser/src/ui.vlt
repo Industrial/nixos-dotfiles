@@ -29,6 +29,34 @@ export data ViewConfig { export hardware_acceleration bool, export developer_ext
 export data FilterList { export id String, export path String }
   deriving (Debug, Clone, PartialEq, Eq)
 
+-- Injected content (SetUserContent): when a script runs (WebKit has only
+-- the document's start and its end, after parsing), in which frames, in
+-- which JavaScript world (Page: the page's own, as Greasemonkey's
+-- `@grant none`; Isolated: a named world the page cannot reach, for the
+-- browser's own scripts), and a style sheet's cascade level (User beats
+-- the page's own rules, as a user style should).
+export data RunAt = DocumentStart | DocumentEnd
+  deriving (Debug, Clone, Copy, PartialEq, Eq)
+
+export data Frames = AllFrames | TopFrame
+  deriving (Debug, Clone, Copy, PartialEq, Eq)
+
+export data World = Page | Isolated String
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export data StyleLevel = UserLevel | AuthorLevel
+  deriving (Debug, Clone, Copy, PartialEq, Eq)
+
+export data Injected = Script RunAt World | Style StyleLevel
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- One script or style sheet for every view's content manager. `allow` and
+-- `block` are WebKit URL patterns (`scheme://host/path`, `*` wildcards);
+-- `allow` is never empty (WebKit reads an empty list as every page, so
+-- the edge drops such an item). `id` names it in the log.
+export data UserContent { export id String, export source String, export injected Injected, export frames Frames, export allow Vec<String>, export block Vec<String> }
+  deriving (Debug, Clone, PartialEq, Eq)
+
 -- A bookmark folder as the star's popover offers it: its id and its path
 -- from the top ("Work / Reading").
 export data FolderChoice { export id u64, export name String }
@@ -203,6 +231,10 @@ export data DropPlace
 --                  every site except the `keep` hosts (and the hosts under
 --                  their domains); answered by ExitDataCleared. Sent once,
 --                  as the program ends, before Quit
+--   SetUserContent the scripts and style sheets of `group` (the whole set,
+--                  replacing that group's last one; other groups keep
+--                  theirs) on every view, open and future. Applies from
+--                  each view's next load on
 --   Quit           close the window and end the GTK main loop
 export data UiCmd
   = OpenTab { id TabId, url String, load bool }
@@ -247,6 +279,7 @@ export data UiCmd
   | ClearSiteData String
   | AllowHttp String
   | ClearOnExit (Vec<String>)
+  | SetUserContent { group String, items Vec<UserContent> }
   | Quit
   deriving (Debug, Clone, PartialEq)
 
