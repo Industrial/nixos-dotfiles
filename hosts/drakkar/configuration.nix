@@ -80,7 +80,10 @@
   # /etc is the upstream overlay, with the host's stateful files carried in and out (GH-185;
   # gate: etc-overlay-live-switch). Rollback: lib.mkForce false copies the state back out.
   features.nixos.etc-overlay.enable = true;
-  # vwebbrowser 0.x (Voltaic, WebKitGTK), installed beside librewolf, which stays the
-  # default browser; searches go to the local SearXNG. Rollback: remove this line.
+  # vwebbrowser (Voltaic, WebKitGTK), installed beside librewolf; searches go to the
+  # local SearXNG. Rollback of the whole browser: remove this line.
   features.network.vwebbrowser.enable = true;
+  # ... and the default browser for html and http(s) links (#492). Rollback: remove this
+  # line; librewolf stays installed and is the default again on the next deploy.
+  features.network.vwebbrowser.default = true;
 }
