@@ -12,6 +12,11 @@ on every switch, a link `~/.config/gnome-mimeapps.list` (and
 `hyprland-mimeapps.list`) to `/etc/xdg/vwebbrowser/mimeapps.list` outranks the
 user's own `mimeapps.list` without editing it. LibreWolf stays installed.
 
+The app id is `io.github.Industrial.vwebbrowser` (GApplication, Wayland app id
+and X11 WM class), and the desktop entry is named after it:
+`io.github.Industrial.vwebbrowser.desktop` (until 0.3.0 the id was
+`org.industrial.vwebbrowser` and the entry `vwebbrowser.desktop`).
+
 **Rollback:** remove the one `features.network.vwebbrowser.default` line from
 `hosts/drakkar/configuration.nix`. On the next deploy the links are removed
 and the user's own choice (LibreWolf) is the default again.

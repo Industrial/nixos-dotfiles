@@ -121,8 +121,8 @@ in
       with subtest("live switch INTO the default"):
           switch(on_system, "in")
           assert link("in") == "/etc/xdg/vwebbrowser/mimeapps.list"
-          machine.succeed("grep -qx 'x-scheme-handler/https=vwebbrowser.desktop' /etc/xdg/mimeapps.list")
-          probe("in", "vwebbrowser.desktop", "bin/vwebbrowser", "librewolf")
+          machine.succeed("grep -qx 'x-scheme-handler/https=io.github.Industrial.vwebbrowser.desktop' /etc/xdg/mimeapps.list")
+          probe("in", "io.github.Industrial.vwebbrowser.desktop", "bin/vwebbrowser", "librewolf")
           # The user's own file is untouched.
           machine.succeed(f"cmp ${pin} /home/{USER}/.config/mimeapps.list")
 
