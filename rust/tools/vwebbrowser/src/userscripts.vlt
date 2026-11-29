@@ -1,0 +1,718 @@
+-- User scripts and user styles (#499): Greasemonkey-style scripts and
+-- per-site CSS from the user's configuration directory, injected through
+-- each view's content manager (UiCmd::SetUserContent, group GROUP).
+--
+--   files    $XDG_CONFIG_HOME/vwebbrowser (default ~/.config/vwebbrowser):
+--            scripts/*.user.js with a `==UserScript==` block (@name,
+--            @match, @include, @exclude, @exclude-match, @run-at,
+--            @noframes); styles/<host>.css (that host and the hosts under
+--            it) and styles/*.user.css (an optional `==UserStyle==` block in
+--            a comment, the same keys; none: every web page). GM_* APIs are
+--            out of scope: scripts run in the page's own world, as
+--            Greasemonkey's `@grant none`.
+--   where    @match is a Chrome match pattern, which WebKit's URL patterns
+--            share (`scheme://host/path`, `*` scheme = http and https only).
+--            Only http, https and file pages can be matched, so nothing runs
+--            on vwb: pages. A script with no @match runs on every web page.
+--            A file whose @exclude cannot be honoured, or whose every @match
+--            is unusable, is not run, and vwb:scripts says why.
+--   switch   vwb:scripts lists every file and enables or disables each one
+--            (table user_content, migration 0005: files are on by default).
+--   reload   tabs.vlt polls every POLL_SECS (an id_effect Schedule): each
+--            file's name, target, size and modification time; a change
+--            rescans and sends the group again. A page applies it from its
+--            next load on.
+--
+-- The core is pure (block_of, pattern, script_entry, style_entry,
+-- content_of, page); the edge is the scan (stamp_of, scanned) and the
+-- State effects.
+
+import std::collections::BTreeSet
+import id_effect::{Effect, HNil, Ref, effect, fail, succeed, suspend}
+import id_effect_sql::SqlValue
+import crate::pages::{Html, action_href, el, join, link, text}
+import crate::state::{State, StateEnv, StateError}
+import crate::ui::{Frames, Injected, RunAt, StyleLevel, UserContent, World}
+
+-- The SetUserContent group these files are sent as.
+export const GROUP : &str = "userscripts"
+
+-- The management page and its actions (arg `file`).
+export const PAGE : &str = "scripts"
+
+export const ENABLE : &str = "enable"
+
+export const DISABLE : &str = "disable"
+
+-- How often the files are checked for changes.
+export const POLL_SECS : u64 = 2
+
+export const SCRIPTS_DIR : &str = "scripts"
+
+export const STYLES_DIR : &str = "styles"
+
+-- Every http and https page (a script or style with no @match).
+export const ALL_PAGES : &str = "*://*/*"
+
+-- A bigger file is listed but not read.
+export const MAX_FILE_BYTES : u64 = 4000000
+
+export const DISABLED_SQL : &str = "SELECT file FROM user_content WHERE enabled = 0 ORDER BY file"
+
+export const SET_SQL : &str = "INSERT INTO user_content (file, enabled) VALUES (?1, ?2) ON CONFLICT (file) DO UPDATE SET enabled = excluded.enabled"
+
+export data Kind = Script | Style
+  deriving (Debug, Clone, Copy, PartialEq, Eq)
+
+-- One file: `file` is its name under the directory ("scripts/a.user.js"),
+-- `allow` / `block` WebKit URL patterns, `notes` what is wrong with it, and
+-- `ok` whether it can run at all.
+export data Entry { export file String, export kind Kind, export name String, export allow Vec<String>, export block Vec<String>, export run_at RunAt, export frames Frames, export source String, export notes Vec<String>, export ok bool }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- Each file's name, the file it resolves to (a symlink's target), size and
+-- modification time (ns), in name order: what a poll compares.
+export type Stamp = Vec<(String, String, u64, u128)>
+
+-- The last scan: its stamp and entries.
+export data Loaded { export stamp Stamp, export entries Vec<Entry> }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- The service's state (a Tabs field): the directory (None: no home, no
+-- user content) and the last scan.
+#[derive(Clone)]
+export data Scripts { export dir Option<String>, export last Ref<Option<Loaded>> }
+
+export at : Option<String> -> Scripts
+at dir = Scripts { dir, last = Ref::new None }
+
+-- No directory: nothing is read or sent (unit and app tests).
+export fresh : Scripts
+fresh = at None
+
+-- The program's: the user's configuration directory.
+export live : Scripts
+live = at (dir_of (&(crate::settings::process_vars ())))
+
+-- $XDG_CONFIG_HOME/vwebbrowser, else ~/.config/vwebbrowser.
+export dir_of : &crate::settings::EnvVars -> Option<String>
+dir_of vars = crate::settings::user_file vars |> .and_then (\f -> std::path::Path::new (&f) |> .parent |> .map (\p -> p.to_string_lossy () |> .into_owned))
+
+-- Metadata
+
+-- The `@key value` lines of the `==UserScript==` (or `==UserStyle==`)
+-- block of `text`, in order. None: no block, or no end to it.
+export block_of : &str -> Option<Vec<(String, String)>>
+block_of text =
+  mut inside = false
+  mut done = false
+  mut pairs = Vec::new () : Vec<(String, String)>
+  for line in text.lines ()
+    bare = stripped line
+    if !done
+      if inside
+        if is_end bare
+          done := true
+        else
+          pairs.extend (pair_of bare)
+      else if is_start bare
+        inside := true
+  if done
+    Some pairs
+  else
+    None
+
+-- A metadata line without its comment marks.
+stripped : &str -> &str
+stripped line =
+  t = line.trim ()
+  rest = t.strip_prefix "//" |> .or_else (\-> t.strip_prefix "/*") |> .or_else (\-> t.strip_prefix "*") |> .unwrap_or t
+  rest.trim ()
+
+is_start : &str -> bool
+is_start bare = bare.starts_with "==UserScript==" || bare.starts_with "==UserStyle=="
+
+is_end : &str -> bool
+is_end bare = bare.starts_with "==/UserScript==" || bare.starts_with "==/UserStyle=="
+
+pair_of : &str -> Option<(String, String)>
+pair_of bare = bare.strip_prefix "@" |> .map (\rest -> split_pair rest)
+
+split_pair : &str -> (String, String)
+split_pair rest = case rest.split_once char::is_whitespace of
+  Some pair -> (pair.0.to_string (), pair.1.trim () |> .to_string)
+  None -> (rest.to_string (), String::new ())
+
+-- Every value of the keys `keys`, in order.
+values : &[(String, String)] -> &[&str] -> Vec<String>
+values pairs keys = pairs |> .iter |> .filter (\p -> keys.contains (&(p.0.as_str ()))) |> .map (\p -> p.1.clone ()) |> .collect
+
+-- Patterns
+
+-- A @match (a Chrome match pattern) as a WebKit URL pattern. `<all_urls>`
+-- is every web page; other schemes than http, https, file and `*` are
+-- refused, so nothing runs on vwb: (or any browser-internal) pages.
+export pattern : &str -> Result<String, String>
+pattern p =
+  if p == "<all_urls>"
+    Ok (.to_string ALL_PAGES)
+  else
+    case p.split_once "://" of
+      Some parts -> pattern_parts p parts.0 parts.1
+      None -> Err ("#{p}: not a match pattern (scheme://host/path)")
+
+pattern_parts : &str -> &str -> &str -> Result<String, String>
+pattern_parts p scheme rest =
+  cut = rest.find '/' |> .unwrap_or (rest.len ())
+  halves = rest.split_at cut
+  host = halves.0
+  if !(scheme == "*" || scheme == "http" || scheme == "https" || scheme == "file")
+    Err ("#{p}: only http, https and file pages can be matched")
+  else if halves.1.is_empty ()
+    Err ("#{p}: a match pattern needs a path (end it in /*)")
+  else if !(host_ok scheme host)
+    Err ("#{p}: the host must be *, *.name or a name")
+  else
+    Ok (p.to_string ())
+
+host_ok : &str -> &str -> bool
+host_ok scheme host =
+  if scheme == "file"
+    host.is_empty ()
+  else if host == "*"
+    true
+  else
+    name = host.strip_prefix "*." |> .unwrap_or host
+    !name.is_empty () && (name.chars () |> .all (\c -> c.is_ascii_alphanumeric () || c == '.' || c == '-' || c == '_'))
+
+-- A @match or @include: `*` alone is every web page.
+included : &str -> Result<String, String>
+included p =
+  if p == "*"
+    Ok (.to_string ALL_PAGES)
+  else
+    pattern p
+
+-- The usable patterns of `raw` and the reasons the rest are not.
+patterns : &[String] -> (Vec<String>, Vec<String>)
+patterns raw =
+  results = raw |> .iter |> .map (\p -> included p) |> .collect : Vec<Result<String, String>>
+  good = results |> .iter |> .filter_map (\r -> r.clone () |> .ok) |> .collect : Vec<String>
+  bad = results |> .iter |> .filter_map (\r -> r.clone () |> .err) |> .collect : Vec<String>
+  (good, bad)
+
+-- @run-at: document-start, else the end (document-end, -idle, -body: WebKit
+-- has only the two).
+export run_at_of : &str -> Result<RunAt, String>
+run_at_of v =
+  if v == "document-start"
+    Ok RunAt::DocumentStart
+  else if v == "document-end" || v == "document-idle" || v == "document-body"
+    Ok RunAt::DocumentEnd
+  else
+    Err ("@run-at #{v} is not supported (document-start, document-end, document-idle)")
+
+-- Entries
+
+-- The file's name without its directory and suffix (a nameless file's
+-- name).
+stem_of : &str -> String
+stem_of file =
+  base = file.rsplit '/' |> .next |> .unwrap_or file
+  base.trim_end_matches ".user.js" |> .trim_end_matches ".user.css" |> .trim_end_matches ".css" |> .to_string
+
+-- A scripts/*.user.js file.
+export script_entry : String -> &str -> Entry
+script_entry file source = case block_of source of
+  Some pairs -> described file Kind::Script source (&pairs)
+  None -> unusable file Kind::Script source "no ==UserScript== block"
+
+-- A styles/*.css file: <host>.css for that host (and the hosts under it),
+-- *.user.css by its own block (none: every web page).
+export style_entry : String -> &str -> Entry
+style_entry file source =
+  name = stem_of (&file)
+  if file.ends_with ".user.css"
+    pairs = block_of source |> .unwrap_or_default
+    described file Kind::Style source (&pairs)
+  else if host_ok "https" (&name) && !name.starts_with "*"
+    host_style file source name
+  else
+    unusable file Kind::Style source "a site style's name must be its host (example.com.css)"
+
+host_style : String -> &str -> String -> Entry
+host_style file source host = Entry { file, kind = Kind::Style, name = host.clone (), allow = .to_vec (["*://*.#{host}/*"]), block = Vec::new (), run_at = RunAt::DocumentStart, frames = Frames::AllFrames, source = source.to_string (), notes = Vec::new (), ok = true }
+
+-- A file from its metadata.
+described : String -> Kind -> &str -> &[(String, String)] -> Entry
+described file kind source pairs =
+  matches = values pairs (&["match", "include"])
+  (allowed, bad_allow) = patterns (&matches)
+  (block, bad_block) = patterns (&(values pairs (&["exclude", "exclude-match"])))
+  runs = values pairs (&["run-at"]) |> .first |> .map (\v -> run_at_of v) |> .unwrap_or (Ok RunAt::DocumentEnd)
+  frames = if values pairs (&["noframes"]) |> .is_empty
+    Frames::AllFrames
+  else
+    Frames::TopFrame
+  allow = if matches.is_empty ()
+    .to_vec ([.to_string ALL_PAGES])
+  else
+    allowed
+  mut notes = bad_allow.clone ()
+  notes.extend (bad_block |> .iter |> .map (\b -> "@exclude #{b}"))
+  notes.extend (runs.clone () |> .err)
+  ok = !allow.is_empty () && bad_block.is_empty () && runs.is_ok ()
+  name = values pairs (&["name"]) |> .into_iter |> .next |> .unwrap_or (stem_of (&file))
+  Entry { file, kind, name, allow, block, run_at = runs.unwrap_or RunAt::DocumentEnd, frames, source = source.to_string (), notes, ok }
+
+-- A file that cannot run, and why.
+export unusable : String -> Kind -> &str -> &str -> Entry
+unusable file kind source why = Entry { name = stem_of (&file), file, kind, allow = Vec::new (), block = Vec::new (), run_at = RunAt::DocumentEnd, frames = Frames::AllFrames, source = source.to_string (), notes = .to_vec ([why.to_string ()]), ok = false }
+
+-- A file under the directory, by where it is.
+export entry_of : String -> &str -> Entry
+entry_of file source =
+  if file.starts_with "scripts/"
+    script_entry file source
+  else
+    style_entry file source
+
+-- What the window injects: every runnable entry not switched off. Styles
+-- go in at the user level (above the page's own rules).
+export content_of : &[Entry] -> &BTreeSet<String> -> Vec<UserContent>
+content_of entries off = entries |> .iter |> .filter (\e -> e.ok && !off.contains (&e.file)) |> .map (\e -> content_one e) |> .collect
+
+content_one : &Entry -> UserContent
+content_one e = UserContent { id = e.file.clone (), source = e.source.clone (), injected = injected_of e, frames = e.frames, allow = e.allow.clone (), block = e.block.clone () }
+
+injected_of : &Entry -> Injected
+injected_of e = case e.kind of
+  Kind::Script -> Injected::Script e.run_at World::Page
+  Kind::Style -> Injected::Style StyleLevel::UserLevel
+
+-- The log line for a sent group.
+export loaded_note : &[Entry] -> &[UserContent] -> String
+loaded_note entries items =
+  broken = entries |> .iter |> .filter (\e -> !e.ok) |> .count
+  "user scripts and styles: #{items.len ()} active of #{entries.len ()}, #{broken} with problems (vwb:scripts)"
+
+-- The scan (edge)
+
+-- The stamp of every file under `dir`: scripts/*.user.js, styles/*.css.
+-- A missing directory has none.
+export stamp_of : &str -> Stamp
+stamp_of dir =
+  mut all = listed_in dir SCRIPTS_DIR ".user.js"
+  all.extend (listed_in dir STYLES_DIR ".css")
+  all
+
+listed_in : &str -> &str -> &str -> Stamp
+listed_in dir sub suffix =
+  path = std::path::Path::new dir |> .join sub
+  case std::fs::read_dir (&path) of
+    Ok entries -> stamped entries sub suffix
+    Err _ -> Vec::new ()
+
+stamped : std::fs::ReadDir -> &str -> &str -> Stamp
+stamped entries sub suffix =
+  mut out = entries |> .filter_map (\e -> e.ok ()) |> .filter_map (\e -> stamp_one (&(e.path ())) sub suffix) |> .collect : Stamp
+  out.sort ()
+  out
+
+stamp_one : &std::path::Path -> &str -> &str -> Option<(String, String, u64, u128)>
+stamp_one path sub suffix =
+  name = path.file_name () |> .map (\n -> n.to_string_lossy () |> .into_owned) |> .unwrap_or_default
+  meta = (std::fs::metadata path |> .ok)?
+  if !(name.ends_with suffix) || name.starts_with "." || !meta.is_file ()
+    None
+  else
+    real = std::fs::canonicalize path |> .map (\p -> p.to_string_lossy () |> .into_owned) |> .unwrap_or_default
+    modified = meta.modified () |> .ok |> .and_then (\t -> t.duration_since std::time::UNIX_EPOCH |> .ok) |> .map (\d -> d.as_nanos ()) |> .unwrap_or 0
+    Some (("#{sub}/#{name}", real, meta.len (), modified))
+
+-- Each stamped file, read and parsed (one that cannot be read is listed
+-- with why).
+export scanned : &str -> &Stamp -> Vec<Entry>
+scanned dir stamp = stamp |> .iter |> .map (\s -> read_entry dir (&s.0) s.2) |> .collect
+
+read_entry : &str -> &str -> u64 -> Entry
+read_entry dir file len =
+  kind = if file.starts_with "scripts/"
+    Kind::Script
+  else
+    Kind::Style
+  if len > MAX_FILE_BYTES
+    unusable (file.to_string ()) kind "" "larger than 4 MB: not read"
+  else
+    case std::fs::read_to_string (std::path::Path::new dir |> .join file) of
+      Ok source -> entry_of (file.to_string ()) (&source)
+      Err e -> unusable (file.to_string ()) kind "" (&(e.to_string ()))
+
+export stamp_now : given <E: Send + 'static> String -> Effect<Stamp, E, HNil>
+stamp_now dir = suspend (move \-> succeed (stamp_of (&dir)))
+
+export scan_now : given <E: Send + 'static> String -> Stamp -> Effect<Vec<Entry>, E, HNil>
+scan_now dir stamp = suspend (move \-> succeed (scanned (&dir) (&stamp)))
+
+-- The switch (State)
+
+lifted : given <A: Send + 'static> Result<A, StateError> -> Effect<A, StateError, HNil>
+lifted r = case r of
+  Ok a -> succeed a
+  Err e -> fail e
+
+rust """
+  fn files_of(rows: &[id_effect_sql::SqlRow]) -> Result<BTreeSet<String>, StateError> {
+      rows.iter().map(|r| r.get::<String>("file").map_err(StateError::from)).collect()
+  }
+"""
+
+-- The files switched off.
+export disabled_now : given <E: From<StateError> + Send + 'static> Effect<BTreeSet<String>, E, StateEnv>
+disabled_now =
+  effect!
+    let st = ~State;
+    let rows = ~crate::state::client_of(&st).query(DISABLED_SQL, &[]).map_err(StateError::from);
+    ~suspend(move || lifted(files_of(&rows)))
+
+export set_enabled : given <E: From<StateError> + Send + 'static> String -> bool -> Effect<(), E, StateEnv>
+set_enabled file on =
+  effect!
+    let st = ~State;
+    ~crate::state::client_of(&st).execute(SET_SQL, &[SqlValue::Text(file), SqlValue::I64(i64::from(on))]).map_err(StateError::from);
+    ()
+
+-- An action from vwb:scripts: whether it switched a file.
+export act : given <E: From<StateError> + Send + 'static> crate::pages::Action -> Effect<bool, E, StateEnv>
+act action = case action.args.get "file" |> .cloned of
+  Some f -> switched f (&action.verb)
+  None -> succeed false
+
+switched : given <E: From<StateError> + Send + 'static> String -> &str -> Effect<bool, E, StateEnv>
+switched file verb =
+  if !(file.starts_with "scripts/" || file.starts_with "styles/")
+    succeed false
+  else if verb == ENABLE
+    (set_enabled file true).map (\_ -> true)
+  else if verb == DISABLE
+    (set_enabled file false).map (\_ -> true)
+  else
+    succeed false
+
+-- The service
+
+-- What a reload has to send: the entries (for the log line) and their
+-- content. None: nothing to send.
+export type Reload = Option<(Vec<Entry>, Vec<UserContent>)>
+
+-- The content to send: rescanned when the files changed since the last
+-- scan, or (`force`: at start, after a switch) from the last scan. None:
+-- nothing to send (no directory, or nothing changed). With it, the
+-- entries for the log line.
+export reloaded : given <E: From<StateError> + Send + 'static> Scripts -> bool -> Effect<Reload, E, StateEnv>
+reloaded scripts force = case scripts.dir.clone () of
+  Some dir -> rescanned scripts dir force
+  None -> succeed None
+
+rescanned : given <E: From<StateError> + Send + 'static> Scripts -> String -> bool -> Effect<Reload, E, StateEnv>
+rescanned scripts dir force =
+  effect!
+    let stamp = ~stamp_now::<E>(dir.clone());
+    let last = ~scripts.last.get::<E, HNil>();
+    ~refreshed::<E>(scripts, dir, stamp, last, force)
+
+refreshed : given <E: From<StateError> + Send + 'static> Scripts -> String -> Stamp -> Option<Loaded> -> bool -> Effect<Reload, E, StateEnv>
+refreshed scripts dir stamp last force = case last of
+  Some l -> if l.stamp != stamp
+    fresh_scan scripts dir stamp
+  else if force
+    (contents l.entries).map Some
+  else
+    succeed None
+  None -> fresh_scan scripts dir stamp
+
+fresh_scan : given <E: From<StateError> + Send + 'static> Scripts -> String -> Stamp -> Effect<Reload, E, StateEnv>
+fresh_scan scripts dir stamp =
+  effect!
+    let entries = ~scan_now::<E>(dir, stamp.clone());
+    ~scripts.last.set::<E, HNil>(Some(Loaded { stamp, entries: entries.clone() }));
+    let both = ~contents::<E>(entries);
+    Some(both)
+
+contents : given <E: From<StateError> + Send + 'static> Vec<Entry> -> Effect<(Vec<Entry>, Vec<UserContent>), E, StateEnv>
+contents entries = (disabled_now ()).map (move \off -> (entries.clone (), content_of (&entries) (&off)))
+
+-- vwb:scripts as it is now.
+export page_now : given <E: From<StateError> + Send + 'static> Scripts -> Effect<String, E, StateEnv>
+page_now scripts =
+  effect!
+    let last = ~scripts.last.get::<E, HNil>();
+    let off = ~disabled_now::<E>();
+    let entries = last.map(|l| l.entries).unwrap_or_default();
+    page(&entries, &off, scripts.dir.as_deref())
+
+-- The page
+
+-- vwb:scripts: where the files go, then each file with where it runs, its
+-- problems, and its switch.
+export page : &[Entry] -> &BTreeSet<String> -> Option<&str> -> String
+page entries off dir =
+  title = "User scripts and styles"
+  heading = el "h1" (Vec::new ()) (.to_vec ([text title]))
+  place = case dir of
+    Some d -> "Scripts: #{d}/scripts/*.user.js. Styles: #{d}/styles/<host>.css and *.user.css. Changes are picked up within #{POLL_SECS} seconds; a page applies them when it loads next."
+    None -> .to_string "There is no configuration directory (no HOME): no user scripts or styles are read."
+  about = el "p" (.to_vec ([("class", .to_string "meta")])) (.to_vec ([text (&place)]))
+  listing = if entries.is_empty ()
+    el "p" (.to_vec ([("class", .to_string "empty")])) (.to_vec ([text "No user scripts or styles."]))
+  else
+    el "ul" (.to_vec ([("class", .to_string "rows")])) (entries |> .iter |> .map (\e -> row e (off.contains (&e.file))) |> .collect)
+  crate::pages::document title (join (.to_vec ([heading, about, listing]))) None
+
+row : &Entry -> bool -> Html
+row e disabled =
+  kind = case e.kind of
+    Kind::Script -> "script"
+    Kind::Style -> "style"
+  state = if !e.ok
+    "not run"
+  else if disabled
+    "off"
+  else
+    "on"
+  when = case e.kind of
+    Kind::Script -> case e.run_at of
+      RunAt::DocumentStart -> ", at document start"
+      RunAt::DocumentEnd -> ", at document end"
+    Kind::Style -> ""
+  facts = "#{e.file} (#{kind}, #{state}#{when})"
+  allowed = e.allow.join ", "
+  blocked = e.block.join ", "
+  runs_on = "Runs on: #{allowed}"
+  name = el "strong" (Vec::new ()) (.to_vec ([text (&e.name)]))
+  mut parts = .to_vec ([name, el "div" (.to_vec ([("class", .to_string "meta")])) (.to_vec ([text (&facts)]))])
+  if !e.allow.is_empty ()
+    parts.push (el "div" (.to_vec ([("class", .to_string "meta")])) (.to_vec ([text (&runs_on)])))
+  if !e.block.is_empty ()
+    skipped = "Not on: #{blocked}"
+    parts.push (el "div" (.to_vec ([("class", .to_string "meta")])) (.to_vec ([text (&skipped)])))
+  for note in e.notes.iter ()
+    parts.push (el "div" (.to_vec ([("class", .to_string "error")])) (.to_vec ([text note])))
+  if e.ok
+    parts.push (switch_link (&e.file) disabled)
+  el "li" (Vec::new ()) parts
+
+switch_link : &str -> bool -> Html
+switch_link file disabled =
+  verb = if disabled
+    ENABLE
+  else
+    DISABLE
+  label = if disabled
+    "Enable"
+  else
+    "Disable"
+  link (text label) (action_href PAGE verb (.to_vec ([("file", file.to_string ())])))
+
+-- Tests
+
+#[cfg(test)]
+import id_effect::Exit
+#[cfg(test)]
+import id_effect_tokio::TokioRuntime
+
+#[cfg(test)]
+on_tokio : given <A: Send + 'static> Effect<A, StateError, HNil> -> Exit<A, StateError>
+on_tokio eff =
+  rt = TokioRuntime::new_current_thread () |> .expect "a tokio runtime"
+  rt.block_on (rt.run eff)
+
+#[cfg(test)]
+temp_dir : &str -> String
+temp_dir tag =
+  d = std::env::temp_dir () |> .join ("vwb-userscripts-#{tag}-#{std::process::id ()}")
+  std::fs::remove_dir_all (&d) |> .ok
+  std::fs::create_dir_all (d.join SCRIPTS_DIR) |> .expect "scripts dir"
+  std::fs::create_dir_all (d.join STYLES_DIR) |> .expect "styles dir"
+  d.to_string_lossy () |> .into_owned
+
+#[cfg(test)]
+put : &str -> &str -> &str -> ()
+put dir file body = std::fs::write (std::path::Path::new dir |> .join file) body |> .expect "write"
+
+#[cfg(test)]
+const TITLE_JS : &str = "// ==UserScript==\n// @name        Title setter\n// @match       https://site.test/*\n// @exclude     https://site.test/private/*\n// @run-at      document-start\n// @noframes\n// ==/UserScript==\ndocument.title = 'scripted';\n"
+
+test "the metadata block: its @key value lines, in order; no block or no end is None"
+  pairs = block_of TITLE_JS |> .expect "a block"
+  assert_eq! \-> pairs.len () \-> 5
+  assert_eq! \-> pairs[0] \-> (.to_string "name", .to_string "Title setter")
+  assert_eq! \-> pairs[4] \-> (.to_string "noframes", String::new ())
+  assert_eq! \-> block_of "alert(1)" \-> None
+  assert_eq! \-> block_of "// ==UserScript==\n// @name x\n" \-> None
+  css = block_of "/* ==UserStyle==\n@name Dark\n@match https://*.site.test/*\n==/UserStyle== */\nbody { }" |> .expect "a style block"
+  assert_eq! \-> css[1] \-> (.to_string "match", .to_string "https://*.site.test/*")
+
+test "match patterns: Chrome's grammar, web and file schemes only"
+  assert_eq! \-> pattern "https://site.test/*" \-> Ok (.to_string "https://site.test/*")
+  assert_eq! \-> pattern "*://*.site.test/a/*" \-> Ok (.to_string "*://*.site.test/a/*")
+  assert_eq! \-> pattern "file:///home/*" \-> Ok (.to_string "file:///home/*")
+  assert_eq! \-> pattern "<all_urls>" \-> Ok (.to_string ALL_PAGES)
+  assert! \-> pattern "vwb://*/*" |> .is_err
+  assert! \-> pattern "vwb:scripts" |> .is_err
+  assert! \-> pattern "https://site.test" |> .is_err
+  assert! \-> pattern "https://si*te.test/*" |> .is_err
+  assert! \-> pattern "*site.test*" |> .is_err
+  assert_eq! \-> included "*" \-> Ok (.to_string ALL_PAGES)
+
+test "a script entry: name, @match, @exclude, @run-at and @noframes honoured"
+  e = script_entry (.to_string "scripts/title.user.js") TITLE_JS
+  assert! \-> e.ok
+  assert_eq! \-> e.name \-> "Title setter"
+  assert_eq! \-> e.allow \-> .to_vec ([.to_string "https://site.test/*"])
+  assert_eq! \-> e.block \-> .to_vec ([.to_string "https://site.test/private/*"])
+  assert_eq! \-> e.run_at \-> RunAt::DocumentStart
+  assert_eq! \-> e.frames \-> Frames::TopFrame
+  assert! \-> e.notes.is_empty ()
+
+test "a script without @match runs on every web page, at document end, in all frames"
+  e = script_entry (.to_string "scripts/any.user.js") "// ==UserScript==\n// ==/UserScript==\n"
+  assert! \-> e.ok
+  assert_eq! \-> e.name \-> "any"
+  assert_eq! \-> e.allow \-> .to_vec ([.to_string ALL_PAGES])
+  assert_eq! \-> e.run_at \-> RunAt::DocumentEnd
+  assert_eq! \-> e.frames \-> Frames::AllFrames
+
+test "a malformed script is listed with why, never run"
+  none = script_entry (.to_string "scripts/x.user.js") "alert(1)"
+  assert! \-> !none.ok
+  assert_eq! \-> none.notes \-> .to_vec ([.to_string "no ==UserScript== block"])
+  glob = script_entry (.to_string "scripts/g.user.js") "// ==UserScript==\n// @match https://a.test/*\n// @exclude *a.test/x*\n// ==/UserScript==\n"
+  assert! \-> !glob.ok
+  assert! \-> glob.notes[0].starts_with "@exclude *a.test/x*"
+  internal = script_entry (.to_string "scripts/i.user.js") "// ==UserScript==\n// @match vwb://*/*\n// ==/UserScript==\n"
+  assert! \-> !internal.ok
+  assert! \-> internal.allow.is_empty ()
+  when = script_entry (.to_string "scripts/w.user.js") "// ==UserScript==\n// @run-at context-menu\n// ==/UserScript==\n"
+  assert! \-> !when.ok
+  -- One unusable @match among good ones: the good ones run, the bad one is noted.
+  some = script_entry (.to_string "scripts/s.user.js") "// ==UserScript==\n// @match https://a.test/*\n// @match chrome://x/*\n// ==/UserScript==\n"
+  assert! \-> some.ok
+  assert_eq! \-> some.allow \-> .to_vec ([.to_string "https://a.test/*"])
+  assert_eq! \-> some.notes.len () \-> 1
+
+test "styles: <host>.css for the host and the hosts under it; *.user.css by its block or everywhere"
+  host = style_entry (.to_string "styles/site.test.css") "body { color: red }"
+  assert! \-> host.ok
+  assert_eq! \-> host.name \-> "site.test"
+  assert_eq! \-> host.allow \-> .to_vec ([.to_string "*://*.site.test/*"])
+  assert_eq! \-> host.kind \-> Kind::Style
+  any = style_entry (.to_string "styles/all.user.css") "a { }"
+  assert_eq! \-> any.allow \-> .to_vec ([.to_string ALL_PAGES])
+  meta = style_entry (.to_string "styles/m.user.css") "/* ==UserStyle==\n@name Mine\n@match https://b.test/*\n==/UserStyle== */\n"
+  assert_eq! \-> meta.name \-> "Mine"
+  assert_eq! \-> meta.allow \-> .to_vec ([.to_string "https://b.test/*"])
+  odd = style_entry (.to_string "styles/not a host.css") ""
+  assert! \-> !odd.ok
+
+test "the content: runnable entries not switched off; scripts in the page's world, styles at the user level"
+  script = script_entry (.to_string "scripts/title.user.js") TITLE_JS
+  style = style_entry (.to_string "styles/site.test.css") "body { }"
+  broken = script_entry (.to_string "scripts/x.user.js") "x"
+  all = .to_vec ([script.clone (), style.clone (), broken])
+  items = content_of (&all) (&BTreeSet::new ())
+  assert_eq! \-> items.len () \-> 2
+  assert_eq! \-> items[0].injected \-> Injected::Script RunAt::DocumentStart World::Page
+  assert_eq! \-> items[0].id \-> "scripts/title.user.js"
+  assert_eq! \-> items[1].injected \-> Injected::Style StyleLevel::UserLevel
+  off = BTreeSet::from ([.to_string "scripts/title.user.js"])
+  left = content_of (&all) (&off)
+  assert_eq! \-> left.len () \-> 1
+  assert_eq! \-> left[0].id \-> "styles/site.test.css"
+  assert! \-> items |> .iter |> .all (\i -> !i.allow.is_empty ())
+
+test "the page lists each file with its switch and its problems, escaped"
+  script = script_entry (.to_string "scripts/title.user.js") TITLE_JS
+  broken = script_entry (.to_string "scripts/<x>.user.js") "x"
+  off = BTreeSet::from ([.to_string "scripts/title.user.js"])
+  both = .to_vec ([script, broken])
+  html = page (&both) (&off) (Some "/home/u/.config/vwebbrowser")
+  assert! \-> html.contains "<title>User scripts and styles</title>"
+  assert! \-> html.contains "Title setter"
+  assert! \-> html.contains "vwb-action:scripts/enable?file=scripts%2Ftitle.user.js"
+  assert! \-> html.contains "scripts/title.user.js (script, off, at document start)"
+  assert! \-> html.contains "no ==UserScript== block"
+  assert! \-> html.contains "scripts/&lt;x&gt;.user.js"
+  assert! \-> !html.contains "<x>"
+  assert! \-> html.contains "/home/u/.config/vwebbrowser/scripts/*.user.js"
+  empty = page (&[]) (&BTreeSet::new ()) None
+  assert! \-> empty.contains "No user scripts or styles."
+
+test "the directory: XDG_CONFIG_HOME, else ~/.config"
+  vars = crate::settings::EnvVars { config_home = Some (.to_string "/x/cfg"), ...crate::settings::EnvVars::default () }
+  assert_eq! \-> dir_of (&vars) \-> Some (.to_string "/x/cfg/vwebbrowser")
+  home = crate::settings::EnvVars { home = Some (.to_string "/home/u"), ...crate::settings::EnvVars::default () }
+  assert_eq! \-> dir_of (&home) \-> Some (.to_string "/home/u/.config/vwebbrowser")
+  assert_eq! \-> dir_of (&(crate::settings::EnvVars::default ())) \-> None
+
+test "the scan: scripts/*.user.js and styles/*.css in name order; a change changes the stamp"
+  dir = temp_dir "scan"
+  put (&dir) "scripts/b.user.js" TITLE_JS
+  put (&dir) "scripts/notes.txt" "x"
+  put (&dir) "styles/site.test.css" "body { }"
+  put (&dir) "scripts/a.user.js" "nope"
+  stamp = stamp_of (&dir)
+  names = stamp |> .iter |> .map (\s -> s.0.clone ()) |> .collect : Vec<String>
+  assert_eq! \-> names \-> .to_vec ([.to_string "scripts/a.user.js", .to_string "scripts/b.user.js", .to_string "styles/site.test.css"])
+  entries = scanned (&dir) (&stamp)
+  assert! \-> !entries[0].ok
+  assert! \-> entries[1].ok
+  put (&dir) "scripts/a.user.js" "nope, longer"
+  assert! \-> stamp_of (&dir) != stamp
+  assert! \-> stamp_of "/nonexistent/vwb" |> .is_empty
+  std::fs::remove_dir_all (&dir) |> .ok
+
+#[cfg(test)]
+type SwitchSeen = (BTreeSet<String>, bool, BTreeSet<String>, BTreeSet<String>)
+
+#[cfg(test)]
+switch_round_trip : Effect<SwitchSeen, StateError, StateEnv>
+switch_round_trip =
+  effect!
+    let before = ~disabled_now::<StateError>();
+    let off = crate::pages::action_of("vwb-action:scripts/disable?file=scripts%2Fa.user.js").expect("an action");
+    let did = ~act::<StateError>(off);
+    let after = ~disabled_now::<StateError>();
+    let on = crate::pages::action_of("vwb-action:scripts/enable?file=scripts%2Fa.user.js").expect("an action");
+    ~act::<StateError>(on);
+    let outside = crate::pages::action_of("vwb-action:scripts/disable?file=..%2Fsecret").expect("an action");
+    ~act::<StateError>(outside);
+    let last = ~disabled_now::<StateError>();
+    (before, did, after, last)
+
+test "the switch is stored per file; only files under the directory"
+  program = switch_round_trip.provide_layer (crate::state::temp_file_layer ())
+  case on_tokio program of
+    Exit::Success got -> assert_eq! \-> got \-> (BTreeSet::new (), true, BTreeSet::from ([.to_string "scripts/a.user.js"]), BTreeSet::new ())
+    Exit::Failure cause -> panic! \-> "switch round trip failed: #{cause:?}"
+
+#[cfg(test)]
+reload_round_trip : String -> Effect<(usize, bool, usize, usize), StateError, StateEnv>
+reload_round_trip dir =
+  effect!
+    let scripts = at(Some(dir.clone()));
+    let first = ~reloaded::<StateError>(scripts.clone(), false);
+    let unchanged = ~reloaded::<StateError>(scripts.clone(), false);
+    std::fs::write(std::path::Path::new(&dir).join("styles/b.test.css"), "p { }").expect("write");
+    let changed = ~reloaded::<StateError>(scripts.clone(), false);
+    let forced = ~reloaded::<StateError>(scripts, true);
+    (first.map(|f| f.1.len()).unwrap_or(99), unchanged.is_none(), changed.map(|c| c.1.len()).unwrap_or(99), forced.map(|f| f.1.len()).unwrap_or(99))
+
+test "a reload sends only when the files changed, or when forced"
+  dir = temp_dir "reload"
+  put (&dir) "scripts/t.user.js" TITLE_JS
+  program = (reload_round_trip (dir.clone ())).provide_layer (crate::state::temp_file_layer ())
+  case on_tokio program of
+    Exit::Success got -> assert_eq! \-> got \-> (1, true, 2, 2)
+    Exit::Failure cause -> panic! \-> "reload round trip failed: #{cause:?}"
+  std::fs::remove_dir_all (&dir) |> .ok
