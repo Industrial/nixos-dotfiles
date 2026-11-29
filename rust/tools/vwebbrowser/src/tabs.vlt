@@ -38,6 +38,7 @@ import std::sync::atomic::{AtomicU64, Ordering}
 import std::time::Duration
 import id_effect::{Deferred, Effect, ExitKind, HNil, Layer, Queue, Ref, Scope, Stream, SubscriptionRef, SupervisorPolicy, caps, effect, fail, hlist, succeed, supervised}
 import crate::privacy::Guard
+import crate::errorpages::Interruption
 import id_effect_process::{ExitReason, ProcessNode}
 import crate::error::UiError
 import crate::log::Log
@@ -61,11 +62,16 @@ import crate::permissions::{Ask, Decision}
 -- `closing`: a TryClose is waiting for the page; its watchdog waits on the
 -- Deferred, which is completed once the close settles.
 #[derive(Clone)]
-export data TabInfo { export title String, export uri String, export nav NavHandle, export state NavState, export pending bool, export visit Option<u64>, export asks Vec<crate::permissions::Ask>, export collapsed bool, export closing Option<Deferred<(), TabsError>> }
+export data TabInfo { export title String, export uri String, export nav NavHandle, export state NavState, export pending bool, export visit Option<u64>, export asks Vec<crate::permissions::Ask>, export collapsed bool, export closing Option<Deferred<(), TabsError>>, export retried bool }
 
 -- How long a page may take to answer a close (run its beforeunload handler,
 -- or ask the user) before it is taken as hung and closed anyway.
 export const CLOSE_TIMEOUT_SECS : u64 = 10
+
+-- How long an interrupted load waits before its one retry (#532): an
+-- immediate load_uri, or a reload, was cut off again in the VM, while
+-- WebKit's network side settles after the refused connection.
+export const RETRY_DELAY_MS : u64 = 1500
 
 -- A closed tab, as Ctrl+Shift+T reopens it: its address and title, its
 -- parent then (None: a top-level tab) and its index among its siblings.
@@ -196,7 +202,7 @@ export opened : &State -> Option<TabId> -> String -> NavHandle -> bool -> (State
 opened st parent uri nav select =
   (tree, id) = placed (&st.tree) parent
   mut tabs = st.tabs.clone ()
-  tabs.insert id (TabInfo { title = String::new (), uri, nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None })
+  tabs.insert id (TabInfo { title = String::new (), uri, nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None, retried = false })
   (State { tree, tabs, selected = chosen st.selected id select, closed = st.closed.clone () }, id)
 
 -- The selection once `closed` is closed: `after` if it was the selected one.
@@ -237,7 +243,7 @@ export reopened_in : &State -> &ClosedTab -> NavHandle -> (State, TabId)
 reopened_in st gone nav =
   (tree, id) = crate::tabtree::open_at (&st.tree) gone.parent gone.index
   mut tabs = st.tabs.clone ()
-  tabs.insert id (TabInfo { title = gone.title.clone (), uri = gone.uri.clone (), nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None })
+  tabs.insert id (TabInfo { title = gone.title.clone (), uri = gone.uri.clone (), nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None, retried = false })
   mut stack = st.closed.clone ()
   stack.truncate (stack.len () |> .saturating_sub 1)
   (State { tree, tabs, selected = Some id, closed = stack }, id)
@@ -306,7 +312,7 @@ restored_state saved machines select =
     id = row.0.0
     tab = row.0.1
     load = selected == Some id
-    tabs.insert id (TabInfo { title = tab.title.clone (), uri = tab.url.clone (), nav = row.1, state = NavState::Blank, pending = !load, visit = None, asks = Vec::new (), collapsed = tab.collapsed, closing = None })
+    tabs.insert id (TabInfo { title = tab.title.clone (), uri = tab.url.clone (), nav = row.1, state = NavState::Blank, pending = !load, visit = None, asks = Vec::new (), collapsed = tab.collapsed, closing = None, retried = false })
     cmds.push (UiCmd::OpenTab { id, url = tab.url.clone (), load })
     cmds.push (UiCmd::SetAddress id (tab.url.clone ()))
   if selected is Some s
@@ -685,6 +691,7 @@ committed : TabId -> Effect<Flow, TabsError, TabsEnv>
 committed id =
   effect!
     let flow = ~nav_event(id, NavEvent::Committed);
+    ~retried_set(id, false);
     let st = ~now();
     let info = info_of(&st, id)?;
     let now_committed = matches!(info.state, NavState::Committed { .. });
@@ -1582,11 +1589,79 @@ download_action action =
 
 -- Error pages (errorpages.vlt).
 
--- A page that did not load: its machine fails, and the tab shows why.
+-- A page that did not load: its machine fails, and the tab shows why. A
+-- load interrupted with no one asking is first tried once more (#532,
+-- errorpages.vlt `interrupted`).
 load_failed : TabId -> String -> crate::ui::LoadProblem -> String -> Effect<Flow, TabsError, TabsEnv>
 load_failed tab uri problem message =
+  if problem == crate::ui::LoadProblem::Interrupted
+    interrupted_load tab uri message
+  else
+    failure_shown tab uri problem message
+
+interrupted_load : TabId -> String -> String -> Effect<Flow, TabsError, TabsEnv>
+interrupted_load tab uri message =
+  effect!
+    let st = ~now();
+    let info = info_of(&st, tab)?;
+    let what = crate::errorpages::interrupted(&info.state, &uri, info.retried);
+    ~interruption(tab, uri, message, what)
+
+interruption : TabId -> String -> String -> Interruption -> Effect<Flow, TabsError, TabsEnv>
+interruption tab uri message what = case what of
+  Interruption::RetryOnce -> retry_once tab uri
+  Interruption::ShowFailure -> failure_shown tab uri crate::ui::LoadProblem::Interrupted message
+  Interruption::Drop -> debug_on ("tab #{tab.id}: an interrupted load of a page it has left; dropped")
+
+-- The one automatic retry of a load, RETRY_DELAY_MS later (an id_effect
+-- sleep on a child fiber of the consumer, then RetryDue). The tab is
+-- marked, so a second interruption shows the failure page instead.
+retry_once : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
+retry_once tab uri =
+  effect!
+    ~crate::log::info::<TabsError>(format!("tab {}: loading {} was interrupted; trying once more", tab.id, crate::errorpages::host_of(&uri)));
+    ~retried_set(tab, true);
+    let _later = ~retry_later(tab, uri).fork();
+    Flow::Continue
+
+retry_later : TabId -> String -> Effect<(), TabsError, TabsEnv>
+retry_later tab uri =
+  effect!
+    ~id_effect::sleep::<TabsError, TabsEnv>(Duration::from_millis(RETRY_DELAY_MS));
+    let events = ~UiEvents;
+    let _ = ~events.0.offer::<TabsError, HNil>(UiEvent::RetryDue(tab, uri));
+    ()
+
+-- The retry is due: the address loads again, unless the tab has moved on
+-- meanwhile (Stop, another address) or is gone.
+retry_due : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
+retry_due tab uri =
+  effect!
+    let st = ~now();
+    let still = st.tabs.get(&tab).is_some_and(|i| i.retried && crate::errorpages::interrupted(&i.state, &uri, false) == Interruption::RetryOnce);
+    ~retry_if(tab, uri, still)
+
+retry_if : TabId -> String -> bool -> Effect<Flow, TabsError, TabsEnv>
+retry_if tab uri still =
+  if still
+    sent (UiCmd::Navigate tab uri)
+  else
+    debug_on ("tab #{tab.id}: its retry is moot; dropped")
+
+-- Whether the tab's current load was retried; cleared once a load commits
+-- or fails for good. Stored only: nothing shows it.
+retried_set : TabId -> bool -> Effect<(), TabsError, TabsEnv>
+retried_set tab retried =
+  effect!
+    let st = ~now();
+    let info = info_of(&st, tab)?;
+    ~store(with_info(&st, tab, TabInfo { retried, ..info }))
+
+failure_shown : TabId -> String -> crate::ui::LoadProblem -> String -> Effect<Flow, TabsError, TabsEnv>
+failure_shown tab uri problem message =
   effect!
     let flow = ~nav_event(tab, NavEvent::LoadFailed(format!("{}: {}", uri, message)));
+    ~retried_set(tab, false);
     ~crate::log::info::<TabsError>(format!("tab {}: {} did not load ({:?}): {}", tab.id, crate::errorpages::host_of(&uri), problem, message));
     let html = ~failure_html(tab, uri.clone(), crate::errorpages::failure_page(&uri, problem, &message));
     ~cmd(UiCmd::ShowErrorPage { tab, uri, html });
@@ -1598,6 +1673,7 @@ tls_failed : TabId -> String -> crate::ui::CertificateInfo -> Vec<crate::ui::Tls
 tls_failed tab uri certificate problems =
   effect!
     let flow = ~nav_event(tab, NavEvent::TlsError);
+    ~retried_set(tab, false);
     ~crate::log::warn::<TabsError>(format!("tab {}: the certificate of {} is not accepted ({})", tab.id, crate::errorpages::host_of(&uri), crate::errorpages::problem_names(&problems)));
     let html = ~failure_html(tab, uri.clone(), crate::errorpages::tls_page(&uri, &certificate, &problems));
     ~cmd(UiCmd::ShowErrorPage { tab, uri, html });
@@ -1733,6 +1809,7 @@ handle event = case event of
   UiEvent::CloseRequested id -> close_requested id
   UiEvent::CloseAsked id -> close_asked id
   UiEvent::CloseOverdue id -> close_overdue id
+  UiEvent::RetryDue id uri -> retry_due id uri
   UiEvent::ReopenClosedRequested -> reopen ()
   UiEvent::SelectRequested id -> select_tab id
   UiEvent::NextTabRequested -> cycle true

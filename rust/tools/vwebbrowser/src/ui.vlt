@@ -56,12 +56,15 @@ export data ZoomStep
   deriving (Debug, Clone, Copy, PartialEq, Eq)
 -- Why a page did not load (errorpages.vlt words it): the site did not
 -- answer or broke off, there is no such file, the browser cannot open that
--- kind of address, or it does not connect to that port.
+-- kind of address, or it does not connect to that port. Interrupted: the
+-- load was cancelled by no one (a GIO cancellation; WebKit's own Cancelled,
+-- for Stop or a newer load, is not a failure), so tabs.vlt retries it once.
 export data LoadProblem
   = Unreachable
   | NotFound
   | Unsupported
   | Blocked
+  | Interrupted
   deriving (Debug, Clone, Copy, PartialEq, Eq)
 
 -- What is wrong with a site's certificate (GTlsCertificateFlags).
@@ -326,6 +329,8 @@ export data UiCmd
 -- the user to confirm (the leave-page dialog is up, and the user decides).
 -- CloseOverdue is not the window's: the Tabs service's own watchdog sends
 -- it for a TryClose that got neither answer in time (tabs::CLOSE_TIMEOUT_SECS).
+-- RetryDue is not the window's either: the Tabs service sends it once
+-- tabs::RETRY_DELAY_MS after a load was interrupted, for its one retry.
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -394,6 +399,7 @@ export data UiEvent
   | HistoryState { tab TabId, can_back bool, can_forward bool }
   | CloseAsked TabId
   | CloseOverdue TabId
+  | RetryDue TabId String
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all
