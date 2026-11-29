@@ -3,8 +3,7 @@
 --
 --   SessionTab  one tab: its parent's position (None for a top-level tab),
 --               its address and title, whether it was selected, and
---               whether its children were collapsed (reserved: the GTK
---               sidebar keeps collapse, so this is false for now)
+--               whether its branch was folded in the sidebar
 --   save        the whole tree, rewritten in one transaction (the old rows
 --               deleted, the new ones inserted), so a crash mid-save keeps
 --               the session before it

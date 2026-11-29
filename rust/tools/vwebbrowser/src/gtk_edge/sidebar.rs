@@ -142,6 +142,9 @@ pub(super) struct RowWidgets {
     crashed: gtk::Image,
     /// The tab the item shows (the close button's target).
     id: Rc<Cell<Option<TabId>>>,
+    /// The bound row and its `notify::expanded` handler (the user folding
+    /// or unfolding the branch).
+    expanded: Rc<RefCell<Option<(gtk::TreeListRow, glib::SignalHandlerId)>>>,
 }
 
 impl RowWidgets {
@@ -196,6 +199,7 @@ impl RowWidgets {
             spinner,
             crashed,
             id,
+            expanded: Rc::default(),
         }
     }
 }
@@ -258,7 +262,6 @@ impl Rows {
 pub(super) struct Tree {
     rows: Vec<TabRow>,
     items: HashMap<TabId, glib::BoxedAnyObject>,
-    collapsed: HashSet<TabId>,
 }
 
 impl Tree {
@@ -312,6 +315,21 @@ pub(super) fn build(shared: &Rc<Shared>) -> (gtk::ScrolledWindow, gtk::SingleSel
             return;
         };
         w.expander.set_list_row(Some(&list_row));
+        let s2 = Rc::clone(&s);
+        let handler = list_row.connect_expanded_notify(move |row| {
+            // The edge's own expansion (a render) is not the user's.
+            if s2.syncing.get() || !row.is_expandable() {
+                return;
+            }
+            if let Some(cell) = cell_of_row(row) {
+                let id = cell.row.borrow().id;
+                s2.outbox
+                    .emit(UiEvent::CollapseToggled(id, !row.is_expanded()));
+            }
+        });
+        if let Some((old, h)) = w.expanded.replace(Some((list_row.clone(), handler))) {
+            old.disconnect(h);
+        }
         if let Some(cell) = cell_of_row(&list_row) {
             let row = cell.row.borrow().clone();
             w.id.set(Some(row.id));
@@ -332,6 +350,9 @@ pub(super) fn build(shared: &Rc<Shared>) -> (gtk::ScrolledWindow, gtk::SingleSel
             if bound.get(&id).is_some_and(|b| b.expander == w.expander) {
                 bound.remove(&id);
             }
+        }
+        if let Some((row, h)) = w.expanded.take() {
+            row.disconnect(h);
         }
         w.expander.set_list_row(None);
     });
@@ -359,32 +380,33 @@ fn tree_model(selection: &gtk::SingleSelection) -> Option<gtk::TreeListModel> {
     selection.model().and_downcast::<gtk::TreeListModel>()
 }
 
-/// Which parents the user collapsed, read off the visible rows (rows under
-/// a collapsed parent keep what they had).
-fn remember_expansion(tree: &mut Tree, model: &gtk::TreeListModel) {
-    for i in 0..model.n_items() {
-        let Some(row) = model.row(i) else { continue };
-        if !row.is_expandable() {
-            continue;
-        }
-        if let Some(cell) = cell_of_row(&row) {
-            let id = cell.row.borrow().id;
-            if row.is_expanded() {
-                tree.collapsed.remove(&id);
-            } else {
-                tree.collapsed.insert(id);
+/// The tabs whose branch the snapshot has folded.
+pub(super) fn folded(rows: &[TabRow]) -> HashSet<TabId> {
+    rows.iter()
+        .filter(|row| row.collapsed)
+        .map(|row| row.id)
+        .collect()
+}
+
+/// Every visible parent expanded or folded as `collapsed` says. Expanding a
+/// row inserts its children right after it, so one pass reaches every
+/// level (children shown again by the user's unfolding get theirs too).
+fn apply_expansion(model: &gtk::TreeListModel, collapsed: &HashSet<TabId>) {
+    let mut i = 0;
+    while let Some(row) = model.row(i) {
+        if row.is_expandable()
+            && let Some(cell) = cell_of_row(&row)
+        {
+            let open = !collapsed.contains(&cell.row.borrow().id);
+            if row.is_expanded() != open {
+                row.set_expanded(open);
             }
         }
+        i += 1;
     }
 }
 
 fn rebuild(tree: &mut Tree, snap: &TreeSnapshot, selection: &gtk::SingleSelection) {
-    if let Some(model) = tree_model(selection) {
-        remember_expansion(tree, &model);
-    }
-    let open: HashSet<TabId> = snap.rows.iter().map(|row| row.id).collect();
-    tree.collapsed.retain(|id| open.contains(id));
-
     let depths: Vec<usize> = snap.rows.iter().map(|row| row.depth).collect();
     let parent_of = parents(&depths);
     let mut has_kids = vec![false; snap.rows.len()];
@@ -415,17 +437,7 @@ fn rebuild(tree: &mut Tree, snap: &TreeSnapshot, selection: &gtk::SingleSelectio
             .map(|store| store.upcast())
     });
     selection.set_model(Some(&model));
-    // Expanding a row inserts its children right after it, so one pass
-    // reaches every level.
-    let mut i = 0;
-    while let Some(row) = model.row(i) {
-        if row.is_expandable()
-            && let Some(cell) = cell_of_row(&row)
-        {
-            row.set_expanded(!tree.collapsed.contains(&cell.row.borrow().id));
-        }
-        i += 1;
-    }
+    apply_expansion(&model, &folded(&snap.rows));
 }
 
 fn select(selection: &gtk::SingleSelection, selected: Option<TabId>) {
@@ -465,6 +477,9 @@ pub(super) fn render(
                 shared.rows.refresh(new);
             }
         }
+        if let Some(model) = tree_model(selection) {
+            apply_expansion(&model, &folded(&snap.rows));
+        }
     } else {
         rebuild(tree, snap, selection);
     }
@@ -487,7 +502,16 @@ mod tests {
             progress: None,
             crashed: false,
             has_children,
+            collapsed: false,
         }
+    }
+
+    #[test]
+    fn folded_lists_the_collapsed_rows() {
+        let mut rows = vec![row(1, 0, true), row(2, 1, true), row(3, 2, false)];
+        rows[1].collapsed = true;
+        assert_eq!(folded(&rows), HashSet::from([TabId { id: 2 }]));
+        assert!(folded(&[]).is_empty());
     }
 
     #[test]

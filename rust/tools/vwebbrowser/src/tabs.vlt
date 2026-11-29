@@ -57,8 +57,9 @@ import crate::permissions::{Ask, Decision}
 -- not loaded yet (it loads the first time it is selected). `visit`: the
 -- history row of the page it shows (history.vlt), which follows its title.
 -- `asks`: its permission requests waiting for the bar (permissions.vlt).
+-- `collapsed`: its branch is folded in the sidebar (saved with the session).
 #[derive(Clone)]
-export data TabInfo { export title String, export uri String, export nav NavHandle, export state NavState, export pending bool, export visit Option<u64>, export asks Vec<crate::permissions::Ask> }
+export data TabInfo { export title String, export uri String, export nav NavHandle, export state NavState, export pending bool, export visit Option<u64>, export asks Vec<crate::permissions::Ask>, export collapsed bool }
 
 -- A closed tab, as Ctrl+Shift+T reopens it: its address and title, its
 -- parent then (None: a top-level tab) and its index among its siblings.
@@ -161,7 +162,7 @@ row_of st id =
   depth = crate::tabtree::depth_of (&st.tree) id |> .unwrap_or 0
   has_children = !(crate::tabtree::children_of (&st.tree) id).is_empty ()
   crashed = matches!(info.state, NavState::Crashed { .. })
-  Some (TabRow { id, depth, title = info.title.clone (), uri = info.uri.clone (), loading = crate::nav::is_loading (&info.state), progress = crate::nav::progress_fraction (&info.state), crashed, has_children })
+  Some (TabRow { id, depth, title = info.title.clone (), uri = info.uri.clone (), loading = crate::nav::is_loading (&info.state), progress = crate::nav::progress_fraction (&info.state), crashed, has_children, collapsed = info.collapsed && has_children })
 
 -- A new tab's place: under `parent` while it is open, else at the top level
 -- (a page whose opener closed meanwhile still gets its tab).
@@ -189,7 +190,7 @@ export opened : &State -> Option<TabId> -> String -> NavHandle -> bool -> (State
 opened st parent uri nav select =
   (tree, id) = placed (&st.tree) parent
   mut tabs = st.tabs.clone ()
-  tabs.insert id (TabInfo { title = String::new (), uri, nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new () })
+  tabs.insert id (TabInfo { title = String::new (), uri, nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false })
   (State { tree, tabs, selected = chosen st.selected id select, closed = st.closed.clone () }, id)
 
 -- The selection once `closed` is closed: `after` if it was the selected one.
@@ -230,7 +231,7 @@ export reopened_in : &State -> &ClosedTab -> NavHandle -> (State, TabId)
 reopened_in st gone nav =
   (tree, id) = crate::tabtree::open_at (&st.tree) gone.parent gone.index
   mut tabs = st.tabs.clone ()
-  tabs.insert id (TabInfo { title = gone.title.clone (), uri = gone.uri.clone (), nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new () })
+  tabs.insert id (TabInfo { title = gone.title.clone (), uri = gone.uri.clone (), nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false })
   mut stack = st.closed.clone ()
   stack.truncate (stack.len () |> .saturating_sub 1)
   (State { tree, tabs, selected = Some id, closed = stack }, id)
@@ -276,7 +277,7 @@ session_of st = crate::tabtree::positions (&st.tree) |> .into_iter |> .map (\p -
 
 session_tab : &State -> TabId -> Option<usize> -> SessionTab
 session_tab st id parent = case st.tabs.get (&id) of
-  Some info -> SessionTab { parent, url = info.uri.clone (), title = info.title.clone (), selected = st.selected == Some id, collapsed = false }
+  Some info -> SessionTab { parent, url = info.uri.clone (), title = info.title.clone (), selected = st.selected == Some id, collapsed = info.collapsed && !(crate::tabtree::children_of (&st.tree) id).is_empty () }
   None -> SessionTab { parent, url = String::new (), title = String::new (), selected = false, collapsed = false }
 
 -- `saved` as the State (the tree rebuilt with fresh ids, one machine each
@@ -299,7 +300,7 @@ restored_state saved machines select =
     id = row.0.0
     tab = row.0.1
     load = selected == Some id
-    tabs.insert id (TabInfo { title = tab.title.clone (), uri = tab.url.clone (), nav = row.1, state = NavState::Blank, pending = !load, visit = None, asks = Vec::new () })
+    tabs.insert id (TabInfo { title = tab.title.clone (), uri = tab.url.clone (), nav = row.1, state = NavState::Blank, pending = !load, visit = None, asks = Vec::new (), collapsed = tab.collapsed })
     cmds.push (UiCmd::OpenTab { id, url = tab.url.clone (), load })
     cmds.push (UiCmd::SetAddress id (tab.url.clone ()))
   if selected is Some s
@@ -506,6 +507,16 @@ relocated : State -> TabId -> Result<TabTree, crate::tabtree::TreeError> -> Effe
 relocated st id result = case result of
   Ok tree -> (commit (with_tree (&st) tree)).map (\_ -> Flow::Continue)
   Err e -> debug_on ("not moving tab #{id.id}: #{e}")
+
+-- The user folded (or unfolded) `id`'s branch in the sidebar: kept with the
+-- tab, so the session saves it and a restart shows it folded.
+collapse : TabId -> bool -> Effect<Flow, TabsError, TabsEnv>
+collapse id collapsed =
+  effect!
+    let st = ~now();
+    let info = info_of(&st, id)?;
+    ~commit(with_info(&st, id, TabInfo { collapsed, ..info }));
+    Flow::Continue
 
 -- Ctrl+Tab / Ctrl+Shift+Tab.
 cycle : bool -> Effect<Flow, TabsError, TabsEnv>
@@ -1642,6 +1653,7 @@ handle event = case event of
   UiEvent::HttpsUpgraded { tab, from } -> https_upgraded tab from
   UiEvent::ExitDataCleared { .. } -> debug_on (.to_string "a clear-on-exit answer while running; ignored")
   UiEvent::MoveRequested { tab, target, place } -> moved tab target place
+  UiEvent::CollapseToggled id collapsed -> collapse id collapsed
 
 -- An event that failed: dropped (stale tab, silent machine) or, when the
 -- window refused a command, the end of the program.

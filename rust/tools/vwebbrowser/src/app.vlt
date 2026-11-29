@@ -249,7 +249,7 @@ argv xs = xs |> .into_iter |> .map (\x -> x.to_string ()) |> .collect
 
 #[cfg(test)]
 blank_row : u64 -> usize -> &str -> bool -> TabRow
-blank_row id depth uri has_children = TabRow { id = tab id, depth, title = String::new (), uri = .to_string uri, loading = false, progress = None, crashed = false, has_children }
+blank_row id depth uri has_children = TabRow { id = tab id, depth, title = String::new (), uri = .to_string uri, loading = false, progress = None, crashed = false, has_children, collapsed = false }
 
 #[cfg(test)]
 homepage_vars : Vec<(String, String)>
@@ -719,6 +719,24 @@ test "a saved session is restored: its tree with fresh ids and titles, only the 
   assert_eq! \-> snap.rows[2].title \-> s "T https://c.test/"
   assert_eq! \-> snap.selected \-> Some (tab 2)
   assert! \-> navigations (&r) |> .is_empty
+
+test "collapsed branches survive a restart: restored folded, toggles saved with the session"
+  sql = id_effect_sql::TestSqlClient::new ()
+  folded = SqlRow::from_pairs (.to_vec ([("pos", SqlValue::I64 1), ("parent_pos", SqlValue::I64 0), ("url", SqlValue::Text (s "https://b.test/")), ("title", SqlValue::Text (s "B")), ("selected", SqlValue::I64 0), ("collapsed", SqlValue::I64 1)]))
+  sql.script_query crate::session::LOAD_SQL (.to_vec ([saved_row 0 None "https://a.test/" true, folded, saved_row 2 (Some 1) "https://c.test/" false]))
+  r = ran_on (scenario (.to_vec ([UiEvent::CollapseToggled (tab 2) false, UiEvent::CollapseToggled (tab 1) true, UiEvent::WindowClosed]))) sql
+  assert_exit_success (&r.exit) (&())
+  all = renders (&r)
+  restored = all[0].rows |> .iter |> .map (\row -> row.collapsed) |> .collect : Vec<bool>
+  assert_eq! \-> restored \-> .to_vec ([false, true, false])
+  last = last_render (&r)
+  folds = last.rows |> .iter |> .map (\row -> row.collapsed) |> .collect : Vec<bool>
+  assert_eq! \-> folds \-> .to_vec ([true, false, false])
+  -- the last save: a folded, b and c open (collapsed is the sixth column)
+  rows = executed (&r) crate::session::INSERT_SQL
+  n = rows.len ()
+  saved = rows |> .iter |> .skip (n - 3) |> .map (\p -> p[5].clone ()) |> .collect : Vec<SqlValue>
+  assert_eq! \-> saved \-> .to_vec ([SqlValue::I64 1, SqlValue::I64 0, SqlValue::I64 0])
 
 test "a restored tab loads the first time it is selected, and only then"
   r = ran_on (scenario (.to_vec ([UiEvent::SelectRequested (tab 3), UiEvent::SelectRequested (tab 1), UiEvent::SelectRequested (tab 3), UiEvent::NextTabRequested, UiEvent::WindowClosed]))) (saved_session ())
