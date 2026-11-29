@@ -116,11 +116,16 @@ Settings are read from these sources, lowest priority first:
 | `download_dir` | `VWEBBROWSER_DOWNLOAD_DIR` | the XDG download directory, else `~/Downloads` (absolute) |
 | `download_ask` | `VWEBBROWSER_DOWNLOAD_ASK` | `false` (`true`: ask where to save each download) |
 | `block_third_party_cookies` | `VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES` | `true` (every site; tracking prevention is on regardless) |
+| `https_only` | `VWEBBROWSER_HTTPS_ONLY` | `true` (plain http page loads go to https; see [HTTPS-only](#https-only)) |
+| `clear_on_exit` | `VWEBBROWSER_CLEAR_ON_EXIT` | `true` (cookies, storage and caches go on exit, except kept sites; see [Clear on exit](#clear-on-exit)) |
 
 `search_template` must contain `{query}`. A malformed file is an error that
 names the file. On a host with `features.network.searx` enabled, the feature
 module writes `/etc/xdg/vwebbrowser/config.toml` with the local SearXNG
 (`http://localhost:4001/search?q={query}`). Otherwise the default is DuckDuckGo.
+It also writes `https_only` and `clear_on_exit` from
+`features.network.vwebbrowser.httpsOnly` and `.clearOnExit` (both default
+`true`).
 
 Set `hardware_acceleration = "never"` on a display without GL. With `always`,
 pages render blank there.

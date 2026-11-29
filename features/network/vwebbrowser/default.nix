@@ -36,14 +36,26 @@
   searx = config.features.network.searx.enable or false;
   searxPort = config.services.searx.settings.server.port or 4001;
 
+  cfg = config.features.network.vwebbrowser;
+
   settings = {
     search_template =
       if searx
       then "http://localhost:${toString searxPort}/search?q={query}"
       else "https://duckduckgo.com/?q={query}";
+    https_only = cfg.httpsOnly;
+    clear_on_exit = cfg.clearOnExit;
   };
 in {
-  options.features.network.vwebbrowser.geolocation = lib.mkEnableOption "GeoClue (services.geoclue2), so pages allowed the location get one";
+  options.features.network.vwebbrowser = {
+    geolocation = lib.mkEnableOption "GeoClue (services.geoclue2), so pages allowed the location get one";
+    httpsOnly =
+      lib.mkEnableOption "HTTPS-only: plain http page loads are upgraded to https (localhost and IP literals excepted); a site without https asks before http, for the session"
+      // {default = true;};
+    clearOnExit =
+      lib.mkEnableOption "clearing cookies, storage and caches on exit, except for sites marked keep me logged in (history and bookmarks stay)"
+      // {default = true;};
+  };
 
   config = {
     environment.systemPackages = [vwebbrowser desktopItem];
@@ -51,6 +63,6 @@ in {
     environment.etc."xdg/vwebbrowser/config.toml".source =
       (pkgs.formats.toml {}).generate "vwebbrowser-config.toml" settings;
 
-    services.geoclue2.enable = lib.mkIf config.features.network.vwebbrowser.geolocation true;
+    services.geoclue2.enable = lib.mkIf cfg.geolocation true;
   };
 }

@@ -31,6 +31,17 @@ let
   };
 
   withGeolocation = nixos.eval {modules = [./default.nix {features.network.vwebbrowser.geolocation = true;}];};
+  withoutPrivacy = nixos.eval {
+    modules = [
+      ./default.nix
+      {
+        features.network.vwebbrowser = {
+          httpsOnly = false;
+          clearOnExit = false;
+        };
+      }
+    ];
+  };
 
   browsers = cfg: builtins.filter (p: (p.pname or "") == "vwebbrowser") cfg.environment.systemPackages;
   desktopFiles = cfg: builtins.filter (p: lib.getName p == "vwebbrowser.desktop") cfg.environment.systemPackages;
@@ -54,11 +65,18 @@ in
     desktopItemMimeTypes = assay.eq (hasLine "MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https") true;
 
     # User ruling R2: the local SearXNG when the searx feature is on, on its own port.
-    searxTemplate = assay.eq (generated withSearx) {search_template = "http://localhost:4001/search?q={query}";};
+    searxTemplate = assay.eq (generated withSearx).search_template "http://localhost:4001/search?q={query}";
     searxPortFollowsTheService =
       assay.eq (generated withSearx).search_template
       "http://localhost:${toString withSearx.services.searx.settings.server.port}/search?q={query}";
-    duckDuckGoWithoutSearx = assay.eq (generated without) {search_template = "https://duckduckgo.com/?q={query}";};
+    duckDuckGoWithoutSearx = assay.eq (generated without) {
+      search_template = "https://duckduckgo.com/?q={query}";
+      https_only = true;
+      clear_on_exit = true;
+    };
+
+    # #488: HTTPS-only and clear-on-exit are on by default; the host may switch them off.
+    privacyOffWhenAsked = assay.eq (with generated withoutPrivacy; [https_only clear_on_exit]) [false false];
 
     # Not a take-over (plan D5): librewolf stays the default browser.
     noMimeDefaults = assay.eq without.xdg.mime.defaultApplications nixos.baseline.xdg.mime.defaultApplications;
