@@ -366,6 +366,13 @@ test "Ctrl+Tab and Ctrl+Shift+Tab follow depth-first order and wrap"
   assert_eq! \-> selects (&r) \-> .to_vec ([tab 1, tab 4, tab 1, tab 2, tab 1, tab 4])
   assert! \-> r.sent.contains (&UiCmd::FocusAddress)
 
+test "Ctrl+1..8 select the nth tab in tree order, Ctrl+9 the last; Alt+Home loads the homepage"
+  c2 = UiEvent::ChildRequested { parent = tab 1, nonce = 1, uri = s "about:blank" }
+  r = ran (scenario (.to_vec ([UiEvent::NewTabRequested, c2, UiEvent::SelectNthRequested 2, UiEvent::SelectNthRequested 3, UiEvent::SelectNthRequested 8, UiEvent::SelectNthRequested 1, UiEvent::SelectLastRequested, UiEvent::HomeRequested (tab 3), UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> selects (&r) \-> .to_vec ([tab 1, tab 2, tab 3, tab 2, tab 1, tab 2])
+  assert! \-> r.sent.contains (&(UiCmd::Navigate (tab 3) (s "about:blank")))
+
 test "the address bar: a phrase searches, a javascript: URL puts the tab's address back"
   r = ran (scenario (.to_vec ([UiEvent::AddressEntered (tab 1) (s "foo bar"), UiEvent::AddressEntered (tab 1) (s "javascript:x"), UiEvent::WindowClosed])))
   assert_exit_success (&r.exit) (&())

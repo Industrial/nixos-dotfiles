@@ -51,9 +51,14 @@ impl Bar {
             .xalign(0.0)
             .wrap(true)
             .build();
-        let remember = gtk::CheckButton::with_mnemonic("_Remember for this site");
-        let deny = gtk::Button::with_mnemonic("_Deny");
-        let allow = gtk::Button::with_mnemonic("_Allow");
+        // No mnemonics: Alt+A / Alt+D / Alt+R are the keymap's alone
+        // (src/keymap.vlt); with both, a quick Alt+A after Alt+R was missed.
+        let remember = gtk::CheckButton::with_label("Remember for this site");
+        remember.set_tooltip_text(Some("Alt+R"));
+        let deny = gtk::Button::with_label("Deny");
+        deny.set_tooltip_text(Some("Alt+D"));
+        let allow = gtk::Button::with_label("Allow");
+        allow.set_tooltip_text(Some("Alt+A"));
         allow.add_css_class("suggested-action");
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         row.set_margin_start(8);

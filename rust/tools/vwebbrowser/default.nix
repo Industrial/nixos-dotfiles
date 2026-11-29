@@ -49,6 +49,8 @@ in
         ./src
         # Embedded by src/state.vlt (include_str!).
         ./migrations
+        # Checked against src/keymap.vlt by a test in src/gtk_edge.rs.
+        ./README.md
       ];
     };
 

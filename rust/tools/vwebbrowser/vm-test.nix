@@ -35,7 +35,8 @@
 # address it comes back with r1 selected, and only r1 is requested from the
 # server until the others are selected. Ctrl+Tab walks it in the old order,
 # Ctrl+W then Ctrl+Shift+T puts r11 back under r1, and the stored tree has the
-# same shape. vwb:history (Ctrl+H, then ?q= searches by title and by address)
+# same shape. Ctrl+9 picks the last tab (r2), Ctrl+1 / Ctrl+2 the first and
+# second, Ctrl+PgDn / Ctrl+PgUp step like Ctrl+Tab (src/keymap.vlt). vwb:history (Ctrl+H, then ?q= searches by title and by address)
 # lists as many visits as the visits table has for each.
 #
 # Bookmarks (src/bookmarks.vlt): Ctrl+D on bookmark.html (title BM-1) stores
@@ -58,7 +59,7 @@
 #
 # Permissions (src/permissions.vlt): a click on perm.html asks for
 # notifications. The inline bar waits (the title stays PERM-asking) until
-# Alt+R (remember) and Alt+A; the page gets PERM-granted and site_settings
+# Alt+R (remember) and Alt+A, sent back to back and each once; the page gets PERM-granted and site_settings
 # stores it. After a restart the same request is granted with no bar.
 #
 # Site panel (src/sitepanel.vlt): Ctrl+I opens it on its JavaScript switch.
@@ -479,6 +480,19 @@ in
           key("ctrl+shift+Tab")
           wait_title("T-r1")
 
+      with subtest("Ctrl+1..8 pick the nth tab in tree order, Ctrl+9 the last; Ctrl+PgDn / PgUp step"):
+          # Tree order: r, r1, r11, r2.
+          for combo, t in [
+              ("ctrl+9", "T-r2"),
+              ("ctrl+2", "T-r1"),
+              ("ctrl+Page_Down", "T-r11"),
+              ("ctrl+Page_Up", "T-r1"),
+              ("ctrl+1", "T-r"),
+              ("ctrl+2", "T-r1"),
+          ]:
+              key(combo)
+              wait_title(t)
+
       def wait_history(prefix: str) -> str:
           with client.nested(f"waiting for a window title starting {prefix!r}"):
               retry(lambda _last: title().startswith(prefix), 120)
@@ -647,16 +661,11 @@ in
           assert title() == "PERM-asking", title()
           # The bar is part of the window: activate it, then its keys.
           client.succeed(as_alice("sh -c 'xdotool windowactivate --sync $(xdotool search --name \"^PERM-asking$\" | head -1)'"))
-          key("alt+r")
-          # Alt held, then A, as a person types it. A press right after Alt+R
-          # can be missed (follow-up), so it is sent again until answered.
-          answered = "notifications for site.test: allowed (remembered)"
-          def allow_pressed(_last: bool) -> bool:
-              client.succeed(as_alice("xdotool keydown Alt_L key a keyup Alt_L"))
-              client.sleep(2)
-              return client.execute(f"grep -qF '{answered}' {vwb_log}")[0] == 0
-          with client.nested("pressing Alt+A until the bar answers"):
-              retry(allow_pressed, 40)
+          # Alt+R then Alt+A at once (xdotool's 12 ms apart), each pressed
+          # once: the bar's keys are the keymap's alone (no mnemonics, #490),
+          # so the first Alt+A answers.
+          key("alt+r alt+a")
+          wait_logged("notifications for site.test: allowed (remembered)")
           wait_title("PERM-granted", timeout=60)
           stored_json = as_alice_sql("select json from site_settings where host = '${host}'")
           assert '"notifications":true' in stored_json, stored_json

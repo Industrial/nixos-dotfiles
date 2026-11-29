@@ -276,8 +276,9 @@ pub(super) fn toggle_fullscreen(shared: &Shared) {
     }
 }
 
-/// Escape, window-wide: true when it left the window's fullscreen (else it
-/// goes on to the address bar or the page).
+/// Escape, window-wide: true when it left the window's fullscreen or stopped
+/// the selected tab's load (else it goes on to the address bar, the find bar
+/// or the page).
 pub(super) fn escape(shared: &Shared) -> bool {
     let Some(w) = shared.widgets.get() else {
         return false;
@@ -288,8 +289,23 @@ pub(super) fn escape(shared: &Shared) -> bool {
             w.window.unfullscreen();
             true
         }
-        Leave::Page | Leave::Nothing => false,
+        Leave::Page | Leave::Nothing => {
+            let in_page = gtk::prelude::RootExt::focus(&w.window).is_none_or(|f| f.is::<WebView>());
+            if stops_on_escape(shared.loading.get(), in_page) {
+                shared.emit_for_selected(UiEvent::StopRequested);
+                true
+            } else {
+                false
+            }
+        }
     }
+}
+
+/// Escape stops the selected tab's load only while it loads and the page
+/// has the keyboard: in the address bar, the find bar or a popover it
+/// stays theirs (restore the address, close the bar or the popover).
+pub(super) fn stops_on_escape(loading: bool, in_page: bool) -> bool {
+    loading && in_page
 }
 
 fn leave_page_fullscreen(stack: &gtk::Stack) {
@@ -376,6 +392,13 @@ mod tests {
         assert_eq!(on_escape(true, false), Leave::Window);
         assert_eq!(on_escape(true, true), Leave::Nothing);
         assert_eq!(on_escape(false, false), Leave::Nothing);
+    }
+
+    #[test]
+    fn escape_stops_a_load_only_from_the_page() {
+        assert!(stops_on_escape(true, true));
+        assert!(!stops_on_escape(true, false));
+        assert!(!stops_on_escape(false, true));
     }
 
     #[test]

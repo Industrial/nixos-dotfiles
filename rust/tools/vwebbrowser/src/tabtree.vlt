@@ -158,6 +158,18 @@ next tree id = wrapped tree id true
 export prev : &TabTree -> TabId -> Option<TabId>
 prev tree id = wrapped tree id false
 
+-- The `n`th tab (from 1) in depth-first order; None for 0 or past the end.
+export nth : &TabTree -> usize -> Option<TabId>
+nth tree n =
+  if n == 0
+    None
+  else
+    depth_first tree |> .get (n - 1) |> .copied
+
+-- The last tab in depth-first order (None for an empty tree).
+export last : &TabTree -> Option<TabId>
+last tree = depth_first tree |> .last |> .copied
+
 -- `parent`'s children, or the roots.
 siblings_of : &TabTree -> Option<TabId> -> Vec<TabId>
 siblings_of tree parent = case parent of
@@ -583,6 +595,16 @@ test "next and prev follow depth-first order and wrap around"
   (one, _) = open_root (&(empty ()))
   assert_eq! \-> next (&one) (tab 1) \-> Some (tab 1)
   assert_eq! \-> prev (&one) (tab 1) \-> Some (tab 1)
+
+test "nth counts from 1 in depth-first order; last is the last of it"
+  t = sample ()
+  assert_eq! \-> nth (&t) 1 \-> Some (tab 1)
+  assert_eq! \-> nth (&t) 3 \-> Some (tab 5)
+  assert_eq! \-> nth (&t) 5 \-> Some (tab 2)
+  assert_eq! \-> nth (&t) 6 \-> None
+  assert_eq! \-> nth (&t) 0 \-> None
+  assert_eq! \-> last (&t) \-> Some (tab 2)
+  assert_eq! \-> last (&(empty ())) \-> None
 
 test "select_after_close prefers the next sibling"
   (a, _) = open_root (&(empty ()))
