@@ -179,6 +179,7 @@ Settings are read from these sources, lowest priority first:
 | `block_third_party_cookies` | `VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES` | `true` (every site; tracking prevention is on regardless) |
 | `https_only` | `VWEBBROWSER_HTTPS_ONLY` | `true` (plain http page loads go to https; see [HTTPS-only](#https-only)) |
 | `clear_on_exit` | `VWEBBROWSER_CLEAR_ON_EXIT` | `true` (cookies, storage and caches go on exit, except kept sites; see [Clear on exit](#clear-on-exit)) |
+| `unload_after_minutes` | `VWEBBROWSER_UNLOAD_AFTER_MINUTES` | `30` (a background tab idle this long is unloaded; `0`: never; see [Unloading idle tabs](#unloading-idle-tabs)) |
 
 `search_template` must contain `{query}`. A malformed file is an error that
 names the file. On a host with `features.network.searx` enabled, the feature
@@ -271,6 +272,23 @@ top-level tab after the restored ones, selected. Ctrl+Shift+T reopens the
 last closed tab (up to 25 are remembered for the run) at its old index under
 its parent, or among the top-level tabs when the parent is gone. Folded
 branches stay folded after a restart (`session_tabs.collapsed`).
+
+### Unloading idle tabs
+
+A background tab that has not been selected for `unload_after_minutes`
+(default 30, checked once a minute, so within a minute more) is unloaded:
+its web view goes, and with it the web process and the page's memory. The
+tab keeps its address, title, favicon and place in the tree, is dimmed in
+the sidebar, and is saved with the session as before. Selecting it makes a
+new view and loads the address again (back/forward history and scroll
+position are not kept). Never unloaded: the selected tab, a tab playing
+audio, one that is loading, closing or asking for a permission, and one
+whose page holds form input it has not sent (a field, box or choice changed
+from what the page loaded with; a page that cannot be asked, e.g. between
+loads, counts as holding some). Such a tab is asked again a period later.
+Tabs restored but not yet selected are dimmed too, as they are not loaded
+either. `0` switches unloading off; the setting applies at once (it is on
+`vwb:settings`).
 
 Every page load that commits is recorded (`visits`: address, title, host,
 time); `vwb:` pages, `about:` and `data:` are not. Ctrl+H opens
@@ -381,7 +399,9 @@ nothing is saved or logged.
   permission, JavaScript switched off for a site in the site panel (also
   after a restart) and on again, and Clear site data emptying a page's
   cookie and storage, a `beforeunload` page kept open when its close is
-  cancelled, and a hung one closed within 10 seconds with exit 0).
+  cancelled, a hung one closed within 10 seconds with exit 0, and an idle
+  background tab unloaded after a minute, one web process fewer, then loaded
+  again when selected).
   CI does not run VM tests on pull requests, so run this by hand.
 - `nix build .#checks.x86_64-linux.vwebbrowser-egress-vm -L`
   (`egress-vm-test.nix`): the browser's own network traffic, counted and
