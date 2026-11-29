@@ -187,7 +187,13 @@ ran_on s sql = ran_tabs s sql (crate::tabs::fresh ())
 -- `s` over a store client and a Tabs the test made (its settings store).
 #[cfg(test)]
 ran_tabs : Scenario -> id_effect_sql::TestSqlClient -> Tabs -> Run
-ran_tabs s sql tabs =
+ran_tabs s sql tabs = ran_fed s sql tabs (Vec::new ())
+
+-- `s`, and `steps` fed in on the test executor's virtual time: each step's
+-- events are offered that many seconds after the previous step's.
+#[cfg(test)]
+ran_fed : Scenario -> id_effect_sql::TestSqlClient -> Tabs -> Vec<(u64, Vec<UiEvent>)> -> Run
+ran_fed s sql tabs steps =
   sent = Arc::new (Mutex::new (Vec::new ()))
   ui = Ui (Arc::new (FakeUi { sent = Arc::clone (&sent), refuse = s.refuse, trap = Arc::new (Mutex::new s.trap) }))
   events = new_events ()
@@ -201,10 +207,31 @@ ran_tabs s sql tabs =
   (log, memory) = crate::log::memory LogLevel::Debug
   downloads = crate::downloads::fresh ()
   assert_exit_success (&(run_test (sql.connect ()))) (&())
+  feed = UiEvents (events.0.clone ())
   graph = (crate::ui::layer ui events) |> .merge (crate::settings::layer_from s.vars (BTreeMap::new ())) |> .merge (crate::log::layer log) |> .merge (crate::state::layer (crate::state::over (Arc::new (sql.clone ())))) |> .merge (crate::tabs::node_layer node) |> .merge (crate::tabs::layer (tabs.clone ())) |> .merge (crate::downloads::layer (downloads.clone ()))
-  exit = run_test_on (&exec) ((program s.argv).provide_layer graph)
+  argv = s.argv.clone ()
+  exit = run_test_on (&exec) (fed_beside feed steps ((program argv).provide_layer graph))
   taken = (sent.lock ().unwrap_or_else PoisonError::into_inner).clone ()
   Run { exit, sent = taken, tabs, log = memory, sql }
+
+-- `main`, with the feeder forked beside it.
+#[cfg(test)]
+fed_beside : UiEvents -> Vec<(u64, Vec<UiEvent>)> -> Effect<(), AppError, HNil> -> Effect<(), AppError, HNil>
+fed_beside events steps main =
+  effect!
+    let _feeder = ~fed(events, steps).fork();
+    ~main
+
+#[cfg(test)]
+fed : UiEvents -> Vec<(u64, Vec<UiEvent>)> -> Effect<(), AppError, HNil>
+fed events steps = id_effect::Stream::from_iterable steps |> .run_for_each_effect (move \step -> fed_step (UiEvents (events.0.clone ())) step)
+
+#[cfg(test)]
+fed_step : UiEvents -> (u64, Vec<UiEvent>) -> Effect<(), AppError, HNil>
+fed_step events step =
+  effect!
+    ~id_effect::sleep::<AppError, HNil>(std::time::Duration::from_secs(step.0));
+    ~id_effect::Stream::from_iterable(step.1).run_for_each_effect(move |e| events.0.offer::<AppError, HNil>(e).map(|_| ()))
 
 #[cfg(test)]
 tab : u64 -> TabId
@@ -253,7 +280,7 @@ argv xs = xs |> .into_iter |> .map (\x -> x.to_string ()) |> .collect
 
 #[cfg(test)]
 blank_row : u64 -> usize -> &str -> bool -> TabRow
-blank_row id depth uri has_children = TabRow { id = tab id, depth, title = String::new (), uri = .to_string uri, loading = false, progress = None, crashed = false, has_children, collapsed = false }
+blank_row id depth uri has_children = TabRow { id = tab id, depth, title = String::new (), uri = .to_string uri, loading = false, progress = None, crashed = false, has_children, collapsed = false, unloaded = false }
 
 #[cfg(test)]
 homepage_vars : Vec<(String, String)>
@@ -1257,3 +1284,86 @@ test "site panel: clear site data asks the edge for the site; once cleared, the 
   f = ran (scenario (.to_vec ([UiEvent::UriChanged t (s "https://site.test/c"), failed, UiEvent::WindowClosed])))
   assert! \-> logged (&f) "site data for site.test is not cleared: busy"
   assert! \-> !f.sent.contains (&(UiCmd::Reload t))
+
+-- Unloading idle tabs (#496)
+
+#[cfg(test)]
+first_at : &Run -> &UiCmd -> Option<usize>
+first_at r want = r.sent |> .iter |> .position (\c -> c == want)
+
+#[cfg(test)]
+all_at : &Run -> &UiCmd -> Vec<usize>
+all_at r want = r.sent |> .iter |> .enumerate |> .filter (\p -> p.1 == want) |> .map (\p -> p.0) |> .collect
+
+-- Tab 1 (the address given) goes to the background behind a new tab 2.
+#[cfg(test)]
+behind : Vec<UiEvent> -> Scenario
+behind later =
+  mut events = .to_vec ([UiEvent::NewTabRequested])
+  events.extend later
+  with_argv (Some (s "https://a.example/")) (scenario events)
+
+#[cfg(test)]
+unload_after : &str -> Scenario -> Scenario
+unload_after minutes sc = with_vars (.to_vec ([(s "VWEBBROWSER_UNLOAD_AFTER_MINUTES", s minutes)])) sc
+
+#[cfg(test)]
+fed_run : Scenario -> Vec<(u64, Vec<UiEvent>)> -> Run
+fed_run sc steps = ran_fed sc (id_effect_sql::TestSqlClient::new ()) (crate::tabs::fresh ()) steps
+
+test "unloading: a background tab is unloaded once 30 minutes pass on virtual time, never the selected one; selecting it loads it again (#496)"
+  at = s "https://a.example/"
+  mark = UiEvent::FocusAddressRequested
+  steps = .to_vec ([(29 * 60 + 30, .to_vec ([mark.clone ()])), (120, .to_vec ([mark])), (1, .to_vec ([UiEvent::Unloaded (tab 1), UiEvent::SelectRequested (tab 1), UiEvent::WindowClosed]))])
+  r = fed_run (behind (Vec::new ())) steps
+  assert_exit_success (&r.exit) (&())
+  unload = UiCmd::UnloadTab (tab 1)
+  assert_eq! \-> count_of (&r) (&unload) \-> 1
+  assert_eq! \-> count_of (&r) (&(UiCmd::UnloadTab (tab 2))) \-> 0
+  -- Not yet at 29.5 minutes; asked by 31.5.
+  marks = all_at (&r) (&(UiCmd::FocusAddress))
+  n = marks.len ()
+  u = first_at (&r) (&unload) |> .expect "an UnloadTab"
+  assert! \-> marks[n - 2] < u && u < marks[n - 1]
+  assert! \-> logged (&r) "tab #1: unloaded while idle"
+  dimmed = renders (&r) |> .iter |> .any (\snap -> snap.rows |> .iter |> .any (\row -> row.id == tab 1 && row.unloaded))
+  assert! \-> dimmed
+  -- Selected: a new view, the selection, then the address loads.
+  view = first_at (&r) (&(UiCmd::OpenTab { id = tab 1, url = at.clone (), load = false })) |> .expect "a new view for the unloaded tab"
+  picked = r.sent |> .iter |> .rposition (\c -> *c == UiCmd::Select (tab 1)) |> .expect "the selection"
+  load = r.sent |> .iter |> .rposition (\c -> *c == UiCmd::Navigate (tab 1) (at.clone ())) |> .expect "the reload"
+  assert! \-> u < view && view < picked && picked < load
+  last = last_render (&r)
+  assert! \-> last.rows |> .iter |> .all (\row -> !row.unloaded)
+  -- The unloaded tab kept its address and place: the session has it.
+  left = run_test (r.tabs.cell.get ()) : Exit<crate::tabs::State, Never>
+  st = case left of
+    Exit::Success st -> st
+    Exit::Failure _ -> panic! \-> "the tabs cell is readable"
+  rows = crate::tabs::session_of (&st)
+  assert_eq! \-> rows.len () \-> 2
+  assert_eq! \-> rows[0].url \-> at
+
+test "unloading: never a tab playing audio, nor with the setting at 0; a short setting applies as read (#496)"
+  closed = .to_vec ([(45 * 60, .to_vec ([UiEvent::WindowClosed]))])
+  audio = fed_run (behind (.to_vec ([UiEvent::AudioChanged (tab 1) true]))) (closed.clone ())
+  assert_exit_success (&audio.exit) (&())
+  assert_eq! \-> count_of (&audio) (&(UiCmd::UnloadTab (tab 1))) \-> 0
+  off = fed_run (unload_after "0" (behind (Vec::new ()))) (closed.clone ())
+  assert_eq! \-> count_of (&off) (&(UiCmd::UnloadTab (tab 1))) \-> 0
+  -- Audio that stops lets the tab count again.
+  stopped = fed_run (unload_after "1" (behind (.to_vec ([UiEvent::AudioChanged (tab 1) true])))) (.to_vec ([(150, .to_vec ([UiEvent::AudioChanged (tab 1) false])), (150, .to_vec ([UiEvent::WindowClosed]))]))
+  assert_eq! \-> count_of (&stopped) (&(UiCmd::UnloadTab (tab 1))) \-> 1
+  quick = fed_run (unload_after "1" (behind (Vec::new ()))) (.to_vec ([(150, .to_vec ([UiEvent::WindowClosed]))]))
+  assert_eq! \-> count_of (&quick) (&(UiCmd::UnloadTab (tab 1))) \-> 1
+
+test "unloading: a page that declines (form input) is asked again a period later; an unloaded tab that was selected meanwhile loads at once (#496)"
+  declined = fed_run (unload_after "1" (behind (Vec::new ()))) (.to_vec ([(130, .to_vec ([UiEvent::UnloadDeclined (tab 1)])), (120, .to_vec ([UiEvent::WindowClosed]))]))
+  assert_exit_success (&declined.exit) (&())
+  assert_eq! \-> count_of (&declined) (&(UiCmd::UnloadTab (tab 1))) \-> 2
+  assert! \-> logged (&declined) "tab 1: its page stays loaded"
+  home = s "about:blank"
+  raced = ran (behind (.to_vec ([UiEvent::Unloaded (tab 2), UiEvent::WindowClosed])))
+  assert_exit_success (&raced.exit) (&())
+  assert! \-> raced.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = home.clone (), load = false }))
+  assert! \-> raced.sent.contains (&(UiCmd::Navigate (tab 2) home))

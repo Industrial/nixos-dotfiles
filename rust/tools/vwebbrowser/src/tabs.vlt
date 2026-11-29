@@ -24,6 +24,17 @@
 -- until they are first selected (`shown` sends the Navigate). An address on
 -- the command line opens as an extra top-level tab after them, selected.
 --
+-- Unloading (#496): the ticker beside the consumer sends an IdleTick every
+-- IDLE_TICK_SECS (an id_effect Schedule). Each tick counts, per tab, the
+-- ticks since it was last selected (`idle_step`; the counts live in
+-- Tabs.idle, not the State, so a tick saves nothing). A background tab past
+-- the `unload_after_minutes` setting (0: never) that is not playing audio,
+-- loading, closing or asking for a permission is asked to unload
+-- (UnloadTab); the window frees its view unless the page holds form input
+-- (Unloaded, else UnloadDeclined). An unloaded tab keeps its address,
+-- title and place and is `pending`: `shown` makes it a new view and loads
+-- it, as a restored tab.
+--
 -- Navigation: each tab runs a NavMachine (nav.vlt) on the ProcessNode
 -- capability. WebKit's load events step it; an Illegal step is logged at
 -- debug and dropped.
@@ -36,7 +47,7 @@ import std::collections::BTreeMap
 import std::sync::Arc
 import std::sync::atomic::{AtomicU64, Ordering}
 import std::time::Duration
-import id_effect::{Deferred, Effect, ExitKind, HNil, Layer, Queue, Ref, Scope, Stream, SubscriptionRef, SupervisorPolicy, caps, effect, fail, hlist, succeed, supervised}
+import id_effect::{Deferred, Effect, ExitKind, HNil, Layer, Queue, Ref, Schedule, Scope, Stream, SubscriptionRef, SupervisorPolicy, caps, effect, fail, hlist, succeed, supervised}
 import crate::privacy::Guard
 import crate::errorpages::Interruption
 import id_effect_process::{ExitReason, ProcessNode}
@@ -61,8 +72,11 @@ import crate::permissions::{Ask, Decision}
 -- `collapsed`: its branch is folded in the sidebar (saved with the session).
 -- `closing`: a TryClose is waiting for the page; its watchdog waits on the
 -- Deferred, which is completed once the close settles.
+-- `audio`: its page is playing audio (never unloaded meanwhile).
+-- `unloaded`: the window freed its view while it was idle; it is pending
+-- too, and its next selection makes a new view first.
 #[derive(Clone)]
-export data TabInfo { export title String, export uri String, export nav NavHandle, export state NavState, export pending bool, export visit Option<u64>, export asks Vec<crate::permissions::Ask>, export collapsed bool, export closing Option<Deferred<(), TabsError>>, export retried bool }
+export data TabInfo { export title String, export uri String, export nav NavHandle, export state NavState, export pending bool, export visit Option<u64>, export asks Vec<crate::permissions::Ask>, export collapsed bool, export closing Option<Deferred<(), TabsError>>, export retried bool, export audio bool, export unloaded bool }
 
 -- How long a page may take to answer a close (run its beforeunload handler,
 -- or ask the user) before it is taken as hung and closed anyway.
@@ -72,6 +86,10 @@ export const CLOSE_TIMEOUT_SECS : u64 = 10
 -- immediate load_uri, or a reload, was cut off again in the VM, while
 -- WebKit's network side settles after the refused connection.
 export const RETRY_DELAY_MS : u64 = 1500
+
+-- How often the ticker counts idle tabs: unloading is due within one tick
+-- after `unload_after_minutes`.
+export const IDLE_TICK_SECS : u64 = 60
 
 -- A closed tab, as Ctrl+Shift+T reopens it: its address and title, its
 -- parent then (None: a top-level tab) and its index among its siblings.
@@ -93,13 +111,14 @@ initial = State { tree = crate::tabtree::empty (), tabs = BTreeMap::new (), sele
 -- edits waiting for their suggestions (suggest.vlt), and what the session
 -- let through insecurely (privacy.vlt; in memory only, never saved); and
 -- vwb:settings's: the settings it last saved (None: as resolved at start),
--- its last form's answer, and the store it reads and writes.
+-- its last form's answer, and the store it reads and writes. `idle`: the
+-- IdleTicks each tab has been in the background for (idle_step).
 #[derive(Clone)]
-export data Tabs { export cell SubscriptionRef<State>, export typed crate::suggest::Typed, export lenience Ref<Guard>, export saved Ref<Option<Settings>>, export form Ref<crate::settingspage::Form>, export store crate::settings::SettingsStore }
+export data Tabs { export cell SubscriptionRef<State>, export typed crate::suggest::Typed, export lenience Ref<Guard>, export saved Ref<Option<Settings>>, export form Ref<crate::settingspage::Form>, export store crate::settings::SettingsStore, export idle Ref<BTreeMap<TabId, u64>> }
 
 -- A fresh, empty Tabs; its settings store is in memory and empty.
 export fresh : Tabs
-fresh = Tabs { cell = SubscriptionRef::new (initial ()), typed = crate::suggest::fresh (), lenience = Ref::new (Guard::default ()), saved = Ref::new None, form = Ref::new (crate::settingspage::Form::default ()), store = crate::settings::memory_store (crate::settings::EnvVars::default ()) (BTreeMap::new ()) }
+fresh = Tabs { cell = SubscriptionRef::new (initial ()), typed = crate::suggest::fresh (), lenience = Ref::new (Guard::default ()), saved = Ref::new None, form = Ref::new (crate::settingspage::Form::default ()), store = crate::settings::memory_store (crate::settings::EnvVars::default ()) (BTreeMap::new ()), idle = Ref::new (BTreeMap::new ()) }
 
 -- A fresh Tabs whose settings store is `store`.
 export with_store : crate::settings::SettingsStore -> Tabs
@@ -184,7 +203,33 @@ row_of st id =
   depth = crate::tabtree::depth_of (&st.tree) id |> .unwrap_or 0
   has_children = !(crate::tabtree::children_of (&st.tree) id).is_empty ()
   crashed = matches!(info.state, NavState::Crashed { .. })
-  Some (TabRow { id, depth, title = info.title.clone (), uri = info.uri.clone (), loading = crate::nav::is_loading (&info.state), progress = crate::nav::progress_fraction (&info.state), crashed, has_children, collapsed = info.collapsed && has_children })
+  Some (TabRow { id, depth, title = info.title.clone (), uri = info.uri.clone (), loading = crate::nav::is_loading (&info.state), progress = crate::nav::progress_fraction (&info.state), crashed, has_children, collapsed = info.collapsed && has_children, unloaded = info.pending })
+
+-- One IdleTick: each tab's count of ticks in the background, and the tabs
+-- due to unload (more than `after` ticks; `after` 0: none, and no counts).
+-- Only a loaded background tab counts on: the selected tab, an unloaded
+-- one, one playing audio, loading, closing or asking for a permission
+-- starts over. A due tab starts over too, so a page that declines is asked
+-- again `after` ticks later.
+export idle_step : &State -> &BTreeMap<TabId, u64> -> u64 -> (BTreeMap<TabId, u64>, Vec<TabId>)
+idle_step st counts after =
+  mut next = BTreeMap::new ()
+  mut due = Vec::new () : Vec<TabId>
+  if after > 0
+    for pair in st.tabs.iter ()
+      id = *pair.0
+      n = if counts_on st id pair.1
+        counts.get (&id) |> .copied |> .unwrap_or 0 |> .saturating_add 1
+      else
+        0
+      if n > after
+        due.push id
+      else
+        next.insert id n
+  (next, due)
+
+counts_on : &State -> TabId -> &TabInfo -> bool
+counts_on st id info = st.selected != Some id && !info.unloaded && !info.audio && info.closing.is_none () && info.asks.is_empty () && !crate::nav::is_loading (&info.state)
 
 -- A new tab's place: under `parent` while it is open, else at the top level
 -- (a page whose opener closed meanwhile still gets its tab).
@@ -212,7 +257,7 @@ export opened : &State -> Option<TabId> -> String -> NavHandle -> bool -> (State
 opened st parent uri nav select =
   (tree, id) = placed (&st.tree) parent
   mut tabs = st.tabs.clone ()
-  tabs.insert id (TabInfo { title = String::new (), uri, nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None, retried = false })
+  tabs.insert id (TabInfo { title = String::new (), uri, nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None, retried = false, audio = false, unloaded = false })
   (State { tree, tabs, selected = chosen st.selected id select, closed = st.closed.clone () }, id)
 
 -- The selection once `closed` is closed: `after` if it was the selected one.
@@ -253,7 +298,7 @@ export reopened_in : &State -> &ClosedTab -> NavHandle -> (State, TabId)
 reopened_in st gone nav =
   (tree, id) = crate::tabtree::open_at (&st.tree) gone.parent gone.index
   mut tabs = st.tabs.clone ()
-  tabs.insert id (TabInfo { title = gone.title.clone (), uri = gone.uri.clone (), nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None, retried = false })
+  tabs.insert id (TabInfo { title = gone.title.clone (), uri = gone.uri.clone (), nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None, retried = false, audio = false, unloaded = false })
   mut stack = st.closed.clone ()
   stack.truncate (stack.len () |> .saturating_sub 1)
   (State { tree, tabs, selected = Some id, closed = stack }, id)
@@ -322,7 +367,7 @@ restored_state saved machines select =
     id = row.0.0
     tab = row.0.1
     load = selected == Some id
-    tabs.insert id (TabInfo { title = tab.title.clone (), uri = tab.url.clone (), nav = row.1, state = NavState::Blank, pending = !load, visit = None, asks = Vec::new (), collapsed = tab.collapsed, closing = None, retried = false })
+    tabs.insert id (TabInfo { title = tab.title.clone (), uri = tab.url.clone (), nav = row.1, state = NavState::Blank, pending = !load, visit = None, asks = Vec::new (), collapsed = tab.collapsed, closing = None, retried = false, audio = false, unloaded = false })
     cmds.push (UiCmd::OpenTab { id, url = tab.url.clone (), load })
     cmds.push (UiCmd::SetAddress id (tab.url.clone ()))
   if selected is Some s
@@ -542,13 +587,23 @@ shown_after_close st selected =
     ~commit(next);
     Flow::Continue
 
--- The window shows `id`; a restored tab that has not loaded yet loads now.
--- `st` back, with the tab no longer pending (the caller commits it).
+-- The window shows `id`; a restored tab that has not loaded yet loads now,
+-- and an unloaded one gets a new view first. `st` back, with the tab no
+-- longer pending (the caller commits it).
 shown : State -> TabId -> Effect<State, TabsError, TabsEnv>
 shown st id =
   effect!
+    ~viewed(id, st.tabs.get(&id).cloned());
     ~cmd(UiCmd::Select(id));
     ~woken(st, id)
+
+viewed : TabId -> Option<TabInfo> -> Effect<(), TabsError, TabsEnv>
+viewed id info = case info of
+  Some i -> if i.unloaded
+    cmd (UiCmd::OpenTab { id, url = i.uri.clone (), load = false })
+  else
+    succeed (())
+  None -> succeed (())
 
 woken : State -> TabId -> Effect<State, TabsError, TabsEnv>
 woken st id = case st.tabs.get (&id) |> .cloned of
@@ -563,7 +618,49 @@ wake st id info =
   effect!
     ~primed(id, info.uri.clone());
     ~cmd(UiCmd::Navigate(id, info.uri.clone()));
-    with_info(&st, id, TabInfo { pending: false, ..info })
+    with_info(&st, id, TabInfo { pending: false, unloaded: false, ..info })
+
+-- IdleTick: the counts move on (idle_step, against the settings now) and
+-- each due tab is asked to unload.
+idle_tick : Effect<Flow, TabsError, TabsEnv>
+idle_tick =
+  effect!
+    let settings = ~live_settings();
+    let st = ~now();
+    let tabs = ~Tabs;
+    let counts = ~tabs.idle.get::<TabsError, HNil>();
+    let (next, due) = idle_step(&st, &counts, settings.unload_after_minutes);
+    ~tabs.idle.set::<TabsError, HNil>(next);
+    ~each_cmd(due.into_iter().map(UiCmd::UnloadTab).collect());
+    Flow::Continue
+
+-- Whether the tab's page is playing audio (a tab playing is never unloaded).
+audio_changed : TabId -> bool -> Effect<Flow, TabsError, TabsEnv>
+audio_changed id playing =
+  effect!
+    let st = ~now();
+    let info = info_of(&st, id)?;
+    ~store(with_info(&st, id, TabInfo { audio: playing, ..info }));
+    Flow::Continue
+
+-- The window freed the tab's view: the tab keeps its address, title and
+-- place, dimmed, and is pending (its next selection loads it). Selected
+-- meanwhile, it loads again now.
+unloaded : TabId -> Effect<Flow, TabsError, TabsEnv>
+unloaded id =
+  effect!
+    let st = ~now();
+    let info = info_of(&st, id)?;
+    ~crate::log::info::<TabsError>(format!("tab #{}: unloaded while idle", id.id));
+    let next = with_info(&st, id, TabInfo { pending: true, unloaded: true, ..info });
+    ~unloaded_in(next, id)
+
+unloaded_in : State -> TabId -> Effect<Flow, TabsError, TabsEnv>
+unloaded_in st id =
+  if st.selected == Some id
+    shown_after_close st id
+  else
+    (commit st).map (\_ -> Flow::Continue)
 
 -- Ctrl+Shift+T: the last closed tab open again in its old place, selected
 -- and loading.
@@ -1900,6 +1997,10 @@ handle event = case event of
   UiEvent::CloseAsked id -> close_asked id
   UiEvent::CloseOverdue id -> close_overdue id
   UiEvent::RetryDue id uri -> retry_due id uri
+  UiEvent::IdleTick -> idle_tick ()
+  UiEvent::AudioChanged id playing -> audio_changed id playing
+  UiEvent::Unloaded id -> unloaded id
+  UiEvent::UnloadDeclined id -> debug_on ("tab #{id.id}: its page stays loaded (form input, or no answer)")
   UiEvent::ReopenClosedRequested -> reopen ()
   UiEvent::SelectRequested id -> select_tab id
   UiEvent::NextTabRequested -> cycle true
@@ -2091,7 +2192,9 @@ run =
     let saver = ~saving(changes).fork();
     let typing = tabs.typed.queue.clone();
     let suggester = ~suggesting(typing.clone()).fork();
+    let ticker = ~ticking().fork();
     let outcome = ~consumed();
+    let _ = ~ticker.interrupt::<TabsError, TabsEnv>();
     ~scope.close(ExitKind::Success);
     ~typing.shutdown::<TabsError, HNil>();
     ~saver.join::<TabsEnv>();
@@ -2143,6 +2246,24 @@ exit_noted note = case note of
 
 consumed : Effect<Result<(), TabsError>, TabsError, TabsEnv>
 consumed = (consume ()).map (\_ -> Ok (())) |> .catch (\e -> succeed (Err e))
+
+-- An IdleTick every IDLE_TICK_SECS onto the window's events (the consumer
+-- counts): an id_effect Schedule, the first tick one interval in. It runs
+-- until `run` interrupts it.
+ticking : Effect<(), TabsError, TabsEnv>
+ticking =
+  effect!
+    let every = Duration::from_secs(IDLE_TICK_SECS);
+    ~id_effect::sleep::<TabsError, TabsEnv>(every);
+    let _ = ~Effect::repeat(|| tick_offered(), Schedule::<u64, ()>::spaced(every));
+    ()
+
+tick_offered : Effect<(), TabsError, TabsEnv>
+tick_offered =
+  effect!
+    let events = ~UiEvents;
+    let _ = ~events.0.offer::<TabsError, HNil>(UiEvent::IdleTick);
+    ()
 
 -- Every change of the tree, as session rows, saved once it has been
 -- unchanged for session::SAVE_DELAY_MS.

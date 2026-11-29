@@ -220,6 +220,14 @@ impl Rows {
         w.spinner.set_visible(row.loading);
         w.spinner.set_spinning(row.loading);
         w.crashed.set_visible(row.crashed);
+        // An unloaded tab (nothing loaded until it is selected) is dimmed.
+        for part in [w.icon.upcast_ref::<gtk::Widget>(), w.title.upcast_ref()] {
+            if row.unloaded {
+                part.add_css_class("dim-label");
+            } else {
+                part.remove_css_class("dim-label");
+            }
+        }
         w.expander.set_hide_expander(!row.has_children);
         self.show_icon(w, row.id);
     }
@@ -503,6 +511,7 @@ mod tests {
             crashed: false,
             has_children,
             collapsed: false,
+            unloaded: false,
         }
     }
 

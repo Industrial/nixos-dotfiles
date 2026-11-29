@@ -108,7 +108,9 @@ export data SitePanel { export host Option<String>, export connection String, ex
 -- One sidebar row. `depth` is the number of ancestors (0 for a top-level
 -- tab); `progress` is the load bar's fill, 0.0..=1.0, while loading;
 -- `collapsed`: a tab with children whose branch is folded away.
-export data TabRow { export id TabId, export depth usize, export title String, export uri String, export loading bool, export progress Option<f64>, export crashed bool, export has_children bool, export collapsed bool }
+-- `unloaded`: its page is not loaded (restored and not yet selected, or
+-- unloaded while idle); the sidebar dims it.
+export data TabRow { export id TabId, export depth usize, export title String, export uri String, export loading bool, export progress Option<f64>, export crashed bool, export has_children bool, export collapsed bool, export unloaded bool }
   deriving (Debug, Clone, PartialEq)
 
 -- The whole tab tree as the sidebar shows it: rows in depth-first order
@@ -136,6 +138,10 @@ export data DropPlace
 --                  runs (WebKit's leave-page dialog, when it asks); the page
 --                  agreeing is PageClosed
 --   CloseTab       drop the tab's view
+--   UnloadTab      free an idle background tab's view (and its web
+--                  process) unless its page holds form input, or the tab
+--                  is selected meanwhile: answered by Unloaded (the view
+--                  is gone; an OpenTab makes the next one) or UnloadDeclined
 --   Navigate, Reload, Stop, GoBack, GoForward: the tab's web view
 --   SetHistory     whether the tab can go back / forward: the Back and
 --                  Forward buttons follow it while the tab is selected
@@ -203,6 +209,7 @@ export data UiCmd
   | AdoptChild { nonce u64, id TabId }
   | TryClose TabId
   | CloseTab TabId
+  | UnloadTab TabId
   | Navigate TabId String
   | Reload TabId
   | Stop TabId
@@ -331,6 +338,10 @@ export data UiCmd
 -- it for a TryClose that got neither answer in time (tabs::CLOSE_TIMEOUT_SECS).
 -- RetryDue is not the window's either: the Tabs service sends it once
 -- tabs::RETRY_DELAY_MS after a load was interrupted, for its one retry.
+--
+-- Unloading: AudioChanged is whether the tab's page is playing audio now.
+-- Unloaded and UnloadDeclined answer UnloadTab. IdleTick is the Tabs
+-- service's own: its schedule sends one every tabs::IDLE_TICK_SECS.
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -400,6 +411,10 @@ export data UiEvent
   | CloseAsked TabId
   | CloseOverdue TabId
   | RetryDue TabId String
+  | AudioChanged TabId bool
+  | Unloaded TabId
+  | UnloadDeclined TabId
+  | IdleTick
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all

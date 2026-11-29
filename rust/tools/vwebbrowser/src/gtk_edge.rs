@@ -55,8 +55,8 @@ use webkit6::prelude::*;
 use webkit6::{NetworkSession, URISchemeRequest, WebView};
 
 use crate::app;
-use crate::keymap::{self, Action, Chord, Phase};
 use crate::error::UiError;
+use crate::keymap::{self, Action, Chord, Phase};
 use crate::ui::{self, TabId, Ui, UiCmd, UiEvent, UiEvents, UiPort, ViewConfig, ZoomStep};
 
 /// The application id (GApplication, the desktop entry, the Wayland app id).
@@ -161,6 +161,10 @@ struct Shared {
     /// Every wired view's tag (its tab and its internal-pages gate), for
     /// the handlers that only have the view (the scheme handler, `load`).
     tags: RefCell<HashMap<WebView, view::Tag>>,
+    /// Tabs whose view may share its web process with another's: an opener
+    /// of a `create`d view, and the adopted child (an unload must not end
+    /// that process).
+    related: RefCell<HashSet<TabId>>,
     /// Internal-page requests waiting for the program's HTML.
     requests: RefCell<HashMap<u64, URISchemeRequest>>,
     /// The downloads in progress.
@@ -327,6 +331,10 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
                 shared.selected.set(None);
             }
         }
+        UiCmd::UnloadTab(tab) => match view_of(reg, tab) {
+            Some(view) => probe_unload(&view, tab),
+            None => shared.outbox.emit(UiEvent::Unloaded(tab)),
+        },
         UiCmd::Navigate(tab, url) => {
             if let Some(view) = view_of(reg, tab) {
                 view::load(&shared, &view, &url);
@@ -467,6 +475,64 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
     }
 }
 
+/// Whether the page holds form input it has not sent: a field, box or
+/// choice that differs from what the page loaded with. Run in its own
+/// script world, so the page's scripts cannot see or answer it.
+const DIRTY_FORMS: &str = "(() => { for (const e of document.querySelectorAll('input, textarea, select')) { \
+    if (e.disabled) continue; \
+    if (e.type === 'checkbox' || e.type === 'radio') { if (e.checked !== e.defaultChecked) return true; } \
+    else if (e.tagName === 'SELECT') { for (const o of e.options) if (o.selected !== o.defaultSelected) return true; } \
+    else if (e.type === 'file') { if (e.files && e.files.length > 0) return true; } \
+    else if (!['hidden', 'submit', 'button', 'reset', 'image'].includes(e.type) && e.value !== e.defaultValue) return true; \
+  } return false; })()";
+
+/// UnloadTab: ask the page about form input first; the answer decides.
+fn probe_unload(view: &WebView, tab: TabId) {
+    let probed = view.downgrade();
+    view.evaluate_javascript(
+        DIRTY_FORMS,
+        Some("vwebbrowser-unload"),
+        None,
+        None::<&gtk::gio::Cancellable>,
+        move |answer| {
+            // No answer (scripts off, a page between loads) keeps the page.
+            let clean = answer.is_ok_and(|v| v.is_boolean() && !v.to_boolean());
+            with_registry(|reg| unload_answered(reg, tab, probed.upgrade(), clean));
+        },
+    );
+}
+
+/// The probe's answer: a clean page whose tab is still in the background,
+/// in the same view, loses its view; the tab keeps its address, favicon
+/// and blocking switch. Its web process is ended too: dropped, WebKit would
+/// keep it in its process cache (one per site, for reuse), and the memory
+/// with it. Not for a view related to another (`create`): they may share
+/// the process, and the other's page would crash; that view is dropped.
+fn unload_answered(reg: &mut Registry, tab: TabId, probed: Option<WebView>, clean: bool) {
+    let shared = Rc::clone(&reg.shared);
+    let same = probed.is_some() && view_of(reg, tab) == probed;
+    let Some(w) = shared.widgets.get() else {
+        return;
+    };
+    if !clean || !same || shared.selected.get() == Some(tab) {
+        shared.outbox.emit(UiEvent::UnloadDeclined(tab));
+        return;
+    }
+    if let Some(view) = reg.tabs.remove(&tab) {
+        if let Some(tag) = shared.tags.borrow_mut().remove(&view) {
+            tag.retire();
+        }
+        view.stop_loading();
+        if !shared.related.borrow().contains(&tab) {
+            view.terminate_web_process();
+        }
+        w.stack.remove(&view);
+    }
+    reg.progress.remove(&tab);
+    shared.history.borrow_mut().remove(&tab);
+    shared.outbox.emit(UiEvent::Unloaded(tab));
+}
+
 /// The shared network session, made (and its downloads wired) on first use.
 fn session(reg: &mut Registry) -> NetworkSession {
     if let Some(session) = &reg.session {
@@ -508,6 +574,7 @@ fn adopt(reg: &mut Registry, w: &Widgets, nonce: u64, tab: TabId) {
     };
     w.stack.add_child(&view);
     reg.tabs.insert(tab, view.clone());
+    reg.shared.related.borrow_mut().insert(tab);
     if let Some(favicon) = view.favicon() {
         reg.shared.rows.set_favicon(tab, Some(favicon));
     }
@@ -997,6 +1064,7 @@ pub fn run(address: Option<String>) -> ExitCode {
         auths: RefCell::default(),
         permissions: permissions::Pending::default(),
         tags: RefCell::new(HashMap::new()),
+        related: RefCell::new(HashSet::new()),
         requests: RefCell::new(HashMap::new()),
         downloads: downloads::Downloads::default(),
         http_allowed: RefCell::new(HashSet::new()),
@@ -1063,7 +1131,10 @@ mod tests {
             "<Control><Shift>t|<Control><Shift>T"
         );
         assert_eq!(trigger(&chord(false, false, true, "a")), "<Alt>a|<Alt>A");
-        assert_eq!(trigger(&chord(true, false, false, "Page_Down")), "<Control>Page_Down");
+        assert_eq!(
+            trigger(&chord(true, false, false, "Page_Down")),
+            "<Control>Page_Down"
+        );
         assert_eq!(trigger(&chord(false, false, false, "F5")), "F5");
         assert_eq!(trigger(&chord(true, false, false, "1")), "<Control>1");
     }

@@ -80,6 +80,9 @@
 # bookmarks survive. vwb:settings saves a typed homepage (title "Settings:
 # saved"); Ctrl+T then opens it (HOME-OK), and so does a restart; the key the
 # client's /etc/xdg file sets (developer_extras, locked) is never written.
+# With VWEBBROWSER_UNLOAD_AFTER_MINUTES=1 a background tab is unloaded (the
+# log says so, and one WebKitWebProcess fewer runs); Ctrl+Tab back loads it
+# again (one more request for its page).
 #
 # CI does not build VM tests on pull requests (only the STIG job, on main), so
 # this is run by hand, e.g. on drakkar through .tmp/vnla/vmtest.sh.
@@ -627,6 +630,29 @@ in
           wait_title("HOME-OK")
           close_and_wait("HOME-OK")
           client.succeed(f"rm -f {user_cfg}")
+
+      def web_processes() -> int:
+          return int(client.succeed("pgrep -c -u alice -f WebKitWebProcess || true").strip() or "0")
+
+      with subtest("unloading: an idle background tab loses its web process, dimmed, and loads again when selected"):
+          as_alice_sql("delete from session_tabs")
+          client.succeed(as_alice("VWEBBROWSER_UNLOAD_AFTER_MINUTES=1 ${launch} https://${host}/home.html >/dev/null 2>&1 &"))
+          wait_title("HOME-OK")
+          key("ctrl+t")
+          client.succeed(as_alice("xdotool type --delay 20 https://${host}/tree.html"))
+          key("Return")
+          wait_title("T-r")
+          loaded = web_processes()
+          homes = requests_for("/home.html")
+          # Due at the second tick (more than one minute in the background).
+          client.wait_until_succeeds(f"grep -q 'tab #1: unloaded while idle' {vwb_log}", timeout=240)
+          client.wait_until_succeeds(f"test $(pgrep -c -u alice -f WebKitWebProcess) -lt {loaded}", timeout=60)
+          client.screenshot("unloaded")
+          assert title() == "T-r", title()
+          key("ctrl+Tab")
+          wait_title("HOME-OK")
+          assert requests_for("/home.html") == homes + 1, "the unloaded tab did not load again"
+          close_and_wait("HOME-OK")
 
       with subtest("beforeunload: Ctrl+W lets the page ask; Escape (stay) keeps the tab, past the 10 s watchdog"):
           page("unload.html", "UNLOAD-READY")

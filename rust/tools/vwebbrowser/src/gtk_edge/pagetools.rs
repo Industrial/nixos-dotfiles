@@ -219,20 +219,27 @@ fn step(stack: &gtk::Stack, backwards: bool) {
 /// its HTML5 fullscreen takes the window with it.
 pub(super) fn wire(view: &WebView, shared: &Rc<Shared>) {
     if let Some(find) = view.find_controller() {
+        // Weak: a strong view here is a cycle (view, its find controller,
+        // this handler), and the view, with its web process, would outlive
+        // its tab (closed or unloaded).
         let s = Rc::clone(shared);
-        let v = view.clone();
+        let v = view.downgrade();
         find.connect_counted_matches(move |_, count| {
             if let Some(w) = s.widgets.get() {
-                if visible_view(&w.stack).as_ref() == Some(&v) {
+                if v.upgrade()
+                    .is_some_and(|v| visible_view(&w.stack).as_ref() == Some(&v))
+                {
                     w.tools.label.set_text(&match_label(count));
                 }
             }
         });
         let s = Rc::clone(shared);
-        let v = view.clone();
+        let v = view.downgrade();
         find.connect_failed_to_find_text(move |_| {
             if let Some(w) = s.widgets.get() {
-                if visible_view(&w.stack).as_ref() == Some(&v) {
+                if v.upgrade()
+                    .is_some_and(|v| visible_view(&w.stack).as_ref() == Some(&v))
+                {
                     w.tools.label.set_text(&match_label(0));
                 }
             }

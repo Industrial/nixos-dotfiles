@@ -40,6 +40,8 @@ pub(super) struct Slot {
     /// The certificate and address of the view's last TLS failure, for a
     /// Proceed (`AllowCertificate`).
     tls: Option<(gio::TlsCertificate, String)>,
+    /// The view was unloaded: what it still says (as it goes) is dropped.
+    retired: bool,
 }
 
 /// What the view's committed page may do through the gate.
@@ -165,6 +167,7 @@ impl Slot {
             waiting: Vec::new(),
             gate: Gatekeeper::default(),
             tls: None,
+            retired: false,
         }
     }
 
@@ -177,6 +180,9 @@ impl Slot {
         &mut self,
         event: impl FnOnce(TabId) -> UiEvent + 'static,
     ) -> Option<UiEvent> {
+        if self.retired {
+            return None;
+        }
         match self.id {
             Some(id) => Some(event(id)),
             None => {
@@ -232,6 +238,13 @@ impl Tag {
         if let Some(event) = routed {
             shared.outbox.emit(event);
         }
+    }
+
+    /// The view is being dropped (unloaded): its last signals reach no tab.
+    pub(super) fn retire(&self) {
+        let mut slot = self.0.borrow_mut();
+        slot.retired = true;
+        slot.waiting.clear();
     }
 
     /// Adoption: the view is `id`; what it said meanwhile goes out now.
@@ -658,6 +671,13 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_web_process_terminated(move |_, _| t.emit(&s, UiEvent::WebProcessTerminated));
 
+    // A tab playing audio is never unloaded.
+    let (t, s) = (tag.clone(), shared.clone());
+    view.connect_is_playing_audio_notify(move |view| {
+        let playing = view.is_playing_audio();
+        t.emit(&s, move |id| UiEvent::AudioChanged(id, playing));
+    });
+
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_close(move |_| t.emit(&s, UiEvent::PageClosed));
 
@@ -737,6 +757,9 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
     // a fresh nonce, and the program decides which tab it is.
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_create(move |opener, action| {
+        if let Some(id) = t.id() {
+            s.related.borrow_mut().insert(id);
+        }
         // Its own content manager (WebKit would share the opener's), so the
         // child's site decides its blocking.
         let child = WebView::builder()
