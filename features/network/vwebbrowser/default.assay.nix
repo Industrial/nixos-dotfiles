@@ -15,7 +15,8 @@ let
     (import ./default.nix {
       pkgs = stub;
       config = {};
-    }).environment.systemPackages;
+      inherit lib;
+    }).config.environment.systemPackages;
   crates = builtins.filter (p: p ? path) stubbed;
 
   # The real module, evaluated: alone (searx off), and next to the real searx feature with
@@ -28,6 +29,8 @@ let
       {options.features.network.searx.enable = lib.mkOption {default = true;};}
     ];
   };
+
+  withGeolocation = nixos.eval {modules = [./default.nix {features.network.vwebbrowser.geolocation = true;}];};
 
   browsers = cfg: builtins.filter (p: (p.pname or "") == "vwebbrowser") cfg.environment.systemPackages;
   desktopFiles = cfg: builtins.filter (p: lib.getName p == "vwebbrowser.desktop") cfg.environment.systemPackages;
@@ -60,4 +63,8 @@ in
     # Not a take-over (plan D5): librewolf stays the default browser.
     noMimeDefaults = assay.eq without.xdg.mime.defaultApplications nixos.baseline.xdg.mime.defaultApplications;
     noMimeDefaultsWithSearx = assay.eq withSearx.xdg.mime.defaultApplications nixos.baseline.xdg.mime.defaultApplications;
+
+    # Location for pages: GeoClue only when the host asks for it.
+    noGeoclueByDefault = assay.eq without.services.geoclue2.enable false;
+    geoclueWhenAsked = assay.eq withGeolocation.services.geoclue2.enable true;
   }
