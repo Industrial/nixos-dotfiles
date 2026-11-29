@@ -275,6 +275,60 @@ pub(super) fn clear(shared: &Rc<Shared>, session: &NetworkSession, host: String)
     );
 }
 
+/// ClearOnExit: every kind of data WebKit keeps (cookies, storage, caches,
+/// HSTS) for every site except the `keep` hosts (a record stays when a kept
+/// host belongs to it); answered with ExitDataCleared. History and
+/// bookmarks are the program's own store, which WebKit never sees.
+pub(super) fn clear_except(shared: &Rc<Shared>, session: &NetworkSession, keep: Vec<String>) {
+    let Some(manager) = session.website_data_manager() else {
+        shared.outbox.emit(UiEvent::ExitDataCleared {
+            removed: 0,
+            kept: 0,
+            error: Some("the session keeps no website data".to_string()),
+        });
+        return;
+    };
+    let s = Rc::clone(shared);
+    let m = manager.clone();
+    manager.fetch(
+        WebsiteDataTypes::ALL,
+        None::<&gtk::gio::Cancellable>,
+        move |fetched| {
+            let all = match fetched {
+                Ok(all) => all,
+                Err(e) => {
+                    s.outbox.emit(UiEvent::ExitDataCleared {
+                        removed: 0,
+                        kept: 0,
+                        error: Some(e.to_string()),
+                    });
+                    return;
+                }
+            };
+            let (kept, gone): (Vec<_>, Vec<_>) = all.into_iter().partition(|d| {
+                d.name()
+                    .is_some_and(|n| keep.iter().any(|host| belongs(host, &n)))
+            });
+            let (removed, kept) = (gone.len(), kept.len());
+            if removed == 0 {
+                s.outbox.emit(UiEvent::ExitDataCleared {
+                    removed,
+                    kept,
+                    error: None,
+                });
+                return;
+            }
+            remove(&m, &gone, move |result| {
+                s.outbox.emit(UiEvent::ExitDataCleared {
+                    removed,
+                    kept,
+                    error: result.err().map(|e| e.to_string()),
+                })
+            });
+        },
+    );
+}
+
 type Removed = Box<dyn FnOnce(Result<(), glib::Error>)>;
 
 /// webkit_website_data_manager_remove, which webkit6 0.6 does not bind

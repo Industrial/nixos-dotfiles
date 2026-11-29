@@ -87,8 +87,8 @@ the panel for the selected tab's site:
   has its own WebKit settings, set for the target's site before every
   navigation, so the switch holds across tabs and restarts;
 - ad and tracker blocking, the same stored switch as the shield;
-- "Keep me logged in" (`site_settings.keep_logged_in`, kept for the
-  clear-on-exit of #488);
+- "Keep me logged in" (`site_settings.keep_logged_in`): its data survives
+  [Clear on exit](#clear-on-exit);
 - the third-party cookie rule, which is global: `block_third_party_cookies`
   (default on) plus Intelligent Tracking Prevention. WebKitGTK sets the
   cookie policy per session, so there is no per-site exception;
@@ -249,6 +249,17 @@ until the browser exits. It is never stored, and the site panel and its
 button say "Not secure" for it. The same goes for a site whose certificate
 was accepted with Proceed. `src/privacy.vlt` decides, and
 `src/gtk_edge/internal.rs` upgrades.
+
+## Clear on exit
+
+On by default (`clear_on_exit`). When the window closes, or its last tab
+does, WebKit's cookies, local storage, IndexedDB, caches and HSTS records go
+for every site except those marked "Keep me logged in" in the site panel.
+A record stays when a kept host is under its domain. History, bookmarks,
+site settings and the session are the browser's own SQLite store, so they
+stay. Exit waits at most 5 s for WebKit (an id_effect timeout). Past that,
+or if the clear fails, the log says so and the browser exits normally. If
+the store cannot list the kept sites, nothing is cleared (logged).
 
 ## Error pages and sign-in
 

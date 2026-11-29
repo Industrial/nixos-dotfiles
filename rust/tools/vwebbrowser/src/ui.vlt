@@ -174,6 +174,10 @@ export data TreeSnapshot { export rows Vec<TabRow>, export selected Option<TabId
 --                  the site `host`; answered by SiteDataCleared
 --   AllowHttp      plain http is allowed for `host` until the browser exits
 --                  (the HTTPS-only interstitial's Continue; never stored)
+--   ClearOnExit    remove the cookies, storage and caches WebKit keeps for
+--                  every site except the `keep` hosts (and the hosts under
+--                  their domains); answered by ExitDataCleared. Sent once,
+--                  as the program ends, before Quit
 --   Quit           close the window and end the GTK main loop
 export data UiCmd
   = OpenTab { id TabId, url String, load bool }
@@ -214,6 +218,7 @@ export data UiCmd
   | ScriptsOff (Vec<String>)
   | ClearSiteData String
   | AllowHttp String
+  | ClearOnExit (Vec<String>)
   | Quit
   deriving (Debug, Clone, PartialEq)
 
@@ -283,6 +288,8 @@ export data UiCmd
 -- HTTPS-only (privacy.vlt): HttpsUpgraded is a plain http page load of
 -- the tab that the edge loaded as https instead; `from` is the http
 -- address (the interstitial offers it when the https load fails).
+-- ExitDataCleared answers ClearOnExit: how many of WebKit's site records
+-- were removed and kept, or why it failed.
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -342,6 +349,7 @@ export data UiEvent
   | SiteDataClearRequested TabId
   | SiteDataCleared { host String, removed usize, error Option<String> }
   | HttpsUpgraded { tab TabId, from String }
+  | ExitDataCleared { removed usize, kept usize, error Option<String> }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all

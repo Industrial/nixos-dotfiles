@@ -431,6 +431,7 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
         }
         UiCmd::ScriptsOff(hosts) => view::scripts_off(&shared, hosts),
         UiCmd::ClearSiteData(host) => sitepanel::clear(&shared, &session(reg), host),
+        UiCmd::ClearOnExit(keep) => sitepanel::clear_except(&shared, &session(reg), keep),
         UiCmd::AllowHttp(host) => {
             shared.http_allowed.borrow_mut().insert(host);
         }

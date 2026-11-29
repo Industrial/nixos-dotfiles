@@ -14,16 +14,32 @@
 --                 The site panel says "Not secure" for both
 --                 (`connection_note`).
 --
+--   clear on exit when the program ends (tabs::clear_on_exit), WebKit's
+--                 cookies, storage and caches go for every site but the
+--                 ones marked "keep me logged in" (`kept_hosts`, KEPT_SQL), within
+--                 CLEAR_TIMEOUT; history and bookmarks are the State store's
+--                 own tables and are never touched.
+--
 -- The interstitial's actions are `vwb-action:error/<verb>` (errorpages.vlt's
 -- page), so the edge trusts the generated page for them exactly as for the
 -- other error pages; Continue is honoured only for the tab's own failed
 -- upgrade (`continued`), never for an address a page supplies.
 
 import std::collections::{BTreeMap, BTreeSet}
+import std::time::Duration
 import url::Host
+import id_effect::{Effect, HNil, effect, fail, succeed, suspend}
 import crate::nav::NavState
 import crate::pages::{Html, action_href, el, generated, join, link, text}
-import crate::ui::TabId
+import crate::state::{State, StateEnv, StateError}
+import crate::ui::{TabId, UiEvent}
+
+-- How long exit waits for the edge to clear the data: past it, the browser
+-- exits anyway (and logs it).
+export const CLEAR_TIMEOUT : Duration = Duration::from_secs 5
+
+-- The sites whose data clear-on-exit keeps.
+export const KEPT_SQL : &str = "SELECT host FROM site_settings WHERE json_extract(json, '$.keep_logged_in') = 1 ORDER BY host"
 
 -- The interstitial's "Continue to http" (`vwb-action:error/http`).
 export const CONTINUE : &str = "http"
@@ -146,9 +162,45 @@ interstitial from =
   actions = para "actions" (.to_vec ([retry, text " ", onward]))
   generated (&title) (join (.to_vec ([heading, why, address, actions])))
 
+-- Clear on exit
+
+-- Whether `event` answers ClearOnExit.
+export is_exit_answer : &UiEvent -> bool
+is_exit_answer event = matches!(event, UiEvent::ExitDataCleared { .. })
+
+-- What the log says about the answer (None: none came in time). Ok for
+-- the info line, Err for the warning.
+export exit_note : Option<&UiEvent> -> Result<String, String>
+exit_note answer = case answer of
+  Some (UiEvent::ExitDataCleared { removed, kept, error }) -> case error of
+    Some why -> Err ("clear on exit failed after keeping #{kept} site records: #{why}")
+    None -> Ok ("clear on exit: #{removed} site records removed, #{kept} kept (keep me logged in)")
+  _ -> Err ("clear on exit: no answer within #{CLEAR_TIMEOUT.as_secs ()} s; exiting anyway")
+
+lifted : given <A: Send + 'static> Result<A, StateError> -> Effect<A, StateError, HNil>
+lifted r = case r of
+  Ok a -> succeed a
+  Err e -> fail e
+
+-- The hosts marked "keep me logged in" (SiteSettings.keep_logged_in).
+export kept_hosts : given <E: From<StateError> + Send + 'static> Effect<Vec<String>, E, StateEnv>
+kept_hosts =
+  effect!
+    let st = ~State;
+    let rows = ~crate::state::client_of(&st).query(KEPT_SQL, &[]).map_err(StateError::from);
+    ~suspend(move || lifted(crate::sitepanel::hosts_of(&rows)))
+
 #[cfg(test)]
 s : &str -> String
 s x = x.to_string ()
+
+test "the exit answer is logged as removed and kept, as a failure, or as no answer in time"
+  done = UiEvent::ExitDataCleared { removed = 3, kept = 1, error = None }
+  assert_eq! \-> exit_note (Some (&done)) \-> Ok (s "clear on exit: 3 site records removed, 1 kept (keep me logged in)")
+  broke = UiEvent::ExitDataCleared { removed = 0, kept = 2, error = Some (s "boom") }
+  assert_eq! \-> exit_note (Some (&broke)) \-> Err (s "clear on exit failed after keeping 2 site records: boom")
+  assert_eq! \-> exit_note None \-> Err (s "clear on exit: no answer within 5 s; exiting anyway")
+  assert! \-> is_exit_answer (&done) && !(is_exit_answer (&(UiEvent::WindowClosed)))
 
 test "plain http is upgraded to https; local addresses and other schemes are not"
   assert_eq! \-> upgrade_of "http://site.test/a?b=1#c" \-> Some (s "https://site.test/a?b=1#c")

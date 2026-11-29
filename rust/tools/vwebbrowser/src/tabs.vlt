@@ -1099,7 +1099,8 @@ kept_for id host keep = case host of
 kept_at : String -> bool -> Effect<Flow, TabsError, TabsEnv>
 kept_at host keep =
   effect!
-    ~crate::sitepanel::set_keep_logged_in_at::<TabsError>(host, keep);
+    ~crate::sitepanel::set_keep_logged_in_at::<TabsError>(host.clone(), keep);
+    ~info_noted(format!("keep me logged in {} for {} (clear on exit {} its data)", if keep { "on" } else { "off" }, host, if keep { "keeps" } else { "removes" }));
     Flow::Continue
 
 -- A permission revoked in the panel: forgotten for the site (the next
@@ -1611,6 +1612,7 @@ handle event = case event of
   UiEvent::SiteDataClearRequested id -> clear_site id
   UiEvent::SiteDataCleared { host, removed, error } -> site_cleared host removed error
   UiEvent::HttpsUpgraded { tab, from } -> https_upgraded tab from
+  UiEvent::ExitDataCleared { .. } -> debug_on (.to_string "a clear-on-exit answer while running; ignored")
 
 -- An event that failed: dropped (stale tab, silent machine) or, when the
 -- window refused a command, the end of the program.
@@ -1759,6 +1761,49 @@ run =
     ~saver.join::<TabsEnv>();
     ~suggester.join::<TabsEnv>();
     ~settled(outcome)
+
+-- Clear on exit (privacy.vlt): with `clear_on_exit` on, the edge removes
+-- every site's data but the kept sites', and the answer is awaited for at
+-- most privacy::CLEAR_TIMEOUT. Nothing here fails the exit: a store that
+-- cannot list the kept sites skips the clear (it would log the user out of
+-- them), a refused command or a late answer is logged.
+export clear_on_exit : Effect<(), TabsError, TabsEnv>
+clear_on_exit = (clear_step ()).catch (\e -> (warn_on ("clear on exit skipped: #{e}")).map (\_ -> ()))
+
+clear_step : Effect<(), TabsError, TabsEnv>
+clear_step =
+  effect!
+    let settings = ~Settings;
+    ~clear_if(settings.clear_on_exit)
+
+clear_if : bool -> Effect<(), TabsError, TabsEnv>
+clear_if on =
+  if on
+    clearing ()
+  else
+    succeed (())
+
+clearing : Effect<(), TabsError, TabsEnv>
+clearing =
+  effect!
+    let keep = ~crate::privacy::kept_hosts::<TabsError>();
+    ~cmd(UiCmd::ClearOnExit(keep));
+    let answer = ~exit_answer().timeout(crate::privacy::CLEAR_TIMEOUT);
+    ~exit_noted(crate::privacy::exit_note(answer.as_ref().and_then(|a| a.first())))
+
+-- The window's events until ClearOnExit's answer (the first one; other
+-- events after the window closed are dropped).
+exit_answer : Effect<Vec<UiEvent>, TabsError, TabsEnv>
+exit_answer =
+  effect!
+    let events = ~UiEvents;
+    let queue = events.0.clone();
+    ~Stream::from_pull(move |_n: usize| queue.take::<TabsEnv>().map(|e| Some(vec![e])).catch(|_| succeed(None))).filter_serial(|e| crate::privacy::is_exit_answer(e)).take(1).run_collect()
+
+exit_noted : Result<String, String> -> Effect<(), TabsError, TabsEnv>
+exit_noted note = case note of
+  Ok line -> info_noted line
+  Err line -> (warn_on line).map (\_ -> ())
 
 consumed : Effect<Result<(), TabsError>, TabsError, TabsEnv>
 consumed = (consume ()).map (\_ -> Ok (())) |> .catch (\e -> succeed (Err e))
