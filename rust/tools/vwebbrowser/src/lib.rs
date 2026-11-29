@@ -38,6 +38,7 @@ macro_rules! voltaic {
 voltaic!(error);
 voltaic!(ui);
 voltaic!(app);
+voltaic!(settingspage);
 voltaic!(nav);
 voltaic!(settings);
 voltaic!(log);
