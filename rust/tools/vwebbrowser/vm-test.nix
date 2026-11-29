@@ -575,6 +575,13 @@ in
           wait_tls_page()
           close_and_wait("Certificate")
 
+      def wait_logged(text: str) -> None:
+          try:
+              client.wait_until_succeeds(f"grep -qF '{text}' {vwb_log}", timeout=60)
+          except Exception:
+              client.execute(f"tail -n 20 {vwb_log} >&2; cat /tmp/vwb.log >&2")
+              raise
+
       def perm_page() -> None:
           as_alice_sql("delete from session_tabs")
           client.succeed(as_alice("${launch} https://${host}/perm.html >/dev/null 2>&1 &"))
@@ -584,11 +591,15 @@ in
       with subtest("a notification request shows the bar; Alt+R, Alt+A allow and remember it; after a restart no bar asks"):
           perm_page()
           wait_title("PERM-asking")
-          client.sleep(3)
+          wait_logged("site.test asks for notifications")
+          client.sleep(2)
           client.screenshot("permission-bar")
           assert title() == "PERM-asking", title()
+          # The bar is part of the window: activate it, then its keys.
+          client.succeed(as_alice("sh -c 'xdotool windowactivate --sync $(xdotool search --name \"^PERM-asking$\" | head -1)'"))
           key("alt+r")
           key("alt+a")
+          wait_logged("notifications for site.test: allowed (remembered)")
           wait_title("PERM-granted", timeout=60)
           stored_json = as_alice_sql("select json from site_settings where host = '${host}'")
           assert '"notifications":true' in stored_json, stored_json
