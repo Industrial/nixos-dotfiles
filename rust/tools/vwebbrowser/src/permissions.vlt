@@ -1,0 +1,169 @@
+-- Permission prompts, remembered per site. A page's camera, microphone,
+-- location, notification or clipboard request (WebKit's
+-- `permission-request`; the edge maps its subtypes to PermissionKind and
+-- denies every other subtype itself) is decided here:
+--
+--   remembered  the site's stored answer (site_settings.permissions, by kind
+--               name) applies at once: UiCmd::ResolvePermission, no prompt.
+--               A request for several kinds is allowed only when every one
+--               is remembered allowed, and denied when any is remembered
+--               denied.
+--   asked       otherwise the edge shows the inline bar (UiCmd::AskPermission)
+--               and the request waits in its tab (tabs.vlt). The answer
+--               (UiEvent::PermissionAnswered) resolves it and, with
+--               "Remember for this site", is stored for every kind asked.
+--
+-- Default deny: a waiting request is denied when its tab navigates or
+-- closes, and one WebKit drops unanswered (the window closed) is denied by
+-- WebKit. A page with no site (file:, about:) is always asked and never
+-- remembered.
+
+import std::collections::BTreeMap
+import id_effect::{Effect, effect, succeed}
+import crate::state::{StateEnv, StateError}
+import crate::ui::PermissionKind
+
+-- A request waiting for the user: the edge's nonce, the page's site (None:
+-- not rememberable) and what it asks for.
+export data Ask { export nonce u64, export host Option<String>, export kinds Vec<PermissionKind> }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- What becomes of a request.
+export data Decision
+  = Allow
+  | Deny
+  | Prompt
+  deriving (Debug, Clone, Copy, PartialEq, Eq)
+
+-- The kind's key in site_settings.permissions.
+export name_of : PermissionKind -> &'static str
+name_of kind = case kind of
+  PermissionKind::Camera -> "camera"
+  PermissionKind::Microphone -> "microphone"
+  PermissionKind::Location -> "location"
+  PermissionKind::Notifications -> "notifications"
+  PermissionKind::Clipboard -> "clipboard"
+
+-- What the bar says the page wants, for one kind.
+wants : PermissionKind -> &'static str
+wants kind = case kind of
+  PermissionKind::Camera -> "use your camera"
+  PermissionKind::Microphone -> "use your microphone"
+  PermissionKind::Location -> "know your location"
+  PermissionKind::Notifications -> "show notifications"
+  PermissionKind::Clipboard -> "read your clipboard"
+
+-- The decision the stored answers make for `kinds`: Deny when any is
+-- stored denied (or nothing is asked), Allow when every one is stored
+-- allowed, else Prompt.
+export decided : &BTreeMap<String, bool> -> &[PermissionKind] -> Decision
+decided stored kinds =
+  answers = kinds.iter () |> .map (\k -> stored.get (name_of (*k)) |> .copied) |> .collect : Vec<Option<bool>>
+  if answers.is_empty () || answers.contains (&(Some false))
+    Decision::Deny
+  else if answers.iter () |> .all (\a -> *a == Some true)
+    Decision::Allow
+  else
+    Decision::Prompt
+
+-- `stored` with `allow` remembered for every one of `kinds`.
+export remembered : &BTreeMap<String, bool> -> &[PermissionKind] -> bool -> BTreeMap<String, bool>
+remembered stored kinds allow =
+  added = kinds.iter () |> .map (\k -> ((name_of (*k)).to_string (), allow))
+  stored.iter () |> .map (\e -> (e.0.clone (), *e.1)) |> .chain added |> .collect
+
+-- The bar's text: "site.test wants to use your camera and use your
+-- microphone".
+export prompt : &Option<String> -> &[PermissionKind] -> String
+prompt host kinds =
+  site = host.clone () |> .unwrap_or (.to_string "This page")
+  asked = kinds.iter () |> .map (\k -> wants (*k)) |> .collect : Vec<&str>
+  joined = asked.join " and "
+  "#{site} wants to #{joined}"
+
+-- The kinds as the log names them ("camera+microphone").
+export names : &[PermissionKind] -> String
+names kinds =
+  named = kinds.iter () |> .map (\k -> name_of (*k)) |> .collect : Vec<&str>
+  named.join "+"
+
+-- The stored decision for `kinds` on `host` (a page with no host is asked).
+export decision_at : given <E: From<StateError> + Send + 'static> Option<String> -> Vec<PermissionKind> -> Effect<Decision, E, StateEnv>
+decision_at host kinds = case host of
+  Some h -> (crate::state::site_settings h).map (move \s -> decided (&s.permissions) (&kinds))
+  None -> succeed (unremembered (&kinds))
+
+unremembered : &[PermissionKind] -> Decision
+unremembered kinds =
+  if kinds.is_empty ()
+    Decision::Deny
+  else
+    Decision::Prompt
+
+-- Remember `allow` for `kinds` on `host`, keeping its other site settings.
+export remember_at : given <E: From<StateError> + Send + 'static> String -> Vec<PermissionKind> -> bool -> Effect<(), E, StateEnv>
+remember_at host kinds allow =
+  effect!
+    let mut s = ~crate::state::site_settings::<E>(host.clone());
+    s.permissions = remembered(&s.permissions, &kinds, allow);
+    ~crate::state::put_site_settings::<E>(host, s)
+
+-- Tests
+
+#[cfg(test)]
+import id_effect::Exit
+#[cfg(test)]
+import id_effect_tokio::TokioRuntime
+
+#[cfg(test)]
+on_tokio : given <A: Send + 'static> Effect<A, StateError, id_effect::HNil> -> Exit<A, StateError>
+on_tokio eff =
+  rt = TokioRuntime::new_current_thread () |> .expect "a tokio runtime"
+  rt.block_on (rt.run eff)
+
+#[cfg(test)]
+stored_of : Vec<(&str, bool)> -> BTreeMap<String, bool>
+stored_of pairs = pairs.into_iter () |> .map (\p -> (p.0.to_string (), p.1)) |> .collect
+
+#[cfg(test)]
+round_trip : Effect<(Decision, Decision, Decision, bool, f64), StateError, StateEnv>
+round_trip =
+  effect!
+    let host = || Some("site.test".to_string());
+    let before = ~decision_at::<StateError>(host(), vec![PermissionKind::Notifications]);
+    ~crate::pagetools::set_zoom_at::<StateError>("site.test".to_string(), 1.5);
+    ~remember_at::<StateError>("site.test".to_string(), vec![PermissionKind::Notifications], true);
+    ~remember_at::<StateError>("site.test".to_string(), vec![PermissionKind::Camera], false);
+    let allowed = ~decision_at::<StateError>(host(), vec![PermissionKind::Notifications]);
+    let denied = ~decision_at::<StateError>(host(), vec![PermissionKind::Camera, PermissionKind::Microphone]);
+    let s = ~crate::state::site_settings::<StateError>("site.test".to_string());
+    (before, allowed, denied, s.permissions.get("notifications") == Some(&true), s.zoom)
+
+test "nothing stored: asked; an empty request is denied"
+  none = BTreeMap::new ()
+  assert_eq! \-> decided (&none) (&[PermissionKind::Camera]) \-> Decision::Prompt
+  assert_eq! \-> decided (&none) (&[]) \-> Decision::Deny
+
+test "remembered answers apply: all allowed allows, any denied denies, a gap asks"
+  stored = stored_of (.to_vec ([("camera", true), ("microphone", false), ("location", true)]))
+  assert_eq! \-> decided (&stored) (&[PermissionKind::Camera]) \-> Decision::Allow
+  assert_eq! \-> decided (&stored) (&[PermissionKind::Camera, PermissionKind::Location]) \-> Decision::Allow
+  assert_eq! \-> decided (&stored) (&[PermissionKind::Camera, PermissionKind::Microphone]) \-> Decision::Deny
+  assert_eq! \-> decided (&stored) (&[PermissionKind::Camera, PermissionKind::Notifications]) \-> Decision::Prompt
+  assert_eq! \-> decided (&stored) (&[PermissionKind::Clipboard]) \-> Decision::Prompt
+
+test "remembering sets every kind asked and keeps the others"
+  stored = stored_of (.to_vec ([("camera", true), ("location", false)]))
+  next = remembered (&stored) (&[PermissionKind::Camera, PermissionKind::Microphone]) false
+  assert_eq! \-> next \-> stored_of (.to_vec ([("camera", false), ("location", false), ("microphone", false)]))
+
+test "the bar names the site and every kind; a page with no site is this page"
+  assert_eq! \-> prompt (&(Some (.to_string "site.test"))) (&[PermissionKind::Camera, PermissionKind::Microphone]) \-> "site.test wants to use your camera and use your microphone"
+  assert_eq! \-> prompt (&None) (&[PermissionKind::Notifications]) \-> "This page wants to show notifications"
+  assert_eq! \-> names (&[PermissionKind::Location, PermissionKind::Clipboard]) \-> "location+clipboard"
+
+test "decisions are stored per host and keep the site's other settings"
+  program = round_trip.provide_layer (crate::state::temp_file_layer ())
+  case on_tokio program of
+    Exit::Success got -> assert_eq! \-> got \-> (Decision::Prompt, Decision::Allow, Decision::Deny, true, 1.5)
+    Exit::Failure cause -> panic! \-> "permissions round trip failed: #{cause:?}"

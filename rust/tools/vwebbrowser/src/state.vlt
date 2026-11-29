@@ -369,6 +369,10 @@ rust """
       pub javascript: bool,
       /// Whether ads and trackers are blocked on the site (src/blocker.vlt).
       pub blocking: bool,
+      /// Remembered permission answers (src/permissions.vlt), by kind name
+      /// ("camera", "microphone", "location", "notifications",
+      /// "clipboard"): true allowed, false denied, absent asked.
+      pub permissions: std::collections::BTreeMap<String, bool>,
       /// Fields this build does not know, preserved as they are.
       #[serde(flatten)]
       pub extra: id_effect_sql::serde_json::Map<String, Value>,
@@ -376,7 +380,7 @@ rust """
 
   impl Default for SiteSettings {
       fn default() -> Self {
-          Self { zoom: 1.0, javascript: true, blocking: true, extra: id_effect_sql::serde_json::Map::new() }
+          Self { zoom: 1.0, javascript: true, blocking: true, permissions: std::collections::BTreeMap::new(), extra: id_effect_sql::serde_json::Map::new() }
       }
   }
 
