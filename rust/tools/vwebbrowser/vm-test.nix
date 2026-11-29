@@ -796,6 +796,35 @@ in
           client.succeed(f"rm -rf {cfg}/scripts {cfg}/styles")
           as_alice_sql("delete from user_content")
 
+      with subtest("vwb:import lists a LibreWolf profile; its Import adds the bookmarks and visits, a second adds nothing (#500)"):
+          lw = "/home/alice/.librewolf"
+          client.succeed(as_alice(f"mkdir -p {lw}/wxyz.default"))
+          client.succeed(as_alice(f"install -m 0644 ${./tests/fixtures/import/home/.librewolf/profiles.ini} {lw}/profiles.ini"))
+          client.succeed(as_alice(f"install -m 0644 ${./tests/fixtures/import/home/.librewolf/wxyz.default/places.sqlite} {lw}/wxyz.default/places.sqlite"))
+          before = client.succeed(f"sha256sum {lw}/wxyz.default/places.sqlite")
+          page("hints.html", "HINTS-READY")
+          for attempt in range(2):
+              key("ctrl+l")
+              client.succeed(as_alice("xdotool type --delay 20 vwb:import"))
+              key("Return")
+              wait_title("Import (1)")
+              if attempt == 0:
+                  client.screenshot("import")
+              # The page's only control is the profile's Import button.
+              key("Tab")
+              key("Return")
+              wait_title("Imported: 2 bookmarks, 2 visits" if attempt == 0 else "Imported: 0 bookmarks, 0 visits")
+          client.succeed(f"grep -q 'import from LibreWolf: default: 2 bookmarks, 3 folders, 2 visits added' {vwb_log}")
+          assert as_alice_sql("select count(*) from bookmarks where url in ('https://libre.test/', 'https://rust.test/book')") == "2"
+          assert as_alice_sql("select count(*) from visits where url in ('https://libre.test/', 'https://rust.test/book')") == "2"
+          assert client.succeed(f"sha256sum {lw}/wxyz.default/places.sqlite") == before
+          client.fail("ls -d /tmp/vwebbrowser-import-*")
+          close_and_wait("Imported")
+          as_alice_sql("delete from bookmarks where url in ('https://libre.test/', 'https://rust.test/book')")
+          as_alice_sql("delete from visits where url in ('https://libre.test/', 'https://rust.test/book')")
+          as_alice_sql("delete from folders where name in ('LibreWolf', 'Bookmarks Toolbar', 'Bookmarks Menu')")
+          client.succeed(f"rm -rf {lw}")
+
       with subtest("Ctrl+Shift+P: the palette finds an action by fuzzy letters and Enter runs it"):
           page("hints.html", "HINTS-READY")
           key("ctrl+shift+p")
