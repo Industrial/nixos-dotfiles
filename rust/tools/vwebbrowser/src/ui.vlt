@@ -284,6 +284,11 @@ export data UiCmd
 -- AddressTyping: the user edited the address bar of `tab`; `seq` rises with
 -- every edit (edge-local), so a late answer for an older text is dropped.
 --
+-- Keyboard (keymap.vlt): SelectNthRequested n is Ctrl+n (1 to 8), the nth
+-- tab in tree order; SelectLastRequested is Ctrl+9, the last tab;
+-- HomeRequested is Alt+Home, the homepage in the tab. Ctrl+PgDn / Ctrl+PgUp
+-- are NextTabRequested / PrevTabRequested.
+--
 -- Page tools (pagetools.vlt): ZoomRequested is a zoom shortcut for the tab;
 -- SourceRequested is Ctrl+U; SourceFetched answers FetchSource with the
 -- tab's address and its main resource as text (None: no such tab, or the
@@ -343,6 +348,9 @@ export data UiEvent
   | SelectRequested TabId
   | NextTabRequested
   | PrevTabRequested
+  | SelectNthRequested usize
+  | SelectLastRequested
+  | HomeRequested TabId
   | AddressEntered TabId String
   | ReloadRequested TabId
   | StopRequested TabId

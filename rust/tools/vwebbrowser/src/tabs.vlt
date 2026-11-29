@@ -626,6 +626,27 @@ cycle forward =
     let st = ~now();
     ~select_maybe(neighbour(&st, forward))
 
+-- Ctrl+1..8: the nth tab in tree order (nothing past the end).
+select_nth : usize -> Effect<Flow, TabsError, TabsEnv>
+select_nth n =
+  effect!
+    let st = ~now();
+    ~select_maybe(crate::tabtree::nth(&st.tree, n))
+
+-- Ctrl+9: the last tab in tree order.
+select_last : Effect<Flow, TabsError, TabsEnv>
+select_last =
+  effect!
+    let st = ~now();
+    ~select_maybe(crate::tabtree::last(&st.tree))
+
+-- Alt+Home: the homepage in the tab.
+go_home : TabId -> Effect<Flow, TabsError, TabsEnv>
+go_home id =
+  effect!
+    let settings = ~Settings;
+    ~to_tab(id, UiCmd::Navigate(id, settings.homepage.clone()))
+
 select_maybe : Option<TabId> -> Effect<Flow, TabsError, TabsEnv>
 select_maybe target = case target of
   Some id -> select_tab id
@@ -1716,6 +1737,9 @@ handle event = case event of
   UiEvent::SelectRequested id -> select_tab id
   UiEvent::NextTabRequested -> cycle true
   UiEvent::PrevTabRequested -> cycle false
+  UiEvent::SelectNthRequested n -> select_nth n
+  UiEvent::SelectLastRequested -> select_last ()
+  UiEvent::HomeRequested id -> go_home id
   UiEvent::AddressEntered id input -> address id input
   UiEvent::ReloadRequested id -> nav_and id NavEvent::Reload (UiCmd::Reload id)
   UiEvent::StopRequested id -> nav_and id NavEvent::Stop (UiCmd::Stop id)
