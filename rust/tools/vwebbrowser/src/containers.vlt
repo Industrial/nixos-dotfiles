@@ -1,0 +1,86 @@
+-- Containers (#495): tabs live in named containers, each with its own
+-- WebKit network session (cookie jar, storage, cache) in the edge. The
+-- list comes from settings (`[[containers]]`, settings.vlt); "Default"
+-- (key "") is implicit and keeps the session and directories the browser
+-- had before containers.
+--
+-- A tab's container is decided when it opens (tabs.vlt): a child tab (a
+-- `create`d view, Shift+F, view source) inherits its parent's, a new tab
+-- (Ctrl+T) is in Default, "New tab in X" (the container menu, the palette)
+-- is in X, and "Reopen in X" (the palette) is a new tab in X with the
+-- selected tab's address (its history stays behind). The saved session
+-- keeps each tab's container (migration 0006). A tab whose container is no
+-- longer configured keeps its key, so its own session and data, until it
+-- closes; the sidebar shows it without a colour.
+
+import crate::settings::{Settings, container_key}
+import crate::ui::{Container, PaletteItem, Pick}
+
+-- The name the implicit container shows.
+export const DEFAULT_NAME : &str = "Default"
+
+rust """
+  /// The configured containers as the window knows them (settings order).
+  pub fn listed(s: &Settings) -> Vec<Container> {
+      s.containers
+          .iter()
+          .map(|c| Container { key: container_key(&c.name), name: c.name.clone(), colour: c.colour.clone() })
+          .collect()
+  }
+
+  /// The name of the container `key`: Default for "", the configured name,
+  /// else the key itself (a container no longer configured).
+  pub fn name_of(containers: &[Container], key: &str) -> String {
+      if key.is_empty() {
+          return DEFAULT_NAME.to_string();
+      }
+      containers.iter().find(|c| c.key == key).map_or_else(|| key.to_string(), |c| c.name.clone())
+  }
+
+  /// The palette's container rows (none while no container is configured):
+  /// "New tab in" each container, Default first, then "Reopen in" each one
+  /// but `current` (the selected tab's).
+  pub fn palette_rows(containers: &[Container], current: &str) -> Vec<PaletteItem> {
+      if containers.is_empty() {
+          return Vec::new();
+      }
+      let all: Vec<(String, String)> = std::iter::once((String::new(), DEFAULT_NAME.to_string()))
+          .chain(containers.iter().map(|c| (c.key.clone(), c.name.clone())))
+          .collect();
+      let mut rows: Vec<PaletteItem> = all
+          .iter()
+          .map(|(key, name)| PaletteItem { title: format!("New tab in {name}"), detail: "Container".to_string(), pick: Pick::NewTabIn(key.clone()) })
+          .collect();
+      rows.extend(all.iter().filter(|(key, _)| key != current).map(|(key, name)| PaletteItem {
+          title: format!("Reopen in {name}"),
+          detail: "This tab's address in a new tab, in that container".to_string(),
+          pick: Pick::ReopenIn(key.clone()),
+      }));
+      rows
+  }
+"""
+
+-- Tests
+
+#[cfg(test)]
+import crate::settings::{ContainerDef, defaults}
+
+#[cfg(test)]
+configured : Settings
+configured = Settings { containers = .to_vec ([ContainerDef { name = .to_string "My Work", colour = .to_string "#e5484d" }]), ...defaults () }
+
+test "the configured containers get their keys; Default is never listed"
+  cs = listed (&(configured ()))
+  assert_eq! \-> cs \-> .to_vec ([Container { key = .to_string "my-work", name = .to_string "My Work", colour = .to_string "#e5484d" }])
+  assert! \-> listed (&(defaults ())) |> .is_empty
+  assert_eq! \-> name_of (&cs) "" \-> "Default"
+  assert_eq! \-> name_of (&cs) "my-work" \-> "My Work"
+  assert_eq! \-> name_of (&cs) "gone" \-> "gone"
+
+test "palette rows: a new tab in each container, Default first; reopen in every other one"
+  cs = listed (&(configured ()))
+  rows = palette_rows (&cs) "my-work"
+  picks = rows |> .iter |> .map (\r -> r.pick.clone ()) |> .collect : Vec<Pick>
+  assert_eq! \-> picks \-> .to_vec ([Pick::NewTabIn (String::new ()), Pick::NewTabIn (.to_string "my-work"), Pick::ReopenIn (String::new ())])
+  assert_eq! \-> rows[1].title \-> "New tab in My Work"
+  assert! \-> palette_rows (&(Vec::new ())) "" |> .is_empty

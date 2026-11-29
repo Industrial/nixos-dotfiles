@@ -65,5 +65,6 @@ voltaic!(keymap);
 voltaic!(userscripts);
 voltaic!(palette);
 voltaic!(hints);
+voltaic!(containers);
 
 pub mod gtk_edge;

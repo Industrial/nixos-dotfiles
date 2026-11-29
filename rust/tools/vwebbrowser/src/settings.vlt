@@ -45,6 +45,14 @@
 -- skipped by WebKit. `spell_languages = []` is Invalid: switch spell_check
 -- off instead.
 --
+-- Containers (tabs.vlt, the edge's session registry): `[[containers]]`
+-- tables, each `name` and `colour` (#rgb / #rrggbb), the sidebar stripe of
+-- its tabs. Each container has its own cookie jar, storage and cache under
+-- $XDG_DATA_HOME / $XDG_CACHE_HOME vwebbrowser/containers/<key>, the key
+-- being the name lower-cased (`container_key`). The Default container is
+-- implicit and keeps the vwebbrowser directories themselves. A later
+-- source's list replaces an earlier one whole. No environment variable.
+--
 -- Memory (tabs.vlt): `unload_after_minutes` (default 30; 0: never) unloads
 -- a background tab that has not been selected for that long, unless it is
 -- playing audio or holds form input; it reloads when selected.
@@ -90,10 +98,10 @@ export data HwAccel
 
 -- The resolved settings: a capability (`need::<Settings>()`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-export data Settings { export homepage String, export search_template String, export hardware_acceleration HwAccel, export developer_extras bool, export filter_dir Option<String>, export download_dir Option<String>, export download_ask bool, export block_third_party_cookies bool, export https_only bool, export clear_on_exit bool, export unload_after_minutes u64, export spell_check bool, export spell_languages Vec<String>, export keys BTreeMap<String, Vec<String>> }
+export data Settings { export homepage String, export search_template String, export hardware_acceleration HwAccel, export developer_extras bool, export filter_dir Option<String>, export download_dir Option<String>, export download_ask bool, export block_third_party_cookies bool, export https_only bool, export clear_on_exit bool, export unload_after_minutes u64, export spell_check bool, export spell_languages Vec<String>, export keys BTreeMap<String, Vec<String>>, export containers Vec<ContainerDef> }
 
 export defaults : Settings
-defaults = Settings { homepage = .to_string DEFAULT_HOMEPAGE, search_template = .to_string DEFAULT_SEARCH_TEMPLATE, hardware_acceleration = HwAccel::Always, developer_extras = false, filter_dir = None, download_dir = None, download_ask = false, block_third_party_cookies = true, https_only = true, clear_on_exit = true, unload_after_minutes = DEFAULT_UNLOAD_AFTER_MINUTES, spell_check = true, spell_languages = .to_vec ([.to_string DEFAULT_SPELL_LANGUAGE]), keys = BTreeMap::new () }
+defaults = Settings { homepage = .to_string DEFAULT_HOMEPAGE, search_template = .to_string DEFAULT_SEARCH_TEMPLATE, hardware_acceleration = HwAccel::Always, developer_extras = false, filter_dir = None, download_dir = None, download_ask = false, block_third_party_cookies = true, https_only = true, clear_on_exit = true, unload_after_minutes = DEFAULT_UNLOAD_AFTER_MINUTES, spell_check = true, spell_languages = .to_vec ([.to_string DEFAULT_SPELL_LANGUAGE]), keys = BTreeMap::new (), containers = Vec::new () }
 
 -- The search URL for `query` (already percent-encoded by the caller).
 export search_url : &Settings -> &str -> String
@@ -124,7 +132,12 @@ instance From ConfigError SettingsError
 -- "environment") is for messages; it is never read from the document.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-export data Partial { #[serde(skip)] export origin String, export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<bool>, #[serde(skip)] export filter_dir Option<String>, export download_dir Option<String>, export download_ask Option<bool>, export block_third_party_cookies Option<bool>, export https_only Option<bool>, export clear_on_exit Option<bool>, export unload_after_minutes Option<u64>, export spell_check Option<bool>, export spell_languages Option<Vec<String>>, #[serde(default)] export keys Option<BTreeMap<String, Vec<String>>> }
+export data Partial { #[serde(skip)] export origin String, export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<bool>, #[serde(skip)] export filter_dir Option<String>, export download_dir Option<String>, export download_ask Option<bool>, export block_third_party_cookies Option<bool>, export https_only Option<bool>, export clear_on_exit Option<bool>, export unload_after_minutes Option<u64>, export spell_check Option<bool>, export spell_languages Option<Vec<String>>, #[serde(default)] export keys Option<BTreeMap<String, Vec<String>>>, #[serde(default)] export containers Option<Vec<ContainerDef>> }
+
+-- A tab container (`[[containers]]`): its name and its sidebar colour.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+export data ContainerDef { export name String, export colour String }
 
 -- The environment variables settings read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -206,7 +219,7 @@ env_partial vars =
     Some raw -> Some ((parse_bool "VWEBBROWSER_SPELL_CHECK" raw)?)
     None -> None
   languages = vars.spell_languages.as_deref () |> .map languages_of |> .filter (\l -> !l.is_empty ())
-  Ok (Partial { origin = .to_string "environment", homepage = vars.homepage.clone (), search_template = vars.search_template.clone (), hardware_acceleration = vars.hardware_acceleration.clone (), developer_extras = extras, filter_dir = vars.filter_dir.clone () |> .filter (\d -> !d.is_empty ()), download_dir = vars.download_dir.clone () |> .filter (\d -> !d.is_empty ()), download_ask = ask, block_third_party_cookies = cookies, https_only = https, clear_on_exit = clear, unload_after_minutes = unload, spell_check = spell, spell_languages = languages, keys = None })
+  Ok (Partial { origin = .to_string "environment", homepage = vars.homepage.clone (), search_template = vars.search_template.clone (), hardware_acceleration = vars.hardware_acceleration.clone (), developer_extras = extras, filter_dir = vars.filter_dir.clone () |> .filter (\d -> !d.is_empty ()), download_dir = vars.download_dir.clone () |> .filter (\d -> !d.is_empty ()), download_ask = ask, block_third_party_cookies = cookies, https_only = https, clear_on_exit = clear, unload_after_minutes = unload, spell_check = spell, spell_languages = languages, keys = None, containers = None })
 
 -- Each source's fields over the previous, then validation against the
 -- source that set the value.
@@ -215,7 +228,7 @@ resolve layers =
   mut s = defaults ()
   for p in layers
     (check p)?
-    s := Settings { homepage = p.homepage.clone () |> .unwrap_or (s.homepage.clone ()), search_template = p.search_template.clone () |> .unwrap_or (s.search_template.clone ()), hardware_acceleration = (hw_over p s.hardware_acceleration)?, developer_extras = p.developer_extras |> .unwrap_or s.developer_extras, filter_dir = p.filter_dir.clone () |> .or (s.filter_dir.clone ()), download_dir = p.download_dir.clone () |> .or (s.download_dir.clone ()), download_ask = p.download_ask |> .unwrap_or s.download_ask, block_third_party_cookies = p.block_third_party_cookies |> .unwrap_or s.block_third_party_cookies, https_only = p.https_only |> .unwrap_or s.https_only, clear_on_exit = p.clear_on_exit |> .unwrap_or s.clear_on_exit, unload_after_minutes = p.unload_after_minutes |> .unwrap_or s.unload_after_minutes, spell_check = p.spell_check |> .unwrap_or s.spell_check, spell_languages = p.spell_languages.clone () |> .unwrap_or (s.spell_languages.clone ()), keys = merged_keys (&s.keys) (&p.keys) }
+    s := Settings { homepage = p.homepage.clone () |> .unwrap_or (s.homepage.clone ()), search_template = p.search_template.clone () |> .unwrap_or (s.search_template.clone ()), hardware_acceleration = (hw_over p s.hardware_acceleration)?, developer_extras = p.developer_extras |> .unwrap_or s.developer_extras, filter_dir = p.filter_dir.clone () |> .or (s.filter_dir.clone ()), download_dir = p.download_dir.clone () |> .or (s.download_dir.clone ()), download_ask = p.download_ask |> .unwrap_or s.download_ask, block_third_party_cookies = p.block_third_party_cookies |> .unwrap_or s.block_third_party_cookies, https_only = p.https_only |> .unwrap_or s.https_only, clear_on_exit = p.clear_on_exit |> .unwrap_or s.clear_on_exit, unload_after_minutes = p.unload_after_minutes |> .unwrap_or s.unload_after_minutes, spell_check = p.spell_check |> .unwrap_or s.spell_check, spell_languages = p.spell_languages.clone () |> .unwrap_or (s.spell_languages.clone ()), keys = merged_keys (&s.keys) (&p.keys), containers = p.containers.clone () |> .unwrap_or (s.containers.clone ()) }
   Ok s
 
 -- A source's [keys] over the current ones, per action. Not checked here:
@@ -239,6 +252,7 @@ check : &Partial -> Result<(), SettingsError>
 check p =
   (check_download_dir p)?
   (check_languages p)?
+  (check_containers p)?
   case &p.search_template of
     Some t -> if t.contains QUERY_PLACEHOLDER
       Ok (())
@@ -250,6 +264,13 @@ check_languages : &Partial -> Result<(), SettingsError>
 check_languages p = case &p.spell_languages of
   Some ls -> case language_problem ls of
     Some why -> Err (SettingsError::Invalid { field = .to_string "spell_languages", detail = "#{why} (from #{p.origin})" })
+    None -> Ok (())
+  None -> Ok (())
+
+check_containers : &Partial -> Result<(), SettingsError>
+check_containers p = case &p.containers of
+  Some cs -> case container_problem cs of
+    Some why -> Err (SettingsError::Invalid { field = .to_string "containers", detail = "#{why} (from #{p.origin})" })
     None -> Ok (())
   None -> Ok (())
 
@@ -378,6 +399,69 @@ rust """
           self.files.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.to_string(), text.to_string());
           Ok(())
       }
+  }
+
+  /// A container's key: its name lower-cased, letters and digits kept and
+  /// every other run of characters one '-' ("My Work" -> "my-work"). The
+  /// key names its data and cache directories and the saved session's
+  /// column; "" is the default container. Renaming a container gives it a
+  /// new key, so a new (empty) cookie jar.
+  pub fn container_key(name: &str) -> String {
+      let mut key = String::new();
+      for c in name.trim().chars() {
+          if c.is_ascii_alphanumeric() {
+              key.push(c.to_ascii_lowercase());
+          } else if !key.is_empty() && !key.ends_with('-') {
+              key.push('-');
+          }
+      }
+      key.trim_end_matches('-').to_string()
+  }
+
+  /// Whether `colour` is a CSS hex colour (#rgb or #rrggbb).
+  pub fn is_hex_colour(colour: &str) -> bool {
+      colour.strip_prefix('#').is_some_and(|h| (h.len() == 3 || h.len() == 6) && h.chars().all(|c| c.is_ascii_hexdigit()))
+  }
+
+  /// What is wrong with a container list, if anything: a name with no
+  /// letter or digit, one named Default (that one is implicit), two names
+  /// with the same key, or a colour that is not #rgb / #rrggbb.
+  pub fn container_problem(containers: &[ContainerDef]) -> Option<String> {
+      let mut seen = std::collections::BTreeSet::new();
+      for c in containers {
+          let key = container_key(&c.name);
+          if key.is_empty() {
+              return Some(format!("container {:?} needs a letter or digit in its name", c.name));
+          }
+          if key == "default" {
+              return Some("the Default container is implicit; give the others another name".to_string());
+          }
+          if !seen.insert(key) {
+              return Some(format!("container {:?} is named twice", c.name));
+          }
+          if !is_hex_colour(&c.colour) {
+              return Some(format!("container {:?} has colour {:?}; use #rgb or #rrggbb", c.name, c.colour));
+          }
+      }
+      None
+  }
+
+  /// A container list as a form field writes it: `name=colour` entries
+  /// separated by commas ("Work=#e5484d, Shopping=#30a46c").
+  pub fn containers_of(raw: &str) -> Result<Vec<ContainerDef>, String> {
+      raw.split(',')
+          .map(str::trim)
+          .filter(|e| !e.is_empty())
+          .map(|e| match e.split_once('=') {
+              Some((name, colour)) => Ok(ContainerDef { name: name.trim().to_string(), colour: colour.trim().to_string() }),
+              None => Err(format!("{e:?} has no colour; write name=#rrggbb")),
+          })
+          .collect()
+  }
+
+  /// `containers` as the form field shows them (containers_of's input).
+  pub fn containers_text(containers: &[ContainerDef]) -> String {
+      containers.iter().map(|c| format!("{}={}", c.name, c.colour)).collect::<Vec<_>>().join(", ")
   }
 
   /// A language list as written in a variable or a form field: names split
@@ -674,7 +758,7 @@ test "the Settings layer, built from injected env and files, provides the merged
   files = files_of (.to_vec ([("/etc/xdg/vwebbrowser/config.toml", "search_template = \"http://localhost:4001/search?q={query}\"\n"), ("/cfg/vwebbrowser/config.toml", "homepage = \"https://start.example\"\n")]))
   program = current () : Effect<Settings, SettingsError, SettingsEnv>
   exit = run_test (program.provide_layer (layer_from vars files))
-  expected = Settings { homepage = .to_string "https://start.example", search_template = .to_string "http://localhost:4001/search?q={query}", hardware_acceleration = HwAccel::Always, developer_extras = true, filter_dir = None, download_dir = None, download_ask = false, block_third_party_cookies = true, https_only = true, clear_on_exit = true, unload_after_minutes = 30, spell_check = true, spell_languages = .to_vec ([.to_string "en_US"]), keys = BTreeMap::new () }
+  expected = Settings { homepage = .to_string "https://start.example", search_template = .to_string "http://localhost:4001/search?q={query}", hardware_acceleration = HwAccel::Always, developer_extras = true, filter_dir = None, download_dir = None, download_ask = false, block_third_party_cookies = true, https_only = true, clear_on_exit = true, unload_after_minutes = 30, spell_check = true, spell_languages = .to_vec ([.to_string "en_US"]), keys = BTreeMap::new (), containers = Vec::new () }
   assert_exit_success (&exit) (&expected)
 
 test "the Settings layer fails with the typed error when a file is malformed"
@@ -765,6 +849,20 @@ test "spelling: on in en_US by default; the file, then the environment, may chan
   assert! \-> matches!(&odd, Err(SettingsError::Invalid { field, .. }) if field == "spell_languages")
   bad = resolve_with (env_with (.to_vec ([("VWEBBROWSER_SPELL_CHECK", "maybe")]))) (Vec::new ())
   assert! \-> matches!(&bad, Err(SettingsError::Invalid { field, .. }) if field == "VWEBBROWSER_SPELL_CHECK")
+
+test "containers: none by default; [[containers]] tables in a file, a later file's list whole; bad lists are Invalid"
+  plain = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (Vec::new ()) |> .unwrap
+  assert! \-> plain.containers.is_empty ()
+  system = "[[containers]]\nname = \"Work\"\ncolour = \"#e5484d\"\n\n[[containers]]\nname = \"Shopping\"\ncolour = \"#30a46c\"\n"
+  user = "homepage = \"https://h.example/\"\n\n[[containers]]\nname = \"Bank\"\ncolour = \"#00f\"\n"
+  s = resolve_with (env_with (.to_vec ([("HOME", "/h"), ("XDG_CONFIG_DIRS", "/etc/xdg")]))) (.to_vec ([("/etc/xdg/vwebbrowser/config.toml", system)])) |> .unwrap
+  assert_eq! \-> s.containers \-> .to_vec ([ContainerDef { name = .to_string "Work", colour = .to_string "#e5484d" }, ContainerDef { name = .to_string "Shopping", colour = .to_string "#30a46c" }])
+  both = resolve_with (env_with (.to_vec ([("HOME", "/h"), ("XDG_CONFIG_DIRS", "/etc/xdg")]))) (.to_vec ([("/etc/xdg/vwebbrowser/config.toml", system), ("/h/.config/vwebbrowser/config.toml", user)])) |> .unwrap
+  assert_eq! \-> both.containers \-> .to_vec ([ContainerDef { name = .to_string "Bank", colour = .to_string "#00f" }])
+  assert_eq! \-> container_key "  My  Work! " \-> "my-work"
+  for bad in ["[[containers]]\nname = \"Default\"\ncolour = \"#fff\"\n", "[[containers]]\nname = \"W\"\ncolour = \"blue\"\n", "[[containers]]\nname = \"W\"\ncolour = \"#fff\"\n\n[[containers]]\nname = \"w\"\ncolour = \"#000\"\n"]
+    r = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", bad)]))
+    assert! \-> matches!(&r, Err(SettingsError::Invalid { field, .. }) if field == "containers") \-> "#{bad} resolved"
 
 test "downloads: a relative directory or a non-boolean ask is Invalid"
   rel = resolve_with (env_with (.to_vec ([("VWEBBROWSER_DOWNLOAD_DIR", "Downloads")]))) (Vec::new ())

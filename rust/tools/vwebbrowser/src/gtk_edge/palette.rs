@@ -134,6 +134,10 @@ impl Palette {
                 super::act(s, action);
             }
             Pick::SwitchTo(tab) => s.outbox.emit(UiEvent::SelectRequested(tab)),
+            Pick::NewTabIn(key) => s.outbox.emit(UiEvent::NewTabInRequested(key)),
+            Pick::ReopenIn(container) => {
+                s.emit_for_selected(move |tab| UiEvent::ReopenInRequested { tab, container })
+            }
             Pick::Load(url) => {
                 s.emit_for_selected(move |tab| UiEvent::AddressEntered(tab, url));
                 if let Some(view) = s.widgets.get().and_then(|w| super::visible_view(&w.stack)) {

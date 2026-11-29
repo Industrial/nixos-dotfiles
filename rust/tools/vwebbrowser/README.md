@@ -224,6 +224,7 @@ Settings are read from these sources, lowest priority first:
 | `unload_after_minutes` | `VWEBBROWSER_UNLOAD_AFTER_MINUTES` | `30` (a background tab idle this long is unloaded; `0`: never; see [Unloading idle tabs](#unloading-idle-tabs)) |
 | `spell_check` | `VWEBBROWSER_SPELL_CHECK` | `true` (misspelled words in text fields are underlined; see [Spell checking](#spell-checking)) |
 | `spell_languages` | `VWEBBROWSER_SPELL_LANGUAGES` | `["en_US"]` (hunspell dictionary names; the variable takes them comma- or space-separated) |
+| `[[containers]]` | none | none (tables of `name` and `colour`; see [Containers](#containers)) |
 
 `search_template` must contain `{query}`. A malformed file is an error that
 names the file. On a host with `features.network.searx` enabled, the feature
@@ -332,6 +333,50 @@ top-level tab after the restored ones, selected. Ctrl+Shift+T reopens the
 last closed tab (up to 25 are remembered for the run) at its old index under
 its parent, or among the top-level tabs when the parent is gone. Folded
 branches stay folded after a restart (`session_tabs.collapsed`).
+
+### Containers
+
+A container is a separate cookie jar: its own WebKit network session, with
+its own cookies, local storage, cache and HSTS. Define them in a settings
+file:
+
+```toml
+[[containers]]
+name = "Work"
+colour = "#e5484d"
+
+[[containers]]
+name = "Shopping"
+colour = "#30a46c"
+```
+
+or on `vwb:settings` as `Work=#e5484d, Shopping=#30a46c`. "Default" is
+implicit. It keeps the directories the browser always used, so nothing
+moves for existing users. Each other container lives under
+`$XDG_DATA_HOME/vwebbrowser/containers/<key>` and
+`$XDG_CACHE_HOME/vwebbrowser/containers/<key>`. The key is the name
+lower-cased (`My Work` -> `my-work`), so a renamed container starts empty.
+A later settings source replaces the whole list.
+
+- **Opening:** the toolbar's container menu and the palette ("New tab in
+  Work") open a new tab in a container. The palette's "Reopen in Work"
+  opens the selected tab's address in a new tab there; its history stays
+  behind. Ctrl+T opens in Default.
+- **Children:** a page's `target=_blank` / `window.open`, Shift+F and view
+  source open in the parent's container. WebKit shares a related view's
+  session anyway.
+- **The sidebar** shows each tab's container as a colour stripe, with its
+  name as the tooltip. Default has none.
+- **Restart:** the session (`session_tabs.container`, migration 0006)
+  keeps each tab's container.
+- **Per container:** cookies (`cookies.sqlite` in the container's data
+  directory), clear on exit (every container's jar is cleared, each keeping
+  the "keep me logged in" sites), "Clear site data" (the tab's container
+  only) and accepted certificates (they belong to the session).
+- **Shared:** per-site settings (`site_settings`: zoom, JavaScript,
+  blocking, keep logged in, permissions), the HTTPS-only exceptions for the
+  run, history, bookmarks and downloads (downloads restarted from
+  `vwb:downloads` go through Default).
 
 ### Unloading idle tabs
 

@@ -111,8 +111,14 @@ page_detail c =
 -- The palette's rows for `q`: actions, then the other tabs, then the
 -- bookmarks and history, fuzzy-filtered and ranked.
 export items : &[Binding] -> &[(TabId, String, String)] -> TabId -> &[Candidate] -> &str -> Vec<PaletteItem>
-items bs open current found q =
+items bs open current found q = items_with bs open current found (Vec::new ()) q
+
+-- `items` with `extra` rows (the containers', containers.vlt) after the
+-- actions.
+export items_with : &[Binding] -> &[(TabId, String, String)] -> TabId -> &[Candidate] -> Vec<PaletteItem> -> &str -> Vec<PaletteItem>
+items_with bs open current found extra q =
   mut all = actions bs
+  all.extend extra
   all.extend (tabs_of open current)
   all.extend (pages_of found open)
   ranked all q

@@ -28,6 +28,7 @@
 //! `UiCmd` and `UiEvent` only.
 
 mod bookmarks;
+mod containers;
 mod cosmetic;
 mod downloads;
 mod failures;
@@ -61,7 +62,9 @@ use webkit6::{NetworkSession, URISchemeRequest, WebView};
 use crate::app;
 use crate::error::UiError;
 use crate::keymap::{self, Action, Chord, Phase};
-use crate::ui::{self, TabId, Ui, UiCmd, UiEvent, UiEvents, UiPort, ViewConfig, ZoomStep};
+use crate::ui::{
+    self, Container, TabId, Ui, UiCmd, UiEvent, UiEvents, UiPort, ViewConfig, ZoomStep,
+};
 
 /// The application id (GApplication, the desktop entry, the Wayland app id).
 pub const APP_ID: &str = "io.github.Industrial.vwebbrowser";
@@ -133,6 +136,8 @@ struct Widgets {
     selection: gtk::SingleSelection,
     /// The find bar, and what fullscreen hides.
     tools: pagetools::PageTools,
+    /// "New tab in" a container (hidden while none is configured).
+    containers: containers::Menu,
     /// The inline permission bar.
     permission_bar: permissions::Bar,
     /// The site-info button and its panel.
@@ -200,6 +205,8 @@ struct Shared {
     /// The tab whose link hints show: its keys go to the program, not the
     /// page (hints.rs).
     hinting: Cell<Option<TabId>>,
+    /// The configured containers (SetContainers; Default is not listed).
+    containers: RefCell<Vec<Container>>,
 }
 
 impl Shared {
@@ -266,7 +273,11 @@ impl Shared {
 struct Registry {
     app: gtk::Application,
     shared: Rc<Shared>,
-    session: Option<NetworkSession>,
+    /// One network session per container key ("" is Default), each made
+    /// on first use.
+    sessions: HashMap<String, NetworkSession>,
+    /// The last Configure's third-party cookie rule, for sessions made later.
+    block_third_party: Option<bool>,
     tabs: HashMap<TabId, WebView>,
     /// The address bar text and load progress per tab, shown on selection.
     addresses: HashMap<TabId, String>,
@@ -319,8 +330,13 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
         return;
     };
     match cmd {
-        UiCmd::OpenTab { id, url, load } => {
-            let view = open_tab(reg, w, id);
+        UiCmd::OpenTab {
+            id,
+            url,
+            load,
+            container,
+        } => {
+            let view = open_tab(reg, w, id, &container);
             if load {
                 view::load(&shared, &view, &url);
             }
@@ -396,7 +412,11 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
         UiCmd::Configure(config) => {
             view::configure_all(&shared, &config);
             view::spelling(&config);
-            sitepanel::cookie_policy(&session(reg), config.block_third_party_cookies);
+            reg.block_third_party = Some(config.block_third_party_cookies);
+            session(reg, "");
+            for s in reg.sessions.values() {
+                sitepanel::cookie_policy(s, config.block_third_party_cookies);
+            }
         }
         UiCmd::LoadFilters(lists) => view::load_filters(&shared, lists),
         UiCmd::SetUserContent { group, items } => injection::set(&shared, group, items),
@@ -417,7 +437,7 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
         }
         UiCmd::CancelDownload(key) => downloads::cancel(&shared, key),
         UiCmd::StartDownload(uri) => {
-            session(reg).download_uri(&uri);
+            session(reg, "").download_uri(&uri);
         }
         UiCmd::OpenFile(path) => downloads::launch(&shared, &w.window, &path, false),
         UiCmd::ShowInFolder(path) => downloads::launch(&shared, &w.window, &path, true),
@@ -484,8 +504,26 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
             }
         }
         UiCmd::ScriptsOff(hosts) => view::scripts_off(&shared, hosts),
-        UiCmd::ClearSiteData(host) => sitepanel::clear(&shared, &session(reg), host),
-        UiCmd::ClearOnExit(keep) => sitepanel::clear_except(&shared, &session(reg), keep),
+        UiCmd::ClearSiteData { host, container } => {
+            sitepanel::clear(&shared, &session(reg, &container), host)
+        }
+        UiCmd::ClearOnExit(keep) => {
+            // Every container's jar: Default, each configured one, and any
+            // other one a tab used this run.
+            let mut keys: Vec<String> = std::iter::once(String::new())
+                .chain(shared.containers.borrow().iter().map(|c| c.key.clone()))
+                .chain(reg.sessions.keys().cloned())
+                .collect();
+            keys.sort();
+            keys.dedup();
+            let sessions = keys.iter().map(|k| session(reg, k)).collect();
+            sitepanel::clear_except(&shared, sessions, keep)
+        }
+        UiCmd::SetContainers(list) => {
+            shared.rows.set_colours(&list, reg.tree.rows());
+            w.containers.set(&shared, &list);
+            *shared.containers.borrow_mut() = list;
+        }
         UiCmd::AllowHttp(host) => {
             shared.http_allowed.borrow_mut().insert(host);
         }
@@ -560,24 +598,28 @@ fn unload_answered(reg: &mut Registry, tab: TabId, probed: Option<WebView>, clea
     shared.outbox.emit(UiEvent::Unloaded(tab));
 }
 
-/// The shared network session, made (and its downloads wired) on first use.
-fn session(reg: &mut Registry) -> NetworkSession {
-    if let Some(session) = &reg.session {
+/// The network session of the container `key` ("" Default), made on first
+/// use with its downloads wired and the third-party cookie rule applied.
+fn session(reg: &mut Registry, key: &str) -> NetworkSession {
+    if let Some(session) = reg.sessions.get(key) {
         return session.clone();
     }
-    let session = persistent_session();
+    let session = persistent_session(key);
     downloads::wire_session(&session, &reg.shared);
-    reg.session = Some(session.clone());
+    if let Some(block) = reg.block_third_party {
+        sitepanel::cookie_policy(&session, block);
+    }
+    reg.sessions.insert(key.to_string(), session.clone());
     session
 }
 
-/// The tab's view, made (in the shared session, with the shared settings)
-/// and put in the stack if it is new.
-fn open_tab(reg: &mut Registry, w: &Widgets, tab: TabId) -> WebView {
+/// The tab's view, made (in its container's session, with the shared
+/// settings) and put in the stack if it is new.
+fn open_tab(reg: &mut Registry, w: &Widgets, tab: TabId, container: &str) -> WebView {
     if let Some(view) = view_of(reg, tab) {
         return view;
     }
-    let session = session(reg);
+    let session = session(reg, container);
     let view = WebView::builder()
         .network_session(&session)
         .user_content_manager(&view::content_manager(&reg.shared, Some(tab)))
@@ -660,15 +702,23 @@ fn focus_address(entry: &gtk::Entry) {
     entry.select_region(0, -1);
 }
 
-fn app_dir(base: PathBuf) -> String {
-    base.join("vwebbrowser").to_string_lossy().into_owned()
+fn app_dir(base: PathBuf) -> PathBuf {
+    base.join("vwebbrowser")
 }
 
 /// Cookies, local storage, favicons and the HTTP cache under the XDG data
-/// and cache directories, so they persist between runs.
-fn persistent_session() -> NetworkSession {
-    let data = app_dir(glib::user_data_dir());
-    let cache = app_dir(glib::user_cache_dir());
+/// and cache directories, so they persist between runs: the container
+/// `key`'s own directories (containers::dirs; Default's are the app's).
+fn persistent_session(key: &str) -> NetworkSession {
+    let (data, cache) = containers::dirs(
+        &app_dir(glib::user_data_dir()),
+        &app_dir(glib::user_cache_dir()),
+        key,
+    );
+    let (data, cache) = (
+        data.to_string_lossy().into_owned(),
+        cache.to_string_lossy().into_owned(),
+    );
     let session = NetworkSession::new(Some(&data), Some(&cache));
     if let Some(manager) = session.website_data_manager() {
         manager.set_favicons_enabled(true);
@@ -887,6 +937,10 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
     toolbar.append(site.button());
     toolbar.append(&entry);
     toolbar.append(&star);
+    // The container menu (hidden with none configured); the shield stays
+    // the last button (the VM test clicks it at the top right).
+    let containers = containers::Menu::build();
+    toolbar.append(containers.button());
     toolbar.append(&downloads);
     toolbar.append(&shield);
     let stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
@@ -1057,6 +1111,7 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
         downloads_label,
         selection,
         tools,
+        containers,
         permission_bar,
         site,
         palette,
@@ -1143,12 +1198,14 @@ pub fn run(address: Option<String>) -> ExitCode {
         http_allowed: RefCell::new(HashSet::new()),
         overridden: RefCell::new(HashSet::new()),
         hinting: Cell::new(None),
+        containers: RefCell::new(Vec::new()),
     });
     REGISTRY.with(|cell| {
         *cell.borrow_mut() = Some(Registry {
             app: app.clone(),
             shared,
-            session: None,
+            sessions: HashMap::new(),
+            block_third_party: None,
             tabs: HashMap::new(),
             addresses: HashMap::new(),
             progress: HashMap::new(),

@@ -72,6 +72,13 @@
 # "Clear site data" (four Tabs on) empties both, and the reload reads
 # COOKIE-NONE.
 #
+# Containers (src/containers.vlt): the client's /etc/xdg file defines Work.
+# The palette's "New tab in Work" opens a tab in Work's own network session;
+# cookie.html?set there reads COOKIE-SET, and the same page in the Default
+# tab still reads COOKIE-NONE (no cookie, no localStorage). Work's cookie
+# jar is its own file (containers/work/cookies.sqlite), and session_tabs
+# stores the tab's container.
+#
 # Dark mode (src/darkmode.vlt): dark.html titles itself SCHEME-<dark|light>-
 # <forced|plain>. It is light by default and dark with gtk-interface-color-scheme=dark
 # in the GTK settings file (WebKit reads nothing else);
@@ -111,10 +118,18 @@ in
 
     nodes.server = common.server;
 
-    # A system setting (as the NixOS feature writes one) for vwb:settings to lock.
+    # System settings (as the NixOS feature writes them) for vwb:settings to
+    # lock, and the Work container (locked too, so the page's Tab order to
+    # the keymap rows is unchanged).
     nodes.client = {
       imports = [common.client];
-      environment.etc."xdg/vwebbrowser/config.toml".text = "developer_extras = false\n";
+      environment.etc."xdg/vwebbrowser/config.toml".text = ''
+        developer_extras = false
+
+        [[containers]]
+        name = "Work"
+        colour = "#e5484d"
+      '';
     };
 
     testScript = ''
@@ -580,6 +595,32 @@ in
           # From the JavaScript switch: blocking, keep me logged in, force dark, Clear.
           site_panel("Tab Tab Tab Tab Return", "site data for site.test cleared")
           wait_title("COOKIE-NONE", timeout=60)
+          close_and_wait("COOKIE-NONE")
+
+      with subtest("containers: a cookie and storage set in Work are not seen in Default; Work has its own jar; the session keeps the container"):
+          page("hints.html", "HINTS-READY")
+          # The palette's "New tab in Work" (the container from /etc/xdg).
+          key("ctrl+shift+p")
+          client.sleep(1)
+          client.succeed(as_alice("xdotool type --delay 40 'new tab in work'"))
+          client.sleep(1)
+          key("Return")
+          wait_logged("opened in container work")
+          key("ctrl+l")
+          client.succeed(as_alice("xdotool type --delay 20 'https://${host}/cookie.html?set'"))
+          key("Return")
+          wait_title("COOKIE-SET", timeout=60)
+          client.screenshot("containers")
+          # Back to the Default tab: the same page there finds neither.
+          key("ctrl+Tab")
+          wait_title("HINTS-READY", timeout=60)
+          key("ctrl+l")
+          client.succeed(as_alice("xdotool type --delay 20 'https://${host}/cookie.html'"))
+          key("Return")
+          wait_title("COOKIE-NONE", timeout=60)
+          client.wait_until_succeeds("test -s /home/alice/.local/share/vwebbrowser/containers/work/cookies.sqlite", timeout=30)
+          client.succeed("test -s /home/alice/.local/share/vwebbrowser/cookies.sqlite")
+          retry(lambda _last: as_alice_sql("select container from session_tabs order by pos").split() == ["work"], 30)
           close_and_wait("COOKIE-NONE")
 
       with subtest("dark mode: prefers-color-scheme follows the GTK theme; forced dark switches per site in the panel, kept after a restart"):

@@ -284,16 +284,62 @@ pub(super) fn clear(shared: &Rc<Shared>, session: &NetworkSession, host: String)
 /// HSTS) for every site except the `keep` hosts (a record stays when a kept
 /// host belongs to it); answered with ExitDataCleared. History and
 /// bookmarks are the program's own store, which WebKit never sees.
-pub(super) fn clear_except(shared: &Rc<Shared>, session: &NetworkSession, keep: Vec<String>) {
-    let Some(manager) = session.website_data_manager() else {
+///
+/// Every session at once (Default, each container's): one ExitDataCleared
+/// with the sums over them and the first error, once all have answered.
+pub(super) fn clear_except(shared: &Rc<Shared>, sessions: Vec<NetworkSession>, keep: Vec<String>) {
+    struct Tally {
+        left: usize,
+        removed: usize,
+        kept: usize,
+        error: Option<String>,
+    }
+    if sessions.is_empty() {
         shared.outbox.emit(UiEvent::ExitDataCleared {
             removed: 0,
             kept: 0,
-            error: Some("the session keeps no website data".to_string()),
+            error: None,
         });
         return;
+    }
+    let tally = Rc::new(RefCell::new(Tally {
+        left: sessions.len(),
+        removed: 0,
+        kept: 0,
+        error: None,
+    }));
+    for session in sessions {
+        let (s, t) = (Rc::clone(shared), Rc::clone(&tally));
+        cleared_except(&session, keep.clone(), move |removed, kept, error| {
+            let mut t = t.borrow_mut();
+            t.left -= 1;
+            t.removed += removed;
+            t.kept += kept;
+            if t.error.is_none() {
+                t.error = error;
+            }
+            if t.left == 0 {
+                s.outbox.emit(UiEvent::ExitDataCleared {
+                    removed: t.removed,
+                    kept: t.kept,
+                    error: t.error.take(),
+                });
+            }
+        });
+    }
+}
+
+/// One session's part of ClearOnExit: `done` with how many records went,
+/// how many stayed, and the error if any.
+fn cleared_except(
+    session: &NetworkSession,
+    keep: Vec<String>,
+    done: impl FnOnce(usize, usize, Option<String>) + 'static,
+) {
+    let Some(manager) = session.website_data_manager() else {
+        done(0, 0, Some("the session keeps no website data".to_string()));
+        return;
     };
-    let s = Rc::clone(shared);
     let m = manager.clone();
     manager.fetch(
         WebsiteDataTypes::ALL,
@@ -301,14 +347,7 @@ pub(super) fn clear_except(shared: &Rc<Shared>, session: &NetworkSession, keep: 
         move |fetched| {
             let all = match fetched {
                 Ok(all) => all,
-                Err(e) => {
-                    s.outbox.emit(UiEvent::ExitDataCleared {
-                        removed: 0,
-                        kept: 0,
-                        error: Some(e.to_string()),
-                    });
-                    return;
-                }
+                Err(e) => return done(0, 0, Some(e.to_string())),
             };
             let (kept, gone): (Vec<_>, Vec<_>) = all.into_iter().partition(|d| {
                 d.name()
@@ -316,19 +355,10 @@ pub(super) fn clear_except(shared: &Rc<Shared>, session: &NetworkSession, keep: 
             });
             let (removed, kept) = (gone.len(), kept.len());
             if removed == 0 {
-                s.outbox.emit(UiEvent::ExitDataCleared {
-                    removed,
-                    kept,
-                    error: None,
-                });
-                return;
+                return done(removed, kept, None);
             }
             remove(&m, &gone, move |result| {
-                s.outbox.emit(UiEvent::ExitDataCleared {
-                    removed,
-                    kept,
-                    error: result.err().map(|e| e.to_string()),
-                })
+                done(removed, kept, result.err().map(|e| e.to_string()))
             });
         },
     );

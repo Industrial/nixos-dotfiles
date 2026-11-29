@@ -14,7 +14,7 @@ use gtk::{gdk, gio, glib, pango};
 use gtk4 as gtk;
 
 use super::Shared;
-use crate::ui::{DropPlace, TabId, TabRow, TreeSnapshot, UiEvent};
+use crate::ui::{Container, DropPlace, TabId, TabRow, TreeSnapshot, UiEvent};
 
 const GENERIC_ICON: &str = "text-html-symbolic";
 
@@ -136,6 +136,9 @@ fn cell_of_row(row: &gtk::TreeListRow) -> Option<Rc<RowCell>> {
 #[derive(Clone)]
 pub(super) struct RowWidgets {
     expander: gtk::TreeExpander,
+    /// The container's colour stripe (hidden for Default) and its colour.
+    stripe: gtk::DrawingArea,
+    colour: Rc<Cell<Option<gdk::RGBA>>>,
     icon: gtk::Image,
     title: gtk::Label,
     spinner: gtk::Spinner,
@@ -162,7 +165,27 @@ impl RowWidgets {
         let close = gtk::Button::from_icon_name("window-close-symbolic");
         close.add_css_class("flat");
         close.set_tooltip_text(Some("Close tab"));
+        let colour: Rc<Cell<Option<gdk::RGBA>>> = Rc::new(Cell::new(None));
+        let stripe = gtk::DrawingArea::builder()
+            .content_width(4)
+            .vexpand(true)
+            .visible(false)
+            .build();
+        let painted = Rc::clone(&colour);
+        stripe.set_draw_func(move |_, cr, width, height| {
+            if let Some(c) = painted.get() {
+                cr.set_source_rgba(
+                    f64::from(c.red()),
+                    f64::from(c.green()),
+                    f64::from(c.blue()),
+                    f64::from(c.alpha()),
+                );
+                cr.rectangle(0.0, 0.0, f64::from(width), f64::from(height));
+                let _ = cr.fill();
+            }
+        });
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        line.append(&stripe);
         line.append(&icon);
         line.append(&title);
         line.append(&spinner);
@@ -194,6 +217,8 @@ impl RowWidgets {
         });
         RowWidgets {
             expander,
+            stripe,
+            colour,
             icon,
             title,
             spinner,
@@ -211,9 +236,34 @@ pub(super) struct Rows {
     bound: RefCell<HashMap<TabId, RowWidgets>>,
     by_item: RefCell<HashMap<gtk::ListItem, RowWidgets>>,
     favicons: RefCell<HashMap<TabId, gdk::Texture>>,
+    /// Each configured container's colour and name, by key (SetContainers).
+    colours: RefCell<HashMap<String, (gdk::RGBA, String)>>,
 }
 
 impl Rows {
+    /// The containers' colours from now on, and every row shown again.
+    pub(super) fn set_colours(&self, containers: &[Container], rows: &[TabRow]) {
+        *self.colours.borrow_mut() = containers
+            .iter()
+            .filter_map(|c| {
+                let rgba = gdk::RGBA::parse(c.colour.as_str()).ok()?;
+                Some((c.key.clone(), (rgba, c.name.clone())))
+            })
+            .collect();
+        for row in rows {
+            self.refresh(row);
+        }
+    }
+
+    fn show_container(&self, w: &RowWidgets, row: &TabRow) {
+        let found = self.colours.borrow().get(&row.container).cloned();
+        w.colour.set(found.as_ref().map(|f| f.0));
+        w.stripe.set_visible(found.is_some());
+        w.stripe
+            .set_tooltip_text(found.as_ref().map(|f| f.1.as_str()));
+        w.stripe.queue_draw();
+    }
+
     fn show(&self, w: &RowWidgets, row: &TabRow) {
         w.title.set_text(label_of(row));
         w.title.set_tooltip_text(Some(&row.uri));
@@ -229,6 +279,7 @@ impl Rows {
             }
         }
         w.expander.set_hide_expander(!row.has_children);
+        self.show_container(w, row);
         self.show_icon(w, row.id);
     }
 
@@ -275,6 +326,10 @@ pub(super) struct Tree {
 impl Tree {
     pub(super) fn row(&self, id: TabId) -> Option<&TabRow> {
         self.rows.iter().find(|row| row.id == id)
+    }
+
+    pub(super) fn rows(&self) -> &[TabRow] {
+        &self.rows
     }
 }
 
@@ -512,6 +567,7 @@ mod tests {
             has_children,
             collapsed: false,
             unloaded: false,
+            container: String::new(),
         }
     }
 
