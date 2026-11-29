@@ -222,6 +222,8 @@ Settings are read from these sources, lowest priority first:
 | `https_only` | `VWEBBROWSER_HTTPS_ONLY` | `true` (plain http page loads go to https; see [HTTPS-only](#https-only)) |
 | `clear_on_exit` | `VWEBBROWSER_CLEAR_ON_EXIT` | `true` (cookies, storage and caches go on exit, except kept sites; see [Clear on exit](#clear-on-exit)) |
 | `unload_after_minutes` | `VWEBBROWSER_UNLOAD_AFTER_MINUTES` | `30` (a background tab idle this long is unloaded; `0`: never; see [Unloading idle tabs](#unloading-idle-tabs)) |
+| `spell_check` | `VWEBBROWSER_SPELL_CHECK` | `true` (misspelled words in text fields are underlined; see [Spell checking](#spell-checking)) |
+| `spell_languages` | `VWEBBROWSER_SPELL_LANGUAGES` | `["en_US"]` (hunspell dictionary names; the variable takes them comma- or space-separated) |
 
 `search_template` must contain `{query}`. A malformed file is an error that
 names the file. On a host with `features.network.searx` enabled, the feature
@@ -432,6 +434,23 @@ they are. It goes to the edge through the injection path of [user
 scripts and styles](#user-scripts-and-styles), as the group `darkmode`,
 allowed on the forced sites' http and https pages only (`vwb:` pages are
 never touched). `src/darkmode.vlt` decides.
+
+## Spell checking
+
+On by default (`spell_check`): WebKit's spell checker underlines misspelled
+words in text fields and text areas, in the `spell_languages` (default
+`["en_US"]`). Both are live on
+`vwb:settings` (the languages as a comma-separated list) and go to the
+shared web context with `Configure`.
+
+WebKit checks through enchant, whose hunspell provider reads
+`<dir>/hunspell/<language>.{aff,dic}` for every `$XDG_DATA_DIRS` entry, and
+`~/.config/enchant/hunspell`. The package wrapper appends its dictionaries to
+`XDG_DATA_DIRS`: `hunspellDicts.en_US` by default, others with
+`vwebbrowser.override { spellDictionaries = [hunspellDicts.de_DE ...]; }` (or
+a dictionary dropped into `~/.config/enchant/hunspell`). Nothing is fetched
+at run time. A listed language with no dictionary is skipped. An empty list
+is an error; set `spell_check = false` instead.
 
 ## User scripts and styles
 

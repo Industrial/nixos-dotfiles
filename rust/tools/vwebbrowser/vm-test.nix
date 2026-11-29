@@ -696,10 +696,10 @@ in
           wait_title("Settings")
           key("ctrl+a")
           client.succeed(as_alice("xdotool type --delay 20 https://${host}/home.html"))
-          # The eight free settings fields (developer_extras is locked by
+          # The ten free settings fields (developer_extras is locked by
           # /etc/xdg, hardware acceleration by the environment), then the
           # first keymap row: New tab.
-          for _ in range(8):
+          for _ in range(10):
               key("Tab")
           key("ctrl+a")
           client.succeed(as_alice("xdotool type --delay 20 Ctrl+Y"))
@@ -730,6 +730,19 @@ in
           client.succeed(f"grep -q 'keymap: 1 actions remapped' {vwb_log}")
           close_and_wait("HOME-OK")
           client.succeed(f"rm -f {user_cfg}")
+
+      with subtest("spell checking: the wrapper puts the en_US hunspell dictionary on XDG_DATA_DIRS; misspelled words in a textarea (screenshot spell, #503)"):
+          page("spell.html", "SPELL")
+          # The wrapper execs with argv[0] = bin/vwebbrowser: match the binary.
+          pid = client.succeed("ps -o pid= -C .vwebbrowser-wrapped | head -n 1").strip()
+          # enchant's hunspell provider reads <dir>/hunspell for every entry.
+          client.succeed(f"for d in $(tr '\\0' '\\n' < /proc/{pid}/environ | sed -n 's/^XDG_DATA_DIRS=//p' | tr : ' '); do test -f $d/hunspell/en_US.dic && exit 0; done; exit 1")
+          click_page()
+          key("Tab")
+          client.succeed(as_alice("xdotool type --delay 20 'Thiss sentense has mispeled wordz and a correct one '"))
+          client.sleep(3)
+          client.screenshot("spell")
+          close_and_wait("SPELL")
 
       def web_processes() -> int:
           return int(client.succeed("pgrep -c -u alice -f WebKitWebProcess || true").strip() or "0")
