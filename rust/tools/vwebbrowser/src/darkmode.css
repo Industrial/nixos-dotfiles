@@ -1,0 +1,20 @@
+/* vwebbrowser forced dark (src/darkmode.vlt), a user-level style sheet for
+   the sites switched to it in the site panel. The page is inverted with its
+   hues turned back, so light pages turn dark and colours keep their hue;
+   pictures, video and frames are inverted a second time, so they show as
+   they are. Bundled in the binary, never fetched. */
+:root {
+  background-color: #fff;
+  filter: invert(1) hue-rotate(180deg) !important;
+}
+img,
+picture,
+video,
+canvas,
+iframe,
+embed,
+object,
+svg image,
+[style*='background-image'] {
+  filter: invert(1) hue-rotate(180deg) !important;
+}

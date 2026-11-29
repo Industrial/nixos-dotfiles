@@ -130,7 +130,7 @@ export data SitePermission { export kind PermissionKind, export label String }
 -- (None: a page with no site, whose switches are off limits), how it is
 -- connected, the site's switches, the global third-party cookie rule (in
 -- words) and the remembered permissions.
-export data SitePanel { export host Option<String>, export connection String, export javascript bool, export blocking bool, export keep_logged_in bool, export cookies String, export permissions Vec<SitePermission> }
+export data SitePanel { export host Option<String>, export connection String, export javascript bool, export blocking bool, export keep_logged_in bool, export force_dark bool, export cookies String, export permissions Vec<SitePermission> }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- One sidebar row. `depth` is the number of ancestors (0 for a top-level
@@ -349,6 +349,7 @@ export data UiCmd
 --
 -- Site panel (sitepanel.vlt): SitePanelRequested is the site-info button
 -- (or Ctrl+I) for the tab; JavascriptToggled, KeepLoggedInToggled,
+-- ForceDarkToggled (darkmode.vlt),
 -- PermissionRevoked and SiteDataClearRequested are its controls, for the
 -- tab's site (its blocking switch is BlockingToggled, like the shield).
 -- SiteDataCleared answers ClearSiteData: how many of WebKit's records for
@@ -441,6 +442,7 @@ export data UiEvent
   | SitePanelRequested TabId
   | JavascriptToggled TabId bool
   | KeepLoggedInToggled TabId bool
+  | ForceDarkToggled TabId bool
   | PermissionRevoked TabId PermissionKind
   | SiteDataClearRequested TabId
   | SiteDataCleared { host String, removed usize, error Option<String> }

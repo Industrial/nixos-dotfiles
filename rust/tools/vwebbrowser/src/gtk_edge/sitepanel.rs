@@ -153,6 +153,11 @@ impl Panel {
             panel.keep_logged_in,
             UiEvent::KeepLoggedInToggled,
         );
+        switch_row(
+            "Force dark mode",
+            panel.force_dark,
+            UiEvent::ForceDarkToggled,
+        );
         body.append(&wrapped(&panel.cookies));
 
         // Right after the switches, so the keyboard reaches it in the same

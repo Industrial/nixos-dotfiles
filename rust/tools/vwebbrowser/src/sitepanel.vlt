@@ -12,6 +12,7 @@
 --                    value, so the panel and the shield never disagree
 --   keep logged in   SiteSettings.keep_logged_in (default off), kept for
 --                    the clear-on-exit of #488
+--   force dark       SiteSettings.force_dark (default off): darkmode.vlt
 --   third-party cookies  the global rule, shown, not switched here:
 --                    Settings.block_third_party_cookies (default on) plus
 --                    Intelligent Tracking Prevention. WebKitGTK's cookie
@@ -107,7 +108,7 @@ cookies_text blocked =
 -- The panel for the page at `uri` on `host` (None: a page with no site,
 -- shown with the defaults), with the site's settings `s`.
 export panel_of : &str -> Option<String> -> &SiteSettings -> bool -> SitePanel
-panel_of uri host s blocked = SitePanel { host, connection = connection_of uri, javascript = s.javascript, blocking = s.blocking, keep_logged_in = s.keep_logged_in, cookies = cookies_text blocked, permissions = permission_rows (&s.permissions) }
+panel_of uri host s blocked = SitePanel { host, connection = connection_of uri, javascript = s.javascript, blocking = s.blocking, keep_logged_in = s.keep_logged_in, force_dark = s.force_dark, cookies = cookies_text blocked, permissions = permission_rows (&s.permissions) }
 
 -- What the log says when a site's JavaScript is switched.
 export scripts_note : &str -> bool -> String

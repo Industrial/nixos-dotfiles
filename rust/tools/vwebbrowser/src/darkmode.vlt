@@ -1,0 +1,101 @@
+-- Dark mode for websites (#504).
+--
+-- prefers-color-scheme needs no code: WebKitGTK answers the media query
+-- from GTK itself. Built for GTK 4.20 and later (2.54), it reads only the
+-- GtkSettings `gtk-interface-color-scheme`, which GTK fills from the
+-- Settings portal's color-scheme on Wayland (GNOME's "prefer-dark") and
+-- settings.ini sets elsewhere. Theme names, GTK_THEME and the deprecated
+-- `gtk-application-prefer-dark-theme` no longer count. The browser's own
+-- pages (pages.vlt) carry a dark style for the same query.
+--
+-- Forced dark: a site switched to it in the site panel
+-- (SiteSettings.force_dark, default off) gets STYLE, a bundled user-level
+-- style sheet that inverts the page and turns its pictures back. Every
+-- such site is one allow pattern of the single item of the injection group
+-- GROUP (UiCmd::SetUserContent): sent at start when any site has it, and
+-- again whole on every switch, after which the site's tabs reload.
+
+import id_effect::{Effect, HNil, effect, fail, succeed, suspend}
+import crate::state::{State, StateEnv, StateError}
+import crate::ui::{Frames, Injected, StyleLevel, UserContent}
+
+-- The injection group this module owns.
+export const GROUP : &str = "darkmode"
+
+-- The sites with forced dark, by name.
+export const FORCED_SQL : &str = "SELECT host FROM site_settings WHERE json_extract(json, '$.force_dark') = 1 ORDER BY host"
+
+rust """
+  /// The forced-dark style sheet, bundled (never fetched).
+  pub const STYLE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/darkmode.css"));
+"""
+
+-- The pure core.
+
+-- The pages of `host`, over http and https (a WebKit URL pattern; the
+-- browser's vwb: pages never match).
+export pattern_of : &str -> String
+pattern_of host = "*://#{host}/*"
+
+-- The group for the sites in `hosts`: one style sheet at user level, in
+-- the top frame only (a frame is inverted with the page around it, and
+-- turned back by the sheet), allowed on those sites. No site: no item, so
+-- the group is cleared (an empty allow would mean every page).
+export content_of : &[String] -> Vec<UserContent>
+content_of hosts =
+  if hosts.is_empty ()
+    Vec::new ()
+  else
+    allow = hosts |> .iter |> .map (\h -> pattern_of h) |> .collect
+    .to_vec ([UserContent { id = .to_string GROUP, source = .to_string STYLE, injected = Injected::Style StyleLevel::UserLevel, frames = Frames::TopFrame, allow, block = Vec::new () }])
+
+-- What the log says when a site's forced dark is switched.
+export note : &str -> bool -> String
+note host on =
+  word = if on
+    "on"
+  else
+    "off"
+  "forced dark #{word} for #{host}"
+
+-- The Effect face.
+
+lifted : given <A: Send + 'static> Result<A, StateError> -> Effect<A, StateError, HNil>
+lifted r = case r of
+  Ok a -> succeed a
+  Err e -> fail e
+
+-- Store forced dark for `host`, keeping its other settings.
+export set_forced_at : given <E: From<StateError> + Send + 'static> String -> bool -> Effect<(), E, StateEnv>
+set_forced_at host on =
+  effect!
+    let mut s = ~crate::state::site_settings::<E>(host.clone());
+    s.force_dark = on;
+    ~crate::state::put_site_settings::<E>(host, s)
+
+-- The sites with forced dark.
+export forced_hosts : given <E: From<StateError> + Send + 'static> Effect<Vec<String>, E, StateEnv>
+forced_hosts =
+  effect!
+    let st = ~State;
+    let rows = ~crate::state::client_of(&st).query(FORCED_SQL, &[]).map_err(StateError::from);
+    ~suspend(move || lifted(crate::sitepanel::hosts_of(&rows)))
+
+-- Tests
+
+test "no forced site: the group is cleared"
+  assert! \-> (content_of (&(Vec::new ()))).is_empty ()
+
+test "forced sites share one top-frame user-level style sheet, allowed on their pages only"
+  hosts = .to_vec ([.to_string "a.test", .to_string "b.test"])
+  items = content_of (&hosts)
+  assert_eq! \-> items.len () \-> 1
+  assert_eq! \-> items[0].allow \-> .to_vec ([.to_string "*://a.test/*", .to_string "*://b.test/*"])
+  assert_eq! \-> items[0].injected \-> Injected::Style StyleLevel::UserLevel
+  assert_eq! \-> items[0].frames \-> Frames::TopFrame
+  assert! \-> items[0].block.is_empty ()
+  assert! \-> items[0].source.contains "invert(1) hue-rotate(180deg)"
+
+test "the log names the site and the switch"
+  assert_eq! \-> note "site.test" true \-> .to_string "forced dark on for site.test"
+  assert_eq! \-> note "site.test" false \-> .to_string "forced dark off for site.test"

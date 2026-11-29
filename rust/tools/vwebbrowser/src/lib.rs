@@ -49,6 +49,7 @@ voltaic!(blocker);
 voltaic!(cosmetic);
 voltaic!(state);
 voltaic!(pages);
+voltaic!(darkmode);
 voltaic!(downloads);
 voltaic!(history);
 voltaic!(session);
