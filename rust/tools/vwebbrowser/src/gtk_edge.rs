@@ -31,9 +31,11 @@ mod bookmarks;
 mod cosmetic;
 mod downloads;
 mod failures;
+mod hints;
 mod injection;
 mod internal;
 mod pagetools;
+mod palette;
 mod permissions;
 mod sidebar;
 mod sitepanel;
@@ -135,6 +137,8 @@ struct Widgets {
     permission_bar: permissions::Bar,
     /// The site-info button and its panel.
     site: sitepanel::Panel,
+    /// The command palette (Ctrl+Shift+P).
+    palette: palette::Palette,
 }
 
 /// What signal handlers may read and update (main thread only).
@@ -191,6 +195,9 @@ struct Shared {
     /// The hosts whose certificate was accepted with Proceed (this session
     /// only): the site button shows them as not secure.
     overridden: RefCell<HashSet<String>>,
+    /// The tab whose link hints show: its keys go to the program, not the
+    /// page (hints.rs).
+    hinting: Cell<Option<TabId>>,
 }
 
 impl Shared {
@@ -479,6 +486,14 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
         UiCmd::AllowHttp(host) => {
             shared.http_allowed.borrow_mut().insert(host);
         }
+        UiCmd::ShowPalette { seq, items } => w.palette.show(seq, items),
+        UiCmd::FindHints(tab) => hints::find(&shared, view_of(reg, tab).as_ref(), tab),
+        UiCmd::ShowHints { tab, labels, typed } => {
+            hints::show(&shared, view_of(reg, tab).as_ref(), tab, &labels, &typed)
+        }
+        UiCmd::EndHints { tab, click } => {
+            hints::end(&shared, view_of(reg, tab).as_ref(), tab, click)
+        }
         UiCmd::Quit => {}
     }
 }
@@ -594,6 +609,13 @@ fn select(reg: &mut Registry, w: &Widgets, tab: TabId) {
         return;
     };
     let shared = &reg.shared;
+    // Another tab selected: the hints on the last one end.
+    if let Some(hinted) = shared.hinting.get().filter(|t| *t != tab) {
+        shared.outbox.emit(UiEvent::HintKey {
+            tab: hinted,
+            key: "Escape".to_string(),
+        });
+    }
     shared.selected.set(Some(tab));
     // A view made for `create` joins the stack hidden until ready-to-show.
     if view.is_visible() {
@@ -729,6 +751,11 @@ fn act(s: &Shared, action: Action) -> bool {
         Action::Deny => return permissions::answer(s, false),
         Action::Remember => return permissions::toggle_remember(s),
         Action::Escape => return pagetools::escape(s),
+        Action::Palette => {
+            return s.widgets.get().is_some_and(|w| w.palette.open(s));
+        }
+        Action::Hints => return hints::start(s, false),
+        Action::HintsChild => return hints::start(s, true),
     }
     true
 }
@@ -752,7 +779,8 @@ fn shortcuts(window: &gtk::ApplicationWindow, shared: &Rc<Shared>) {
         let shortcut = gtk::Shortcut::new(
             gtk::ShortcutTrigger::parse_string(&triggers.join("|")),
             Some(gtk::CallbackAction::new(move |_, _| {
-                if act(&s, action) {
+                // While link hints show, every key is theirs (hints.rs).
+                if s.hinting.get().is_none() && act(&s, action) {
                     glib::Propagation::Stop
                 } else {
                     glib::Propagation::Proceed
@@ -974,6 +1002,10 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
     ));
     entry.add_controller(escape);
 
+    let palette = palette::Palette::new(&entry);
+    palette::wire(&palette, shared);
+    // Hint mode's keys first, then the shortcuts.
+    hints::keys(&window, shared);
     shortcuts(&window, shared);
     let s = Rc::clone(shared);
     window.connect_close_request(move |_| {
@@ -998,6 +1030,7 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
         tools,
         permission_bar,
         site,
+        palette,
     }
 }
 
@@ -1079,6 +1112,7 @@ pub fn run(address: Option<String>) -> ExitCode {
         downloads: downloads::Downloads::default(),
         http_allowed: RefCell::new(HashSet::new()),
         overridden: RefCell::new(HashSet::new()),
+        hinting: Cell::new(None),
     });
     REGISTRY.with(|cell| {
         *cell.borrow_mut() = Some(Registry {

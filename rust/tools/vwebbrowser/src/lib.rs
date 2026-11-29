@@ -62,5 +62,7 @@ voltaic!(sitepanel);
 voltaic!(privacy);
 voltaic!(keymap);
 voltaic!(userscripts);
+voltaic!(palette);
+voltaic!(hints);
 
 pub mod gtk_edge;

@@ -1550,3 +1550,88 @@ test "user scripts (#499): a file added while running is sent by the next poll, 
   calm = ran_fed (scenario (Vec::new ())) (id_effect_sql::TestSqlClient::new ()) (Tabs { scripts = crate::userscripts::at (Some (dir.clone ())), ...crate::tabs::fresh () }) (.to_vec ([(10, .to_vec ([UiEvent::WindowClosed]))]))
   assert_eq! \-> calm.sent |> .iter |> .filter_map user_content_of |> .count \-> 1
   std::fs::remove_dir_all (&dir) |> .ok
+
+-- The command palette (palette.vlt) and link hints (hints.vlt), #497.
+
+#[cfg(test)]
+palette_of : &UiCmd -> Option<(u64, Vec<crate::ui::PaletteItem>)>
+palette_of c = case c of
+  UiCmd::ShowPalette { seq, items } -> Some ((*seq, items.clone ()))
+  _ -> None
+
+test "the palette lists every action, the other tabs and the history; typing filters"
+  sql = id_effect_sql::TestSqlClient::new ()
+  sql.script_query crate::suggest::VISITS_SQL (.to_vec ([visit_row "https://example.org/" "Example Domain"]))
+  t = tab 1
+  child = UiEvent::ChildRequested { parent = t, nonce = 1, uri = s "https://child.test/" }
+  events = .to_vec ([child, UiEvent::PaletteTyping { tab = t, seq = 1, text = s "" }, UiEvent::PaletteTyping { tab = t, seq = 2, text = s "exdom" }, UiEvent::WindowClosed])
+  r = ran_on (with_vars (homepage_vars ()) (scenario events)) sql
+  assert_exit_success (&r.exit) (&())
+  answers = r.sent |> .iter |> .filter_map palette_of |> .collect : Vec<(u64, Vec<crate::ui::PaletteItem>)>
+  assert_eq! \-> answers.len () \-> 2
+  all = answers[0].1.clone ()
+  for b in crate::keymap::bindings ()
+    assert! \-> all.iter ().any (\i -> i.pick == crate::ui::Pick::Run b.action) \-> "#{b.action:?} is not in the palette"
+  assert! \-> all.iter ().any (\i -> i.pick == crate::ui::Pick::SwitchTo (tab 2))
+  assert! \-> !(all.iter ().any (\i -> i.pick == crate::ui::Pick::SwitchTo t))
+  assert! \-> all.iter ().any (\i -> i.pick == crate::ui::Pick::Load (s "https://example.org/"))
+  assert_eq! \-> answers[1].0 \-> 2
+  narrowed = answers[1].1 |> .iter |> .map (\i -> i.pick.clone ()) |> .collect : Vec<crate::ui::Pick>
+  assert_eq! \-> narrowed \-> .to_vec ([crate::ui::Pick::Load (s "https://example.org/")])
+
+#[cfg(test)]
+two_links : Vec<String>
+two_links = .to_vec ([s "https://site.test/home.html", s "javascript:void 0"])
+
+#[cfg(test)]
+hint_keys : TabId -> Vec<&str> -> Vec<UiEvent>
+hint_keys t keys = keys |> .into_iter |> .map (\k -> UiEvent::HintKey { tab = t, key = s k }) |> .collect
+
+test "F: the links are labelled; typing a label clicks its link and the mode ends"
+  t = tab 1
+  mut events = .to_vec ([UiEvent::HintsRequested { tab = t, child = false }, UiEvent::HintsFound { tab = t, links = two_links () }])
+  events.extend (hint_keys t (.to_vec (["a"])))
+  events.push UiEvent::WindowClosed
+  r = ran (scenario events)
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::FindHints t))
+  assert! \-> r.sent.contains (&(UiCmd::ShowHints { tab = t, labels = .to_vec ([s "s", s "a"]), typed = s "" }))
+  assert! \-> r.sent.contains (&(UiCmd::EndHints { tab = t, click = Some 1 }))
+  assert! \-> logged (&r) "link hints: 2 links on tab 1"
+
+test "Escape cancels the hints; a key after that, or with no hints, only ends them again"
+  t = tab 1
+  mut events = .to_vec ([UiEvent::HintsRequested { tab = t, child = false }, UiEvent::HintsFound { tab = t, links = two_links () }])
+  events.extend (hint_keys t (.to_vec (["Escape", "s"])))
+  events.push UiEvent::WindowClosed
+  r = ran (scenario events)
+  assert_exit_success (&r.exit) (&())
+  ends = r.sent |> .iter |> .filter (\c -> **c == UiCmd::EndHints { tab = t, click = None }) |> .count
+  assert_eq! \-> ends \-> 2
+  assert! \-> !(r.sent.iter ().any (\c -> matches!(c, UiCmd::EndHints { click: Some(_), .. })))
+
+test "Shift+F: a web link opens as a background child tab; keys typed before the links are found count"
+  t = tab 1
+  mut events = .to_vec ([UiEvent::HintsRequested { tab = t, child = true }])
+  events.extend (hint_keys t (.to_vec (["s"])))
+  events.push (UiEvent::HintsFound { tab = t, links = two_links () })
+  events.push UiEvent::WindowClosed
+  r = ran (with_vars (homepage_vars ()) (scenario events))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::EndHints { tab = t, click = None }))
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = s "https://site.test/home.html", load = true }))
+  assert! \-> !(r.sent.contains (&(UiCmd::Select (tab 2))))
+  assert_eq! \-> shape (&(last_render (&r))) \-> .to_vec ([(1, 0), (2, 1)])
+  assert_eq! \-> (last_render (&r)).selected \-> Some t
+
+test "Shift+F on a javascript: link clicks it; no links ends the hints at once"
+  t = tab 1
+  mut events = .to_vec ([UiEvent::HintsRequested { tab = t, child = true }, UiEvent::HintsFound { tab = t, links = two_links () }])
+  events.extend (hint_keys t (.to_vec (["a"])))
+  events.push (UiEvent::HintsRequested { tab = t, child = false })
+  events.push (UiEvent::HintsFound { tab = t, links = Vec::new () })
+  events.push UiEvent::WindowClosed
+  r = ran (scenario events)
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::EndHints { tab = t, click = Some 1 }))
+  assert! \-> r.sent.contains (&(UiCmd::EndHints { tab = t, click = None }))

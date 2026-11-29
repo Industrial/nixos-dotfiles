@@ -10,6 +10,7 @@
 import std::sync::Arc
 import id_effect::{Effect, HCons, HNil, Layer, Never, Queue, caps}
 import crate::error::{AppError, UiError}
+import crate::keymap::Action
 
 -- A tab's identity. Widgets are looked up by it on the GTK thread; the id is
 -- all that ever crosses.
@@ -74,6 +75,20 @@ export data SuggestionKind
 
 -- One row of the address bar's dropdown.
 export data Suggestion { export title String, export url String, export kind SuggestionKind }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- What choosing a command-palette row does (palette.vlt): run a keymap
+-- action (the edge does it as the shortcut would), switch to an open tab,
+-- or load an address (a bookmark, a visit) in the selected tab.
+export data Pick
+  = Run Action
+  | SwitchTo TabId
+  | Load String
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- One palette row: its name, a second line (the keys, the address) and
+-- what choosing it does.
+export data PaletteItem { export title String, export detail String, export pick Pick }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- A zoom shortcut: Ctrl+plus, Ctrl+minus, Ctrl+0 (pagetools.vlt).
@@ -237,6 +252,15 @@ export data DropPlace
 --                  each view's next load on
 --   CosmeticDone   the host of a CosmeticWanted has its content: its held
 --                  navigations go ahead, and it is not asked for again
+--   ShowPalette    the command palette's rows for its edit `seq` (dropped
+--                  unless `seq` is the palette's newest edit and it is open)
+--   FindHints      list the tab's visible links (hints.js, in its own
+--                  script world): answered by HintsFound
+--   ShowHints      label those links (`labels[i]` for link i), showing only
+--                  the labels that start with `typed`; from now on until
+--                  EndHints the window's keys go to HintKey, not the page
+--   EndHints       the labels go and the keys go back to the page; with
+--                  `click`, link `click` is clicked first
 --   Quit           close the window and end the GTK main loop
 export data UiCmd
   = OpenTab { id TabId, url String, load bool }
@@ -283,6 +307,10 @@ export data UiCmd
   | ClearOnExit (Vec<String>)
   | SetUserContent { group String, items Vec<UserContent> }
   | CosmeticDone String
+  | ShowPalette { seq u64, items Vec<PaletteItem> }
+  | FindHints TabId
+  | ShowHints { tab TabId, labels Vec<String>, typed String }
+  | EndHints { tab TabId, click Option<usize> }
   | Quit
   deriving (Debug, Clone, PartialEq)
 
@@ -384,6 +412,15 @@ export data UiCmd
 -- first time this session. Its navigation is held until CosmeticDone (or
 -- the edge's timeout), so the host's scriptlets and procedural filters
 -- (cosmetic.vlt) are on the page from its first load.
+--
+-- PaletteTyping: the command palette (Ctrl+Shift+P) opened (`text` empty)
+-- or edited, over the tab `tab`; `seq` rises with every edit (edge-local).
+--
+-- Link hints (hints.vlt): HintsRequested is F (`child` false) or Shift+F
+-- for the tab; HintsFound answers FindHints with the links' addresses, in
+-- label order (empty: none, or the page could not be asked); HintKey is a
+-- key pressed while the tab's hints show (a GDK key name; "Escape" for any
+-- chord with Ctrl or Alt), which the page never sees.
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -460,6 +497,10 @@ export data UiEvent
   | IdleTick
   | UserContentPoll
   | CosmeticWanted String
+  | PaletteTyping { tab TabId, seq u64, text String }
+  | HintsRequested { tab TabId, child bool }
+  | HintsFound { tab TabId, links Vec<String> }
+  | HintKey { tab TabId, key String }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all

@@ -1,0 +1,208 @@
+-- Keyboard link hints (F / Shift+F, #497), as a mode of the Tabs service.
+--
+-- F (page first: a text field keeps its letters) is HintsRequested. The
+-- Tabs service enters the mode and asks the edge for the tab's visible
+-- links (FindHints); the edge runs hints.js in its own script world
+-- ("vwebbrowser-hints": the page's scripts can neither see nor call it)
+-- and answers HintsFound with their addresses. Each link gets a label over
+-- ALPHABET, all of one length, so none is a prefix of another (ShowHints).
+-- From then until EndHints the edge sends every key to the program
+-- (HintKey) and none to the page: a letter narrows the labels, BackSpace
+-- takes one back, the label spelled out follows its link, Escape (or any
+-- other key) cancels. F clicks the link; Shift+F opens a web address as a
+-- background child tab (anything else, e.g. a javascript: link, is
+-- clicked). Keys typed before the links are found are kept and applied.
+
+import crate::ui::TabId
+
+-- The label letters, the home row first.
+export const ALPHABET : &str = "sadfjklewcmpgh"
+
+-- The mode: its tab, F or Shift+F, the links (empty until found), their
+-- labels and what is typed so far.
+export data Mode { export tab TabId, export child bool, export links Vec<String>, export labels Vec<String>, export typed String }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- What a step of the mode comes to.
+--
+--   Wait    the links are not found yet (the typed keys are kept)
+--   Show    the labels, narrowed to `typed`
+--   Follow  link i's label was spelled out
+--   Cancel  the mode ends with nothing followed
+export data Step
+  = Wait Mode
+  | Show Mode
+  | Follow Mode usize
+  | Cancel
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- What following a link does.
+export data Followed
+  = Click usize
+  | Child String
+  deriving (Debug, Clone, PartialEq, Eq)
+
+rust """
+  /// `n` labels over ALPHABET, all of the shortest length with room for
+  /// `n`, so no label is a prefix of another.
+  pub fn labels(n: usize) -> Vec<String> {
+      let letters: Vec<char> = ALPHABET.chars().collect();
+      let base = letters.len();
+      let mut width = 1;
+      let mut room = base;
+      while room < n {
+          width += 1;
+          room = room.saturating_mul(base);
+      }
+      (0..n)
+          .map(|i| {
+              let mut rest = i;
+              let mut label = vec![' '; width];
+              for slot in label.iter_mut().rev() {
+                  *slot = letters[rest % base];
+                  rest /= base;
+              }
+              label.into_iter().collect()
+          })
+          .collect()
+  }
+"""
+
+-- F (`child` false) or Shift+F on `tab`: the mode, its links not found yet.
+export started : TabId -> bool -> Mode
+started tab child = Mode { tab, child, links = Vec::new (), labels = Vec::new (), typed = String::new () }
+
+-- `m` shown, or still waiting while it has no labels.
+shown : Mode -> Step
+shown m =
+  if m.labels.is_empty ()
+    Step::Wait m
+  else
+    Step::Show m
+
+-- The label `typed` spells is followed; else the labels starting with it show.
+matched : Mode -> Step
+matched m =
+  exact = m.labels |> .iter |> .position (\l -> *l == m.typed)
+  case exact of
+    Some i -> Step::Follow m i
+    None -> shown m
+
+-- The links of the mode on `tab` are found: labelled, and what was typed
+-- meanwhile applied. No links (or no such mode) ends it.
+export found : Option<Mode> -> TabId -> Vec<String> -> Step
+found mode tab links = case mode of
+  Some m -> found_in m tab links
+  None -> Step::Cancel
+
+found_in : Mode -> TabId -> Vec<String> -> Step
+found_in m tab links =
+  if m.tab != tab || links.is_empty ()
+    Step::Cancel
+  else
+    ls = labels (links.len ())
+    matched (Mode { labels = ls, links, ...m })
+
+-- `typed` without its last letter.
+popped : &str -> String
+popped typed =
+  mut out = .to_string typed
+  out.pop ()
+  out
+
+-- A key (a GDK key name) while the mode on `tab` is on.
+export keyed : Option<Mode> -> TabId -> &str -> Step
+keyed mode tab key = case mode of
+  Some m -> keyed_in m tab key
+  None -> Step::Cancel
+
+keyed_in : Mode -> TabId -> &str -> Step
+keyed_in m tab key =
+  letter = key.to_lowercase ()
+  if m.tab != tab
+    Step::Cancel
+  else if key == "BackSpace"
+    shown (Mode { typed = popped (&m.typed), ...m })
+  else if letter.chars ().count () == 1 && ALPHABET.contains (letter.as_str ())
+    typed_with m letter
+  else
+    Step::Cancel
+
+-- One more letter: a letter no label goes on with changes nothing.
+typed_with : Mode -> String -> Step
+typed_with m letter =
+  typed = "#{m.typed}#{letter}"
+  fits = m.labels.is_empty () || (m.labels |> .iter |> .any (\l -> l.starts_with (typed.as_str ())))
+  if fits
+    matched (Mode { typed, ...m })
+  else
+    shown m
+
+-- Following link `i` of `m`: Shift+F opens a web address as a child tab,
+-- anything else is clicked.
+export follow : &Mode -> usize -> Followed
+follow m i =
+  href = m.links.get (i) |> .cloned |> .unwrap_or_default
+  if m.child && (href.starts_with "https://" || href.starts_with "http://")
+    Followed::Child href
+  else
+    Followed::Click i
+
+-- Tests
+
+#[cfg(test)]
+tab : u64 -> TabId
+tab n = TabId { id = n }
+
+#[cfg(test)]
+links : usize -> Vec<String>
+links n = (0..n) |> .map (\i -> "https://site.test/#{i}") |> .collect
+
+#[cfg(test)]
+mode_of : Step -> Mode
+mode_of step = case step of
+  Step::Wait m -> m
+  Step::Show m -> m
+  Step::Follow m _ -> m
+  Step::Cancel -> started (tab 0) false
+
+test "labels: single letters while they last, then all two letters, none a prefix of another"
+  assert_eq! \-> labels 3 \-> .to_vec ([.to_string "s", .to_string "a", .to_string "d"])
+  two = labels 20
+  assert_eq! \-> two.len () \-> 20
+  assert! \-> two.iter ().all (\l -> l.len () == 2)
+  assert_eq! \-> two[0] \-> "ss"
+  assert_eq! \-> two[14] \-> "as"
+  assert! \-> (labels 0).is_empty ()
+
+test "the label spelled out follows its link; a letter narrows; BackSpace takes it back"
+  shown_ = found (Some (started (tab 1) false)) (tab 1) (links 20)
+  m = mode_of (shown_.clone ())
+  assert! \-> matches!(shown_, Step::Show(_))
+  narrowed = keyed (Some m) (tab 1) "a"
+  assert_eq! \-> (mode_of (narrowed.clone ())).typed \-> "a"
+  back = keyed (Some (mode_of (narrowed.clone ()))) (tab 1) "BackSpace"
+  assert_eq! \-> (mode_of back).typed \-> ""
+  followed = keyed (Some (mode_of narrowed)) (tab 1) "S"
+  assert! \-> matches!(followed, Step::Follow(_, 14))
+
+test "Escape, any other key, another tab's key or no links cancel; a letter no label goes on with is ignored"
+  m = mode_of (found (Some (started (tab 1) false)) (tab 1) (links 2))
+  assert_eq! \-> keyed (Some (m.clone ())) (tab 1) "Escape" \-> Step::Cancel
+  assert_eq! \-> keyed (Some (m.clone ())) (tab 1) "Return" \-> Step::Cancel
+  assert_eq! \-> keyed (Some (m.clone ())) (tab 2) "s" \-> Step::Cancel
+  assert_eq! \-> keyed None (tab 1) "s" \-> Step::Cancel
+  assert_eq! \-> found (Some (started (tab 1) false)) (tab 1) (Vec::new ()) \-> Step::Cancel
+  assert_eq! \-> keyed (Some (m.clone ())) (tab 1) "h" \-> Step::Show m
+
+test "keys typed before the links are found are kept, then applied"
+  waiting = keyed (Some (started (tab 1) false)) (tab 1) "a"
+  assert! \-> matches!(waiting, Step::Wait(_))
+  assert! \-> matches!(found(Some(mode_of(waiting)), tab(1), links(2)), Step::Follow(_, 1))
+
+test "Shift+F opens a web address as a child tab; F, and a javascript: link, click"
+  m = Mode { links = .to_vec ([.to_string "https://a.test/", .to_string "javascript:void 0"]), ...started (tab 1) true }
+  assert_eq! \-> follow (&m) 0 \-> Followed::Child (.to_string "https://a.test/")
+  assert_eq! \-> follow (&m) 1 \-> Followed::Click 1
+  f = Mode { child = false, ...m }
+  assert_eq! \-> follow (&f) 0 \-> Followed::Click 0

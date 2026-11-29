@@ -63,6 +63,7 @@ import crate::state::{StateEnv, StateError}
 import crate::tabtree::TabTree
 import crate::ui::{DropPlace, PermissionKind, TabId, TabRow, TreeSnapshot, Ui, UiCmd, UiEvent, UiEvents, ViewConfig, ZoomStep}
 import crate::permissions::{Ask, Decision}
+import crate::hints::{Followed, Step}
 
 -- One tab: what the sidebar shows of it, and its navigation machine with the
 -- state the machine last answered. `pending`: a restored tab whose page has
@@ -114,11 +115,11 @@ initial = State { tree = crate::tabtree::empty (), tabs = BTreeMap::new (), sele
 -- its last form's answer, and the store it reads and writes. `idle`: the
 -- IdleTicks each tab has been in the background for (idle_step).
 #[derive(Clone)]
-export data Tabs { export cell SubscriptionRef<State>, export typed crate::suggest::Typed, export lenience Ref<Guard>, export saved Ref<Option<Settings>>, export form Ref<crate::settingspage::Form>, export store crate::settings::SettingsStore, export idle Ref<BTreeMap<TabId, u64>>, export scripts crate::userscripts::Scripts, export cosmetic crate::cosmetic::Cosmetic }
+export data Tabs { export cell SubscriptionRef<State>, export typed crate::suggest::Typed, export lenience Ref<Guard>, export saved Ref<Option<Settings>>, export form Ref<crate::settingspage::Form>, export store crate::settings::SettingsStore, export idle Ref<BTreeMap<TabId, u64>>, export scripts crate::userscripts::Scripts, export cosmetic crate::cosmetic::Cosmetic, export hints Ref<Option<crate::hints::Mode>> }
 
 -- A fresh, empty Tabs; its settings store is in memory and empty.
 export fresh : Tabs
-fresh = Tabs { cell = SubscriptionRef::new (initial ()), typed = crate::suggest::fresh (), lenience = Ref::new (Guard::default ()), saved = Ref::new None, form = Ref::new (crate::settingspage::Form::default ()), store = crate::settings::memory_store (crate::settings::EnvVars::default ()) (BTreeMap::new ()), idle = Ref::new (BTreeMap::new ()), scripts = crate::userscripts::fresh (), cosmetic = crate::cosmetic::fresh () }
+fresh = Tabs { cell = SubscriptionRef::new (initial ()), typed = crate::suggest::fresh (), lenience = Ref::new (Guard::default ()), saved = Ref::new None, form = Ref::new (crate::settingspage::Form::default ()), store = crate::settings::memory_store (crate::settings::EnvVars::default ()) (BTreeMap::new ()), idle = Ref::new (BTreeMap::new ()), scripts = crate::userscripts::fresh (), cosmetic = crate::cosmetic::fresh (), hints = Ref::new None }
 
 -- A fresh Tabs whose settings store is `store`.
 export with_store : crate::settings::SettingsStore -> Tabs
@@ -1080,6 +1081,105 @@ candidates_noted : Result<Vec<crate::suggest::Candidate>, TabsError> -> Effect<V
 candidates_noted outcome = case outcome of
   Ok c -> succeed c
   Err e -> (warn_on ("suggestions: #{e}")).map (\_ -> Vec::new ())
+
+-- The command palette (palette.vlt).
+
+-- Every open tab: its id, title and address.
+open_tabs : &State -> Vec<(TabId, String, String)>
+open_tabs st = st.tabs |> .iter |> .map (\p -> (*p.0, p.1.title.clone (), p.1.uri.clone ())) |> .collect
+
+-- The palette opened or edited over `tab`: its rows for the text. A store
+-- that cannot answer is logged and leaves the pages out.
+palette_typed : TabId -> u64 -> String -> Effect<Flow, TabsError, TabsEnv>
+palette_typed tab seq text =
+  effect!
+    let outcome = ~palette_outcome(text.clone());
+    let found = ~candidates_noted(outcome);
+    let st = ~now();
+    let items = crate::palette::items(&crate::keymap::bindings(), &open_tabs(&st), tab, &found, &text);
+    ~cmd(UiCmd::ShowPalette { seq, items });
+    Flow::Continue
+
+palette_outcome : String -> Effect<Result<Vec<crate::suggest::Candidate>, TabsError>, TabsError, StateEnv>
+palette_outcome q = (crate::palette::found q).map (\c -> Ok c) |> .catch (\e -> succeed (Err e))
+
+-- Link hints (hints.vlt): the mode lives here, the edge only routes keys.
+
+hints_now : Effect<Option<crate::hints::Mode>, TabsError, TabsEnv>
+hints_now =
+  effect!
+    let tabs = ~Tabs;
+    ~tabs.hints.get::<TabsError, HNil>()
+
+hints_set : Option<crate::hints::Mode> -> Effect<(), TabsError, TabsEnv>
+hints_set mode =
+  effect!
+    let tabs = ~Tabs;
+    ~tabs.hints.set::<TabsError, HNil>(mode)
+
+-- F / Shift+F on `tab`: the mode starts, and the edge looks for links.
+hints_requested : TabId -> bool -> Effect<Flow, TabsError, TabsEnv>
+hints_requested tab child =
+  effect!
+    let st = ~now();
+    info_of(&st, tab)?;
+    ~hints_set(Some(crate::hints::started(tab, child)));
+    ~cmd(UiCmd::FindHints(tab));
+    Flow::Continue
+
+hints_found : TabId -> Vec<String> -> Effect<Flow, TabsError, TabsEnv>
+hints_found tab links =
+  effect!
+    let n = links.len();
+    ~crate::log::info::<TabsError>(format!("link hints: {n} links on tab {}", tab.id));
+    let mode = ~hints_now();
+    ~hints_step(tab, crate::hints::found(mode, tab, links))
+
+hints_key : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
+hints_key tab key =
+  effect!
+    let mode = ~hints_now();
+    ~hints_step(tab, crate::hints::keyed(mode, tab, &key))
+
+hints_step : TabId -> Step -> Effect<Flow, TabsError, TabsEnv>
+hints_step tab step = case step of
+  Step::Wait m -> (hints_set (Some m)).map (\_ -> Flow::Continue)
+  Step::Show m -> hints_shown m
+  Step::Follow m i -> hints_followed m i
+  Step::Cancel -> hints_ended tab None
+
+hints_shown : crate::hints::Mode -> Effect<Flow, TabsError, TabsEnv>
+hints_shown m =
+  effect!
+    ~hints_set(Some(m.clone()));
+    ~cmd(UiCmd::ShowHints { tab: m.tab, labels: m.labels.clone(), typed: m.typed.clone() });
+    Flow::Continue
+
+-- The mode ends: the labels go, the keys go back to the page (`click`
+-- clicks that link first).
+hints_ended : TabId -> Option<usize> -> Effect<Flow, TabsError, TabsEnv>
+hints_ended tab click =
+  effect!
+    ~hints_set(None);
+    ~cmd(UiCmd::EndHints { tab, click });
+    Flow::Continue
+
+hints_followed : crate::hints::Mode -> usize -> Effect<Flow, TabsError, TabsEnv>
+hints_followed m i = case crate::hints::follow (&m) i of
+  Followed::Click n -> hints_ended m.tab (Some n)
+  Followed::Child url -> hints_child m.tab url
+
+-- Shift+F: the link in a new child tab of `tab`, in the background.
+hints_child : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
+hints_child tab url =
+  effect!
+    ~hints_ended(tab, None);
+    let id = ~open(Some(tab), url.clone(), false);
+    ~primed(id, url.clone());
+    ~cmd(UiCmd::OpenTab { id, url, load: true });
+    let st = ~now();
+    ~render(st);
+    Flow::Continue
 
 -- Blocking (blocker.vlt).
 
@@ -2196,6 +2296,10 @@ handle event = case event of
   UiEvent::BookmarkRemoved id -> bookmark_removed id
   UiEvent::BookmarksRequested -> show_page crate::bookmarks::PAGE
   UiEvent::AddressTyping { tab, seq, text } -> typed tab seq text
+  UiEvent::PaletteTyping { tab, seq, text } -> palette_typed tab seq text
+  UiEvent::HintsRequested { tab, child } -> hints_requested tab child
+  UiEvent::HintsFound { tab, links } -> hints_found tab links
+  UiEvent::HintKey { tab, key } -> hints_key tab key
   UiEvent::ZoomRequested id step -> zoom id step
   UiEvent::SourceRequested id -> view_source id
   UiEvent::SourceFetched { request, uri, source } -> sent (UiCmd::InternalPageResponse { request, html = crate::pagetools::source_page (&uri) source })
