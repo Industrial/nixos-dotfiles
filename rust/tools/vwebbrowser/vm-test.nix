@@ -596,10 +596,15 @@ in
           # The bar is part of the window: activate it, then its keys.
           client.succeed(as_alice("sh -c 'xdotool windowactivate --sync $(xdotool search --name \"^PERM-asking$\" | head -1)'"))
           key("alt+r")
-          # Alt held, then A, as a person types it (key --clearmodifiers alt+a
-          # presses Alt twice, and GTK does not take that one).
-          client.succeed(as_alice("xdotool keydown Alt_L key a keyup Alt_L"))
-          wait_logged("notifications for site.test: allowed (remembered)")
+          # Alt held, then A, as a person types it. A press right after Alt+R
+          # can be missed (follow-up), so it is sent again until answered.
+          answered = "notifications for site.test: allowed (remembered)"
+          def allow_pressed(_last: bool) -> bool:
+              client.succeed(as_alice("xdotool keydown Alt_L key a keyup Alt_L"))
+              client.sleep(2)
+              return client.execute(f"grep -qF '{answered}' {vwb_log}")[0] == 0
+          with client.nested("pressing Alt+A until the bar answers"):
+              retry(allow_pressed, 40)
           wait_title("PERM-granted", timeout=60)
           stored_json = as_alice_sql("select json from site_settings where host = '${host}'")
           assert '"notifications":true' in stored_json, stored_json
