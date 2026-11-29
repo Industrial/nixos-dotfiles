@@ -490,6 +490,7 @@ close_asked id =
     let info = info_of(&st, id)?;
     settle(&info);
     ~store(with_info(&st, id, TabInfo { closing: None, ..info }));
+    ~crate::log::info::<TabsError>(format!("tab #{}: its page asks before it goes", id.id));
     Flow::Continue
 
 -- The watchdog: a page still waiting on its close is hung, and closed.

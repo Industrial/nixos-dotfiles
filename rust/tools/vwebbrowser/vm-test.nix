@@ -766,5 +766,33 @@ in
           close_and_wait("COOKIE-SET")
           assert int(as_alice_sql("select count(*) from visits")) >= visits_before
           assert bookmarked_count() == bookmarks_before
+
+      with subtest("beforeunload: Ctrl+W lets the page ask; Escape (stay) keeps the tab, past the 10 s watchdog"):
+          page("unload.html", "UNLOAD-READY")
+          click_page()
+          wait_title("UNLOAD-ARMED")
+          key("ctrl+w")
+          client.wait_until_succeeds(f"grep -q 'its page asks before it goes' {vwb_log}", timeout=30)
+          client.screenshot("beforeunload")
+          key("Escape")
+          client.sleep(12)
+          assert title() == "UNLOAD-ARMED", title()
+          client.fail("test -e /tmp/vwb.exit")
+          client.fail(f"grep -q 'did not answer its close' {vwb_log}")
+          close_and_wait("UNLOAD-ARMED")
+
+      # WebKit gives up on an unresponsive beforeunload itself (before the
+      # program's 10 s watchdog, which the app tests cover on virtual time),
+      # so this checks the outcome: the hung page goes in time, exit 0.
+      with subtest("a page whose beforeunload hangs is closed within 10 s; the last tab closing exits 0"):
+          page("unload.html?hang", "UNLOAD-READY")
+          # WebKit runs beforeunload only for a page the user interacted with.
+          click_page()
+          wait_title("UNLOAD-ARMED")
+          key("ctrl+w")
+          # 10 s for the close, then clear-on-exit's own 5 s bound (the web
+          # process is still spinning), and slack.
+          client.wait_for_file("/tmp/vwb.exit", timeout=25)
+          assert client.succeed("cat /tmp/vwb.exit").strip() == "0"
     '';
   }
