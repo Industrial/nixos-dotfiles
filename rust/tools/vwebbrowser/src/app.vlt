@@ -490,6 +490,67 @@ test "blocking: the shield stores the switch for the site, applies it to the tab
   assert! \-> r.sent |> .iter |> .skip at |> .any (\c -> *c == UiCmd::Reload t)
   assert! \-> logged (&r) "blocking switched off for site.test"
 
+-- A filter directory with no JSON lists and a cosmetic/ engine: the test
+-- list (scriptlets and a procedural filter for site.test) and scriptlets.
+#[cfg(test)]
+cosmetic_dir : &str -> String
+cosmetic_dir tag =
+  d = std::env::temp_dir () |> .join ("vwb-app-cosmetic-#{tag}-#{std::process::id ()}")
+  std::fs::remove_dir_all (&d) |> .ok
+  std::fs::create_dir_all (d.join crate::cosmetic::SUBDIR) |> .expect "cosmetic dir"
+  std::fs::write (d.join "cosmetic/test.txt") crate::cosmetic::TEST_LIST |> .expect "list"
+  std::fs::write (d.join "cosmetic/scriptlets.json") crate::cosmetic::TEST_SCRIPTLETS |> .expect "scriptlets"
+  d.to_string_lossy () |> .into_owned
+
+#[cfg(test)]
+cosmetic_ids_of : &UiCmd -> Option<Vec<String>>
+cosmetic_ids_of c = case c of
+  UiCmd::SetUserContent { group, items } -> if group == crate::cosmetic::GROUP
+    Some (items |> .iter |> .map (\i -> i.id.clone ()) |> .collect)
+  else
+    None
+  _ -> None
+
+test "cosmetic (#523): the engine is built at start; a site's first page gets its scriptlets and procedural filters, then CosmeticDone"
+  dir = cosmetic_dir "on"
+  sc = with_vars (.to_vec ([(s "VWEBBROWSER_FILTER_DIR", dir.clone ())])) (scenario (.to_vec ([UiEvent::CosmeticWanted (s "site.test"), UiEvent::CosmeticWanted (s "other.test"), UiEvent::WindowClosed])))
+  r = ran sc
+  assert_exit_success (&r.exit) (&())
+  assert! \-> logged (&r) "cosmetic filters: 1 lists and 2 scriptlets, engine built in"
+  sets = r.sent |> .iter |> .filter_map cosmetic_ids_of |> .collect : Vec<Vec<String>>
+  assert_eq! \-> sets \-> .to_vec ([.to_vec ([s "scriptlets site.test", s "procedural site.test"])])
+  set_at = r.sent |> .iter |> .position (\c -> cosmetic_ids_of c |> .is_some) |> .expect "the group"
+  done_at = r.sent |> .iter |> .position (\c -> *c == UiCmd::CosmeticDone (s "site.test")) |> .expect "CosmeticDone"
+  assert! \-> set_at < done_at
+  assert! \-> r.sent.contains (&(UiCmd::CosmeticDone (s "other.test")))
+  std::fs::remove_dir_all (&dir) |> .ok
+
+test "cosmetic (#523): a site switched off gets nothing; the shield takes its part out and puts it back"
+  dir = cosmetic_dir "off"
+  sql = id_effect_sql::TestSqlClient::new ()
+  sql.script_query "SELECT json FROM site_settings WHERE host = ?1" (.to_vec ([SqlRow::from_pairs ([("json", "{\"blocking\":false}")])]))
+  t = tab 1
+  off = with_vars (.to_vec ([(s "VWEBBROWSER_FILTER_DIR", dir.clone ())])) (scenario (.to_vec ([UiEvent::CosmeticWanted (s "site.test"), UiEvent::WindowClosed])))
+  r = ran_on off sql
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> r.sent |> .iter |> .filter_map cosmetic_ids_of |> .count \-> 0
+  assert! \-> r.sent.contains (&(UiCmd::CosmeticDone (s "site.test")))
+  events = .to_vec ([UiEvent::CosmeticWanted (s "site.test"), UiEvent::UriChanged t (s "https://site.test/x"), UiEvent::BlockingToggled t false, UiEvent::BlockingToggled t true, UiEvent::WindowClosed])
+  shield = ran (with_vars (.to_vec ([(s "VWEBBROWSER_FILTER_DIR", dir.clone ())])) (scenario events))
+  assert_exit_success (&shield.exit) (&())
+  sets = shield.sent |> .iter |> .filter_map cosmetic_ids_of |> .collect : Vec<Vec<String>>
+  both = .to_vec ([s "scriptlets site.test", s "procedural site.test"])
+  assert_eq! \-> sets \-> .to_vec ([both.clone (), Vec::new (), both])
+  cleared = shield.sent |> .iter |> .position (\c -> cosmetic_ids_of c == Some (Vec::new ())) |> .expect "cleared"
+  assert! \-> shield.sent |> .iter |> .skip cleared |> .any (\c -> *c == UiCmd::Reload t)
+  std::fs::remove_dir_all (&dir) |> .ok
+
+test "cosmetic (#523): no filter directory, no engine: a site is answered at once with nothing"
+  r = ran (scenario (.to_vec ([UiEvent::CosmeticWanted (s "site.test"), UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> r.sent |> .iter |> .filter_map cosmetic_ids_of |> .count \-> 0
+  assert! \-> r.sent.contains (&(UiCmd::CosmeticDone (s "site.test")))
+
 test "blocking: the shield on a page with no site is put back on, and nothing reloads"
   t = tab 1
   r = ran (scenario (.to_vec ([UiEvent::BlockingToggled t false, UiEvent::WindowClosed])))

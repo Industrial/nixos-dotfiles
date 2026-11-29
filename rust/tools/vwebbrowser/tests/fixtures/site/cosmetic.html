@@ -1,0 +1,31 @@
+<!doctype html>
+<!-- Scriptlets and procedural cosmetic filters (src/cosmetic.vlt). The VM
+     test's list has, for site.test, `##+js(set-constant, vwbAd, false)`
+     (uBlock Origin's scriptlet, from the package's pinned resources) and
+     `#?#p.sponsor:has-text(Sponsored)`. Both on: the page's own
+     `vwbAd = true` does not stick and the sponsored paragraph is hidden:
+     COSMETIC-NOAD-HIDDEN. The site's blocking switched off: neither applies:
+     COSMETIC-AD-SHOWN. A mix is a failure the title shows. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>LOADING</title>
+</head>
+<body>
+<p class="sponsor">Sponsored: an advert that only a procedural filter hides</p>
+<p class="sponsor">Not this one</p>
+<script>
+  window.vwbAd = true;
+  addEventListener("load", () => {
+    setTimeout(() => {
+      const [ad, plain] = document.querySelectorAll("p.sponsor");
+      const shown = getComputedStyle(ad).display !== "none";
+      const kept = getComputedStyle(plain).display !== "none";
+      const script = window.vwbAd === true ? "AD" : "NOAD";
+      const filter = kept ? (shown ? "SHOWN" : "HIDDEN") : "FAIL-HID-THE-WRONG-ONE";
+      document.title = `COSMETIC-${script}-${filter}`;
+    }, 500);
+  });
+</script>
+</body>
+</html>

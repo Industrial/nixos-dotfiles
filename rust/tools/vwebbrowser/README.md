@@ -227,8 +227,21 @@ Blocking is on by default, with EasyList and EasyPrivacy as WebKit content
 filters. The lists are pinned in `default.nix` and converted to WebKit's
 content-blocker JSON at build time by `vwebbrowser-filtergen` (Brave's
 `adblock` engine), into `share/vwebbrowser/filters/`. Nothing is fetched at
-run time. Network rules and generic cosmetic rules (element hiding) are
-converted; scriptlets and procedural cosmetic rules are not.
+run time. Network rules and cosmetic rules (element hiding) are converted.
+
+Scriptlets (`##+js(...)`) and procedural cosmetic rules (`#?#` with
+`:has-text`, `:upward`, ...) cannot be content filters. For these, the
+browser builds Brave's engine once at start (about 60 ms and 11 MB for both
+lists) from the raw lists and uBlock Origin's scriptlets. uBlock Origin is
+pinned to a release tag and converted at build time by `scriptlets.mjs`. All
+of these are installed in `share/vwebbrowser/filters/cosmetic/`. A site's
+first page this session waits briefly while the browser asks the engine for
+the site's scriptlets and procedural filters. The scriptlets then run in the
+page's own world at document start, because they patch the page's globals.
+The procedural filters run in the isolated world `vwebbrowser-cosmetic` at
+document end. Both run only on that site's http(s) pages, top frame only,
+and never on `vwb:` pages. Trusted-only scriptlets are refused, since no list
+is trusted.
 
 On the first start WebKit compiles each list into
 `$XDG_CACHE_HOME/vwebbrowser/filters` (about 3 s for both lists). Later starts
@@ -239,10 +252,13 @@ ever loads unblocked.
 The shield button at the right of the toolbar switches blocking off (or back
 on) for the selected tab's site, then reloads the tab. The switch is stored
 per host in the state database (`site_settings.blocking`) and applies to
-every tab on that host. Pages with no host (`about:`, `file:`) always block.
+every tab on that host, scriptlets and procedural filters included. Pages
+with no host (`about:`, `file:`) always block.
 
 `VWEBBROWSER_FILTER_DIR` (environment only) replaces the lists with the
-`*.json` files in another directory. Set it to an empty value to turn
+`*.json` files in another directory, and the engine's lists with its
+`cosmetic/` subdirectory (`*.txt` and `scriptlets.json`; without one, only
+the content filters apply). Set it to an empty value to turn
 blocking off altogether. The package's wrapper sets it to the packaged lists
 when it is unset.
 
@@ -456,3 +472,12 @@ nothing is saved or logged.
   page, which WebKit does not preconnect (#532, #541). A load cut off
   twice shows "Loading <host> was interrupted" rather than the TLS page.
 - Single instance and `--new-tab` wait on a local transport for id_effect RPC.
+
+## Licence
+
+vwebbrowser is licensed under the GNU General Public License, version 3 or
+(at your option) any later version (GPL-3.0-or-later; see `LICENSE`). Only
+this crate is relicensed; the rest of the repository keeps its own licence.
+The package bundles uBlock Origin's scriptlet resources (GPL-3.0), which Nix
+fetches at build time from a pinned release (`default.nix`). Nothing is
+fetched at run time.

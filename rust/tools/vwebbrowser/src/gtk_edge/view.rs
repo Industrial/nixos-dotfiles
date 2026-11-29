@@ -718,10 +718,12 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_decide_policy(move |view, decision, kind| {
         let handled = internal::decide(view, &t, &s, decision, kind);
-        if !handled {
-            scripts_before(&s, view, decision, kind);
+        if handled {
+            return true;
         }
-        handled
+        scripts_before(&s, view, decision, kind);
+        // A host's first page this session waits for its scriptlets.
+        super::cosmetic::decide(&s, decision, kind)
     });
     shared.tags.borrow_mut().insert(view.clone(), tag.clone());
 

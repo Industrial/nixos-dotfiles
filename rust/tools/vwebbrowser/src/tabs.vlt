@@ -114,11 +114,11 @@ initial = State { tree = crate::tabtree::empty (), tabs = BTreeMap::new (), sele
 -- its last form's answer, and the store it reads and writes. `idle`: the
 -- IdleTicks each tab has been in the background for (idle_step).
 #[derive(Clone)]
-export data Tabs { export cell SubscriptionRef<State>, export typed crate::suggest::Typed, export lenience Ref<Guard>, export saved Ref<Option<Settings>>, export form Ref<crate::settingspage::Form>, export store crate::settings::SettingsStore, export idle Ref<BTreeMap<TabId, u64>>, export scripts crate::userscripts::Scripts }
+export data Tabs { export cell SubscriptionRef<State>, export typed crate::suggest::Typed, export lenience Ref<Guard>, export saved Ref<Option<Settings>>, export form Ref<crate::settingspage::Form>, export store crate::settings::SettingsStore, export idle Ref<BTreeMap<TabId, u64>>, export scripts crate::userscripts::Scripts, export cosmetic crate::cosmetic::Cosmetic }
 
 -- A fresh, empty Tabs; its settings store is in memory and empty.
 export fresh : Tabs
-fresh = Tabs { cell = SubscriptionRef::new (initial ()), typed = crate::suggest::fresh (), lenience = Ref::new (Guard::default ()), saved = Ref::new None, form = Ref::new (crate::settingspage::Form::default ()), store = crate::settings::memory_store (crate::settings::EnvVars::default ()) (BTreeMap::new ()), idle = Ref::new (BTreeMap::new ()), scripts = crate::userscripts::fresh () }
+fresh = Tabs { cell = SubscriptionRef::new (initial ()), typed = crate::suggest::fresh (), lenience = Ref::new (Guard::default ()), saved = Ref::new None, form = Ref::new (crate::settingspage::Form::default ()), store = crate::settings::memory_store (crate::settings::EnvVars::default ()) (BTreeMap::new ()), idle = Ref::new (BTreeMap::new ()), scripts = crate::userscripts::fresh (), cosmetic = crate::cosmetic::fresh () }
 
 -- A fresh Tabs whose settings store is `store`.
 export with_store : crate::settings::SettingsStore -> Tabs
@@ -1160,6 +1160,7 @@ switched_for st id host enabled =
   effect!
     ~crate::blocker::set_blocking_at::<TabsError>(host.clone(), enabled);
     ~each_cmd(on_host(&st, &host).into_iter().map(|tab| UiCmd::SetBlocking { tab, enabled }).collect());
+    ~cosmetic_switched(host.clone(), enabled);
     ~crate::log::info::<TabsError>(crate::blocker::switch_note(&host, enabled));
     ~nav_and(id, NavEvent::Reload, UiCmd::Reload(id))
 
@@ -1168,6 +1169,40 @@ unswitchable id =
   effect!
     ~cmd(UiCmd::SetBlocking { tab: id, enabled: true });
     ~debug_on(format!("tab {}: the page has no site to switch blocking for", id.id))
+
+-- Scriptlets and procedural filters (cosmetic.vlt): the engine, built once
+-- at start from the filter directory.
+cosmetic_loaded : Option<String> -> Effect<(), TabsError, TabsEnv>
+cosmetic_loaded dir =
+  effect!
+    let tabs = ~Tabs;
+    ~crate::cosmetic::load::<TabsError>(tabs.cosmetic.clone(), dir)
+
+-- A host's first page this session: its part of the group under its site
+-- switch (a store that cannot answer leaves it on), then the navigations
+-- the window holds for it go ahead.
+cosmetic_wanted : String -> Effect<Flow, TabsError, TabsEnv>
+cosmetic_wanted host =
+  effect!
+    let outcome = ~looked_up(Some(host.clone()));
+    let on = ~on_unless(outcome);
+    ~cosmetic_switched(host.clone(), on);
+    ~cmd(UiCmd::CosmeticDone(host));
+    Flow::Continue
+
+-- `host`'s part with its switch `on` (off: none); the group is sent only
+-- when that changed it, ahead of the load it is for.
+cosmetic_switched : String -> bool -> Effect<(), TabsError, TabsEnv>
+cosmetic_switched host on =
+  effect!
+    let tabs = ~Tabs;
+    let changed = ~crate::cosmetic::for_host::<TabsError>(tabs.cosmetic.clone(), host, on);
+    ~cosmetic_sent(changed)
+
+cosmetic_sent : Option<Vec<crate::ui::UserContent>> -> Effect<(), TabsError, TabsEnv>
+cosmetic_sent changed = case changed of
+  Some items -> cmd (UiCmd::SetUserContent { group = .to_string crate::cosmetic::GROUP, items })
+  None -> succeed (())
 
 each_cmd : Vec<UiCmd> -> Effect<(), TabsError, TabsEnv>
 each_cmd cmds = Stream::from_iterable cmds |> .run_for_each_effect cmd
@@ -2097,6 +2132,7 @@ handle event = case event of
   UiEvent::FilterReady { id, compiled, millis } -> filter_ready id compiled millis
   UiEvent::FilterFailed { id, why } -> warn_on ("filter list #{id} is not applied: #{why}")
   UiEvent::BlockingToggled id enabled -> toggled id enabled
+  UiEvent::CosmeticWanted host -> cosmetic_wanted (host.clone ())
   UiEvent::InternalPageRequested { tab, request, uri } -> internal_page tab request uri
   UiEvent::InternalAction { tab, uri } -> internal_action tab uri
   UiEvent::InternalRefused { tab, uri } -> refused_internal tab uri
@@ -2152,6 +2188,7 @@ start argv =
     ~cmd(UiCmd::Configure(view_config(&settings)));
     ~scripts_primed();
     ~crate::blocker::load::<TabsError>(settings.filter_dir.clone());
+    ~cosmetic_loaded(settings.filter_dir.clone());
     ~user_content_started();
     ~downloads_loaded();
     let restored = ~restore(argv.is_none());

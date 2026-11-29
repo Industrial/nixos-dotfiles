@@ -19,6 +19,9 @@
   libsoup_3,
   gst_all_1,
   fetchurl,
+  fetchFromGitHub,
+  runCommand,
+  nodejs,
 }: let
   # Ad and tracker blocking (src/blocker.vlt): EasyList and EasyPrivacy,
   # pinned to one commit of the lists' published branch, converted to WebKit
@@ -35,6 +38,22 @@
     easylist = filterList "easylist" "sha256-GUNKBAkN8TbtgUvoqyyy/wsrSynqlmeOvDhzi4qLSy4=";
     easyprivacy = filterList "easyprivacy" "sha256-Bo9x6sNCSisGN6stFM2mLkHCw8DCPZbXGCq6NwWhxPA=";
   };
+
+  # Scriptlets (`##+js(...)`, src/cosmetic.vlt): uBlock Origin's builtin
+  # scriptlets at a release tag, converted to adblock resources at build time
+  # by scriptlets.mjs (as Brave's packager does). Nothing is fetched at run
+  # time. uBlock Origin is GPL-3.0, as is this crate (GPL-3.0-or-later): the
+  # resources are injected into pages, not linked into the program. To update:
+  # a newer gorhill/uBlock tag and its hash.
+  ublock = fetchFromGitHub {
+    owner = "gorhill";
+    repo = "uBlock";
+    tag = "1.77.4"; # 2026-11-27
+    hash = "sha256-Hwb8zOJGt6E0P+8K9X0sV10zmPnESEMoarUwc1HVRvk=";
+  };
+  scriptletResources = runCommand "vwebbrowser-scriptlets-${ublock.tag}" {nativeBuildInputs = [nodejs];} ''
+    node ${./scriptlets.mjs} ${ublock} $out
+  '';
 in
   rustPlatform.buildRustPackage {
     pname = "vwebbrowser";
@@ -90,16 +109,22 @@ in
     postInstall = ''
       $out/bin/vwebbrowser-filtergen $out/share/vwebbrowser/filters \
         ${lib.concatStringsSep " " (lib.mapAttrsToList (name: list: "${name}=${list}") filterLists)}
+      # The raw lists and the scriptlets, for the engine the browser loads once
+      # at start (src/cosmetic.vlt): its scriptlets and procedural filters.
+      mkdir -p $out/share/vwebbrowser/filters/cosmetic
+      ${lib.concatStringsSep "\n" (lib.mapAttrsToList (name: list: "cp ${list} $out/share/vwebbrowser/filters/cosmetic/${name}.txt") filterLists)}
+      cp ${scriptletResources} $out/share/vwebbrowser/filters/cosmetic/scriptlets.json
     '';
     preFixup = ''
       gappsWrapperArgs+=(--set-default VWEBBROWSER_FILTER_DIR "$out/share/vwebbrowser/filters")
     '';
 
-    passthru = {inherit filterLists;};
+    passthru = {inherit filterLists ublock scriptletResources;};
 
     meta = {
       description = "A minimal WebKitGTK browser on Voltaic + id_effect";
-      license = lib.licenses.mit;
+      # GPL-3.0-or-later (LICENSE), with uBlock Origin's GPL-3.0 scriptlets bundled.
+      license = lib.licenses.gpl3Plus;
       mainProgram = "vwebbrowser";
       platforms = lib.platforms.linux;
     };
