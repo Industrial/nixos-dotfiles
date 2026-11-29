@@ -18,7 +18,12 @@ in
     # The fixtures are served over HTTPS only, by a CA the client trusts.
     httpsOnly = assay.eq [vhost.onlySSL vhost.addSSL vhost.forceSSL] [true false false];
     clientTrustsTheTestCa = assay.eq hasCa true;
-    siteTestResolves = assay.eq (builtins.elem ["site.test" "tracker.test"] (builtins.attrValues client.networking.hosts)) true;
+    siteTestResolves = assay.eq (builtins.elem ["site.test" "tracker.test" "untrusted.test"] (builtins.attrValues client.networking.hosts)) true;
+
+    # Error pages: untrusted.test has its own (self-signed) certificate, not
+    # the CA-signed site one; secret.html is behind basic auth.
+    untrustedHasItsOwnCertificate = assay.eq (lib.hasSuffix "/untrusted.pem" server.services.nginx.virtualHosts."untrusted.test".sslCertificate) true;
+    secretNeedsSignIn = assay.eq (vhost.locations."= /secret.html".basicAuthFile != null) true;
 
     # Blocking: the tracker is served over HTTPS too, so an allowed request
     # loads and only the filters can stop it.

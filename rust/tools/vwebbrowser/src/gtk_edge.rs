@@ -29,6 +29,7 @@
 
 mod bookmarks;
 mod downloads;
+mod failures;
 mod internal;
 mod pagetools;
 mod sidebar;
@@ -153,6 +154,8 @@ struct Shared {
     shield_sync: Cell<bool>,
     /// Which tabs show a bookmarked page (the star).
     stars: bookmarks::Stars,
+    /// Sign-in requests waiting for the user (and their dialogs).
+    auths: RefCell<failures::Auths>,
 }
 
 impl Shared {
@@ -377,6 +380,21 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
         UiCmd::FetchSource { tab, request } => {
             pagetools::fetch_source(&shared, view_of(reg, tab), request)
         }
+        UiCmd::ShowErrorPage { tab, uri, html } => {
+            if let Some(view) = view_of(reg, tab) {
+                failures::show(&shared, &view, &uri, &html);
+            }
+        }
+        UiCmd::AllowCertificate(tab) => {
+            if let Some(view) = view_of(reg, tab) {
+                failures::allow(&shared, &view);
+            }
+        }
+        UiCmd::AskCredentials {
+            key,
+            title,
+            message,
+        } => failures::ask(&shared, &w.window, key, &title, &message),
         UiCmd::Quit => {}
     }
 }
@@ -896,6 +914,7 @@ pub fn run(address: Option<String>) -> ExitCode {
         blocking: RefCell::new(view::Blocking::default()),
         shield_sync: Cell::new(false),
         stars: bookmarks::Stars::default(),
+        auths: RefCell::default(),
         tags: RefCell::new(HashMap::new()),
         requests: RefCell::new(HashMap::new()),
         downloads: downloads::Downloads::default(),

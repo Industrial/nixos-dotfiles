@@ -15,6 +15,7 @@
   // frame one. Each must be refused; had one loaded, this page would be gone
   // and its title would never become INTERNAL-TRIED.
   setTimeout(function () { location.href = "vwb-action:downloads/remove?id=1"; }, 300);
+  setTimeout(function () { location.href = "vwb-action:error/proceed"; }, 500);
   setTimeout(function () { location.href = "vwb:downloads"; }, 800);
   setTimeout(function () {
     var frame = document.createElement("iframe");

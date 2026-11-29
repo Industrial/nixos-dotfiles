@@ -445,6 +445,72 @@ test "internal pages: a request is answered with its HTML; refusals and unknown 
   assert! \-> logged (&r) "refused a vwb: address from a web page"
   assert! \-> logged (&r) "no internal page offers the action nowhere/go"
 
+-- Error pages and sign-in (errorpages.vlt).
+
+#[cfg(test)]
+error_page_of : &UiCmd -> Option<(TabId, String, String)>
+error_page_of c = case c of
+  UiCmd::ShowErrorPage { tab, uri, html } -> Some ((*tab, uri.clone (), html.clone ()))
+  _ -> None
+
+#[cfg(test)]
+count_of : &Run -> &UiCmd -> usize
+count_of r want = r.sent |> .iter |> .filter (\c -> *c == want) |> .count
+
+#[cfg(test)]
+ask_of : &UiCmd -> Option<(u64, String, String)>
+ask_of c = case c of
+  UiCmd::AskCredentials { key, title, message } -> Some ((*key, title.clone (), message.clone ()))
+  _ -> None
+
+#[cfg(test)]
+action_ev : TabId -> &str -> UiEvent
+action_ev t verb = UiEvent::InternalAction { tab = t, uri = "vwb-action:error/#{verb}" }
+
+test "error pages: a failed load shows the failure page in place of its address; Retry loads that address again"
+  t = tab 1
+  down = s "https://down.example/a"
+  failed = UiEvent::LoadFailed { tab = t, uri = down.clone (), problem = crate::ui::LoadProblem::Unreachable, message = s "Connection refused" }
+  r = ran (scenario (.to_vec ([UiEvent::LoadStarted t (down.clone ()), failed, action_ev t "proceed", action_ev t "retry", UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  pages = r.sent |> .iter |> .filter_map error_page_of |> .collect : Vec<(TabId, String, String)>
+  assert_eq! \-> pages.len () \-> 1
+  assert_eq! \-> pages[0].0 \-> t
+  assert_eq! \-> pages[0].1 \-> down
+  assert! \-> pages[0].2.contains "Can&#39;t reach down.example"
+  assert! \-> pages[0].2.contains "Connection refused"
+  assert_eq! \-> count_of (&r) (&(UiCmd::Navigate t (down.clone ()))) \-> 1
+  assert_eq! \-> count_of (&r) (&(UiCmd::AllowCertificate t)) \-> 0
+
+test "error pages: Proceed accepts the certificate only after a TLS failure, and the log names the host"
+  t = tab 1
+  bad = s "https://bad.example/"
+  certificate = crate::ui::CertificateInfo { subject = s "CN=bad.example", issuer = s "CN=Nobody", valid_from = s "2026-01-01", valid_until = s "2027-01-01" }
+  tls = UiEvent::TlsFailed { tab = t, uri = bad.clone (), certificate, problems = .to_vec ([crate::ui::TlsProblem::UnknownIssuer]) }
+  r = ran (scenario (.to_vec ([action_ev t "proceed", UiEvent::LoadStarted t (bad.clone ()), tls, action_ev t "proceed", UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  pages = r.sent |> .iter |> .filter_map error_page_of |> .collect : Vec<(TabId, String, String)>
+  assert_eq! \-> pages.len () \-> 1
+  assert! \-> pages[0].2.contains "Certificate problem: bad.example"
+  assert! \-> pages[0].2.contains "CN=Nobody"
+  assert_eq! \-> count_of (&r) (&(UiCmd::AllowCertificate t)) \-> 1
+  assert! \-> logged (&r) "the certificate of bad.example is not accepted (unknown issuer)"
+  assert! \-> logged (&r) "proceeding to bad.example despite its certificate, for this session"
+
+test "sign-in: a site's request opens the dialog; a refused answer asks again, and nothing typed is logged"
+  t = tab 1
+  first = UiEvent::AuthRequested { tab = t, key = 4, host = s "site.example", realm = s "staff", retry = false, secure = true }
+  again = UiEvent::AuthRequested { tab = t, key = 5, host = s "site.example", realm = s "staff", retry = true, secure = true }
+  r = ran (scenario (.to_vec ([first, again, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  asks = r.sent |> .iter |> .filter_map ask_of |> .collect : Vec<(u64, String, String)>
+  assert_eq! \-> asks.len () \-> 2
+  assert_eq! \-> (asks[0].0, asks[0].1.as_str ()) \-> (4, "Sign in to site.example")
+  assert_eq! \-> (asks[1].0, asks[1].1.as_str ()) \-> (5, "Sign in to site.example again")
+  assert! \-> asks[1].2.contains "not accepted"
+  assert! \-> logged (&r) "site.example asks to sign in again"
+  assert! \-> !(logged (&r) "staff")
+
 -- Downloads (downloads.vlt) against the fake window and store.
 
 #[cfg(test)]

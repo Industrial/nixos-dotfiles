@@ -17,7 +17,7 @@ use webkit6::{
     UserContentManager, WebView,
 };
 
-use super::{Shared, internal};
+use super::{Shared, failures, internal};
 use crate::pages::{self, Gate};
 use crate::ui::{FilterList, TabId, UiEvent, ViewConfig};
 
@@ -36,23 +36,99 @@ pub(super) struct Slot {
     id: Option<TabId>,
     waiting: Vec<Pending>,
     gate: Gatekeeper,
+    /// The certificate and address of the view's last TLS failure, for a
+    /// Proceed (`AllowCertificate`).
+    tls: Option<(gio::TlsCertificate, String)>,
 }
 
-/// What the internal-pages gate (`pages::gate`) knows about one view: whether
-/// its committed page is internal, the internal page the browser itself last
-/// asked it to load, and the one navigation the gate admitted, which the
-/// `vwb` scheme handler serves once.
+/// What the view's committed page may do through the gate.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Trust {
+    /// A web page: no internal page, no action.
+    #[default]
+    Web,
+    /// An internal (`vwb:`) page: its links and actions.
+    Internal,
+    /// An error page the browser generated (errorpages.vlt), shown under
+    /// the address that failed: its own `vwb-action:error/…` links only.
+    Generated,
+}
+
+/// What the internal-pages gate (`pages::gate`) knows about one view: what
+/// its committed page is trusted with, the internal page the browser itself
+/// last asked it to load, the one navigation the gate admitted (which the
+/// `vwb` scheme handler serves once), and the error page the browser is
+/// showing in place of an address (`generate`), whose load the program
+/// does not hear about: the tab stays failed.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(super) struct Gatekeeper {
-    trusted: bool,
+    trust: Trust,
     asked: Option<String>,
     admitted: Option<String>,
+    generated: Option<String>,
+    generating: bool,
 }
 
 impl Gatekeeper {
-    /// The page committed: internal pages are trusted, anything else is not.
-    pub(super) fn committed(&mut self, uri: &str) {
-        self.trusted = pages::is_internal(uri);
+    /// The browser shows a page it generated in place of `uri` (an error
+    /// page, `load_alternate_html`): the next load is that page.
+    pub(super) fn generate(&mut self, uri: &str) {
+        self.generated = Some(uri.to_string());
+        self.generating = false;
+    }
+
+    /// A load started; true when it is the generated page's (hidden from
+    /// the program). A second start is another load, which supersedes it.
+    pub(super) fn started(&mut self) -> bool {
+        if self.generated.is_some() && !self.generating {
+            self.generating = true;
+            true
+        } else {
+            self.generated = None;
+            self.generating = false;
+            false
+        }
+    }
+
+    /// The page committed; true when it is the generated page (hidden).
+    /// Only a commit of exactly the address it was generated for is that
+    /// page: anything else is judged by its own address, so a web page that
+    /// commits instead is never trusted. Internal pages are trusted.
+    pub(super) fn committed(&mut self, uri: &str) -> bool {
+        if self.generated.take().is_some_and(|g| g == uri) {
+            self.trust = Trust::Generated;
+            self.generating = true;
+            true
+        } else {
+            self.generating = false;
+            self.trust = if pages::is_internal(uri) {
+                Trust::Internal
+            } else {
+                Trust::Web
+            };
+            false
+        }
+    }
+
+    /// Whether the generated page's load is under way (its events hidden).
+    pub(super) fn generating(&self) -> bool {
+        self.generating
+    }
+
+    /// A load finished; true when it was the generated page's (hidden).
+    pub(super) fn finished(&mut self) -> bool {
+        std::mem::take(&mut self.generating)
+    }
+
+    /// Whether the committed page may go to `target` as a trusted page.
+    fn trusted_for(&self, target: &str) -> bool {
+        match self.trust {
+            Trust::Web => false,
+            Trust::Internal => true,
+            Trust::Generated => {
+                pages::action_of(target).is_some_and(|a| a.page == crate::errorpages::PAGE)
+            }
+        }
     }
 
     /// The browser loads `uri` in this view (the address bar, Ctrl+J).
@@ -66,7 +142,7 @@ impl Gatekeeper {
     pub(super) fn decide(&mut self, target: &str, back_forward: bool) -> Gate {
         let page = pages::page_of(target);
         let asked = self.asked.take().is_some_and(|a| Some(a) == page) || back_forward;
-        let verdict = pages::gate(target, self.trusted, asked);
+        let verdict = pages::gate(target, self.trusted_for(target), asked);
         if verdict == Gate::Load {
             self.admitted = page;
         }
@@ -87,6 +163,7 @@ impl Slot {
             id: Some(id),
             waiting: Vec::new(),
             gate: Gatekeeper::default(),
+            tls: None,
         }
     }
 
@@ -136,6 +213,16 @@ impl Tag {
     /// The view's gate state, briefly (never held across an emit).
     pub(super) fn gate<R>(&self, f: impl FnOnce(&mut Gatekeeper) -> R) -> R {
         f(&mut self.0.borrow_mut().gate)
+    }
+
+    /// Keep the view's last TLS failure (its certificate and address).
+    pub(super) fn tls_failed(&self, certificate: gio::TlsCertificate, uri: String) {
+        self.0.borrow_mut().tls = Some((certificate, uri));
+    }
+
+    /// The view's last TLS failure, once.
+    pub(super) fn take_tls_failure(&self) -> Option<(gio::TlsCertificate, String)> {
+        self.0.borrow_mut().tls.take()
     }
 
     pub(super) fn emit(&self, shared: &Shared, event: impl FnOnce(TabId) -> UiEvent + 'static) {
@@ -399,41 +486,40 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_load_changed(move |view, event| {
         let uri = text(view.uri());
+        // A generated error page's own load is not reported: the tab stays
+        // failed, and its machine knows the address to retry.
         match event {
-            LoadEvent::Started => t.emit(&s, move |id| UiEvent::LoadStarted(id, uri)),
+            // Each guard asks the gate once; a hidden event falls to `_`.
+            LoadEvent::Started if !t.gate(|g| g.started()) => {
+                t.emit(&s, move |id| UiEvent::LoadStarted(id, uri))
+            }
             LoadEvent::Redirected => t.emit(&s, move |id| UiEvent::LoadRedirected(id, uri)),
-            LoadEvent::Committed => {
-                t.gate(|g| g.committed(&uri));
+            LoadEvent::Committed if !t.gate(|g| g.committed(&uri)) => {
                 t.emit(&s, UiEvent::LoadCommitted)
             }
-            LoadEvent::Finished => t.emit(&s, UiEvent::LoadFinished),
+            LoadEvent::Finished if !t.gate(|g| g.finished()) => t.emit(&s, UiEvent::LoadFinished),
             _ => {}
         }
     });
 
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_estimated_load_progress_notify(move |view| {
-        let p = percent(view.estimated_load_progress());
-        t.emit(&s, move |id| UiEvent::Progress(id, p));
-    });
-
-    let (t, s) = (tag.clone(), shared.clone());
-    view.connect_load_failed(move |_, _, uri, error| {
-        // A load superseded by another (a click mid-load, Stop) is not a
-        // failure of the page.
-        if !error.matches(webkit6::NetworkError::Cancelled) {
-            let why = format!("{uri}: {}", error.message());
-            t.emit(&s, move |id| UiEvent::LoadFailed(id, why));
+        if !t.gate(|g| g.generating()) {
+            let p = percent(view.estimated_load_progress());
+            t.emit(&s, move |id| UiEvent::Progress(id, p));
         }
-        // WebKit's own error page still shows.
-        false
     });
 
     let (t, s) = (tag.clone(), shared.clone());
-    view.connect_load_failed_with_tls_errors(move |_, _, _, _| {
-        t.emit(&s, UiEvent::TlsError);
-        false
+    view.connect_load_failed(move |_, _, uri, error| failures::load_failed(&t, &s, uri, error));
+
+    let (t, s) = (tag.clone(), shared.clone());
+    view.connect_load_failed_with_tls_errors(move |_, uri, certificate, flags| {
+        failures::tls_failed(&t, &s, uri, certificate, flags)
     });
+
+    let (t, s) = (tag.clone(), shared.clone());
+    view.connect_authenticate(move |_, request| failures::authenticate(&t, &s, request));
 
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_web_process_terminated(move |_, _| t.emit(&s, UiEvent::WebProcessTerminated));
@@ -585,6 +671,49 @@ mod tests {
         assert!(!g.serve("vwb:downloads"), "an admission serves once");
         // A subresource (no navigation, so no admission) is never served.
         assert!(!g.serve("vwb:downloads"));
+    }
+
+    #[test]
+    fn a_generated_error_page_may_run_its_own_actions_only() {
+        let mut g = Gatekeeper::default();
+        g.committed("https://site.test/");
+        g.generate("https://bad.test/");
+        assert!(g.started(), "the generated page's start is hidden");
+        assert!(g.generating());
+        assert!(g.committed("https://bad.test/"), "and its commit");
+        assert!(g.finished(), "and its finish");
+        assert!(!g.generating());
+        assert_eq!(g.decide("vwb-action:error/proceed", false), Gate::Act);
+        assert_eq!(g.decide("vwb-action:error/retry", false), Gate::Act);
+        assert_eq!(
+            g.decide("vwb-action:downloads/remove?id=1", false),
+            Gate::Refuse
+        );
+        assert_eq!(g.decide("vwb:downloads", false), Gate::Refuse);
+        // The next page is judged by its own address again.
+        assert!(!g.started());
+        assert!(!g.committed("https://bad.test/"));
+        assert_eq!(g.decide("vwb-action:error/proceed", false), Gate::Refuse);
+    }
+
+    #[test]
+    fn a_web_page_can_never_run_proceed() {
+        // Committed as a web page: refused, and asking does not help.
+        let mut g = Gatekeeper::default();
+        g.committed("https://evil.test/");
+        assert_eq!(g.decide("vwb-action:error/proceed", false), Gate::Refuse);
+        g.ask("vwb-action:error/proceed");
+        assert_eq!(g.decide("vwb-action:error/proceed", false), Gate::Refuse);
+        // A web page that commits in place of the generated one (another
+        // address, or another load started after it) is not trusted.
+        g.generate("https://bad.test/");
+        assert!(!g.committed("https://evil.test/"));
+        assert_eq!(g.decide("vwb-action:error/proceed", false), Gate::Refuse);
+        g.generate("https://bad.test/");
+        assert!(g.started());
+        assert!(!g.started(), "a second load supersedes the generated one");
+        assert!(!g.committed("https://bad.test/"));
+        assert_eq!(g.decide("vwb-action:error/proceed", false), Gate::Refuse);
     }
 
     #[test]

@@ -47,6 +47,15 @@
 # bar, zoom, printing, fullscreen and the inspector are not visible in the
 # title; unit tests cover their pure parts.
 #
+# Error pages and sign-in (src/errorpages.vlt): flaky.html drops the
+# connection until the test creates /var/lib/vwb-up, so its first load shows
+# the failure page ("Can't reach site.test") and Retry loads it. untrusted.test
+# has a self-signed certificate: the TLS page ("Certificate problem: ..."),
+# Proceed loads it (PROCEED-OK), and after a restart it is refused again.
+# internal.html also tries vwb-action:error/proceed. secret.html is behind
+# basic auth: a wrong password brings the dialog back ("... again"), the right
+# one loads AUTH-OK, and the password is in no file the browser wrote.
+#
 # CI does not build VM tests on pull requests (only the STIG job, on main), so
 # this is run by hand, e.g. on drakkar through .tmp/vnla/vmtest.sh.
 {pkgs}: let
@@ -55,6 +64,8 @@
   host = "site.test";
   # Listed in the test filter list below (blocking.html asks it for an image).
   tracker = "tracker.test";
+  # Self-signed, by no CA the client trusts (the TLS error page).
+  untrusted = "untrusted.test";
 
   # A test CA and a leaf for site.test, generated at build time. GnuTLS
   # (glib-networking) wants the CA's basicConstraints and keyUsage explicit.
@@ -69,6 +80,11 @@
       "extendedKeyUsage=serverAuth" "subjectAltName=DNS:${host},DNS:${tracker}" > ext.cnf
     openssl x509 -req -in site.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
       -out site.pem -days 3650 -extfile ext.cnf
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+      -keyout untrusted.key -out untrusted.pem -days 3650 -subj "/CN=${untrusted}" \
+      -addext "subjectAltName=DNS:${untrusted}"
+    # secret.html's basic auth: alice / opensesame.
+    printf 'alice:%s\n' "$(openssl passwd -apr1 opensesame)" > htpasswd
   '';
 
   # The checked-in pages plus the binary fixtures, made here so nothing in the
@@ -130,6 +146,20 @@ in
           locations."= /tree.html".extraConfig = ''
             add_header Cache-Control no-store;
           '';
+          # The connection is dropped (no response) until the test is ready.
+          locations."= /flaky.html".extraConfig = ''
+            if (!-f /var/lib/vwb-up) { return 444; }
+          '';
+          locations."= /secret.html".basicAuthFile = "${certs}/htpasswd";
+        };
+        virtualHosts.${untrusted} = {
+          onlySSL = true;
+          sslCertificate = "${certs}/untrusted.pem";
+          sslCertificateKey = "${certs}/untrusted.key";
+          root = site;
+          # Never cached: after a restart the browser must meet the
+          # certificate again, not a stored response.
+          extraConfig = "add_header Cache-Control no-store;";
         };
         # The "tracker": pixel.gif, each request counted in its own log.
         virtualHosts.${tracker} = {
@@ -152,7 +182,7 @@ in
         memorySize = 3072;
         cores = 2;
       };
-      networking.hosts.${nodes.server.networking.primaryIPAddress} = [host tracker];
+      networking.hosts.${nodes.server.networking.primaryIPAddress} = [host tracker untrusted];
       security.pki.certificateFiles = ["${certs}/ca.pem"];
       fonts.packages = [pkgs.dejavu_fonts pkgs.noto-fonts];
       environment.variables.VWEBBROWSER_HARDWARE_ACCELERATION = "never";
@@ -181,7 +211,7 @@ in
                   retry(seen, timeout)
               except Exception:
                   # What the window and the browser said, for the failure.
-                  client.execute(f"echo 'window title: {title()}' >&2")
+                  client.execute("echo " + shlex.quote(f"window title: {title()}") + " >&2")
                   client.execute("cat /tmp/vwb.exit /tmp/vwb.log >&2")
                   client.execute("tail -n 40 /home/alice/.local/state/vwebbrowser/log >&2")
                   raise
@@ -469,5 +499,75 @@ in
           wait_title("Source: https://${host}/bookmark.html")
           client.screenshot("source")
           close_and_wait("Source:")
+
+      def error_action(tabs: int) -> None:
+          # A click on the page's empty right side gives it the focus; Tab
+          # walks its links (Retry first, then Proceed) and Return follows one.
+          click_page()
+          for _ in range(tabs):
+              key("Tab")
+          key("Return")
+
+      with subtest("a load that fails shows the failure page under its address; Retry loads it"):
+          as_alice_sql("delete from session_tabs")
+          client.succeed(as_alice("${launch} https://${host}/flaky.html >/dev/null 2>&1 &"))
+          wait_title("Can't reach ${host}")
+          client.screenshot("load-failed")
+          server.succeed("touch /var/lib/vwb-up")
+          error_action(1)
+          wait_title("RETRY-OK")
+          close_and_wait("RETRY-OK")
+
+      def sign_in(name: str, user: str, password: str) -> None:
+          # The dialog by its title, activated, then typed into: keys sent
+          # to another window do not reach it.
+          client.wait_until_succeeds(as_alice(f"xdotool search --name '^{name}$'"), timeout=120)
+          client.screenshot("sign-in")
+          client.succeed(as_alice(
+              f"sh -c 'w=$(xdotool search --name \"^{name}$\" | head -1);"
+              " xdotool windowactivate --sync $w || xdotool windowfocus --sync $w;"
+              f" xdotool type --delay 40 {user}; xdotool key Return;"
+              f" xdotool type --delay 40 {password}; xdotool key Return'"
+          ))
+
+      with subtest("sign-in: a wrong password asks again, the right one loads the page, and nothing keeps it"):
+          as_alice_sql("delete from session_tabs")
+          client.succeed(as_alice("${launch} https://${host}/secret.html >/dev/null 2>&1 &"))
+          sign_in("Sign in to ${host}", "alice", "wrong")
+          sign_in("Sign in to ${host} again", "alice", "opensesame")
+          wait_title("AUTH-OK")
+          close_and_wait("AUTH-OK")
+          client.fail("grep -rqs opensesame /home/alice/.local /home/alice/.cache")
+
+      untrusted_url = "https://${untrusted}/proceed.html"
+      tls_title = "Certificate problem: ${untrusted}"
+
+      def wait_tls_page() -> None:
+          # WebKit at times reports the refused certificate as a cancelled
+          # load, and nothing shows (follow-up issue): Ctrl+R until it does.
+          for _ in range(4):
+              try:
+                  retry(lambda _last: title() == tls_title, 30)
+                  return
+              except Exception:
+                  client.execute("echo " + shlex.quote(f"no TLS page yet ({title()}); reloading") + " >&2")
+                  key("ctrl+r")
+          wait_title(tls_title, timeout=30)
+
+      with subtest("an untrusted certificate shows the TLS page; Proceed loads the site, for this session only"):
+          as_alice_sql("delete from session_tabs")
+          client.succeed(as_alice(f"${launch} {untrusted_url} >/dev/null 2>&1 &"))
+          wait_tls_page()
+          client.screenshot("tls-error")
+          client.succeed(f"grep -q 'the certificate of ${untrusted} is not accepted (unknown issuer' {vwb_log}")
+          error_action(2)
+          wait_title("PROCEED-OK")
+          client.succeed(f"grep -q 'proceeding to ${untrusted} despite its certificate' {vwb_log}")
+          close_and_wait("PROCEED-OK")
+          # Never stored: after a restart the certificate is refused again.
+          as_alice_sql("delete from session_tabs")
+          client.succeed(as_alice(f"${launch} {untrusted_url} >/dev/null 2>&1 &"))
+          wait_tls_page()
+          close_and_wait("Certificate")
     '';
   }
