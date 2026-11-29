@@ -191,6 +191,26 @@ It also writes `https_only` and `clear_on_exit` from
 Set `hardware_acceleration = "never"` on a display without GL. With `always`,
 pages render blank there.
 
+### The settings page
+
+`vwb:settings` (type it in the address bar) edits every key above as a form
+field and saves the user file, `$XDG_CONFIG_HOME/vwebbrowser/config.toml`.
+
+- **Locked:** a key set by an `$XDG_CONFIG_DIRS` file (`/etc/xdg`, written by
+  the NixOS feature) is read-only with "Managed by your system", and so is a
+  key set by its environment variable. The page never writes a locked key, and
+  saving removes a system-set key from the user file, so the system's value is
+  the one in effect. A key added to the user file by hand still overrides
+  `/etc/xdg` (the order above is unchanged) until the page saves it.
+- **Safe writes:** an invalid field (a template without `{query}`, a relative
+  download folder) shows its error and nothing is written. Otherwise the file
+  is rendered, read back and resolved with every source, then written to a
+  temporary file beside it and renamed over it. Values equal to the system or
+  default ones are left out, so a later default still applies.
+- **Applies at once:** homepage, search, HTTPS-only, third-party cookies,
+  clear on exit, downloads and developer tools. Hardware acceleration applies
+  after a restart, and the page says so.
+
 The log is JSON lines in `$XDG_STATE_HOME/vwebbrowser/log` (default
 `~/.local/state`). URLs are reduced
 to their origin at info level.
@@ -287,7 +307,7 @@ opens a row, and Escape closes it.
 ## Internal pages
 
 The browser's own pages use the `vwb:` scheme (`vwb:downloads`,
-`vwb:history`, `vwb:bookmarks`, `vwb:source?tab=N`; settings come later). Their links to actions use
+`vwb:history`, `vwb:bookmarks`, `vwb:source?tab=N`, `vwb:settings`). Their links and forms to actions use
 `vwb-action:<page>/<verb>?<args>` (`src/pages.vlt`). A web page cannot open,
 frame or read a `vwb:` page, and cannot follow a `vwb-action:` link: every
 navigation passes a gate in WebKit's `decide-policy`, and the scheme is
