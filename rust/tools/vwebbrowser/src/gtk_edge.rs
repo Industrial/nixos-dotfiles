@@ -66,7 +66,8 @@ use crate::ui::{
     self, Container, TabId, Ui, UiCmd, UiEvent, UiEvents, UiPort, ViewConfig, WindowId, ZoomStep,
 };
 
-/// The application id (GApplication, the desktop entry, the Wayland app id).
+/// The application id (GApplication, the desktop entry, the Wayland app id,
+/// and the D-Bus name the first instance owns: single instance, #502).
 pub const APP_ID: &str = "io.github.Industrial.vwebbrowser";
 
 const WINDOW_TITLE: &str = "vwebbrowser";
@@ -438,6 +439,7 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
             return;
         }
         UiCmd::CloseWindow(window) => return close_window(reg, window),
+        UiCmd::PresentWindow(window) => return present_window(reg, window),
         UiCmd::MoveTabs { tabs, window } => return move_tabs(reg, &tabs, window),
         other => other,
     };
@@ -454,6 +456,13 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
     }
     let at = target(reg, &cmd);
     command_in(reg, at, cmd);
+}
+
+/// PresentWindow: the window up and focused (a remote open landed in it).
+fn present_window(reg: &Registry, window: WindowId) {
+    if let Some(w) = window_state(reg, window).and_then(|s| s.widgets.get().map(|w| w.window.clone())) {
+        w.present();
+    }
 }
 
 /// A new window (OpenWindow), current from now on, with the keymap and
@@ -765,6 +774,7 @@ fn command_in(reg: &mut Registry, at: WindowId, cmd: UiCmd) {
         UiCmd::OpenWindow { .. }
         | UiCmd::InWindow(_)
         | UiCmd::CloseWindow(_)
+        | UiCmd::PresentWindow(_)
         | UiCmd::MoveTabs { .. }
         | UiCmd::Quit => {}
     }
@@ -1433,9 +1443,81 @@ fn activate(app: &gtk::Application) {
     window.present();
 }
 
+/// The application, unique on the session bus: the first instance owns
+/// APP_ID, and a later one is remote (its `run_with_args` hands its argv to
+/// the first one's `command_line` and returns that one's status). With no
+/// session bus GApplication runs it as an instance of its own; a bus that
+/// refuses the registration gets a non-unique one.
+fn application() -> gtk::Application {
+    let unique = gtk::Application::builder()
+        .application_id(APP_ID)
+        .flags(gtk::gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+        .build();
+    match unique.register(None::<&gtk::gio::Cancellable>) {
+        Ok(()) => unique,
+        Err(e) => {
+            eprintln!("vwebbrowser: not single instance ({e}); running on its own");
+            gtk::Application::builder()
+                .application_id(APP_ID)
+                .flags(
+                    gtk::gio::ApplicationFlags::HANDLES_COMMAND_LINE
+                        | gtk::gio::ApplicationFlags::NON_UNIQUE,
+                )
+                .build()
+        }
+    }
+}
+
+/// A command line, in the first instance. Its own (main.rs parsed it, the
+/// root has its address) builds the window. Another invocation's becomes
+/// RemoteOpen, parsed by the same `start_of`: 0 once queued, 1 while this
+/// instance is quitting (the tabs would be lost), 2 for a usage error.
+/// Only this handler sends RemoteOpen; no page can.
+fn command_line(app: &gtk::Application, line: &gtk::gio::ApplicationCommandLine) -> glib::ExitCode {
+    if !line.is_remote() {
+        app.activate();
+        return glib::ExitCode::SUCCESS;
+    }
+    let args: Vec<String> = line
+        .arguments()
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let launch = match app::start_of(&args) {
+        Ok(app::Start::Browse(launch)) => launch,
+        // main.rs answers --help before it gets here.
+        Ok(app::Start::Help) => return glib::ExitCode::SUCCESS,
+        Err(_) => return glib::ExitCode::from(2),
+    };
+    let mut status = glib::ExitCode::FAILURE;
+    with_registry(|reg| {
+        if !reg.quitting {
+            reg.common.outbox.emit(UiEvent::RemoteOpen {
+                urls: launch.urls,
+                new_window: launch.new_window,
+            });
+            status = glib::ExitCode::SUCCESS;
+        }
+    });
+    status
+}
+
 /// The program: the root on tokio, GTK on this (the main) thread, and the
 /// root's exit as the process's (id_effect_cli's contract: 0 / 1 / 101 / 130).
-pub fn run(address: Option<String>) -> ExitCode {
+/// `args` is the whole command line, for GApplication: a second invocation
+/// hands it to the first and exits with the first one's answer, before any
+/// runtime, state or window of its own exists.
+pub fn run(launch: app::Launch, args: &[String]) -> ExitCode {
+    let app = application();
+    if app.is_remote() {
+        let status = app.run_with_args(args);
+        if status != glib::ExitCode::SUCCESS {
+            eprintln!(
+                "vwebbrowser: the running instance did not open it (it is closing?); try again"
+            );
+        }
+        return status.into();
+    }
     let runtime = match TokioRuntime::new_multi_thread() {
         Ok(rt) => rt,
         Err(e) => {
@@ -1446,11 +1528,8 @@ pub fn run(address: Option<String>) -> ExitCode {
     let events = ui::new_events();
     let live = Ui(Arc::new(GtkUi));
 
-    let app = gtk::Application::builder()
-        .application_id(APP_ID)
-        .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
-        .build();
     app.connect_activate(activate);
+    app.connect_command_line(command_line);
     let hold = app.hold();
     let common = Rc::new(Common {
         outbox: Outbox {
@@ -1509,11 +1588,24 @@ pub fn run(address: Option<String>) -> ExitCode {
     // interrupted and its finalizers run.
     // Tab machines run as processes on the same tokio executor.
     let node = ProcessNode::on_runtime(NodeName::new("vwebbrowser"), runtime.runtime().clone());
-    let root = app::program(address).provide_layer(app::live_layer(live, events, node));
+    let root = app::program(launch.urls.first().cloned())
+        .provide_layer(app::live_layer(live, events, node));
     let fiber = runtime.fork(root);
 
-    // GApplication must not see the URL: it would treat it as a file to open.
-    app.run_with_args::<&str>(&[]);
+    // The addresses after the first open as a remote open's would (the
+    // first window is new anyway: --new-window changes nothing here).
+    if let Some(rest) = launch.urls.get(1..).filter(|rest| !rest.is_empty()) {
+        with_registry(|reg| {
+            reg.common.outbox.emit(UiEvent::RemoteOpen {
+                urls: rest.to_vec(),
+                new_window: false,
+            });
+        });
+    }
+
+    // HANDLES_COMMAND_LINE: GApplication never opens the arguments as
+    // files; `command_line` gets them.
+    app.run_with_args(args);
 
     // `Quit` is sent from the root's own finalizer, before the layers are
     // released (the State store closes its database after it): a program

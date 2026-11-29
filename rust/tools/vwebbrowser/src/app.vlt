@@ -1,7 +1,10 @@
 -- The program, as one id_effect value over the window's two capabilities and
 -- the services behind them.
 --
---   vwebbrowser [ADDRESS]       (default: the homepage from the settings)
+--   vwebbrowser [--new-window] [ADDRESS...]   (default: the homepage)
+--
+-- A second invocation while one runs hands its command line to the first
+-- (gtk_edge: GApplication over D-Bus) as UiEvent::RemoteOpen, and exits 0.
 --
 -- The root sends the view settings, opens the first tab, then runs the Tabs
 -- service's supervised event consumer until the window closes or its last
@@ -28,32 +31,32 @@ import crate::downloads::Downloads
 import crate::tabs::Tabs
 import crate::ui::{Ui, UiCmd, UiEvents}
 
-export const USAGE : &str = "usage: vwebbrowser [ADDRESS]"
+export const USAGE : &str = "usage: vwebbrowser [--new-window] [ADDRESS...]"
 
--- What the command line asks for: an address for the first tab (None: the
--- homepage), or the usage text.
+-- What the command line asks for: the addresses to open (none: the
+-- homepage, or the saved session) and whether in a new window.
+export data Launch { export urls Vec<String>, export new_window bool }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- A launch, or the usage text.
 export data Start
-  = Browse (Option<String>)
+  = Browse Launch
   | Help
   deriving (Debug, Clone, PartialEq, Eq)
 
--- The command line (argv, program name first). More than one argument, or a
--- flag other than --help, is a usage error.
+-- The command line (argv, program name first): any number of addresses and
+-- --new-window. A flag other than those and --help is a usage error. The
+-- same parse runs in the first instance for a second one's command line
+-- (gtk_edge's command-line handler), so both agree on what it means.
 export start_of : &[String] -> Result<Start, AppError>
 start_of args =
   rest = args |> .iter |> .skip 1 |> .cloned |> .collect : Vec<String>
-  if rest.is_empty ()
-    Ok (Start::Browse None)
-  else if rest.len () > 1
-    Err (AppError::Usage ("expected at most one address, got #{rest.len ()}\n#{USAGE}"))
+  if rest |> .iter |> .any (\a -> a == "--help" || a == "-h")
+    Ok Start::Help
   else
-    one = rest[0].clone ()
-    if one == "--help" || one == "-h"
-      Ok Start::Help
-    else if one.starts_with "-"
-      Err (AppError::Usage ("unknown flag #{one}\n#{USAGE}"))
-    else
-      Ok (Start::Browse (Some one))
+    case rest |> .iter |> .find (\a -> a.starts_with "-" && *a != "--new-window") of
+      Some flag -> Err (AppError::Usage ("unknown flag #{flag}\n#{USAGE}"))
+      None -> Ok (Start::Browse (Launch { urls = rest |> .iter |> .filter (\a -> *a != "--new-window") |> .cloned |> .collect, new_window = rest |> .iter |> .any (\a -> a == "--new-window") }))
 
 -- Everything the program runs in.
 export type AppEnv = caps!(Ui, UiEvents, Settings, Log, State, ProcessNode, Tabs, Downloads)
@@ -299,14 +302,22 @@ blank_row id depth uri has_children = TabRow { id = tab id, depth, title = Strin
 homepage_vars : Vec<(String, String)>
 homepage_vars = .to_vec ([(s "VWEBBROWSER_HOMEPAGE", s "https://home.example/")])
 
-test "no argument opens the homepage; one argument is the first tab's address"
-  assert_eq! \-> start_of (&(argv (.to_vec (["vwebbrowser"])))) \-> Ok (Start::Browse None)
-  assert_eq! \-> start_of (&(argv (.to_vec (["vwebbrowser", "https://example.org"])))) \-> Ok (Start::Browse (Some (s "https://example.org")))
+#[cfg(test)]
+browse : Vec<&str> -> bool -> Result<Start, AppError>
+browse urls new_window = Ok (Start::Browse (Launch { urls = argv urls, new_window }))
 
-test "--help is help; two addresses or an unknown flag are usage errors"
+test "no argument opens the homepage; each argument is an address; --new-window anywhere"
+  assert_eq! \-> start_of (&(argv (.to_vec (["vwebbrowser"])))) \-> browse (Vec::new ()) false
+  assert_eq! \-> start_of (&(argv (.to_vec (["vwebbrowser", "https://example.org"])))) \-> browse (.to_vec (["https://example.org"])) false
+  assert_eq! \-> start_of (&(argv (.to_vec (["vwebbrowser", "a", "b"])))) \-> browse (.to_vec (["a", "b"])) false
+  assert_eq! \-> start_of (&(argv (.to_vec (["vwebbrowser", "a", "--new-window"])))) \-> browse (.to_vec (["a"])) true
+  assert_eq! \-> start_of (&(argv (.to_vec (["vwebbrowser", "--new-window"])))) \-> browse (Vec::new ()) true
+
+test "--help is help; an unknown flag is a usage error"
   assert_eq! \-> start_of (&(argv (.to_vec (["vwebbrowser", "--help"])))) \-> Ok Start::Help
-  assert! \-> matches!(start_of(&argv(vec!["vwebbrowser", "a", "b"])), Err(AppError::Usage(_)))
+  assert_eq! \-> start_of (&(argv (.to_vec (["vwebbrowser", "a", "-h"])))) \-> Ok Start::Help
   assert! \-> matches!(start_of(&argv(vec!["vwebbrowser", "--private"])), Err(AppError::Usage(_)))
+  assert! \-> matches!(start_of(&argv(vec!["vwebbrowser", "a", "--new-tab"])), Err(AppError::Usage(_)))
 
 test "startup: view settings, the homepage in tab 1, the tree; a closed window exits 0 after Quit"
   sc = with_vars (homepage_vars ()) (scenario (.to_vec ([UiEvent::WindowClosed])))
@@ -1838,3 +1849,34 @@ test "session restore brings back every saved window, each with its selected tab
 windowed_row : i64 -> Option<i64> -> &str -> bool -> i64 -> SqlRow
 windowed_row pos parent url selected w =
   SqlRow::from_pairs (.to_vec ([("pos", SqlValue::I64 pos), ("parent_pos", parent |> .map (\p -> SqlValue::I64 p) |> .unwrap_or SqlValue::Null), ("url", SqlValue::Text (s url)), ("title", SqlValue::Text ("T #{url}")), ("selected", SqlValue::I64 (flag selected)), ("collapsed", SqlValue::I64 0), ("win", SqlValue::I64 w)]))
+
+#[cfg(test)]
+remote : Vec<&str> -> bool -> UiEvent
+remote urls new_window = UiEvent::RemoteOpen { urls = argv urls, new_window }
+
+test "a remote open adds a selected tab per address to the focused window and raises it"
+  r = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([remote (.to_vec (["https://a.test/", "https://b.test/"])) false, UiEvent::WindowClosed]))))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = s "https://a.test/", load = true, container = String::new () }))
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 3, url = s "https://b.test/", load = true, container = String::new () }))
+  assert! \-> r.sent.contains (&(UiCmd::Select (tab 3)))
+  assert! \-> r.sent.contains (&(UiCmd::PresentWindow (win 1)))
+  assert! \-> !(r.sent |> .iter |> .any (\c -> matches!(c, UiCmd::OpenWindow { .. })))
+  assert! \-> logged (&r) "remote open: 2 tab(s) in window 1"
+
+test "a private window never receives a remote open: it goes to a normal window"
+  r = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([UiEvent::NewWindowRequested true, remote (.to_vec (["https://r.test/"])) false, UiEvent::WindowClosed]))))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::OpenWindow { window = win 2, private = true }))
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 3, url = s "https://r.test/", load = true, container = String::new () }))
+  entered = r.sent |> .iter |> .rposition (\c -> *c == UiCmd::InWindow (win 1)) |> .expect "window 1 became current"
+  opened = r.sent |> .iter |> .position (\c -> matches!(c, UiCmd::OpenTab { id, .. } if id.id == 3)) |> .expect "tab 3 was opened"
+  assert! \-> entered < opened
+  assert! \-> r.sent.contains (&(UiCmd::PresentWindow (win 1)))
+
+test "--new-window from a remote open: a new normal window with the homepage when no address is given"
+  r = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([remote (Vec::new ()) true, UiEvent::WindowClosed]))))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::OpenWindow { window = win 2, private = false }))
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = s "https://home.example/", load = true, container = String::new () }))
+  assert! \-> r.sent.contains (&(UiCmd::PresentWindow (win 2)))

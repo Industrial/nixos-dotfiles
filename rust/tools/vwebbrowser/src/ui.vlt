@@ -305,6 +305,8 @@ export data DropPlace
 --                  `window` from now on (until the next InWindow); a
 --                  command that names a tab is for that tab's window
 --   CloseWindow    the window `window` goes (its tabs were closed first)
+--   PresentWindow  the window `window` is raised and given the focus (a
+--                  RemoteOpen landed in it)
 --   MoveTabs       the tabs' views move, as they are, into `window`'s stack
 --   Quit           close every window and end the GTK main loop
 export data UiCmd
@@ -361,6 +363,7 @@ export data UiCmd
   | OpenWindow { window WindowId, private bool }
   | InWindow WindowId
   | CloseWindow WindowId
+  | PresentWindow WindowId
   | MoveTabs { tabs Vec<TabId>, window WindowId }
   | Quit
   deriving (Debug, Clone, PartialEq)
@@ -483,6 +486,13 @@ export data UiCmd
 -- private). MoveToWindowRequested moves the tab and its subtree into
 -- `window` (None: a new window). WindowClosed: every window is gone (the
 -- application is ending), which ends the program.
+--
+-- RemoteOpen: another `vwebbrowser` invocation (xdg-open, a link in
+-- another app) handed this instance its command line: `urls` (the raw
+-- arguments, through the omnibox as the first tab's address; none: the
+-- homepage) in new tabs, in a new window with `new_window`. Only the edge's
+-- GApplication command-line handler sends it, never a page. Private windows
+-- never receive it.
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -569,6 +579,7 @@ export data UiEvent
   | WindowFocused WindowId
   | NewWindowRequested bool
   | MoveToWindowRequested { tab TabId, window Option<WindowId> }
+  | RemoteOpen { urls Vec<String>, new_window bool }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all

@@ -40,10 +40,11 @@ and the user's own choice (LibreWolf) is the default again.
 ## Usage
 
 ```
-vwebbrowser [URL]
+vwebbrowser [--new-window] [URL...]
 ```
 
-With no URL it opens the homepage. The address bar takes a URL (`https`,
+With no URL it opens the homepage (or the saved session); with several, each
+in a tab of its own. The address bar takes a URL (`https`,
 `http`, `file`, `about` and the browser's own `vwb:` pages are allowed; a bare
 host such as `example.org` or `localhost:8080` gets `https://`) or a search.
 
@@ -60,6 +61,17 @@ Closing a tab promotes its children in its place. Closing runs the page's
 dialog, and staying keeps the tab. A page that neither closes nor asks within
 10 seconds is closed anyway. Closing the last tab, or the window, exits 0. A
 usage error exits 2, and a failure exits 1.
+
+**One instance.** While vwebbrowser runs, running it again (or `xdg-open` a
+link from another app, when it is the default browser) opens each URL as a
+new, selected tab in the running browser's focused window and raises that
+window; `--new-window` opens them in a new window instead, and no URL opens
+the homepage. The second process exits 0 once the running one has the URLs
+(1 if it is closing; a usage error is still 2, before it asks). Private
+windows never receive them: they go to a normal window, or to a new one.
+This is GApplication uniqueness on the session bus (the name is the app id,
+`io.github.Industrial.vwebbrowser`). With no session bus every run is a
+browser of its own.
 
 ## Shortcuts
 
@@ -669,7 +681,6 @@ nothing is saved or logged.
   preconnect off). The browser retries once by reloading the interrupted
   page, which WebKit does not preconnect (#532, #541). A load cut off
   twice shows "Loading <host> was interrupted" rather than the TLS page.
-- Single instance and `--new-tab` wait on a local transport for id_effect RPC.
 
 ## Licence
 

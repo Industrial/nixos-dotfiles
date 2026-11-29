@@ -102,6 +102,12 @@
 # log says so, and one WebKitWebProcess fewer runs); Ctrl+Tab back loads it
 # again (one more request for its page).
 #
+# Single instance (#502): with one running, a second `vwebbrowser URL` exits
+# 0 and the URL opens as a selected tab in the running one (its log says
+# "remote open"); `--new-window URL` opens it in a new window. Every other
+# subtest waits for /tmp/vwb.exit before it launches again, so each launch
+# is a fresh first instance.
+#
 # CI does not build VM tests on pull requests (only the STIG job, on main), so
 # this is run by hand, e.g. on drakkar through .tmp/vnla/vmtest.sh.
 #
@@ -112,6 +118,14 @@
   inherit (common) host tracker untrusted plain launch;
   # GTK 4.20+ reads the dark preference from here when no portal gives one.
   darkGtkSettings = pkgs.writeText "gtk-settings.ini" "[Settings]\ngtk-interface-color-scheme=dark\n";
+  # A second invocation (single instance, #502): the same session as
+  # `launch`, but it neither waits for nor records the browser's exit.
+  remote = pkgs.writeShellScript "vwebbrowser-remote" ''
+    export DISPLAY=:0 GDK_BACKEND=x11
+    export XDG_RUNTIME_DIR=/run/user/$(id -u)
+    export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+    ${pkgs.lib.getExe common.vwebbrowser} "$@"
+  '';
 in
   pkgs.testers.runNixOSTest {
     name = "vwebbrowser";
@@ -976,6 +990,26 @@ in
           key("ctrl+Tab")
           wait_title("BM-1", timeout=60)
           close_and_wait("BM-1")
+
+      with subtest("single instance: a second vwebbrowser opens its address as a tab in the running one and exits 0; --new-window opens a window (#502)"):
+          page("index.html", "INDEX-HTTPS-0")
+          client.succeed(as_alice("sh -c '${remote} https://${host}/nojs.html; echo $? > /tmp/vwb-remote.exit'"))
+          assert client.succeed("cat /tmp/vwb-remote.exit").strip() == "0"
+          wait_title("JS-ON")
+          client.wait_until_succeeds(f"grep -q 'remote open: 1 tab(s) in window 1' {vwb_log}", timeout=30)
+          # the first instance is still the one running
+          client.fail("test -e /tmp/vwb.exit")
+          client.succeed(as_alice("sh -c '${remote} --new-window https://${host}/hints.html; echo $? > /tmp/vwb-remote.exit'"))
+          assert client.succeed("cat /tmp/vwb-remote.exit").strip() == "0"
+          # icewm does not focus a window mapped with no startup token: the
+          # new window is found by its title, not as the active one.
+          client.wait_until_succeeds(as_alice("xdotool search --name '^HINTS-READY$'"), timeout=120)
+          client.wait_until_succeeds(f"grep -q 'remote open: 1 tab(s) in window 2' {vwb_log}", timeout=30)
+          assert window_named("JS-ON"), "window 1 is still there"
+          client.screenshot("remote-open")
+          client.succeed(as_alice("wmctrl -c HINTS-READY"))
+          client.wait_until_fails(as_alice("xdotool search --name '^HINTS-READY$'"), timeout=30)
+          close_and_wait("JS-ON")
 
       with subtest("beforeunload: Ctrl+W lets the page ask; Escape (stay) keeps the tab, past the 10 s watchdog"):
           page("unload.html", "UNLOAD-READY")
