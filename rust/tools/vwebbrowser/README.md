@@ -472,3 +472,12 @@ nothing is saved or logged.
   page, which WebKit does not preconnect (#532, #541). A load cut off
   twice shows "Loading <host> was interrupted" rather than the TLS page.
 - Single instance and `--new-tab` wait on a local transport for id_effect RPC.
+
+## Licence
+
+vwebbrowser is licensed under the GNU General Public License, version 3 or
+(at your option) any later version (GPL-3.0-or-later; see `LICENSE`). Only
+this crate is relicensed; the rest of the repository keeps its own licence.
+The package bundles uBlock Origin's scriptlet resources (GPL-3.0), which Nix
+fetches at build time from a pinned release (`default.nix`). Nothing is
+fetched at run time.

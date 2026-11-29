@@ -42,8 +42,8 @@
   # Scriptlets (`##+js(...)`, src/cosmetic.vlt): uBlock Origin's builtin
   # scriptlets at a release tag, converted to adblock resources at build time
   # by scriptlets.mjs (as Brave's packager does). Nothing is fetched at run
-  # time. uBlock Origin is GPL-3.0: the resources are data the browser injects
-  # into pages, shipped beside the MIT program, not linked into it. To update:
+  # time. uBlock Origin is GPL-3.0, as is this crate (GPL-3.0-or-later): the
+  # resources are injected into pages, not linked into the program. To update:
   # a newer gorhill/uBlock tag and its hash.
   ublock = fetchFromGitHub {
     owner = "gorhill";
@@ -123,8 +123,8 @@ in
 
     meta = {
       description = "A minimal WebKitGTK browser on Voltaic + id_effect";
-      # The program is MIT; the bundled uBlock Origin scriptlets are GPL-3.0.
-      license = [lib.licenses.mit lib.licenses.gpl3Only];
+      # GPL-3.0-or-later (LICENSE), with uBlock Origin's GPL-3.0 scriptlets bundled.
+      license = lib.licenses.gpl3Plus;
       mainProgram = "vwebbrowser";
       platforms = lib.platforms.linux;
     };

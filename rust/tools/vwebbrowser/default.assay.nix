@@ -55,7 +55,9 @@ in
     scriptletsBuiltFromThePin = assay.eq (lib.hasInfix (builtins.unsafeDiscardStringContext "scriptlets.mjs ${pkg.passthru.ublock}") pkg.passthru.scriptletResources.buildCommand) true;
     installsRawLists = assay.eq (lib.hasInfix "/share/vwebbrowser/filters/cosmetic/easylist.txt" pkg.postInstall) true;
     installsScriptlets = assay.eq (lib.hasInfix (builtins.unsafeDiscardStringContext "cp ${pkg.passthru.scriptletResources} $out/share/vwebbrowser/filters/cosmetic/scriptlets.json") pkg.postInstall) true;
-    namesTheBundledLicence = assay.eq (builtins.elem lib.licenses.gpl3Only pkg.meta.license) true;
+    # Relicensed GPL-3.0-or-later (owner, 2026-11-29) to ship the GPL-3.0
+    # uBlock Origin scriptlets; the manifest says the same.
+    licensedGpl3Plus = assay.eq [pkg.meta.license.spdxId manifest.package.license] ["GPL-3.0-or-later" "GPL-3.0-or-later"];
 
     linuxOnly =
       assay.eq [(builtins.all (lib.hasSuffix "-linux") pkg.meta.platforms) (builtins.elem "x86_64-linux" pkg.meta.platforms)] [true true];
