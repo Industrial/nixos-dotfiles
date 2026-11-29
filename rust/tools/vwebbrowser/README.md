@@ -325,13 +325,38 @@ opens a row, and Escape closes it.
 ## Internal pages
 
 The browser's own pages use the `vwb:` scheme (`vwb:downloads`,
-`vwb:history`, `vwb:bookmarks`, `vwb:source?tab=N`, `vwb:settings`). Their links and forms to actions use
+`vwb:history`, `vwb:bookmarks`, `vwb:source?tab=N`, `vwb:settings`,
+`vwb:scripts`). Their links and forms to actions use
 `vwb-action:<page>/<verb>?<args>` (`src/pages.vlt`). A web page cannot open,
 frame or read a `vwb:` page, and cannot follow a `vwb-action:` link: every
 navigation passes a gate in WebKit's `decide-policy`, and the scheme is
 registered as local, display-isolated and no-access. Internal pages run no
 script (their CSP forbids it), and everything they show from the web (file
 names, URLs) is escaped.
+
+## User scripts and styles
+
+Greasemonkey-style scripts and per-site CSS, from
+`$XDG_CONFIG_HOME/vwebbrowser` (default `~/.config/vwebbrowser`;
+`src/userscripts.vlt`):
+
+- `scripts/*.user.js` with a `// ==UserScript==` block: `@name`, `@match`
+  (Chrome match patterns; `@include` too when it is one), `@exclude` /
+  `@exclude-match`, `@run-at` (`document-start`, else the document's end),
+  `@noframes`. No `@match`: every web page. Scripts run in the page's own
+  JavaScript world, as Greasemonkey's `@grant none`; the `GM_*` APIs are not
+  provided.
+- `styles/<host>.css` applies to that host and the hosts under it;
+  `styles/*.user.css` by its own `==UserStyle==` block (the same keys), or on
+  every web page without one. Styles beat the page's own rules (user level).
+
+Only http, https and file pages can be matched, so nothing runs on `vwb:`
+pages. A file whose `@exclude` cannot be honoured (a glob that is not a match
+pattern), whose every `@match` is unusable, or that has no metadata block is
+not run. `vwb:scripts` lists every file with where it runs and what is wrong
+with it, and switches each one off or on (kept in the state database). The
+files are checked every 2 seconds; a change applies from each page's next
+load, with no restart.
 
 ## HTTPS-only
 

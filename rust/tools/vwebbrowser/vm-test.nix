@@ -654,6 +654,35 @@ in
           assert requests_for("/home.html") == homes + 1, "the unloaded tab did not load again"
           close_and_wait("HOME-OK")
 
+      with subtest("user scripts and styles: a script and a site style apply; Disable on vwb:scripts stops the script; a style changed on disk applies without a restart"):
+          cfg = "/home/alice/.config/vwebbrowser"
+          client.succeed(as_alice(f"mkdir -p {cfg}/scripts {cfg}/styles"))
+          client.succeed(as_alice(f"install -m 0644 ${./tests/fixtures/userscripts/mark.user.js} {cfg}/scripts/mark.user.js"))
+          client.succeed(as_alice(f"install -m 0644 ${./tests/fixtures/userscripts/site.test.css} {cfg}/styles/site.test.css"))
+          page("userscript.html", "US-SCRIPT-STYLE")
+          client.succeed(f"grep -q 'user scripts and styles: 2 active of 2, 0 with problems' {vwb_log}")
+          key("ctrl+l")
+          client.succeed(as_alice("xdotool type --delay 20 vwb:scripts"))
+          key("Return")
+          wait_title("User scripts and styles")
+          client.screenshot("userscripts")
+          # The page's first link is the script's Disable (files in name order).
+          key("Tab")
+          key("Return")
+          retry(lambda _last: as_alice_sql("select enabled from user_content where file = 'scripts/mark.user.js'") == "0", 60)
+          key("ctrl+l")
+          client.succeed(as_alice("xdotool type --delay 20 https://${host}/userscript.html"))
+          key("Return")
+          wait_title("US-NOSCRIPT-STYLE")
+          # Emptied on disk: the next poll sends the change, a reload applies it.
+          client.succeed(as_alice(f"sh -c ': > {cfg}/styles/site.test.css'"))
+          client.sleep(5)
+          key("F5")
+          wait_title("US-NOSCRIPT-NOSTYLE")
+          close_and_wait("US-NOSCRIPT-NOSTYLE")
+          client.succeed(f"rm -rf {cfg}/scripts {cfg}/styles")
+          as_alice_sql("delete from user_content")
+
       with subtest("beforeunload: Ctrl+W lets the page ask; Escape (stay) keeps the tab, past the 10 s watchdog"):
           page("unload.html", "UNLOAD-READY")
           click_page()

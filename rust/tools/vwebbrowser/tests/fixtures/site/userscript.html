@@ -1,0 +1,17 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>US-PLAIN</title></head>
+<body>
+<p id="p">User scripts and styles (src/userscripts.vlt): the user script
+mark.user.js marks the document at its start, the user style site.test.css
+colours this paragraph; once loaded, the page's title says which applied
+(vm-test.nix).</p>
+<script>
+window.addEventListener("load", () => {
+  const scripted = document.documentElement.dataset.vwb === "scripted";
+  const styled = getComputedStyle(document.getElementById("p")).color === "rgb(1, 2, 3)";
+  document.title = "US-" + (scripted ? "SCRIPT" : "NOSCRIPT") + "-" + (styled ? "STYLE" : "NOSTYLE");
+});
+</script>
+</body>
+</html>

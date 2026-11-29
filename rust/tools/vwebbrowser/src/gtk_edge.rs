@@ -30,6 +30,7 @@
 mod bookmarks;
 mod downloads;
 mod failures;
+mod injection;
 mod internal;
 mod pagetools;
 mod permissions;
@@ -158,6 +159,8 @@ struct Shared {
     rows: sidebar::Rows,
     /// Content filters (ad and tracker blocking), per tab.
     blocking: RefCell<view::Blocking>,
+    /// Injected scripts and style sheets, per group (`SetUserContent`).
+    injection: RefCell<injection::Injection>,
     /// Every wired view's tag (its tab and its internal-pages gate), for
     /// the handlers that only have the view (the scheme handler, `load`).
     tags: RefCell<HashMap<WebView, view::Tag>>,
@@ -383,6 +386,7 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
             sitepanel::cookie_policy(&session(reg), config.block_third_party_cookies);
         }
         UiCmd::LoadFilters(lists) => view::load_filters(&shared, lists),
+        UiCmd::SetUserContent { group, items } => injection::set(&shared, group, items),
         UiCmd::SetBlocking { tab, enabled } => {
             view::set_blocking(&shared, view_of(reg, tab).as_ref(), tab, enabled);
             if shared.selected.get() == Some(tab) {
@@ -1058,6 +1062,7 @@ pub fn run(address: Option<String>) -> ExitCode {
         stash: RefCell::new(HashMap::new()),
         rows: sidebar::Rows::default(),
         blocking: RefCell::new(view::Blocking::default()),
+        injection: RefCell::default(),
         shield_sync: Cell::new(false),
         stars: bookmarks::Stars::default(),
         history: RefCell::default(),
