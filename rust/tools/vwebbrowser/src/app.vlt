@@ -880,14 +880,14 @@ test "view source: Ctrl+U opens vwb:source?tab=N under the tab, selected; its pa
 -- Permissions (permissions.vlt) against the fake window and store.
 
 #[cfg(test)]
-ask_of : &UiCmd -> Option<(TabId, u64, String)>
-ask_of c = case c of
+permission_ask_of : &UiCmd -> Option<(TabId, u64, String)>
+permission_ask_of c = case c of
   UiCmd::AskPermission { tab, nonce, message } -> Some ((*tab, *nonce, message.clone ()))
   _ -> None
 
 #[cfg(test)]
 asks_sent : &Run -> Vec<(TabId, u64, String)>
-asks_sent r = r.sent |> .iter |> .filter_map ask_of |> .collect
+asks_sent r = r.sent |> .iter |> .filter_map permission_ask_of |> .collect
 
 #[cfg(test)]
 resolve_of : &UiCmd -> Option<(u64, bool)>
