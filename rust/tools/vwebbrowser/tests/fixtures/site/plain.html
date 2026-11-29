@@ -1,0 +1,16 @@
+<!doctype html>
+<!-- HTTPS-only: served over plain http only, by plain.test (the client's own
+     nginx; nothing listens for https there). The browser shows its
+     HTTPS-ONLY page first; Continue loads this over http: PLAIN-OK. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>PLAIN-LOADING</title>
+</head>
+<body>
+<p>Loaded over plain http, with consent.</p>
+<script>
+  document.title = location.protocol === "http:" ? "PLAIN-OK" : "FAIL-plain-" + location.protocol;
+</script>
+</body>
+</html>

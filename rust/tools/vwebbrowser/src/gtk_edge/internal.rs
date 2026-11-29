@@ -20,7 +20,7 @@ use gtk4 as gtk;
 use webkit6::prelude::*;
 use webkit6::{
     NavigationPolicyDecision, NavigationType, PolicyDecision, PolicyDecisionType, URISchemeRequest,
-    URISchemeResponse, WebContext,
+    URISchemeResponse, WebContext, WebView,
 };
 
 use super::Shared;
@@ -44,18 +44,37 @@ pub(super) fn register(shared: &Rc<Shared>) {
     context.register_uri_scheme(pages::SCHEME, move |request| requested(&s, request));
 }
 
+/// HTTPS-only: the https address to load in place of `uri`, unless the
+/// mode is off, `uri` is not a plain http page of a non-local site
+/// (`privacy::upgrade_of`), or its host was allowed over http.
+pub(super) fn upgraded(shared: &Shared, uri: &str) -> Option<String> {
+    let on = shared
+        .config
+        .borrow()
+        .as_ref()
+        .is_some_and(|c| c.https_only);
+    if !on {
+        return None;
+    }
+    let https = crate::privacy::upgrade_of(uri)?;
+    let host = crate::privacy::host_of(uri);
+    (!shared.http_allowed.borrow().contains(&host)).then_some(https)
+}
+
 /// `decide-policy` for one view: the gate for navigations; true when the
 /// edge decided (the navigation is ignored), false to let WebKit decide.
 pub(super) fn decide(
+    view: &WebView,
     tag: &Tag,
     shared: &Rc<Shared>,
     decision: &PolicyDecision,
     kind: PolicyDecisionType,
 ) -> bool {
     match kind {
-        PolicyDecisionType::NavigationAction | PolicyDecisionType::NewWindowAction => {
-            navigation(tag, shared, decision)
+        PolicyDecisionType::NavigationAction => {
+            navigation(tag, shared, decision) || upgrade(view, tag, shared, decision)
         }
+        PolicyDecisionType::NewWindowAction => navigation(tag, shared, decision),
         PolicyDecisionType::Response => super::downloads::response(decision),
         _ => false,
     }
@@ -93,6 +112,39 @@ fn navigation(tag: &Tag, shared: &Shared, decision: &PolicyDecision) -> bool {
             true
         }
     }
+}
+
+/// HTTPS-only for a navigation the gate let pass: a plain http target is
+/// ignored and its https address loaded in its place (HttpsUpgraded).
+/// WebKitGTK asks this for frames too and cannot tell them apart, so
+/// `Other` navigations (a frame's own load is one) are left to the
+/// main-frame check in `view::wire` (load-changed); a link or form in a
+/// frame is treated as the page's (README, known gaps).
+fn upgrade(view: &WebView, tag: &Tag, shared: &Shared, decision: &PolicyDecision) -> bool {
+    let Some(action) = decision
+        .downcast_ref::<NavigationPolicyDecision>()
+        .and_then(|d| d.navigation_action())
+    else {
+        return false;
+    };
+    if action.navigation_type() == NavigationType::Other && !action.is_redirect() {
+        return false;
+    }
+    let target = action
+        .request()
+        .and_then(|r| r.uri())
+        .map(|u| u.to_string())
+        .unwrap_or_default();
+    let Some(https) = upgraded(shared, &target) else {
+        return false;
+    };
+    decision.ignore();
+    tag.emit(shared, move |tab| UiEvent::HttpsUpgraded {
+        tab,
+        from: target,
+    });
+    super::view::load_as_is(shared, view, &https);
+    true
 }
 
 /// A `vwb:` request: the admitted navigation goes to the program to render;

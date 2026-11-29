@@ -80,13 +80,15 @@ requests and draws the bar.
 The button left of the address bar (its lock shows HTTPS) or Ctrl+I opens
 the panel for the selected tab's site:
 
-- the connection (encrypted, not encrypted, a file, a browser page);
+- the connection (encrypted, not encrypted, a file, a browser page; "Not
+  secure" for a certificate accepted with Proceed or http allowed by the
+  HTTPS-only page);
 - JavaScript on/off for the site (`site_settings.javascript`): each web view
   has its own WebKit settings, set for the target's site before every
   navigation, so the switch holds across tabs and restarts;
 - ad and tracker blocking, the same stored switch as the shield;
-- "Keep me logged in" (`site_settings.keep_logged_in`, kept for the
-  clear-on-exit of #488);
+- "Keep me logged in" (`site_settings.keep_logged_in`): its data survives
+  [Clear on exit](#clear-on-exit);
 - the third-party cookie rule, which is global: `block_third_party_cookies`
   (default on) plus Intelligent Tracking Prevention. WebKitGTK sets the
   cookie policy per session, so there is no per-site exception;
@@ -116,11 +118,16 @@ Settings are read from these sources, lowest priority first:
 | `download_dir` | `VWEBBROWSER_DOWNLOAD_DIR` | the XDG download directory, else `~/Downloads` (absolute) |
 | `download_ask` | `VWEBBROWSER_DOWNLOAD_ASK` | `false` (`true`: ask where to save each download) |
 | `block_third_party_cookies` | `VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES` | `true` (every site; tracking prevention is on regardless) |
+| `https_only` | `VWEBBROWSER_HTTPS_ONLY` | `true` (plain http page loads go to https; see [HTTPS-only](#https-only)) |
+| `clear_on_exit` | `VWEBBROWSER_CLEAR_ON_EXIT` | `true` (cookies, storage and caches go on exit, except kept sites; see [Clear on exit](#clear-on-exit)) |
 
 `search_template` must contain `{query}`. A malformed file is an error that
 names the file. On a host with `features.network.searx` enabled, the feature
 module writes `/etc/xdg/vwebbrowser/config.toml` with the local SearXNG
 (`http://localhost:4001/search?q={query}`). Otherwise the default is DuckDuckGo.
+It also writes `https_only` and `clear_on_exit` from
+`features.network.vwebbrowser.httpsOnly` and `.clearOnExit` (both default
+`true`).
 
 Set `hardware_acceleration = "never"` on a display without GL. With `always`,
 pages render blank there.
@@ -229,6 +236,31 @@ registered as local, display-isolated and no-access. Internal pages run no
 script (their CSP forbids it), and everything they show from the web (file
 names, URLs) is escaped.
 
+## HTTPS-only
+
+On by default (`https_only`). A plain `http://` page load is never made:
+the browser loads the `https://` address instead. That covers typed and
+restored addresses, links, forms, back and forward, and redirects
+(`decide-policy`), plus a script's main-frame navigation, which is stopped
+as it starts. Localhost, `*.localhost` and IP addresses are left alone.
+When the https load fails, the tab shows "HTTPS-ONLY: <host>" with Retry and
+"Continue to http (this session)". Continue lets that host load over http
+until the browser exits. It is never stored, and the site panel and its
+button say "Not secure" for it. The same goes for a site whose certificate
+was accepted with Proceed. `src/privacy.vlt` decides, and
+`src/gtk_edge/internal.rs` upgrades.
+
+## Clear on exit
+
+On by default (`clear_on_exit`). When the window closes, or its last tab
+does, WebKit's cookies, local storage, IndexedDB, caches and HSTS records go
+for every site except those marked "Keep me logged in" in the site panel.
+A record stays when a kept host is under its domain. History, bookmarks,
+site settings and the session are the browser's own SQLite store, so they
+stay. Exit waits at most 5 s for WebKit (an id_effect timeout). Past that,
+or if the clear fails, the log says so and the browser exits normally. If
+the store cannot list the kept sites, nothing is cleared (logged).
+
 ## Error pages and sign-in
 
 A page that does not load shows why (the site did not answer, no such file,
@@ -271,5 +303,10 @@ nothing is saved or logged.
 ## Known gaps (for 0.2)
 
 - Back and Forward are always enabled, even with no history.
+- WebKitGTK's `decide-policy` cannot tell a frame's navigation from the
+  page's. A link clicked inside an iframe to a site with JavaScript off
+  turns the page's JavaScript off until the next main-frame load. A plain
+  http link or form inside a frame is upgraded as a page load, and the tab
+  goes there.
 - `beforeunload` handlers do not run when a tab is closed.
 - Single instance and `--new-tab` wait on a local transport for id_effect RPC.

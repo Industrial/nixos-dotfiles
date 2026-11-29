@@ -22,9 +22,15 @@ use webkit6::{
 use super::Shared;
 use crate::ui::{SitePanel, TabId, UiEvent};
 
-/// The button's icon and tooltip, by how the page is connected.
-fn icon_of(uri: &str) -> (&'static str, &'static str) {
-    if uri.starts_with("https://") {
+/// The button's icon and tooltip, by how the page is connected:
+/// `overridden` when its site's certificate was accepted with Proceed.
+fn icon_of(uri: &str, overridden: bool) -> (&'static str, &'static str) {
+    if uri.starts_with("https://") && overridden {
+        (
+            "channel-insecure-symbolic",
+            "Site settings: not secure, certificate accepted manually (Ctrl+I)",
+        )
+    } else if uri.starts_with("https://") {
         (
             "channel-secure-symbolic",
             "Site settings: encrypted connection (Ctrl+I)",
@@ -52,7 +58,7 @@ pub(super) struct Panel {
 
 impl Panel {
     pub(super) fn build(shared: &Rc<Shared>) -> Self {
-        let (icon, tip) = icon_of("");
+        let (icon, tip) = icon_of("", false);
         let button = gtk::Button::from_icon_name(icon);
         button.set_tooltip_text(Some(tip));
         let popover = gtk::Popover::new();
@@ -73,8 +79,10 @@ impl Panel {
     }
 
     /// The icon for the selected tab's address.
-    pub(super) fn icon_for(&self, uri: &str) {
-        let (icon, tip) = icon_of(uri);
+    pub(super) fn icon_for(&self, shared: &Shared, uri: &str) {
+        let host = crate::privacy::host_of(uri);
+        let overridden = shared.overridden.borrow().contains(&host);
+        let (icon, tip) = icon_of(uri, overridden);
         self.button.set_icon_name(icon);
         self.button.set_tooltip_text(Some(tip));
     }
@@ -267,6 +275,60 @@ pub(super) fn clear(shared: &Rc<Shared>, session: &NetworkSession, host: String)
     );
 }
 
+/// ClearOnExit: every kind of data WebKit keeps (cookies, storage, caches,
+/// HSTS) for every site except the `keep` hosts (a record stays when a kept
+/// host belongs to it); answered with ExitDataCleared. History and
+/// bookmarks are the program's own store, which WebKit never sees.
+pub(super) fn clear_except(shared: &Rc<Shared>, session: &NetworkSession, keep: Vec<String>) {
+    let Some(manager) = session.website_data_manager() else {
+        shared.outbox.emit(UiEvent::ExitDataCleared {
+            removed: 0,
+            kept: 0,
+            error: Some("the session keeps no website data".to_string()),
+        });
+        return;
+    };
+    let s = Rc::clone(shared);
+    let m = manager.clone();
+    manager.fetch(
+        WebsiteDataTypes::ALL,
+        None::<&gtk::gio::Cancellable>,
+        move |fetched| {
+            let all = match fetched {
+                Ok(all) => all,
+                Err(e) => {
+                    s.outbox.emit(UiEvent::ExitDataCleared {
+                        removed: 0,
+                        kept: 0,
+                        error: Some(e.to_string()),
+                    });
+                    return;
+                }
+            };
+            let (kept, gone): (Vec<_>, Vec<_>) = all.into_iter().partition(|d| {
+                d.name()
+                    .is_some_and(|n| keep.iter().any(|host| belongs(host, &n)))
+            });
+            let (removed, kept) = (gone.len(), kept.len());
+            if removed == 0 {
+                s.outbox.emit(UiEvent::ExitDataCleared {
+                    removed,
+                    kept,
+                    error: None,
+                });
+                return;
+            }
+            remove(&m, &gone, move |result| {
+                s.outbox.emit(UiEvent::ExitDataCleared {
+                    removed,
+                    kept,
+                    error: result.err().map(|e| e.to_string()),
+                })
+            });
+        },
+    );
+}
+
 type Removed = Box<dyn FnOnce(Result<(), glib::Error>)>;
 
 /// webkit_website_data_manager_remove, which webkit6 0.6 does not bind
@@ -340,8 +402,21 @@ mod tests {
 
     #[test]
     fn the_icon_follows_the_connection() {
-        assert_eq!(icon_of("https://site.test/").0, "channel-secure-symbolic");
-        assert_eq!(icon_of("http://site.test/").0, "channel-insecure-symbolic");
-        assert_eq!(icon_of("vwb:history").0, "dialog-information-symbolic");
+        assert_eq!(
+            icon_of("https://site.test/", false).0,
+            "channel-secure-symbolic"
+        );
+        assert_eq!(
+            icon_of("https://site.test/", true).0,
+            "channel-insecure-symbolic"
+        );
+        assert_eq!(
+            icon_of("http://site.test/", false).0,
+            "channel-insecure-symbolic"
+        );
+        assert_eq!(
+            icon_of("vwb:history", false).0,
+            "dialog-information-symbolic"
+        );
     }
 }
