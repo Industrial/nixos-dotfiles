@@ -77,7 +77,7 @@ import crate::hints::{Followed, Step}
 -- `unloaded`: the window freed its view while it was idle; it is pending
 -- too, and its next selection makes a new view first.
 #[derive(Clone)]
-export data TabInfo { export title String, export uri String, export nav NavHandle, export state NavState, export pending bool, export visit Option<u64>, export asks Vec<crate::permissions::Ask>, export collapsed bool, export closing Option<Deferred<(), TabsError>>, export retried bool, export audio bool, export unloaded bool }
+export data TabInfo { export title String, export uri String, export nav NavHandle, export state NavState, export pending bool, export visit Option<u64>, export asks Vec<crate::permissions::Ask>, export collapsed bool, export closing Option<Deferred<(), TabsError>>, export retried bool, export audio bool, export unloaded bool, export container String }
 
 -- How long a page may take to answer a close (run its beforeunload handler,
 -- or ask the user) before it is taken as hung and closed anyway.
@@ -94,7 +94,7 @@ export const IDLE_TICK_SECS : u64 = 60
 
 -- A closed tab, as Ctrl+Shift+T reopens it: its address and title, its
 -- parent then (None: a top-level tab) and its index among its siblings.
-export data ClosedTab { export uri String, export title String, export parent Option<TabId>, export index usize }
+export data ClosedTab { export uri String, export title String, export parent Option<TabId>, export index usize, export container String }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- How many closed tabs are remembered (the oldest is forgotten first).
@@ -205,7 +205,7 @@ row_of st id =
   depth = crate::tabtree::depth_of (&st.tree) id |> .unwrap_or 0
   has_children = !(crate::tabtree::children_of (&st.tree) id).is_empty ()
   crashed = matches!(info.state, NavState::Crashed { .. })
-  Some (TabRow { id, depth, title = info.title.clone (), uri = info.uri.clone (), loading = crate::nav::is_loading (&info.state), progress = crate::nav::progress_fraction (&info.state), crashed, has_children, collapsed = info.collapsed && has_children, unloaded = info.pending })
+  Some (TabRow { id, depth, title = info.title.clone (), uri = info.uri.clone (), loading = crate::nav::is_loading (&info.state), progress = crate::nav::progress_fraction (&info.state), crashed, has_children, collapsed = info.collapsed && has_children, unloaded = info.pending, container = info.container.clone () })
 
 -- One IdleTick: each tab's count of ticks in the background, and the tabs
 -- due to unload (more than `after` ticks; `after` 0: none, and no counts).
@@ -256,10 +256,20 @@ chosen current id select =
 
 -- `st` with a new tab for `uri`, and the tab's id.
 export opened : &State -> Option<TabId> -> String -> NavHandle -> bool -> (State, TabId)
-opened st parent uri nav select =
+opened st parent uri nav select = opened_in st parent (inherited st parent) uri nav select
+
+-- The container of a new tab under `parent`: the parent's (a child tab
+-- inherits it; WebKit shares a related view's session anyway), Default at
+-- the top level.
+export inherited : &State -> Option<TabId> -> String
+inherited st parent = parent |> .and_then (\p -> st.tabs.get (&p)) |> .map (\i -> i.container.clone ()) |> .unwrap_or_default
+
+-- `opened`, in the container `container`.
+export opened_in : &State -> Option<TabId> -> String -> String -> NavHandle -> bool -> (State, TabId)
+opened_in st parent container uri nav select =
   (tree, id) = placed (&st.tree) parent
   mut tabs = st.tabs.clone ()
-  tabs.insert id (TabInfo { title = String::new (), uri, nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None, retried = false, audio = false, unloaded = false })
+  tabs.insert id (TabInfo { title = String::new (), uri, nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None, retried = false, audio = false, unloaded = false, container })
   (State { tree, tabs, selected = chosen st.selected id select, closed = st.closed.clone () }, id)
 
 -- The selection once `closed` is closed: `after` if it was the selected one.
@@ -281,7 +291,7 @@ closed st id =
   mut tabs = st.tabs.clone ()
   info = (tabs.remove (&id) |> .ok_or (TabsError::Stale id))?
   selected = kept st.selected id after
-  gone = ClosedTab { uri = info.uri.clone (), title = info.title.clone (), parent = crate::tabtree::parent_of (&st.tree) id, index = crate::tabtree::index_in_parent (&st.tree) id |> .unwrap_or 0 }
+  gone = ClosedTab { uri = info.uri.clone (), title = info.title.clone (), parent = crate::tabtree::parent_of (&st.tree) id, index = crate::tabtree::index_in_parent (&st.tree) id |> .unwrap_or 0, container = info.container.clone () }
   Ok ((State { tree, tabs, selected, closed = remembered (&st.closed) gone }, selected, info))
 
 -- `stack` with `gone` on top, the oldest dropped past MAX_CLOSED.
@@ -300,7 +310,7 @@ export reopened_in : &State -> &ClosedTab -> NavHandle -> (State, TabId)
 reopened_in st gone nav =
   (tree, id) = crate::tabtree::open_at (&st.tree) gone.parent gone.index
   mut tabs = st.tabs.clone ()
-  tabs.insert id (TabInfo { title = gone.title.clone (), uri = gone.uri.clone (), nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None, retried = false, audio = false, unloaded = false })
+  tabs.insert id (TabInfo { title = gone.title.clone (), uri = gone.uri.clone (), nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None, retried = false, audio = false, unloaded = false, container = gone.container.clone () })
   mut stack = st.closed.clone ()
   stack.truncate (stack.len () |> .saturating_sub 1)
   (State { tree, tabs, selected = Some id, closed = stack }, id)
@@ -369,8 +379,8 @@ restored_state saved machines select =
     id = row.0.0
     tab = row.0.1
     load = selected == Some id
-    tabs.insert id (TabInfo { title = tab.title.clone (), uri = tab.url.clone (), nav = row.1, state = NavState::Blank, pending = !load, visit = None, asks = Vec::new (), collapsed = tab.collapsed, closing = None, retried = false, audio = false, unloaded = false })
-    cmds.push (UiCmd::OpenTab { id, url = tab.url.clone (), load })
+    tabs.insert id (TabInfo { title = tab.title.clone (), uri = tab.url.clone (), nav = row.1, state = NavState::Blank, pending = !load, visit = None, asks = Vec::new (), collapsed = tab.collapsed, closing = None, retried = false, audio = false, unloaded = false, container = String::new () })
+    cmds.push (UiCmd::OpenTab { id, url = tab.url.clone (), load, container = String::new () })
     cmds.push (UiCmd::SetAddress id (tab.url.clone ()))
   if selected is Some s
     cmds.push (UiCmd::Select s)
@@ -435,17 +445,68 @@ open parent uri select =
     ~store(next);
     id
 
+-- `open`, a top-level tab in the container `key`.
+open_in : String -> String -> Effect<TabId, TabsError, TabsEnv>
+open_in key uri =
+  effect!
+    let node = ~ProcessNode;
+    let st = ~now();
+    let machine = crate::nav::start(&node, NavState::Blank);
+    let (next, id) = opened_in(&st, None, key, uri, machine, true);
+    ~store(next);
+    id
+
+-- The OpenTab for `id`, in the tab's container.
+view_cmd : TabId -> String -> bool -> Effect<(), TabsError, TabsEnv>
+view_cmd id url load =
+  effect!
+    let st = ~now();
+    let container = inherited(&st, Some(id));
+    ~cmd(UiCmd::OpenTab { id, url, load, container })
+
 -- A top-level tab for `url`, selected.
 open_top : String -> Effect<Flow, TabsError, TabsEnv>
 open_top url =
   effect!
     let id = ~open(None, url.clone(), true);
     ~primed(id, url.clone());
-    ~cmd(UiCmd::OpenTab { id, url, load: true });
+    ~view_cmd(id, url, true);
     ~cmd(UiCmd::Select(id));
     let st = ~now();
     ~render(st);
     Flow::Continue
+
+-- A top-level tab for `url` in the container `key`, selected.
+top_in : String -> String -> Effect<Flow, TabsError, TabsEnv>
+top_in key url =
+  effect!
+    let id = ~open_in(key.clone(), url.clone());
+    ~primed(id, url.clone());
+    ~view_cmd(id, url, true);
+    ~cmd(UiCmd::Select(id));
+    let st = ~now();
+    ~render(st);
+    ~crate::log::info::<TabsError>(format!("tab {} opened in container {}", id.id, if key.is_empty() { crate::containers::DEFAULT_NAME } else { key.as_str() }));
+    Flow::Continue
+
+-- "New tab in" (the container menu, the palette): the homepage in a new
+-- top-level tab in the container `key`, the address bar focused.
+new_tab_in : String -> Effect<Flow, TabsError, TabsEnv>
+new_tab_in key =
+  effect!
+    let settings = ~live_settings();
+    let flow = ~top_in(key, settings.homepage.clone());
+    ~cmd(UiCmd::FocusAddress);
+    flow
+
+-- "Reopen in" (the palette): the tab's address in a new top-level tab in
+-- the container `key`. Its history stays with the old tab.
+reopen_in : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
+reopen_in tab key =
+  effect!
+    let st = ~now();
+    let info = info_of(&st, tab)?;
+    ~top_in(key, info.uri.clone())
 
 -- Ctrl+T: the homepage in a new top-level tab, the address bar focused.
 new_tab : Effect<Flow, TabsError, TabsEnv>
@@ -602,7 +663,7 @@ shown st id =
 viewed : TabId -> Option<TabInfo> -> Effect<(), TabsError, TabsEnv>
 viewed id info = case info of
   Some i -> if i.unloaded
-    cmd (UiCmd::OpenTab { id, url = i.uri.clone (), load = false })
+    cmd (UiCmd::OpenTab { id, url = i.uri.clone (), load = false, container = i.container.clone () })
   else
     succeed (())
   None -> succeed (())
@@ -685,7 +746,7 @@ reopened st gone =
     let (next, id) = reopened_in(&st, &gone, machine);
     ~store(next.clone());
     ~primed(id, gone.uri.clone());
-    ~cmd(UiCmd::OpenTab { id, url: gone.uri.clone(), load: true });
+    ~view_cmd(id, gone.uri.clone(), true);
     ~cmd(UiCmd::Select(id));
     ~render(next);
     Flow::Continue
@@ -1099,7 +1160,8 @@ palette_typed tab seq text =
     let settings = ~live_settings();
     // The keys in effect, so a remapped action shows its own key.
     let (keymap, _) = crate::keymap::effective(&settings.keys);
-    let items = crate::palette::items(&keymap, &open_tabs(&st), tab, &found, &text);
+    let rows = crate::containers::palette_rows(&crate::containers::listed(&settings), &inherited(&st, Some(tab)));
+    let items = crate::palette::items_with(&keymap, &open_tabs(&st), tab, &found, rows, &text);
     ~cmd(UiCmd::ShowPalette { seq, items });
     Flow::Continue
 
@@ -1179,7 +1241,7 @@ hints_child tab url =
     ~hints_ended(tab, None);
     let id = ~open(Some(tab), url.clone(), false);
     ~primed(id, url.clone());
-    ~cmd(UiCmd::OpenTab { id, url, load: true });
+    ~view_cmd(id, url, true);
     let st = ~now();
     ~render(st);
     Flow::Continue
@@ -1591,8 +1653,17 @@ clear_site id =
 
 clear_for : TabId -> Option<String> -> Effect<Flow, TabsError, TabsEnv>
 clear_for id host = case host of
-  Some h -> sent (UiCmd::ClearSiteData h)
+  Some h -> clear_in id h
   None -> debug_on (format! ("tab {}: the page has no site to clear data for", id.id))
+
+-- The site's data in the tab's own container only (each container keeps
+-- its own cookies and storage).
+clear_in : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
+clear_in id host =
+  effect!
+    let st = ~now();
+    let container = inherited(&st, Some(id));
+    ~sent(UiCmd::ClearSiteData { host, container })
 
 -- The edge cleared the site's data: its open tabs reload without it.
 site_cleared : String -> usize -> Option<String> -> Effect<Flow, TabsError, TabsEnv>
@@ -1638,7 +1709,7 @@ view_source origin =
     info_of(&st, origin)?;
     let url = crate::pagetools::source_href(origin);
     let id = ~open(Some(origin), url.clone(), true);
-    ~cmd(UiCmd::OpenTab { id, url, load: true });
+    ~view_cmd(id, url, true);
     ~cmd(UiCmd::Select(id));
     let next = ~now();
     ~render(next);
@@ -2025,8 +2096,10 @@ settings_saved args =
     let saved = ~crate::settingspage::save_now::<TabsError>(tabs.store.clone(), args, Settings::clone(&before));
     ~tabs.form.set::<TabsError, HNil>(saved.form.clone());
     let rekeyed = saved.settings.as_ref().filter(|s| s.keys != before.keys).map(|s| s.keys.clone());
+    let recontained = saved.settings.as_ref().filter(|s| s.containers != before.containers).map(crate::containers::listed);
     ~settings_applied(saved.settings, saved.form.notice.unwrap_or_default());
     ~keymap_rekeyed(rekeyed);
+    ~containers_changed(recontained);
     ~refresh_page(crate::settingspage::PAGE);
     Flow::Continue
 
@@ -2040,6 +2113,34 @@ keymap_primed =
     let s = ~live_settings();
     let keys = if s.keys.is_empty() { None } else { Some(s.keys.clone()) };
     ~keymap_rekeyed(keys)
+
+-- Containers (containers.vlt) to the window: at start only when any are
+-- configured (the edge starts with none); after a save whenever the list
+-- changed (an empty one too), the tree shown again for the colours.
+containers_primed : Effect<(), TabsError, TabsEnv>
+containers_primed =
+  effect!
+    let s = ~live_settings();
+    ~containers_listed(crate::containers::listed(&s))
+
+containers_listed : Vec<crate::ui::Container> -> Effect<(), TabsError, TabsEnv>
+containers_listed cs =
+  if cs.is_empty ()
+    succeed (())
+  else
+    cmd (UiCmd::SetContainers cs)
+
+containers_changed : Option<Vec<crate::ui::Container>> -> Effect<(), TabsError, TabsEnv>
+containers_changed cs = case cs of
+  Some list -> containers_shown list
+  None -> succeed (())
+
+containers_shown : Vec<crate::ui::Container> -> Effect<(), TabsError, TabsEnv>
+containers_shown list =
+  effect!
+    ~cmd(UiCmd::SetContainers(list));
+    let st = ~now();
+    ~render(st)
 
 keymap_rekeyed : Option<BTreeMap<String, Vec<String>>> -> Effect<(), TabsError, TabsEnv>
 keymap_rekeyed keys = case keys of
@@ -2324,6 +2425,8 @@ handle event = case event of
   UiEvent::ChildRequested { parent, nonce, uri } -> adopt_child parent nonce uri
   UiEvent::PageClosed id -> close_tab id
   UiEvent::NewTabRequested -> new_tab ()
+  UiEvent::NewTabInRequested key -> new_tab_in key
+  UiEvent::ReopenInRequested { tab, container } -> reopen_in tab container
   UiEvent::CloseRequested id -> close_requested id
   UiEvent::CloseAsked id -> close_asked id
   UiEvent::CloseOverdue id -> close_overdue id
@@ -2411,6 +2514,7 @@ start argv =
     ~scripts_primed();
     ~darkmode_primed();
     ~keymap_primed();
+    ~containers_primed();
     ~crate::blocker::load::<TabsError>(settings.filter_dir.clone());
     ~cosmetic_loaded(settings.filter_dir.clone());
     ~user_content_started();
@@ -2634,7 +2738,7 @@ save_noted outcome = case outcome of
 
 #[cfg(test)]
 gone : usize -> ClosedTab
-gone n = ClosedTab { uri = "https://x.test/#{n}", title = String::new (), parent = None, index = n }
+gone n = ClosedTab { uri = "https://x.test/#{n}", title = String::new (), parent = None, index = n, container = String::new () }
 
 test "the closed-tab stack keeps the newest MAX_CLOSED"
   mut stack = Vec::new () : Vec<ClosedTab>

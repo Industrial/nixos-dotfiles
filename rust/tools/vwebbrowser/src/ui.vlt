@@ -81,11 +81,15 @@ export data Suggestion { export title String, export url String, export kind Sug
 
 -- What choosing a command-palette row does (palette.vlt): run a keymap
 -- action (the edge does it as the shortcut would), switch to an open tab,
--- or load an address (a bookmark, a visit) in the selected tab.
+-- or load an address (a bookmark, a visit) in the selected tab; open a new
+-- tab in a container, or reopen the selected tab's address in one (by
+-- container key, "" for Default).
 export data Pick
   = Run Action
   | SwitchTo TabId
   | Load String
+  | NewTabIn String
+  | ReopenIn String
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- One palette row: its name, a second line (the keys, the address) and
@@ -154,9 +158,17 @@ export data SitePanel { export host Option<String>, export connection String, ex
 -- tab); `progress` is the load bar's fill, 0.0..=1.0, while loading;
 -- `collapsed`: a tab with children whose branch is folded away.
 -- `unloaded`: its page is not loaded (restored and not yet selected, or
--- unloaded while idle); the sidebar dims it.
-export data TabRow { export id TabId, export depth usize, export title String, export uri String, export loading bool, export progress Option<f64>, export crashed bool, export has_children bool, export collapsed bool, export unloaded bool }
+-- unloaded while idle); the sidebar dims it. `container`: the key of the
+-- tab's container ("" for Default; the sidebar shows the others' colour).
+export data TabRow { export id TabId, export depth usize, export title String, export uri String, export loading bool, export progress Option<f64>, export crashed bool, export has_children bool, export collapsed bool, export unloaded bool, export container String }
   deriving (Debug, Clone, PartialEq)
+
+-- A container as the window knows it (settings.vlt `[[containers]]`):
+-- `key` names its own network session (cookies, storage, cache), `name`
+-- and `colour` (#rgb / #rrggbb) are for the menu and the sidebar stripe.
+-- The Default container (key "") is implicit and never listed.
+export data Container { export key String, export name String, export colour String }
+  deriving (Debug, Clone, PartialEq, Eq)
 
 -- The whole tab tree as the sidebar shows it: rows in depth-first order
 -- (a tab, then its children, then its next sibling), and the selected tab.
@@ -176,7 +188,11 @@ export data DropPlace
 --
 --   OpenTab        a new web view for `id`, loading `url` when `load` (a
 --                  restored tab that is not selected is made unloaded: it
---                  loads by a Navigate the first time it is selected)
+--                  loads by a Navigate the first time it is selected), in
+--                  the network session of `container` (a key; "" Default)
+--   SetContainers  the configured containers (the whole list, replacing
+--                  the last one; sent only when there are any): the menu,
+--                  the sidebar colours and ClearOnExit follow it
 --   AdoptChild     the view the edge made for a ChildRequested (stashed
 --                  under `nonce`) is the tab `id` from now on
 --   TryClose       ask the tab's page to close: its beforeunload handler
@@ -241,12 +257,15 @@ export data DropPlace
 --                  set, replacing the last one. Every view follows it
 --                  before each navigation (and at once for its page)
 --   ClearSiteData  remove the cookies, storage and caches WebKit keeps for
---                  the site `host`; answered by SiteDataCleared
+--                  the site `host` in `container`'s session (the panel's
+--                  tab's); answered by SiteDataCleared
 --   AllowHttp      plain http is allowed for `host` until the browser exits
 --                  (the HTTPS-only interstitial's Continue; never stored)
 --   ClearOnExit    remove the cookies, storage and caches WebKit keeps for
 --                  every site except the `keep` hosts (and the hosts under
---                  their domains); answered by ExitDataCleared. Sent once,
+--                  their domains), in every container's session (Default,
+--                  each listed one, each one used); answered by one
+--                  ExitDataCleared (the sums over them). Sent once,
 --                  as the program ends, before Quit
 --   SetUserContent the scripts and style sheets of `group` (the whole set,
 --                  replacing that group's last one; other groups keep
@@ -268,7 +287,8 @@ export data DropPlace
 --                  `click`, link `click` is clicked first
 --   Quit           close the window and end the GTK main loop
 export data UiCmd
-  = OpenTab { id TabId, url String, load bool }
+  = OpenTab { id TabId, url String, load bool, container String }
+  | SetContainers (Vec<Container>)
   | AdoptChild { nonce u64, id TabId }
   | TryClose TabId
   | CloseTab TabId
@@ -307,7 +327,7 @@ export data UiCmd
   | ResolvePermission { nonce u64, allow bool }
   | ShowSitePanel { tab TabId, panel SitePanel }
   | ScriptsOff (Vec<String>)
-  | ClearSiteData String
+  | ClearSiteData { host String, container String }
   | AllowHttp String
   | ClearOnExit (Vec<String>)
   | SetUserContent { group String, items Vec<UserContent> }
@@ -347,6 +367,9 @@ export data UiCmd
 -- ShowInFolder could not run. DownloadsRequested: Ctrl+J or the indicator.
 --
 -- ReopenClosedRequested: Ctrl+Shift+T. HistoryRequested: Ctrl+H.
+-- NewTabInRequested: the container menu (or the palette) asks for a new
+-- tab in the container `key`; ReopenInRequested: the palette asks for the
+-- tab's address again, in a new tab in `container`.
 --
 -- Bookmarks (bookmarks.vlt): BookmarkRequested is Ctrl+D or the star, for
 -- the tab (the page is bookmarked if it is not, then EditBookmark opens the
@@ -443,6 +466,8 @@ export data UiEvent
   | ChildRequested { parent TabId, nonce u64, uri String }
   | PageClosed TabId
   | NewTabRequested
+  | NewTabInRequested String
+  | ReopenInRequested { tab TabId, container String }
   | CloseRequested TabId
   | ReopenClosedRequested
   | HistoryRequested

@@ -293,7 +293,7 @@ argv xs = xs |> .into_iter |> .map (\x -> x.to_string ()) |> .collect
 
 #[cfg(test)]
 blank_row : u64 -> usize -> &str -> bool -> TabRow
-blank_row id depth uri has_children = TabRow { id = tab id, depth, title = String::new (), uri = .to_string uri, loading = false, progress = None, crashed = false, has_children, collapsed = false, unloaded = false }
+blank_row id depth uri has_children = TabRow { id = tab id, depth, title = String::new (), uri = .to_string uri, loading = false, progress = None, crashed = false, has_children, collapsed = false, unloaded = false, container = String::new () }
 
 #[cfg(test)]
 homepage_vars : Vec<(String, String)>
@@ -315,18 +315,18 @@ test "startup: view settings, the homepage in tab 1, the tree; a closed window e
   assert_eq! \-> exit_byte (&r.exit) \-> 0
   tree = TreeSnapshot { rows = .to_vec ([blank_row 1 0 "https://home.example/" false]), selected = Some (tab 1) }
   config = ViewConfig { hardware_acceleration = true, developer_extras = false, block_third_party_cookies = true, https_only = true, spell_check = true, spell_languages = .to_vec ([s "en_US"]) }
-  assert_eq! \-> r.sent \-> .to_vec ([UiCmd::Configure config, UiCmd::LoadFilters (Vec::new ()), UiCmd::SetBlocking { tab = tab 1, enabled = true }, UiCmd::OpenTab { id = tab 1, url = s "https://home.example/", load = true }, UiCmd::Select (tab 1), UiCmd::RenderTree tree, UiCmd::ClearOnExit (Vec::new ()), UiCmd::Quit])
+  assert_eq! \-> r.sent \-> .to_vec ([UiCmd::Configure config, UiCmd::LoadFilters (Vec::new ()), UiCmd::SetBlocking { tab = tab 1, enabled = true }, UiCmd::OpenTab { id = tab 1, url = s "https://home.example/", load = true, container = String::new () }, UiCmd::Select (tab 1), UiCmd::RenderTree tree, UiCmd::ClearOnExit (Vec::new ()), UiCmd::Quit])
 
 test "startup: the command-line address goes through the omnibox"
   sc = with_argv (Some (s "example.org")) (scenario (.to_vec ([UiEvent::WindowClosed])))
   r = ran sc
   assert_exit_success (&r.exit) (&())
-  assert_eq! \-> r.sent[3] \-> UiCmd::OpenTab { id = tab 1, url = s "https://example.org", load = true }
+  assert_eq! \-> r.sent[3] \-> UiCmd::OpenTab { id = tab 1, url = s "https://example.org", load = true, container = String::new () }
 
 test "startup: a refused command-line address opens the homepage instead, with a warning"
   sc = with_argv (Some (s "javascript:alert(1)")) (with_vars (homepage_vars ()) (scenario (.to_vec ([UiEvent::WindowClosed]))))
   r = ran sc
-  assert_eq! \-> r.sent[3] \-> UiCmd::OpenTab { id = tab 1, url = s "https://home.example/", load = true }
+  assert_eq! \-> r.sent[3] \-> UiCmd::OpenTab { id = tab 1, url = s "https://home.example/", load = true, container = String::new () }
   assert! \-> logged (&r) "not loading the command-line address"
 
 test "ChildRequested: the new tab goes under its parent, in the background, and AdoptChild carries the nonce"
@@ -961,7 +961,7 @@ test "downloads: Ctrl+J opens vwb:downloads once, then selects it; the page list
   asked = UiEvent::InternalPageRequested { tab = tab 2, request = 1, uri = page.clone () }
   r = ran (scenario (.to_vec ([UiEvent::DownloadsRequested, UiEvent::UriChanged (tab 2) (page.clone ()), UiEvent::SelectRequested (tab 1), UiEvent::DownloadsRequested, started_ev 4, asked, UiEvent::WindowClosed])))
   assert_exit_success (&r.exit) (&())
-  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = page.clone (), load = true }))
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = page.clone (), load = true, container = String::new () }))
   assert_eq! \-> r.sent |> .iter |> .filter (\c -> matches!(c, UiCmd::OpenTab { .. })) |> .count \-> 2
   assert_eq! \-> selects (&r) |> .last |> .copied \-> Some (tab 2)
   assert! \-> r.sent.contains (&(UiCmd::Reload (tab 2)))
@@ -1004,7 +1004,7 @@ navigations r = r.sent |> .iter |> .filter_map navigate_of |> .collect
 #[cfg(test)]
 open_of : &UiCmd -> Option<(u64, String, bool)>
 open_of c = case c of
-  UiCmd::OpenTab { id, url, load } -> Some ((id.id, url.clone (), *load))
+  UiCmd::OpenTab { id, url, load, .. } -> Some ((id.id, url.clone (), *load))
   _ -> None
 
 #[cfg(test)]
@@ -1097,7 +1097,7 @@ test "Back and Forward follow the tab's history: SetHistory for an open tab, not
 test "Ctrl+Shift+T reopens the last closed tab at its index under its parent, selected and loading"
   r = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([child_of 1 2, child_of 1 3, UiEvent::CloseRequested (tab 2), UiEvent::PageClosed (tab 2), UiEvent::ReopenClosedRequested, UiEvent::WindowClosed]))))
   assert_exit_success (&r.exit) (&())
-  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 4, url = s "https://child.example/2", load = true }))
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 4, url = s "https://child.example/2", load = true, container = String::new () }))
   assert_eq! \-> selects (&r) |> .last |> .copied \-> Some (tab 4)
   assert_eq! \-> shape (&(last_render (&r))) \-> .to_vec ([(1, 0), (4, 1), (3, 1)])
 
@@ -1107,8 +1107,8 @@ test "a reopened tab whose parent is gone goes back to the top level at its old 
   -- tab 1 back first (a root, index 0, before the promoted 3), then tab 2
   -- (its parent 1 is gone: a root at index 0); the third finds nothing
   assert_eq! \-> shape (&(last_render (&r))) \-> .to_vec ([(5, 0), (4, 0), (3, 0)])
-  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 4, url = s "https://home.example/", load = true }))
-  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 5, url = s "https://child.example/2", load = true }))
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 4, url = s "https://home.example/", load = true, container = String::new () }))
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 5, url = s "https://child.example/2", load = true, container = String::new () }))
   assert! \-> logged (&r) "no closed tab to reopen"
 
 -- History (history.vlt).
@@ -1137,7 +1137,7 @@ test "Ctrl+H opens vwb:history; a search loads the page for its query in the tab
   events = .to_vec ([UiEvent::HistoryRequested, UiEvent::UriChanged t (page.clone ()), UiEvent::InternalAction { tab = t, uri = s "vwb-action:history/search?q=rust" }, UiEvent::UriChanged t (searched.clone ()), UiEvent::InternalAction { tab = t, uri = s "vwb-action:history/delete?id=3" }, UiEvent::InternalPageRequested { tab = t, request = 1, uri = searched.clone () }, UiEvent::HistoryRequested, UiEvent::WindowClosed])
   r = ran (scenario events)
   assert_exit_success (&r.exit) (&())
-  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = t, url = page.clone (), load = true }))
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = t, url = page.clone (), load = true, container = String::new () }))
   assert_eq! \-> r.sent |> .iter |> .filter (\c -> matches!(c, UiCmd::OpenTab { .. })) |> .count \-> 2
   assert! \-> r.sent.contains (&(UiCmd::Navigate t (searched.clone ())))
   assert! \-> r.sent.contains (&(UiCmd::Reload t))
@@ -1179,7 +1179,7 @@ test "Ctrl+D bookmarks the page and opens the popover on it; its edits and Remov
   assert_eq! \-> executed (&r) crate::bookmarks::RETITLE_SQL \-> .to_vec ([.to_vec ([SqlValue::I64 5, SqlValue::Text (s "Home page")])])
   assert_eq! \-> executed (&r) crate::bookmarks::MOVE_SQL \-> .to_vec ([.to_vec ([SqlValue::I64 5, SqlValue::Null])])
   assert_eq! \-> executed (&r) crate::bookmarks::DELETE_SQL |> .len \-> 2
-  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = s "vwb:bookmarks", load = true }))
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = s "vwb:bookmarks", load = true, container = String::new () }))
   assert! \-> r.sent.contains (&(UiCmd::Navigate (tab 2) (s "vwb:bookmarks?q=home")))
   stars = r.sent |> .iter |> .filter (\c -> matches!(c, UiCmd::SetBookmarked { tab: x, .. } if x.id == 1)) |> .count
   assert! \-> stars >= 3
@@ -1278,7 +1278,7 @@ test "view source: Ctrl+U opens vwb:source?tab=N under the tab, selected; its pa
   fetched = UiEvent::SourceFetched { request = 4, uri = s "https://site.test/", source = Some (s "<p>hi</p>") }
   r = ran (scenario (.to_vec ([UiEvent::SourceRequested origin, asked, fetched, UiEvent::WindowClosed])))
   assert_exit_success (&r.exit) (&())
-  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = page, load = true }))
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = page, load = true, container = String::new () }))
   assert_eq! \-> selects (&r) |> .last |> .copied \-> Some (tab 2)
   assert_eq! \-> shape (&(last_render (&r))) \-> .to_vec ([(1, 0), (2, 1)])
   assert! \-> r.sent.contains (&(UiCmd::FetchSource { tab = origin, request = 4 }))
@@ -1443,7 +1443,7 @@ test "site panel: a page with no site has no switches: the panel comes back unch
   assert_exit_success (&r.exit) (&())
   panel = crate::sitepanel::panel_of "about:blank" None (&(crate::state::SiteSettings::default ())) true
   assert! \-> r.sent.contains (&(UiCmd::ShowSitePanel { tab = t, panel }))
-  assert! \-> !(r.sent |> .iter |> .any (\c -> matches!(c, UiCmd::ClearSiteData(_) | UiCmd::ScriptsOff(_))))
+  assert! \-> !(r.sent |> .iter |> .any (\c -> matches!(c, UiCmd::ClearSiteData { .. } | UiCmd::ScriptsOff(_))))
   assert_eq! \-> site_json_written (&r) \-> "[]"
 
 test "site panel: a revoked permission is forgotten for the site, the others are kept, and the panel is shown again"
@@ -1459,7 +1459,7 @@ test "site panel: clear site data asks the edge for the site; once cleared, the 
   cleared = UiEvent::SiteDataCleared { host = s "site.test", removed = 2, error = None }
   r = ran (scenario (.to_vec ([UiEvent::UriChanged t (s "https://Site.Test/c"), UiEvent::SiteDataClearRequested t, cleared, UiEvent::WindowClosed])))
   assert_exit_success (&r.exit) (&())
-  at = r.sent |> .iter |> .position (\c -> *c == UiCmd::ClearSiteData (s "site.test")) |> .expect "ClearSiteData was sent"
+  at = r.sent |> .iter |> .position (\c -> *c == UiCmd::ClearSiteData { host = s "site.test", container = String::new () }) |> .expect "ClearSiteData was sent"
   assert! \-> r.sent |> .iter |> .skip at |> .any (\c -> *c == UiCmd::Reload t)
   assert! \-> logged (&r) "site data for site.test cleared (2 records)"
   failed = UiEvent::SiteDataCleared { host = s "site.test", removed = 0, error = Some (s "busy") }
@@ -1511,7 +1511,7 @@ test "unloading: a background tab is unloaded once 30 minutes pass on virtual ti
   dimmed = renders (&r) |> .iter |> .any (\snap -> snap.rows |> .iter |> .any (\row -> row.id == tab 1 && row.unloaded))
   assert! \-> dimmed
   -- Selected: a new view, the selection, then the address loads.
-  view = first_at (&r) (&(UiCmd::OpenTab { id = tab 1, url = at.clone (), load = false })) |> .expect "a new view for the unloaded tab"
+  view = first_at (&r) (&(UiCmd::OpenTab { id = tab 1, url = at.clone (), load = false, container = String::new () })) |> .expect "a new view for the unloaded tab"
   picked = r.sent |> .iter |> .rposition (\c -> *c == UiCmd::Select (tab 1)) |> .expect "the selection"
   load = r.sent |> .iter |> .rposition (\c -> *c == UiCmd::Navigate (tab 1) (at.clone ())) |> .expect "the reload"
   assert! \-> u < view && view < picked && picked < load
@@ -1547,7 +1547,7 @@ test "unloading: a page that declines (form input) is asked again a period later
   home = s "about:blank"
   raced = ran (behind (.to_vec ([UiEvent::Unloaded (tab 2), UiEvent::WindowClosed])))
   assert_exit_success (&raced.exit) (&())
-  assert! \-> raced.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = home.clone (), load = false }))
+  assert! \-> raced.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = home.clone (), load = false, container = String::new () }))
   assert! \-> raced.sent.contains (&(UiCmd::Navigate (tab 2) home))
 #[cfg(test)]
 scripts_dir : &str -> String
@@ -1686,7 +1686,7 @@ test "Shift+F: a web link opens as a background child tab; keys typed before the
   r = ran (with_vars (homepage_vars ()) (scenario events))
   assert_exit_success (&r.exit) (&())
   assert! \-> r.sent.contains (&(UiCmd::EndHints { tab = t, click = None }))
-  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = s "https://site.test/home.html", load = true }))
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = s "https://site.test/home.html", load = true, container = String::new () }))
   assert! \-> !(r.sent.contains (&(UiCmd::Select (tab 2))))
   assert_eq! \-> shape (&(last_render (&r))) \-> .to_vec ([(1, 0), (2, 1)])
   assert_eq! \-> (last_render (&r)).selected \-> Some t
@@ -1711,3 +1711,30 @@ test "keymap: the palette shows an action's remapped key"
   row = answers[0].1 |> .iter |> .find (\i -> i.pick == crate::ui::Pick::Run crate::keymap::Action::NewTab) |> .cloned |> .expect "a New tab row"
   assert! \-> row.detail.contains "Ctrl+Y" \-> "#{row.detail}"
   assert! \-> !row.detail.contains "Ctrl+T"
+
+-- Containers (containers.vlt, #495).
+
+#[cfg(test)]
+contained : Tabs
+contained = Tabs { saved = id_effect::Ref::new (Some (Settings { containers = .to_vec ([crate::settings::ContainerDef { name = s "Work", colour = s "#e5484d" }]), ...crate::settings::defaults () })), ...crate::tabs::fresh () }
+
+#[cfg(test)]
+containers_of : &Run -> Vec<(u64, String)>
+containers_of r = (last_render r).rows |> .iter |> .map (\row -> (row.id.id, row.container.clone ())) |> .collect
+
+test "containers: the window learns them at start; a new tab in one opens there, and its child inherits it"
+  r = ran_tabs (scenario (.to_vec ([UiEvent::NewTabInRequested (s "work"), UiEvent::ChildRequested { parent = tab 2, nonce = 7, uri = s "https://child.example/" }, UiEvent::WindowClosed]))) (id_effect_sql::TestSqlClient::new ()) (contained ())
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::SetContainers (.to_vec ([crate::ui::Container { key = s "work", name = s "Work", colour = s "#e5484d" }]))))
+  assert! \-> r.sent |> .iter |> .any (\c -> matches!(c, UiCmd::OpenTab { id, container, .. } if id.id == 2 && container == "work"))
+  assert! \-> r.sent.contains (&(UiCmd::AdoptChild { nonce = 7, id = tab 3 }))
+  assert_eq! \-> containers_of (&r) \-> .to_vec ([(1, String::new ()), (2, s "work"), (3, s "work")])
+  assert! \-> logged (&r) "tab 2 opened in container work"
+
+test "containers: reopen in copies the address into a new tab there; clear site data names the tab's container"
+  r = ran_tabs (scenario (.to_vec ([UiEvent::UriChanged (tab 1) (s "https://site.test/a"), UiEvent::ReopenInRequested { tab = tab 1, container = s "work" }, UiEvent::UriChanged (tab 2) (s "https://site.test/a"), UiEvent::SiteDataClearRequested (tab 2), UiEvent::SiteDataClearRequested (tab 1), UiEvent::WindowClosed]))) (id_effect_sql::TestSqlClient::new ()) (contained ())
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent |> .iter |> .any (\c -> matches!(c, UiCmd::OpenTab { id, url, container, .. } if id.id == 2 && url == "https://site.test/a" && container == "work"))
+  assert! \-> r.sent.contains (&(UiCmd::ClearSiteData { host = s "site.test", container = s "work" }))
+  assert! \-> r.sent.contains (&(UiCmd::ClearSiteData { host = s "site.test", container = String::new () }))
+  assert_eq! \-> containers_of (&r) \-> .to_vec ([(1, String::new ()), (2, s "work")])
