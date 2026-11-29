@@ -32,6 +32,7 @@ mod downloads;
 mod failures;
 mod internal;
 mod pagetools;
+mod permissions;
 mod sidebar;
 mod suggest;
 mod view;
@@ -123,6 +124,8 @@ struct Widgets {
     selection: gtk::SingleSelection,
     /// The find bar, and what fullscreen hides.
     tools: pagetools::PageTools,
+    /// The inline permission bar.
+    permission_bar: permissions::Bar,
 }
 
 /// What signal handlers may read and update (main thread only).
@@ -156,6 +159,8 @@ struct Shared {
     stars: bookmarks::Stars,
     /// Sign-in requests waiting for the user (and their dialogs).
     auths: RefCell<failures::Auths>,
+    /// Permission requests waiting for the program, and the bar's asks.
+    permissions: permissions::Pending,
 }
 
 impl Shared {
@@ -285,6 +290,7 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
             reg.progress.remove(&tab);
             shared.rows.forget(tab);
             shared.blocking.borrow_mut().forget(tab);
+            permissions::forget(&shared, tab);
             if shared.selected.get() == Some(tab) {
                 shared.selected.set(None);
             }
@@ -395,6 +401,12 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
             title,
             message,
         } => failures::ask(&shared, &w.window, key, &title, &message),
+        UiCmd::AskPermission {
+            tab,
+            nonce,
+            message,
+        } => permissions::ask(&shared, tab, nonce, message),
+        UiCmd::ResolvePermission { nonce, allow } => permissions::resolve(&shared, nonce, allow),
         UiCmd::Quit => {}
     }
 }
@@ -471,6 +483,7 @@ fn select(reg: &mut Registry, w: &Widgets, tab: TabId) {
     shared.show_loading(reg.tree.row(tab).is_some_and(|row| row.loading));
     shared.show_shield(shared.blocking.borrow().is_on(tab));
     bookmarks::show(&w.star, shared.stars.is_on(tab));
+    permissions::show_for(shared, tab);
 }
 
 /// Whether the keyboard focus is in `widget` (an `Entry` focuses its inner
@@ -521,6 +534,9 @@ fn shortcut(
         Some(action),
     ));
 }
+
+/// A permission-bar key: true when the bar took it.
+type BarKey = fn(&Shared) -> bool;
 
 fn shortcuts(window: &gtk::ApplicationWindow, shared: &Rc<Shared>) {
     let c = gtk::ShortcutController::new();
@@ -612,6 +628,26 @@ fn shortcuts(window: &gtk::ApplicationWindow, shared: &Rc<Shared>) {
     shortcut(&c, "<Control>p", shared, pagetools::print);
     shortcut(&c, "F11", shared, pagetools::toggle_fullscreen);
     shortcut(&c, "F12", shared, pagetools::inspector);
+    // The permission bar's Allow / Deny / Remember, while it shows a
+    // request (the keys go on to the page otherwise).
+    let bar_keys: [(&str, BarKey); 3] = [
+        ("<Alt>a|<Alt>A", |s| permissions::answer(s, true)),
+        ("<Alt>d|<Alt>D", |s| permissions::answer(s, false)),
+        ("<Alt>r|<Alt>R", permissions::toggle_remember),
+    ];
+    for (trigger, act) in bar_keys {
+        let s = Rc::clone(shared);
+        c.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string(trigger),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                if act(&s) {
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            })),
+        ));
+    }
     // Escape leaves the window's fullscreen; otherwise it goes on to the
     // address bar, the find bar or the page.
     let s = Rc::clone(shared);
@@ -694,6 +730,8 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.append(&toolbar);
     content.append(tools.bar());
+    let permission_bar = permissions::Bar::build(shared);
+    content.append(permission_bar.widget());
     content.append(&stack);
     let paned = gtk::Paned::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -846,6 +884,7 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
         downloads_label,
         selection,
         tools,
+        permission_bar,
     }
 }
 
@@ -915,6 +954,7 @@ pub fn run(address: Option<String>) -> ExitCode {
         shield_sync: Cell::new(false),
         stars: bookmarks::Stars::default(),
         auths: RefCell::default(),
+        permissions: permissions::Pending::default(),
         tags: RefCell::new(HashMap::new()),
         requests: RefCell::new(HashMap::new()),
         downloads: downloads::Downloads::default(),

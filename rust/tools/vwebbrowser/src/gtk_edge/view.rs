@@ -532,6 +532,15 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
     view.connect_decide_policy(move |_, decision, kind| internal::decide(&t, &s, decision, kind));
     shared.tags.borrow_mut().insert(view.clone(), tag.clone());
 
+    // Camera, microphone, location, notifications, clipboard: held for the
+    // program (permissions.rs); page notifications go to the desktop.
+    let (t, s) = (tag.clone(), shared.clone());
+    view.connect_permission_request(move |view, request| {
+        super::permissions::request(&t, &s, view, request)
+    });
+    let s = shared.clone();
+    view.connect_show_notification(move |_, note| super::permissions::notify(&s, note));
+
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_favicon_notify(move |view| {
         if let Some(id) = t.id() {

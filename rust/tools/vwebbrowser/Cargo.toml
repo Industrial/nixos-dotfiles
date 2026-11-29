@@ -48,7 +48,8 @@ adblock = { version = "=0.13.6", features = ["content-blocking"] }
 # webkit6 0.6.1 names gtk::Accessible, which gtk4 0.11 only exports from v4_10
 # on; nixpkgs ships gtk4 4.24, so the 4.14 API is safe to assume.
 gtk4 = { version = "0.11", features = ["v4_14"] }
-webkit6 = "0.6.1"
+# v2_42: ClipboardPermissionRequest (nixpkgs ships WebKitGTK 2.48+).
+webkit6 = { version = "0.6.1", features = ["v2_42"] }
 
 [dev-dependencies]
 # The log tests read the JSON lines back.
