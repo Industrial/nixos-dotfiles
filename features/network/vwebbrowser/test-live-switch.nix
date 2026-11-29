@@ -76,7 +76,8 @@ in
       def as_user(cmd):
           env = (f"XDG_CURRENT_DESKTOP=GNOME XDG_RUNTIME_DIR=/run/user/{UID} "
                  f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{UID}/bus DISPLAY=:99 GDK_BACKEND=x11 ")
-          return f"su - {USER} -c " + shlex.quote(env + cmd)
+          # drakkar's login shell is nushell: bash, with the login environment (/etc/profile).
+          return f"su - {USER} -s /run/current-system/sw/bin/bash -c " + shlex.quote(env + cmd)
 
       def running(proc):
           return machine.execute(f"pgrep -u {USER} -f {shlex.quote(proc)}")[0] == 0
