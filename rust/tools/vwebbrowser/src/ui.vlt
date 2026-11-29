@@ -448,6 +448,7 @@ export data UiEvent
   | Unloaded TabId
   | UnloadDeclined TabId
   | IdleTick
+  | UserContentPoll
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all

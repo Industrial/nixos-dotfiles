@@ -114,19 +114,20 @@ initial = State { tree = crate::tabtree::empty (), tabs = BTreeMap::new (), sele
 -- its last form's answer, and the store it reads and writes. `idle`: the
 -- IdleTicks each tab has been in the background for (idle_step).
 #[derive(Clone)]
-export data Tabs { export cell SubscriptionRef<State>, export typed crate::suggest::Typed, export lenience Ref<Guard>, export saved Ref<Option<Settings>>, export form Ref<crate::settingspage::Form>, export store crate::settings::SettingsStore, export idle Ref<BTreeMap<TabId, u64>> }
+export data Tabs { export cell SubscriptionRef<State>, export typed crate::suggest::Typed, export lenience Ref<Guard>, export saved Ref<Option<Settings>>, export form Ref<crate::settingspage::Form>, export store crate::settings::SettingsStore, export idle Ref<BTreeMap<TabId, u64>>, export scripts crate::userscripts::Scripts }
 
 -- A fresh, empty Tabs; its settings store is in memory and empty.
 export fresh : Tabs
-fresh = Tabs { cell = SubscriptionRef::new (initial ()), typed = crate::suggest::fresh (), lenience = Ref::new (Guard::default ()), saved = Ref::new None, form = Ref::new (crate::settingspage::Form::default ()), store = crate::settings::memory_store (crate::settings::EnvVars::default ()) (BTreeMap::new ()), idle = Ref::new (BTreeMap::new ()) }
+fresh = Tabs { cell = SubscriptionRef::new (initial ()), typed = crate::suggest::fresh (), lenience = Ref::new (Guard::default ()), saved = Ref::new None, form = Ref::new (crate::settingspage::Form::default ()), store = crate::settings::memory_store (crate::settings::EnvVars::default ()) (BTreeMap::new ()), idle = Ref::new (BTreeMap::new ()), scripts = crate::userscripts::fresh () }
 
 -- A fresh Tabs whose settings store is `store`.
 export with_store : crate::settings::SettingsStore -> Tabs
 with_store store = Tabs { store, ...fresh () }
 
--- The program's Tabs: vwb:settings saves to the disk.
+-- The program's Tabs: vwb:settings saves to the disk; the user scripts
+-- and styles are read from the configuration directory.
 export live : Tabs
-live = with_store (crate::settings::live_store ())
+live = Tabs { scripts = crate::userscripts::live (), ...with_store (crate::settings::live_store ()) }
 
 export type TabsCell = caps!(Tabs)
 
@@ -1644,6 +1645,8 @@ page_html uri = case crate::pages::page_of (&uri) of
     bookmarks_page (uri.clone ())
   else if page == crate::settingspage::PAGE
     settings_page ()
+  else if page == crate::userscripts::PAGE
+    user_content_page ()
   else
     succeed (crate::pages::not_found (&uri))
   None -> succeed (crate::pages::not_found (&uri))
@@ -1688,8 +1691,84 @@ acted tab action =
     error_action tab action
   else if action.page == crate::settingspage::PAGE
     settings_action action
+  else if action.page == crate::userscripts::PAGE
+    user_content_action tab action
   else
     warn_on ("tab #{tab.id}: no internal page offers the action #{action.page}/#{action.verb}")
+
+-- User scripts and styles (userscripts.vlt).
+
+-- The scripts and styles to the window: at start and after a switch
+-- (`force`), and on a poll when the files changed. Each send also reloads
+-- the vwb:scripts pages.
+user_content_sent : bool -> Effect<(), TabsError, TabsEnv>
+user_content_sent force =
+  effect!
+    let tabs = ~Tabs;
+    let loaded = ~crate::userscripts::reloaded::<TabsError>(tabs.scripts.clone(), force);
+    ~user_content_out(loaded)
+
+user_content_out : crate::userscripts::Reload -> Effect<(), TabsError, TabsEnv>
+user_content_out loaded = case loaded of
+  Some both -> user_content_cmd both.0 both.1
+  None -> succeed (())
+
+user_content_cmd : Vec<crate::userscripts::Entry> -> Vec<crate::ui::UserContent> -> Effect<(), TabsError, TabsEnv>
+user_content_cmd entries items =
+  effect!
+    ~crate::log::info::<TabsError>(crate::userscripts::loaded_note(&entries, &items));
+    ~cmd(UiCmd::SetUserContent { group: crate::userscripts::GROUP.to_string(), items });
+    ~refresh_page(crate::userscripts::PAGE)
+
+-- At start: a store that cannot say which files are off is a warning, and
+-- nothing is injected until the next change.
+user_content_started : Effect<(), TabsError, TabsEnv>
+user_content_started = (user_content_sent true).catch (\e -> (warn_on ("user scripts and styles are not loaded: #{e}")).map (\_ -> ()))
+
+user_content_page : Effect<String, TabsError, TabsEnv>
+user_content_page =
+  effect!
+    let tabs = ~Tabs;
+    ~crate::userscripts::page_now::<TabsError>(tabs.scripts.clone())
+
+-- Enable / Disable on vwb:scripts: stored, then the group again.
+user_content_action : TabId -> crate::pages::Action -> Effect<Flow, TabsError, TabsEnv>
+user_content_action tab action =
+  effect!
+    let switched = ~crate::userscripts::act::<TabsError>(action);
+    ~user_content_switched(tab, switched)
+
+user_content_switched : TabId -> bool -> Effect<Flow, TabsError, TabsEnv>
+user_content_switched tab switched =
+  if switched
+    (user_content_sent true).map (\_ -> Flow::Continue)
+  else
+    warn_on ("tab #{tab.id}: ignoring a malformed vwb:scripts action")
+
+-- A UserContentPoll every userscripts::POLL_SECS onto the window's events
+-- while there is a configuration directory: an id_effect Schedule, the
+-- first poll one interval in. `run` interrupts it.
+polling : bool -> Effect<(), TabsError, TabsEnv>
+polling on =
+  if on
+    poll_every ()
+  else
+    succeed (())
+
+poll_every : Effect<(), TabsError, TabsEnv>
+poll_every =
+  effect!
+    let every = Duration::from_secs(crate::userscripts::POLL_SECS);
+    ~id_effect::sleep::<TabsError, TabsEnv>(every);
+    let _ = ~Effect::repeat(|| poll_offered(), id_effect::Schedule::<u64, ()>::spaced(every));
+    ()
+
+poll_offered : Effect<(), TabsError, TabsEnv>
+poll_offered =
+  effect!
+    let events = ~UiEvents;
+    let _ = ~events.0.offer::<TabsError, HNil>(UiEvent::UserContentPoll);
+    ()
 
 -- Settings (settingspage.vlt).
 
@@ -2001,6 +2080,7 @@ handle event = case event of
   UiEvent::AudioChanged id playing -> audio_changed id playing
   UiEvent::Unloaded id -> unloaded id
   UiEvent::UnloadDeclined id -> debug_on ("tab #{id.id}: its page stays loaded (form input, or no answer)")
+  UiEvent::UserContentPoll -> (user_content_sent false).map (\_ -> Flow::Continue)
   UiEvent::ReopenClosedRequested -> reopen ()
   UiEvent::SelectRequested id -> select_tab id
   UiEvent::NextTabRequested -> cycle true
@@ -2072,6 +2152,7 @@ start argv =
     ~cmd(UiCmd::Configure(view_config(&settings)));
     ~scripts_primed();
     ~crate::blocker::load::<TabsError>(settings.filter_dir.clone());
+    ~user_content_started();
     ~downloads_loaded();
     let restored = ~restore(argv.is_none());
     ~first_tab(argv, restored, settings.homepage.clone(), settings.search_template.clone());
@@ -2193,8 +2274,10 @@ run =
     let typing = tabs.typed.queue.clone();
     let suggester = ~suggesting(typing.clone()).fork();
     let ticker = ~ticking().fork();
+    let poller = ~polling(tabs.scripts.dir.is_some()).fork();
     let outcome = ~consumed();
     let _ = ~ticker.interrupt::<TabsError, TabsEnv>();
+    let _ = ~poller.interrupt::<TabsError, TabsEnv>();
     ~scope.close(ExitKind::Success);
     ~typing.shutdown::<TabsError, HNil>();
     ~saver.join::<TabsEnv>();
