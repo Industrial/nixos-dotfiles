@@ -18,6 +18,14 @@
 --            differ from the system's (so a default is not pinned), read
 --            back and resolved with every other source, and only then
 --            replaced atomically (settings.vlt `replace_text`).
+--   keys     "Keyboard shortcuts": one text field per keymap action
+--            (keys.<action>, accelerators separated by commas; empty: the
+--            default), written as the user file's [keys] table. Each is
+--            checked (keymap.vlt `chords_for`), then the whole keymap
+--            (`remap`): a conflict is an error on the action the form
+--            changed. An action a system file binds is locked. A [keys]
+--            table in effect that does not check out is shown with its
+--            errors (the default keys are the ones in effect).
 --   apply    the saved settings are re-resolved from every source and become
 --            the program's (tabs.vlt `live_settings`); the view settings go
 --            to the window again (`Configure`). A field that is not live
@@ -26,6 +34,8 @@
 import std::collections::BTreeMap
 import id_effect::{Effect, HNil, succeed, suspend}
 import crate::pages::{Html, el, join, text, void}
+import crate::keymap
+import crate::keymap::KeymapError
 import crate::settings::{CONFIG_FILE, DEFAULT_SEARCH_TEMPLATE, HwAccel, Partial, QUERY_PLACEHOLDER, Settings, SettingsError, SettingsStore, config_paths, default_download_dir, env_partial, parse_file, resolve, resolved, user_dirs_path, user_file}
 
 -- The page's name (vwb:settings).
@@ -297,7 +307,98 @@ rust """
               }
           }
       }
+      keys_planned(src, args, &mut out, &mut errors);
       if errors.is_empty() { Ok(out) } else { Err(errors) }
+  }
+
+  /// The form field of an action's keys ("keys.new_tab").
+  pub fn key_field(name: &str) -> String {
+      [KEY_PREFIX, name].concat()
+  }
+
+  /// The prefix of the keymap's form fields.
+  pub const KEY_PREFIX: &str = "keys.";
+
+  /// The [keys] below the user file: the system files', merged.
+  pub fn system_keys(src: &Sources) -> BTreeMap<String, Vec<String>> {
+      let mut keys = BTreeMap::new();
+      for p in &src.system {
+          keys.extend(p.keys.clone().unwrap_or_default());
+      }
+      keys
+  }
+
+  /// The most important system file that sets the action's keys, if any:
+  /// it is managed there, and the page does not write it.
+  pub fn key_lock(src: &Sources, name: &str) -> Option<String> {
+      src.system.iter().rev().find(|p| p.keys.as_ref().is_some_and(|k| k.contains_key(name))).map(|p| p.origin.clone())
+  }
+
+  /// What a field shows for one keymap error.
+  fn key_message(name: &str, e: &KeymapError) -> String {
+      match e {
+          KeymapError::UnknownAction(n) => ["There is no action ", n, "."].concat(),
+          KeymapError::BadAccelerator { accel, detail, .. } => [accel, ": ", detail, "."].concat(),
+          KeymapError::Conflict { accel, actions } => {
+              let others: Vec<&str> = actions.iter().map(String::as_str).filter(|a| *a != name).collect();
+              [accel, " is also ", &others.join(" and "), "'s key."].concat()
+          }
+      }
+  }
+
+  /// Whether `e` is about action `name`.
+  fn key_error_of(name: &str, e: &KeymapError) -> bool {
+      match e {
+          KeymapError::UnknownAction(n) => n == name,
+          KeymapError::BadAccelerator { action, .. } => action == name,
+          KeymapError::Conflict { actions, .. } => actions.iter().any(|a| a == name),
+      }
+  }
+
+  /// The keymap rows of the form into `out.keys`: each free action's
+  /// accelerators (empty: the default; equal to the one below the user
+  /// file: not written), checked one by one and then together with every
+  /// other key in effect. A conflict is put on the actions this form
+  /// changed (on every free one involved when it changed none of them).
+  fn keys_planned(src: &Sources, args: &BTreeMap<String, String>, out: &mut Partial, errors: &mut BTreeMap<String, String>) {
+      let below = system_keys(src);
+      let (base, _) = keymap::effective(&below);
+      let mut mine: BTreeMap<String, Vec<String>> = BTreeMap::new();
+      for b in &base {
+          let name = keymap::name_of(b.action);
+          if key_lock(src, &name).is_some() {
+              continue;
+          }
+          let field = key_field(&name);
+          let raw = args.get(&field).cloned().or_else(|| src.user.keys.as_ref().and_then(|k| k.get(&name)).map(|a| a.join(", "))).unwrap_or_default();
+          let accels = keymap::accels_of(&raw);
+          if accels.is_empty() {
+              continue;
+          }
+          match keymap::chords_for(&name, b.phase, &accels) {
+              Err(es) => {
+                  errors.insert(field, es.iter().map(|e| key_message(&name, e)).collect::<Vec<_>>().join(" "));
+              }
+              Ok(chords) => {
+                  if chords != b.keys {
+                      mine.insert(name, chords.iter().map(keymap::label).collect());
+                  }
+              }
+          }
+      }
+      let mut all = below;
+      all.extend(mine.clone());
+      if let Err(es) = keymap::remap(&keymap::bindings(), &all) {
+          for e in es.iter().filter(|e| matches!(e, KeymapError::Conflict { .. })) {
+              let KeymapError::Conflict { actions, .. } = e else { continue };
+              let changed: Vec<&String> = actions.iter().filter(|a| mine.contains_key(*a)).collect();
+              let free: Vec<&String> = actions.iter().filter(|a| key_lock(src, a).is_none()).collect();
+              for a in if changed.is_empty() { free } else { changed } {
+                  errors.entry(key_field(a)).or_insert_with(|| key_message(a, e));
+              }
+          }
+      }
+      out.keys = (!mine.is_empty()).then_some(mine);
   }
 
   /// The first line of a file the page writes.
@@ -313,6 +414,16 @@ rust """
               out.push_str(" = ");
               out.push_str(&value);
               out.push('\n');
+          }
+      }
+      if let Some(keys) = p.keys.as_ref().filter(|k| !k.is_empty()) {
+          out.push_str("\n[keys]\n");
+          for (name, accels) in keys {
+              let list: Vec<String> = accels.iter().map(|a| quoted(a)).collect();
+              out.push_str(name);
+              out.push_str(" = [");
+              out.push_str(&list.join(", "));
+              out.push_str("]\n");
           }
       }
       out
@@ -449,6 +560,52 @@ rust """
       div("field", parts)
   }
 
+  /// The keymap section: a heading, why the [keys] in effect are not
+  /// applied (if so), and one row per action. A locked row shows the
+  /// system's keys; a free one the form's text, else the user file's (so a
+  /// broken entry can be fixed), else the keys in effect.
+  fn key_rows(src: &Sources, live: &Settings, form: &Form) -> Vec<Html> {
+      let (base, _) = keymap::effective(&system_keys(src));
+      let (now, load_errors) = keymap::effective(&live.keys);
+      let mut out = vec![
+          el("h2", Vec::new(), vec![text("Keyboard shortcuts")]),
+          div("meta", vec![text("One or more keys per action, separated by commas: Ctrl+Shift+T, Alt+Left, F5, Ctrl+PgDn. Ctrl, Shift and Alt, then a letter, a digit, F1 to F24 or a key name (Left, Home, plus, Escape). Empty: the default. Applies at once.")])];
+      if !load_errors.is_empty() {
+          let all: Vec<String> = load_errors.iter().map(|e| e.to_string()).collect();
+          out.push(div("error", vec![text(&["The default keys are in effect: the [keys] table is not applied. ", &all.join("; ")].concat())]));
+      }
+      for (b, below) in now.iter().zip(base.iter()) {
+          let name = keymap::name_of(b.action);
+          let field = key_field(&name);
+          let lock = key_lock(src, &name);
+          let value = match &lock {
+              Some(_) => keymap::keys_text(below),
+              None => form.values.get(&field).cloned().or_else(|| src.user.keys.as_ref().and_then(|k| k.get(&name)).map(|a| a.join(", "))).unwrap_or_else(|| keymap::keys_text(b)),
+          };
+          let mut attrs = vec![attr("name", &field), attr("id", &field), attr("type", "text"), attr("value", &value), attr("placeholder", &keymap::keys_text(below))];
+          if lock.is_some() {
+              attrs.push(attr("disabled", "disabled"));
+          }
+          let error = form.errors.get(&field).cloned().or_else(|| {
+              let mine: Vec<String> = load_errors.iter().filter(|e| key_error_of(&name, e)).map(|e| key_message(&name, e)).collect();
+              (!mine.is_empty()).then(|| mine.join(" "))
+          });
+          if error.is_some() {
+              attrs.push(attr("aria-invalid", "true"));
+          }
+          let mut parts = vec![el("label", vec![attr("for", &field)], vec![text(&b.doc)]), void("input", attrs)];
+          if let Some(e) = error {
+              parts.push(div("error", vec![text(&e)]));
+          }
+          if let Some(path) = &lock {
+              parts.push(div("locked", vec![text(&["Managed by your system (", path, ")."].concat())]));
+          }
+          parts.push(div("meta", vec![text(&["[keys] ", &name].concat())]));
+          out.push(div("field", parts));
+      }
+      out
+  }
+
   /// The page title: what the last save did, if the form is its answer.
   pub fn title_of(form: &Form) -> &'static str {
       match (&form.notice, form.saved) {
@@ -471,6 +628,7 @@ rust """
       };
       let first_free = FIELDS.iter().find(|f| lock_of(&src, f) == Lock::Free).map(|f| f.key);
       let mut fields: Vec<Html> = FIELDS.iter().map(|f| row(f, &src, &base, live, form, Some(f.key) == first_free)).collect();
+      fields.extend(key_rows(&src, live, form));
       fields.push(el("button", vec![attr("type", "submit")], vec![text("Save")]));
       let target = crate::pages::action_href(PAGE, SAVE, Vec::new());
       let mut body = vec![el("h1", Vec::new(), vec![text("Settings")])];
@@ -641,3 +799,52 @@ test "the disk writer replaces the file whole and leaves no temporary file"
   left = std::fs::read_dir (dir.join "vwebbrowser") |> .unwrap () |> .count
   assert_eq! \-> left \-> 1
   std::fs::remove_dir_all (&dir) |> .ok
+
+test "a remapped action saves as [keys], reads back, and is in effect; the defaults are not pinned"
+  store = store_of (vars ()) (Vec::new ())
+  args = args_of (.to_vec ([("keys.new_tab", "ctrl+y, F2"), ("keys.close_tab", "Ctrl+W")]))
+  saved = save (&store) (&args) (&(defaults ()))
+  assert! \-> saved.form.saved
+  text = user_text (&store) |> .unwrap ()
+  assert! \-> text.ends_with "\n[keys]\nnew_tab = [\"Ctrl+Y\", \"F2\"]\n"
+  s = saved.settings |> .unwrap ()
+  assert_eq! \-> s.keys.get "new_tab" \-> Some (&(.to_vec ([.to_string "Ctrl+Y", .to_string "F2"])))
+  assert! \-> !s.keys.contains_key "close_tab"
+  html = page_of (&store) (&s) (&(Form::default ()))
+  assert! \-> html.contains "<h2>Keyboard shortcuts</h2>"
+  assert! \-> html.contains "name=\"keys.new_tab\" id=\"keys.new_tab\" type=\"text\" value=\"Ctrl+Y, F2\" placeholder=\"Ctrl+T\""
+
+test "a conflict is refused with an error on the changed action, and nothing is written"
+  store = store_of (vars ()) (.to_vec ([(USER, "homepage = \"https://kept.example/\"\n")]))
+  saved = save (&store) (&(args_of (.to_vec ([("keys.new_tab", "Ctrl+W")])))) (&(defaults ()))
+  assert! \-> !saved.form.saved
+  assert_eq! \-> saved.form.errors.get "keys.new_tab" \-> Some (&(.to_string "Ctrl+W is also close_tab's key."))
+  assert! \-> !saved.form.errors.contains_key "keys.close_tab"
+  assert_eq! \-> user_text (&store) \-> Some (.to_string "homepage = \"https://kept.example/\"\n")
+  html = page_of (&store) (&(defaults ())) (&saved.form)
+  assert! \-> html.contains "value=\"Ctrl+W\""
+  assert! \-> html.contains "Ctrl+W is also close_tab&#39;s key." || html.contains "Ctrl+W is also close_tab's key."
+
+test "a bad accelerator is refused on its field"
+  store = store_of (vars ()) (Vec::new ())
+  saved = save (&store) (&(args_of (.to_vec ([("keys.reload", "F5, Ctrl+Banana"), ("keys.new_tab", "t")])))) (&(defaults ()))
+  assert! \-> !saved.form.saved
+  assert! \-> saved.form.errors.get "keys.reload" |> .unwrap () |> .contains "Ctrl+Banana: \"Banana\" is not a key"
+  assert! \-> saved.form.errors.get "keys.new_tab" |> .unwrap () |> .contains "types a character"
+
+test "an action the system file binds is locked, shown with its system keys, and never written"
+  store = store_of (vars ()) (.to_vec ([(SYSTEM, "[keys]\nnew_tab = [\"Alt+T\"]\n"), (USER, "[keys]\nnew_tab = [\"Ctrl+Y\"]\n")]))
+  html = html_of (&store)
+  assert! \-> html.contains "name=\"keys.new_tab\" id=\"keys.new_tab\" type=\"text\" value=\"Alt+T\" placeholder=\"Alt+T\" disabled=\"disabled\""
+  saved = save (&store) (&(args_of (.to_vec ([("keys.new_tab", "Ctrl+Q"), ("keys.print", "Ctrl+Shift+Y")])))) (&(defaults ()))
+  assert! \-> saved.form.saved
+  text = user_text (&store) |> .unwrap ()
+  assert! \-> !text.contains "new_tab"
+  assert! \-> text.contains "print = [\"Ctrl+Shift+Y\"]"
+  assert_eq! \-> (saved.settings |> .unwrap ()).keys.get "new_tab" \-> Some (&(.to_vec ([.to_string "Alt+T"])))
+
+test "a broken [keys] in a file shows the defaults in effect and the errors on their fields"
+  store = store_of (vars ()) (.to_vec ([(USER, "[keys]\nnew_tab = [\"Ctrl+W\"]\n")]))
+  html = html_of (&store)
+  assert! \-> html.contains "The default keys are in effect: the [keys] table is not applied. keys: Ctrl+W is bound to new_tab and close_tab"
+  assert! \-> html.contains "name=\"keys.new_tab\" id=\"keys.new_tab\" type=\"text\" value=\"Ctrl+W\" placeholder=\"Ctrl+T\" aria-invalid=\"true\""
