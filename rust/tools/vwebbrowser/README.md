@@ -73,8 +73,10 @@ work.
 | Keys | Action |
 |---|---|
 | Ctrl+T | New tab |
-| Ctrl+W | Close tab (the last one quits) |
+| Ctrl+W | Close tab (a window closes with its last tab, the browser with its last window) |
 | Ctrl+Shift+T | Reopen the last closed tab, in its old place |
+| Ctrl+N | New window |
+| Ctrl+Shift+N | New private window (no history, cookies, downloads list or saved session) |
 | Ctrl+L | Focus the address bar |
 | F5, Ctrl+R | Reload |
 | Alt+Left | Back |
@@ -139,7 +141,7 @@ each error on its action (a save with an error writes nothing). A saved
 change applies at once, without a restart.
 
 The actions, in the table's order: `new_tab`, `close_tab`,
-`reopen_closed`, `focus_address`, `reload`, `back`, `forward`, `home`,
+`reopen_closed`, `new_window`, `new_private_window`, `focus_address`, `reload`, `back`, `forward`, `home`,
 `next_tab`, `prev_tab`, `select_tab_1`, `select_tab_2`, `select_tab_3`,
 `select_tab_4`, `select_tab_5`, `select_tab_6`, `select_tab_7`,
 `select_tab_8`, `select_last`, `history`, `bookmark`, `bookmarks`,
@@ -377,6 +379,32 @@ A later settings source replaces the whole list.
   blocking, keep logged in, permissions), the HTTPS-only exceptions for the
   run, history, bookmarks and downloads (downloads restarted from
   `vwb:downloads` go through Default).
+
+### Windows and private windows
+
+Ctrl+N opens another window with a tab tree of its own; Ctrl+Shift+N opens
+a private window (its title ends in "(private)").
+
+- **Keys and menus** act on the window you are in: Ctrl+T, Ctrl+Shift+T,
+  Ctrl+1..9, the palette and the sidebar work on its tree.
+- **Closing:** a window closes with its last tab. Its close button closes
+  its tabs first, each page asked as Ctrl+W asks it (`beforeunload`). The
+  last window's close button, or its last tab, ends the browser, and clear
+  on exit runs then.
+- **Moving a tab:** the palette's "Move tab to window N" or "Move tab to a
+  new window" moves the selected tab with every tab under it, as they are
+  (no reload), to the end of that window's top-level tabs. A window left
+  without tabs closes. A tab never moves between a private and a normal
+  window.
+- **Session:** every normal window is saved and restored
+  (`session_tabs.win`, migration 0007), each with its selected tab loaded.
+- **Private windows** share one ephemeral WebKit session: cookies, local
+  storage and the cache stay in memory and are gone when the last private
+  window closes. Their pages are never recorded in history, their tabs are
+  never saved or remembered for Ctrl+Shift+T, and their downloads are listed
+  on `vwb:downloads` for the run only, never stored. Containers do not apply
+  in a private window (it is a jar of its own). Bookmarks, per-site settings
+  and permissions are shared, as in a normal window.
 
 ### Unloading idle tabs
 

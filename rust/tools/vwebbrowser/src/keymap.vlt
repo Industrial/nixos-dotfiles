@@ -35,6 +35,8 @@ export data Action
   = NewTab
   | CloseTab
   | ReopenClosed
+  | NewWindow
+  | NewPrivateWindow
   | FocusAddress
   | Reload
   | Back
@@ -112,8 +114,10 @@ export bindings : Vec<Binding>
 bindings =
   mut out = Vec::new () : Vec<Binding>
   out.push (reserved Action::NewTab (.to_vec ([with_ctrl "t"])) "New tab")
-  out.push (reserved Action::CloseTab (.to_vec ([with_ctrl "w"])) "Close tab (the last one quits)")
+  out.push (reserved Action::CloseTab (.to_vec ([with_ctrl "w"])) "Close tab (a window closes with its last tab, the browser with its last window)")
   out.push (reserved Action::ReopenClosed (.to_vec ([with_ctrl_shift "t"])) "Reopen the last closed tab, in its old place")
+  out.push (reserved Action::NewWindow (.to_vec ([with_ctrl "n"])) "New window")
+  out.push (reserved Action::NewPrivateWindow (.to_vec ([with_ctrl_shift "n"])) "New private window (no history, cookies, downloads list or saved session)")
   out.push (reserved Action::FocusAddress (.to_vec ([with_ctrl "l"])) "Focus the address bar")
   out.push (reserved Action::Reload (.to_vec ([bare "F5", with_ctrl "r"])) "Reload")
   out.push (reserved Action::Back (.to_vec ([with_alt "Left"])) "Back")

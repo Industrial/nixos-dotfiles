@@ -612,6 +612,7 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_title_notify(move |view| {
         let title = text(view.title());
+        let s = homed(&t, &s);
         if t.id().is_some() && t.id() == s.selected.get() {
             s.title_window(&title);
         }
@@ -744,7 +745,7 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
     // program (permissions.rs); page notifications go to the desktop.
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_permission_request(move |view, request| {
-        super::permissions::request(&t, &s, view, request)
+        super::permissions::request(&t, &homed(&t, &s), view, request)
     });
     let s = shared.clone();
     view.connect_show_notification(move |_, note| super::permissions::notify(&s, note));
@@ -752,7 +753,7 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_favicon_notify(move |view| {
         if let Some(id) = t.id() {
-            s.rows.set_favicon(id, view.favicon());
+            s.home(id).rows.set_favicon(id, view.favicon());
         }
     });
 
@@ -761,6 +762,7 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_ready_to_show(move |view| {
         view.set_visible(true);
+        let s = homed(&t, &s);
         if t.id().is_some()
             && t.id() == s.selected.get()
             && let Some(w) = s.widgets.get()
@@ -804,6 +806,12 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
         });
         Some(child.upcast())
     });
+}
+
+/// The state of the window the view's tab is in now (a tab moves between
+/// windows), else `s` (a view not yet adopted).
+fn homed(t: &Tag, s: &Rc<Shared>) -> Rc<Shared> {
+    t.id().map_or_else(|| Rc::clone(s), |id| s.home(id))
 }
 
 #[cfg(test)]

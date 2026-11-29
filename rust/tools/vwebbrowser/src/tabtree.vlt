@@ -213,6 +213,57 @@ depth_of tree id =
       at := parent_of tree p
     Some d
 
+-- Windows (tabs.vlt): each window has a tree of its own. Only one of them
+-- opens tabs at a time, and the next one to do so is first `seeded` with
+-- its `next_of`, so a TabId is never in two windows' trees.
+
+-- The id the tree's next tab gets.
+export next_of : &TabTree -> u64
+next_of tree = tree.next_id
+
+-- `tree`, its next tab's id no lower than `floor`.
+export seeded : &TabTree -> u64 -> TabTree
+seeded tree floor =
+  mut t = tree.clone ()
+  t.next_id := t.next_id.max floor
+  t
+
+-- `tree` without `id` and its descendants, and those as a tree of their
+-- own (`id` its one root, the shape kept). Both keep the ids and the next
+-- id. Moving a tab to another window is `pruned` then `grafted`.
+export pruned : &TabTree -> TabId -> Result<(TabTree, TabTree), TreeError>
+pruned tree id =
+  node = (tree.nodes.get (&id) |> .cloned |> .ok_or (TreeError::Unknown id))?
+  mut rest = tree.clone ()
+  mut sub = TabTree { nodes = BTreeMap::new (), roots = .to_vec ([id]), next_id = tree.next_id }
+  mut stack = .to_vec ([id])
+  while stack.pop () is Some x
+    if rest.nodes.remove (&x) is Some n
+      for c in n.children.iter ()
+        stack.push (*c)
+      sub.nodes.insert x n
+  if sub.nodes.get_mut (&id) is Some top
+    top.parent := None
+  case node.parent of
+    Some p ->
+      if rest.nodes.get_mut (&p) is Some pn
+        pn.children.retain (\c -> *c != id)
+    None ->
+      rest.roots.retain (\c -> *c != id)
+  Ok ((rest, sub))
+
+-- `sub`'s tabs added to `tree`, its roots after `tree`'s (a moved tab goes
+-- to the end of the window's top-level tabs).
+export grafted : &TabTree -> &TabTree -> TabTree
+grafted tree sub =
+  mut t = tree.clone ()
+  for e in sub.nodes.iter ()
+    t.nodes.insert (*e.0) (e.1.clone ())
+  for r in sub.roots.iter ()
+    t.roots.push (*r)
+  t.next_id := t.next_id.max sub.next_id
+  t
+
 -- Saving and restoring (session.vlt).
 
 -- Every tab in sidebar order with its parent's position in that order
@@ -228,8 +279,13 @@ positions tree =
 -- order, returned alongside. A row whose parent is not an earlier row (a
 -- damaged or hand-edited store) becomes a root rather than being lost.
 export from_rows : &[Option<usize>] -> (TabTree, Vec<TabId>)
-from_rows rows =
-  mut t = empty ()
+from_rows rows = from_rows_at rows 1
+
+-- `from_rows`, the fresh ids from `first` on (each window's saved tree is
+-- rebuilt after the last one's ids, so no two windows share one).
+export from_rows_at : &[Option<usize>] -> u64 -> (TabTree, Vec<TabId>)
+from_rows_at rows first =
+  mut t = seeded (&(empty ())) first
   mut ids = Vec::new () : Vec<TabId>
   for row in rows.iter ().enumerate ()
     i = row.0
@@ -785,3 +841,25 @@ test "drop_slot: before, into and after a row; the empty area is the end of the 
   (q, j) = (drop_slot (&a) (Some (tab 2)) DropPlace::Into).unwrap ()
   b = (move_tab (&a) (tab 5) q j).unwrap ()
   assert_eq! \-> depth_first (&b) \-> tabs (.to_vec ([2, 5, 1, 3, 4]))
+
+test "pruned and grafted move a subtree to another tree with its ids and shape"
+  (rest, sub) = (pruned (&(sample ())) (tab 3)).unwrap ()
+  assert_eq! \-> depth_first (&rest) \-> tabs (.to_vec ([1, 4, 2]))
+  assert_eq! \-> depth_first (&sub) \-> tabs (.to_vec ([3, 5]))
+  assert_eq! \-> parent_of (&sub) (tab 3) \-> None
+  invariants (&rest)
+  invariants (&sub)
+  (other, _) = open_root (&(seeded (&(empty ())) (next_of (&rest))))
+  joined = grafted (&other) (&sub)
+  assert_eq! \-> depth_first (&joined) \-> tabs (.to_vec ([6, 3, 5]))
+  assert_eq! \-> children_of (&joined) (tab 3) \-> tabs (.to_vec ([5]))
+  invariants (&joined)
+  (_, next) = open_root (&joined)
+  assert_eq! \-> next \-> tab 7
+  assert_eq! \-> pruned (&rest) (tab 3) \-> Err (TreeError::Unknown (tab 3))
+
+test "from_rows_at numbers from `first`; seeded never lowers the next id"
+  (t, ids) = from_rows_at (&([None, Some 0])) 10
+  assert_eq! \-> ids \-> tabs (.to_vec ([10, 11]))
+  assert_eq! \-> next_of (&t) \-> 12
+  assert_eq! \-> next_of (&(seeded (&t) 3)) \-> 12

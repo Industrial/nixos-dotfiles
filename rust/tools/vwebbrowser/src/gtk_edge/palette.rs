@@ -133,7 +133,21 @@ impl Palette {
             Pick::Run(action) => {
                 super::act(s, action);
             }
-            Pick::SwitchTo(tab) => s.outbox.emit(UiEvent::SelectRequested(tab)),
+            Pick::SwitchTo(tab) => {
+                // A tab of another window: that window comes up.
+                let at = s.placement.borrow().get(&tab).copied();
+                if let Some(w) = at
+                    .filter(|w| *w != s.window)
+                    .and_then(|w| s.windows.borrow().get(&w).cloned())
+                    .and_then(|o| o.widgets.get().map(|w| w.window.clone()))
+                {
+                    w.present();
+                }
+                s.outbox.emit(UiEvent::SelectRequested(tab))
+            }
+            Pick::MoveTo { tab, window } => s
+                .outbox
+                .emit(UiEvent::MoveToWindowRequested { tab, window }),
             Pick::NewTabIn(key) => s.outbox.emit(UiEvent::NewTabInRequested(key)),
             Pick::ReopenIn(container) => {
                 s.emit_for_selected(move |tab| UiEvent::ReopenInRequested { tab, container })
