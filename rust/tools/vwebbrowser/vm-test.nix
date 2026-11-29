@@ -334,7 +334,6 @@ in
               "sh -c 'eval $(xdotool getactivewindow getwindowgeometry --shell);"
               " xdotool mousemove --window $WINDOW $((WIDTH * 3 / 4)) $((HEIGHT * 2 / 3)) click 1'"
           ))
-          client.sleep(3)
           assert title() == "INTERNAL-TRIED", f"a web page opened an internal page: {title()}"
           client.execute(f"grep -h refused {vwb_log} >&2")
           client.succeed(f"grep -q 'refused a vwb-action: address from a web page' {vwb_log}")
@@ -403,7 +402,6 @@ in
           before = {p: requests_for(p) for p in tree_pages}
           client.succeed(as_alice("${launch} >/dev/null 2>&1 &"))
           wait_title("T-r1")
-          client.sleep(5)
           after = {p: requests_for(p) for p in tree_pages}
           assert after["/tree.html?r1"] == before["/tree.html?r1"] + 1, f"r1: {before} -> {after}"
           for p in ["/tree.html", "/tree.html?r11", "/tree.html?r2"]:
@@ -598,7 +596,9 @@ in
           # The bar is part of the window: activate it, then its keys.
           client.succeed(as_alice("sh -c 'xdotool windowactivate --sync $(xdotool search --name \"^PERM-asking$\" | head -1)'"))
           key("alt+r")
-          key("alt+a")
+          # Alt held, then A, as a person types it (key --clearmodifiers alt+a
+          # presses Alt twice, and GTK does not take that one).
+          client.succeed(as_alice("xdotool keydown Alt_L key a keyup Alt_L"))
           wait_logged("notifications for site.test: allowed (remembered)")
           wait_title("PERM-granted", timeout=60)
           stored_json = as_alice_sql("select json from site_settings where host = '${host}'")
