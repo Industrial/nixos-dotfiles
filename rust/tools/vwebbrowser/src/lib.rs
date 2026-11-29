@@ -46,6 +46,7 @@ voltaic!(tabtree);
 voltaic!(omnibox);
 voltaic!(tabs);
 voltaic!(blocker);
+voltaic!(cosmetic);
 voltaic!(state);
 voltaic!(pages);
 voltaic!(downloads);

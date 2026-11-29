@@ -39,11 +39,19 @@ url = "2"
 # State (src/state.vlt): SQLite through sqlx with its bundled libsqlite3
 # (default.nix: dontCargoUseSystemLibs), migrations read by `migrate`.
 id_effect_sql = { version = "=0.13.0", features = ["sqlite", "migrate"] }
-# Content blocking (src/blocker.vlt): Brave's filter-list engine, used only
-# to convert EasyList-style lists to WebKit content-blocker JSON at build
-# time (vwebbrowser-filtergen). Exact pin: the converter's output is part of
-# the package.
-adblock = { version = "=0.13.6", features = ["content-blocking"] }
+# Content blocking: Brave's filter-list engine. At build time it converts
+# EasyList-style lists to WebKit content-blocker JSON (src/blocker.vlt,
+# vwebbrowser-filtergen); at run time it answers each site's scriptlets and
+# procedural cosmetic filters (src/cosmetic.vlt). Exact pin: the converter's
+# output is part of the package. Default features off for `single-thread`,
+# whose Rc-based engine is not Send (the engine is shared by the program's
+# fibres); `css-validation` parses procedural selectors (`:has-text`, ...).
+adblock = { version = "=0.13.6", default-features = false, features = [
+  "content-blocking",
+  "embedded-domain-resolver",
+  "full-regex-handling",
+  "css-validation",
+] }
 # The GTK edge (src/gtk_edge.rs) only: one gtk-rs generation (glib/gio 0.22).
 # webkit6 0.6.1 names gtk::Accessible, which gtk4 0.11 only exports from v4_10
 # on; nixpkgs ships gtk4 4.24, so the 4.14 API is safe to assume.
