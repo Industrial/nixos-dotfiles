@@ -12,7 +12,7 @@
 -- parent's child list (or the roots).
 
 import std::collections::BTreeMap
-import crate::ui::TabId
+import crate::ui::{DropPlace, TabId}
 
 -- One tab's place in the tree.
 export data Node { export parent Option<TabId>, export children Vec<TabId> }
@@ -21,15 +21,18 @@ export data Node { export parent Option<TabId>, export children Vec<TabId> }
 export data TabTree { nodes BTreeMap<TabId, Node>, roots Vec<TabId>, next_id u64 }
   deriving (Debug, Clone, PartialEq, Eq)
 
--- What the tree can refuse: an operation on a tab it does not hold.
+-- What the tree can refuse: an operation on a tab it does not hold, or a
+-- move of a tab under itself or one of its own descendants.
 export data TreeError
   = Unknown TabId
+  | Cycle TabId
   deriving (Debug, Clone, PartialEq, Eq)
 
 instance std::fmt::Display TreeError
   fmt : &self -> &mut std::fmt::Formatter<'_> -> std::fmt::Result
   fmt self f = case self of
     TreeError::Unknown tab -> write! \-> f \-> "no tab with id #{tab.id}"
+    TreeError::Cycle tab -> write! \-> f \-> "tab #{tab.id} cannot move under itself or its own descendants"
 
 -- No tabs; the first one opened is TabId 1.
 export empty : TabTree
@@ -253,6 +256,109 @@ open_at tree parent index =
       out.roots.insert at id
   (out, id)
 
+-- Moving (the sidebar's drag and drop).
+
+-- Whether `tab` is `ancestor` or one of its descendants.
+within : &TabTree -> TabId -> TabId -> bool
+within tree tab ancestor =
+  mut at = Some tab
+  mut found = false
+  while at is Some p
+    if p == ancestor
+      found := true
+      at := None
+    else
+      at := parent_of tree p
+  found
+
+-- `ids` without `id`.
+without : &[TabId] -> TabId -> Vec<TabId>
+without ids id = ids |> .iter |> .copied |> .filter (\x -> *x != id) |> .collect
+
+-- `ids` with `id` at `at` (clamped to the end).
+inserted : &[TabId] -> TabId -> usize -> Vec<TabId>
+inserted ids id at =
+  mut out = ids.to_vec ()
+  out.insert (at.min (out.len ())) id
+  out
+
+-- A move under `parent` is refused for a parent the tree lacks and for
+-- `id` itself or one of its descendants.
+allowed : &TabTree -> TabId -> Option<TabId> -> Result<(), TreeError>
+allowed tree id parent = case parent of
+  None -> Ok (())
+  Some p ->
+    if !contains tree p
+      Err (TreeError::Unknown p)
+    else if within tree p id
+      Err (TreeError::Cycle id)
+    else
+      Ok (())
+
+-- The tree with `id` out of `parent`'s child list (or the roots).
+unlisted : &TabTree -> Option<TabId> -> TabId -> TabTree
+unlisted tree parent id =
+  mut t = tree.clone ()
+  case parent of
+    Some p ->
+      if t.nodes.get_mut (&p) is Some pn
+        pn.children := without (&pn.children) id
+    None ->
+      t.roots := without (&t.roots) id
+  t
+
+-- The tree with `id` at `at` in `parent`'s child list (or the roots), its
+-- parent link following.
+relisted : &TabTree -> Option<TabId> -> TabId -> usize -> TabTree
+relisted tree parent id at =
+  mut t = tree.clone ()
+  case parent of
+    Some p ->
+      if t.nodes.get_mut (&p) is Some pn
+        pn.children := inserted (&pn.children) id at
+    None ->
+      t.roots := inserted (&t.roots) id at
+  if t.nodes.get_mut (&id) is Some n
+    n.parent := parent
+  t
+
+-- `id`, with its whole subtree, moved under `parent` (None: the roots) at
+-- `index`. `index` counts `parent`'s children as they are before the move:
+-- the tab goes in front of the one at `index` (past the end: last), so a
+-- tab dropped just before or just after itself stays where it is. Refused
+-- for an unknown tab or parent, and (Cycle) for a move under the tab itself
+-- or one of its descendants; the caller's tree is unchanged either way.
+export move_tab : &TabTree -> TabId -> Option<TabId> -> usize -> Result<TabTree, TreeError>
+move_tab tree id parent index =
+  node = (tree.nodes.get (&id) |> .cloned |> .ok_or (TreeError::Unknown id))?
+  (allowed tree id parent)?
+  old = siblings_of tree node.parent
+  at = old |> .iter |> .position (\x -> *x == id) |> .unwrap_or 0
+  slot = if node.parent == parent && at < index
+    index - 1
+  else
+    index
+  out = unlisted tree node.parent id
+  Ok (relisted (&out) parent id slot)
+
+-- Where a drop at `place` against `target` (None: the empty area below the
+-- rows) puts a tab, as move_tab's parent and index: in front of or after
+-- `target` among its siblings, last among its children, or last among the
+-- roots. None when `target` is not in the tree.
+export drop_slot : &TabTree -> Option<TabId> -> DropPlace -> Option<(Option<TabId>, usize)>
+drop_slot tree target place = case target of
+  None -> Some ((None, tree.roots.len ()))
+  Some t -> slot_at tree t place
+
+slot_at : &TabTree -> TabId -> DropPlace -> Option<(Option<TabId>, usize)>
+slot_at tree target place =
+  index = (index_in_parent tree target)?
+  parent = parent_of tree target
+  case place of
+    DropPlace::Before -> Some ((parent, index))
+    DropPlace::After -> Some ((parent, index + 1))
+    DropPlace::Into -> Some ((Some target, (children_of tree target).len ()))
+
 -- Tests.
 
 #[cfg(test)]
@@ -326,8 +432,8 @@ below r n =
 random_step : &TabTree -> u64 -> (TabTree, usize, usize)
 random_step tree r =
   ids = depth_first tree
-  choice = r % 6
-  pick = below (r / 6) (ids.len ())
+  choice = r % 7
+  pick = below (r / 7) (ids.len ())
   fresh = tab tree.next_id
   if choice == 0 || ids.is_empty ()
     (t, id) = open_root tree
@@ -341,7 +447,10 @@ random_step tree r =
   else if choice == 3
     assert_eq! \-> open_child tree fresh \-> Err (TreeError::Unknown fresh)
     assert_eq! \-> close tree fresh \-> Err (TreeError::Unknown fresh)
+    assert_eq! \-> move_tab tree fresh None 0 \-> Err (TreeError::Unknown fresh)
     (tree.clone (), 0, 0)
+  else if choice == 6
+    (random_move tree (ids[pick]) (lcg r), 0, 0)
   else
     gone = ids[pick]
     chosen = select_after_close tree gone
@@ -351,6 +460,47 @@ random_step tree r =
       Some c -> assert! \-> contains (&t) c
       None -> assert! \-> is_empty (&t)
     (t, 0, 1)
+
+-- `id` and its descendants, depth-first.
+#[cfg(test)]
+subtree_of : &TabTree -> TabId -> Vec<TabId>
+subtree_of tree id =
+  mut out = Vec::new () : Vec<TabId>
+  mut stack = .to_vec ([id])
+  while stack.pop () is Some x
+    out.push x
+    for c in (children_of tree x).iter ().rev ()
+      stack.push (*c)
+  out
+
+-- A random move of `moved` (to a random parent or the roots, at a random
+-- index), checked: a move under its own subtree is a Cycle and changes
+-- nothing; any other keeps its subtree, takes the new parent and lands in
+-- front of the first other sibling at or after `index`.
+#[cfg(test)]
+random_move : &TabTree -> TabId -> u64 -> TabTree
+random_move tree moved r =
+  ids = depth_first tree
+  dest = below r (ids.len () + 1)
+  parent = ids |> .get dest |> .copied
+  sibs = siblings_of tree parent
+  index = below (lcg r) (sibs.len () + 2)
+  result = move_tab tree moved parent index
+  cyclic = parent |> .is_some_and (\p -> within tree p moved)
+  if cyclic
+    assert_eq! \-> result \-> Err (TreeError::Cycle moved)
+    tree.clone ()
+  else
+    t = result.unwrap ()
+    assert_eq! \-> parent_of (&t) moved \-> parent
+    assert_eq! \-> subtree_of (&t) moved \-> subtree_of tree moved
+    assert_eq! \-> len (&t) \-> len tree
+    after = siblings_of (&t) parent
+    at = after |> .iter |> .position (\x -> *x == moved) |> .unwrap ()
+    follower = sibs |> .iter |> .skip index |> .copied |> .find (\x -> *x != moved)
+    landed = after |> .get (at + 1) |> .copied
+    assert_eq! \-> landed \-> follower
+    t
 
 test "the empty tree has no tabs"
   t = empty ()
@@ -551,3 +701,65 @@ test "open_at puts a tab back at its index under its parent, else among the root
   assert_eq! \-> roots (&d) \-> tabs (.to_vec ([6, 1, 2]))
   invariants (&a)
   invariants (&c)
+
+test "move_tab onto another tab re-parents it, with its subtree, as the last child"
+  -- 3 [5] under 2: 1 [4], 2 [3 [5]]
+  t = (move_tab (&(sample ())) (tab 3) (Some (tab 2)) 99).unwrap ()
+  assert_eq! \-> children_of (&t) (tab 1) \-> tabs (.to_vec ([4]))
+  assert_eq! \-> children_of (&t) (tab 2) \-> tabs (.to_vec ([3]))
+  assert_eq! \-> children_of (&t) (tab 3) \-> tabs (.to_vec ([5]))
+  assert_eq! \-> depth_first (&t) \-> tabs (.to_vec ([1, 4, 2, 3, 5]))
+  assert_eq! \-> depth_of (&t) (tab 5) \-> Some 2
+  invariants (&t)
+
+test "move_tab between siblings reorders; index counts the siblings before the move"
+  -- 4 in front of 3
+  a = (move_tab (&(sample ())) (tab 4) (Some (tab 1)) 0).unwrap ()
+  assert_eq! \-> children_of (&a) (tab 1) \-> tabs (.to_vec ([4, 3]))
+  -- 3 after 4 (in front of index 2, the end)
+  b = (move_tab (&(sample ())) (tab 3) (Some (tab 1)) 2).unwrap ()
+  assert_eq! \-> children_of (&b) (tab 1) \-> tabs (.to_vec ([4, 3]))
+  -- just before or just after itself: unchanged
+  assert_eq! \-> move_tab (&(sample ())) (tab 3) (Some (tab 1)) 0 \-> Ok (sample ())
+  assert_eq! \-> move_tab (&(sample ())) (tab 3) (Some (tab 1)) 1 \-> Ok (sample ())
+  -- 2 to the front of the roots
+  c = (move_tab (&(sample ())) (tab 2) None 0).unwrap ()
+  assert_eq! \-> roots (&c) \-> tabs (.to_vec ([2, 1]))
+
+test "move_tab out to the roots and in from them"
+  a = (move_tab (&(sample ())) (tab 5) None 1).unwrap ()
+  assert_eq! \-> roots (&a) \-> tabs (.to_vec ([1, 5, 2]))
+  assert_eq! \-> parent_of (&a) (tab 5) \-> None
+  assert_eq! \-> children_of (&a) (tab 3) \-> Vec::new ()
+  b = (move_tab (&(sample ())) (tab 2) (Some (tab 5)) 0).unwrap ()
+  assert_eq! \-> roots (&b) \-> tabs (.to_vec ([1]))
+  assert_eq! \-> depth_first (&b) \-> tabs (.to_vec ([1, 3, 5, 2, 4]))
+  invariants (&a)
+  invariants (&b)
+
+test "move_tab under itself or a descendant is a Cycle; unknown tabs are refused"
+  t = sample ()
+  assert_eq! \-> move_tab (&t) (tab 1) (Some (tab 1)) 0 \-> Err (TreeError::Cycle (tab 1))
+  assert_eq! \-> move_tab (&t) (tab 1) (Some (tab 5)) 0 \-> Err (TreeError::Cycle (tab 1))
+  assert_eq! \-> move_tab (&t) (tab 3) (Some (tab 5)) 0 \-> Err (TreeError::Cycle (tab 3))
+  assert_eq! \-> move_tab (&t) (tab 99) None 0 \-> Err (TreeError::Unknown (tab 99))
+  assert_eq! \-> move_tab (&t) (tab 3) (Some (tab 99)) 0 \-> Err (TreeError::Unknown (tab 99))
+  assert_eq! \-> (TreeError::Cycle (tab 3)).to_string () \-> .to_string "tab 3 cannot move under itself or its own descendants"
+  -- refused moves leave the tree as it was
+  assert_eq! \-> t \-> sample ()
+
+test "drop_slot: before, into and after a row; the empty area is the end of the roots"
+  t = sample ()
+  assert_eq! \-> drop_slot (&t) (Some (tab 4)) DropPlace::Before \-> Some ((Some (tab 1), 1))
+  assert_eq! \-> drop_slot (&t) (Some (tab 4)) DropPlace::After \-> Some ((Some (tab 1), 2))
+  assert_eq! \-> drop_slot (&t) (Some (tab 1)) DropPlace::Into \-> Some ((Some (tab 1), 2))
+  assert_eq! \-> drop_slot (&t) (Some (tab 2)) DropPlace::Before \-> Some ((None, 1))
+  assert_eq! \-> drop_slot (&t) None DropPlace::After \-> Some ((None, 2))
+  assert_eq! \-> drop_slot (&t) (Some (tab 99)) DropPlace::Into \-> None
+  -- dropping 2 before 1 makes it the first root; 5 into 2 its child
+  (p, i) = (drop_slot (&t) (Some (tab 1)) DropPlace::Before).unwrap ()
+  a = (move_tab (&t) (tab 2) p i).unwrap ()
+  assert_eq! \-> roots (&a) \-> tabs (.to_vec ([2, 1]))
+  (q, j) = (drop_slot (&a) (Some (tab 2)) DropPlace::Into).unwrap ()
+  b = (move_tab (&a) (tab 5) q j).unwrap ()
+  assert_eq! \-> depth_first (&b) \-> tabs (.to_vec ([2, 5, 1, 3, 4]))

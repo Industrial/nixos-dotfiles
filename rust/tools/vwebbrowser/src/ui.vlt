@@ -103,14 +103,24 @@ export data SitePanel { export host Option<String>, export connection String, ex
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- One sidebar row. `depth` is the number of ancestors (0 for a top-level
--- tab); `progress` is the load bar's fill, 0.0..=1.0, while loading.
-export data TabRow { export id TabId, export depth usize, export title String, export uri String, export loading bool, export progress Option<f64>, export crashed bool, export has_children bool }
+-- tab); `progress` is the load bar's fill, 0.0..=1.0, while loading;
+-- `collapsed`: a tab with children whose branch is folded away.
+export data TabRow { export id TabId, export depth usize, export title String, export uri String, export loading bool, export progress Option<f64>, export crashed bool, export has_children bool, export collapsed bool }
   deriving (Debug, Clone, PartialEq)
 
 -- The whole tab tree as the sidebar shows it: rows in depth-first order
 -- (a tab, then its children, then its next sibling), and the selected tab.
 export data TreeSnapshot { export rows Vec<TabRow>, export selected Option<TabId> }
   deriving (Debug, Clone, PartialEq)
+
+-- Where a tab dragged in the sidebar was dropped, against the row under the
+-- pointer: in front of it (its upper third), onto it as its last child (the
+-- middle) or after it (the lower third).
+export data DropPlace
+  = Before
+  | Into
+  | After
+  deriving (Debug, Clone, Copy, PartialEq, Eq)
 
 -- What the program asks of the window.
 --
@@ -119,8 +129,14 @@ export data TreeSnapshot { export rows Vec<TabRow>, export selected Option<TabId
 --                  loads by a Navigate the first time it is selected)
 --   AdoptChild     the view the edge made for a ChildRequested (stashed
 --                  under `nonce`) is the tab `id` from now on
+--   TryClose       ask the tab's page to close: its beforeunload handler
+--                  runs (WebKit's leave-page dialog, when it asks); the page
+--                  agreeing is PageClosed
 --   CloseTab       drop the tab's view
 --   Navigate, Reload, Stop, GoBack, GoForward: the tab's web view
+--   SetHistory     whether the tab can go back / forward: the Back and
+--                  Forward buttons follow it while the tab is selected
+--                  (both off for a tab it was never sent for)
 --   Select         show this tab's view
 --   RenderTree     redraw the sidebar from the snapshot
 --   SetAddress     the address bar text for the tab (shown while selected)
@@ -182,12 +198,14 @@ export data TreeSnapshot { export rows Vec<TabRow>, export selected Option<TabId
 export data UiCmd
   = OpenTab { id TabId, url String, load bool }
   | AdoptChild { nonce u64, id TabId }
+  | TryClose TabId
   | CloseTab TabId
   | Navigate TabId String
   | Reload TabId
   | Stop TabId
   | GoBack TabId
   | GoForward TabId
+  | SetHistory { tab TabId, back bool, forward bool }
   | Select TabId
   | RenderTree TreeSnapshot
   | SetAddress TabId String
@@ -290,6 +308,19 @@ export data UiCmd
 -- address (the interstitial offers it when the https load fails).
 -- ExitDataCleared answers ClearOnExit: how many of WebKit's site records
 -- were removed and kept, or why it failed.
+--
+-- Tab tree: MoveRequested is a tab dragged in the sidebar and dropped at
+-- `place` against the row `target` (None: the empty area below the rows,
+-- which means the end of the top-level tabs). CollapseToggled is the user
+-- folding (true) or unfolding a tab's branch in the sidebar. HistoryState
+-- is the tab's back-forward list after a change: whether it can go back,
+-- and forward.
+--
+-- Closing: PageClosed is the page agreeing to close (after TryClose, or a
+-- script's window.close()). CloseAsked is the page's beforeunload asking
+-- the user to confirm (the leave-page dialog is up, and the user decides).
+-- CloseOverdue is not the window's: the Tabs service's own watchdog sends
+-- it for a TryClose that got neither answer in time (tabs::CLOSE_TIMEOUT_SECS).
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -350,6 +381,11 @@ export data UiEvent
   | SiteDataCleared { host String, removed usize, error Option<String> }
   | HttpsUpgraded { tab TabId, from String }
   | ExitDataCleared { removed usize, kept usize, error Option<String> }
+  | MoveRequested { tab TabId, target Option<TabId>, place DropPlace }
+  | CollapseToggled TabId bool
+  | HistoryState { tab TabId, can_back bool, can_forward bool }
+  | CloseAsked TabId
+  | CloseOverdue TabId
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all

@@ -19,8 +19,17 @@ host such as `example.org` or `localhost:8080` gets `https://`) or a search.
 
 Links that open a new window (`target=_blank`, `window.open`) open a **child
 tab** of the page that opened them, in the background. The sidebar shows the
-tree. Closing a tab promotes its children in its place. Closing the last tab,
-or the window, exits 0. A usage error exits 2, and a failure exits 1.
+tree. Drag a tab onto another to make it that tab's last child (with its own
+children), or between two to reorder; dropping below the rows makes it the
+last top-level tab, and a tab cannot go under its own descendants. Branches
+fold and unfold with the row's expander. Back and Forward are enabled only
+while the selected tab has history.
+
+Closing a tab promotes its children in its place. Closing runs the page's
+`beforeunload` handler first: a page that asks shows WebKit's leave-page
+dialog, and staying keeps the tab. A page that neither closes nor asks within
+10 seconds is closed anyway. Closing the last tab, or the window, exits 0. A
+usage error exits 2, and a failure exits 1.
 
 ## Shortcuts
 
@@ -190,8 +199,8 @@ restores it. Only the selected tab loads; the others load the first time
 they are selected. An address given on the command line opens as an extra
 top-level tab after the restored ones, selected. Ctrl+Shift+T reopens the
 last closed tab (up to 25 are remembered for the run) at its old index under
-its parent, or among the top-level tabs when the parent is gone. Collapsed
-sidebar parents are not restored yet.
+its parent, or among the top-level tabs when the parent is gone. Folded
+branches stay folded after a restart (`session_tabs.collapsed`).
 
 Every page load that commits is recorded (`visits`: address, title, host,
 time); `vwb:` pages, `about:` and `data:` are not. Ctrl+H opens
@@ -297,16 +306,17 @@ nothing is saved or logged.
   sign-in dialog asking again after a wrong password, a remembered
   permission, JavaScript switched off for a site in the site panel (also
   after a restart) and on again, and Clear site data emptying a page's
-  cookie and storage).
+  cookie and storage, a `beforeunload` page kept open when its close is
+  cancelled, and a hung one closed within 10 seconds with exit 0).
   CI does not run VM tests on pull requests, so run this by hand.
 
 ## Known gaps (for 0.2)
 
-- Back and Forward are always enabled, even with no history.
 - WebKitGTK's `decide-policy` cannot tell a frame's navigation from the
   page's. A link clicked inside an iframe to a site with JavaScript off
   turns the page's JavaScript off until the next main-frame load. A plain
   http link or form inside a frame is upgraded as a page load, and the tab
   goes there.
-- `beforeunload` handlers do not run when a tab is closed.
+- Closing the window does not run `beforeunload` handlers (only closing a
+  tab does).
 - Single instance and `--new-tab` wait on a local transport for id_effect RPC.

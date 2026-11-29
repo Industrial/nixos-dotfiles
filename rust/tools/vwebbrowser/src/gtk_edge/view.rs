@@ -661,6 +661,37 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_close(move |_| t.emit(&s, UiEvent::PageClosed));
 
+    // A beforeunload asking the user: WebKit's default dialog shows it (the
+    // handler returns false), and the program stops waiting on the page.
+    let (t, s) = (tag.clone(), shared.clone());
+    view.connect_script_dialog(move |_, dialog| {
+        if dialog.dialog_type() == webkit6::ScriptDialogType::BeforeUnloadConfirm {
+            t.emit(&s, UiEvent::CloseAsked);
+        }
+        false
+    });
+
+    // Back and Forward follow the view's history. webkit6 0.6.1 does not
+    // bind the list's `changed`, so it is connected by name.
+    if let Some(list) = view.back_forward_list() {
+        let (t, s) = (tag.clone(), shared.clone());
+        list.connect_local("changed", false, move |values| {
+            let list = values
+                .first()
+                .and_then(|v| v.get::<webkit6::BackForwardList>().ok());
+            if let Some(list) = list {
+                let (can_back, can_forward) =
+                    (list.back_item().is_some(), list.forward_item().is_some());
+                t.emit(&s, move |tab| UiEvent::HistoryState {
+                    tab,
+                    can_back,
+                    can_forward,
+                });
+            }
+            None
+        });
+    }
+
     // Every navigation passes the internal-pages gate (internal.rs).
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_decide_policy(move |view, decision, kind| {

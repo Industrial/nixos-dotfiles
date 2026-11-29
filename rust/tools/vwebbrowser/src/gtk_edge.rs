@@ -112,6 +112,9 @@ struct Widgets {
     window: gtk::ApplicationWindow,
     stack: gtk::Stack,
     entry: gtk::Entry,
+    /// Back and Forward: on only while the selected tab has history.
+    back: gtk::Button,
+    forward: gtk::Button,
     reload: gtk::Button,
     shield: gtk::ToggleButton,
     /// The bookmark star and its popover.
@@ -165,6 +168,8 @@ struct Shared {
     shield_sync: Cell<bool>,
     /// Which tabs show a bookmarked page (the star).
     stars: bookmarks::Stars,
+    /// What SetHistory last said per tab: (can go back, can go forward).
+    history: RefCell<HashMap<TabId, (bool, bool)>>,
     /// Sign-in requests waiting for the user (and their dialogs).
     auths: RefCell<failures::Auths>,
     /// Permission requests waiting for the program, and the bar's asks.
@@ -209,6 +214,16 @@ impl Shared {
             self.shield_sync.set(false);
             w.shield.set_icon_name(icon);
             w.shield.set_tooltip_text(Some(tip));
+        }
+    }
+
+    /// Back and Forward as the program last said for `tab` (both off when
+    /// it said nothing yet).
+    fn show_history(&self, tab: TabId) {
+        let (back, forward) = self.history.borrow().get(&tab).copied().unwrap_or_default();
+        if let Some(w) = self.widgets.get() {
+            w.back.set_sensitive(back);
+            w.forward.set_sensitive(forward);
         }
     }
 
@@ -291,6 +306,11 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
             }
         }
         UiCmd::AdoptChild { nonce, id } => adopt(reg, w, nonce, id),
+        UiCmd::TryClose(tab) => match view_of(reg, tab) {
+            // The page's beforeunload runs; its `close` is PageClosed.
+            Some(view) => view.try_close(),
+            None => shared.outbox.emit(UiEvent::PageClosed(tab)),
+        },
         UiCmd::CloseTab(tab) => {
             if let Some(view) = reg.tabs.remove(&tab) {
                 shared.tags.borrow_mut().remove(&view);
@@ -298,6 +318,7 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
             }
             reg.addresses.remove(&tab);
             reg.progress.remove(&tab);
+            shared.history.borrow_mut().remove(&tab);
             shared.rows.forget(tab);
             shared.blocking.borrow_mut().forget(tab);
             permissions::forget(&shared, tab);
@@ -314,6 +335,12 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
         UiCmd::Stop(tab) => view_of(reg, tab).iter().for_each(|v| v.stop_loading()),
         UiCmd::GoBack(tab) => view_of(reg, tab).iter().for_each(|v| v.go_back()),
         UiCmd::GoForward(tab) => view_of(reg, tab).iter().for_each(|v| v.go_forward()),
+        UiCmd::SetHistory { tab, back, forward } => {
+            shared.history.borrow_mut().insert(tab, (back, forward));
+            if shared.selected.get() == Some(tab) {
+                shared.show_history(tab);
+            }
+        }
         UiCmd::Select(tab) => select(reg, w, tab),
         UiCmd::RenderTree(snap) => {
             sidebar::render(&mut reg.tree, &snap, &w.selection, &shared);
@@ -513,6 +540,7 @@ fn select(reg: &mut Registry, w: &Widgets, tab: TabId) {
     shared.show_loading(reg.tree.row(tab).is_some_and(|row| row.loading));
     shared.show_shield(shared.blocking.borrow().is_on(tab));
     bookmarks::show(&w.star, shared.stars.is_on(tab));
+    shared.show_history(tab);
     permissions::show_for(shared, tab);
 }
 
@@ -728,6 +756,9 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
     back.set_tooltip_text(Some("Back"));
     let forward = gtk::Button::from_icon_name("go-next-symbolic");
     forward.set_tooltip_text(Some("Forward"));
+    // Off until the selected tab has history (SetHistory).
+    back.set_sensitive(false);
+    forward.set_sensitive(false);
     let reload = gtk::Button::from_icon_name("view-refresh-symbolic");
     reload.set_tooltip_text(Some("Reload"));
     // The shield: ad and tracker blocking for the selected tab's site.
@@ -925,6 +956,8 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
         window,
         stack,
         entry,
+        back,
+        forward,
         reload,
         shield,
         star,
@@ -1006,6 +1039,7 @@ pub fn run(address: Option<String>) -> ExitCode {
         blocking: RefCell::new(view::Blocking::default()),
         shield_sync: Cell::new(false),
         stars: bookmarks::Stars::default(),
+        history: RefCell::default(),
         auths: RefCell::default(),
         permissions: permissions::Pending::default(),
         tags: RefCell::new(HashMap::new()),

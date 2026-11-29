@@ -36,7 +36,7 @@ import std::collections::BTreeMap
 import std::sync::Arc
 import std::sync::atomic::{AtomicU64, Ordering}
 import std::time::Duration
-import id_effect::{Effect, ExitKind, HNil, Layer, Queue, Ref, Scope, Stream, SubscriptionRef, SupervisorPolicy, caps, effect, fail, hlist, succeed, supervised}
+import id_effect::{Deferred, Effect, ExitKind, HNil, Layer, Queue, Ref, Scope, Stream, SubscriptionRef, SupervisorPolicy, caps, effect, fail, hlist, succeed, supervised}
 import crate::privacy::Guard
 import id_effect_process::{ExitReason, ProcessNode}
 import crate::error::UiError
@@ -49,7 +49,7 @@ import crate::errorpages::Answer
 import crate::settings::{HwAccel, Settings}
 import crate::state::{StateEnv, StateError}
 import crate::tabtree::TabTree
-import crate::ui::{PermissionKind, TabId, TabRow, TreeSnapshot, Ui, UiCmd, UiEvent, UiEvents, ViewConfig, ZoomStep}
+import crate::ui::{DropPlace, PermissionKind, TabId, TabRow, TreeSnapshot, Ui, UiCmd, UiEvent, UiEvents, ViewConfig, ZoomStep}
 import crate::permissions::{Ask, Decision}
 
 -- One tab: what the sidebar shows of it, and its navigation machine with the
@@ -57,8 +57,15 @@ import crate::permissions::{Ask, Decision}
 -- not loaded yet (it loads the first time it is selected). `visit`: the
 -- history row of the page it shows (history.vlt), which follows its title.
 -- `asks`: its permission requests waiting for the bar (permissions.vlt).
+-- `collapsed`: its branch is folded in the sidebar (saved with the session).
+-- `closing`: a TryClose is waiting for the page; its watchdog waits on the
+-- Deferred, which is completed once the close settles.
 #[derive(Clone)]
-export data TabInfo { export title String, export uri String, export nav NavHandle, export state NavState, export pending bool, export visit Option<u64>, export asks Vec<crate::permissions::Ask> }
+export data TabInfo { export title String, export uri String, export nav NavHandle, export state NavState, export pending bool, export visit Option<u64>, export asks Vec<crate::permissions::Ask>, export collapsed bool, export closing Option<Deferred<(), TabsError>> }
+
+-- How long a page may take to answer a close (run its beforeunload handler,
+-- or ask the user) before it is taken as hung and closed anyway.
+export const CLOSE_TIMEOUT_SECS : u64 = 10
 
 -- A closed tab, as Ctrl+Shift+T reopens it: its address and title, its
 -- parent then (None: a top-level tab) and its index among its siblings.
@@ -161,7 +168,7 @@ row_of st id =
   depth = crate::tabtree::depth_of (&st.tree) id |> .unwrap_or 0
   has_children = !(crate::tabtree::children_of (&st.tree) id).is_empty ()
   crashed = matches!(info.state, NavState::Crashed { .. })
-  Some (TabRow { id, depth, title = info.title.clone (), uri = info.uri.clone (), loading = crate::nav::is_loading (&info.state), progress = crate::nav::progress_fraction (&info.state), crashed, has_children })
+  Some (TabRow { id, depth, title = info.title.clone (), uri = info.uri.clone (), loading = crate::nav::is_loading (&info.state), progress = crate::nav::progress_fraction (&info.state), crashed, has_children, collapsed = info.collapsed && has_children })
 
 -- A new tab's place: under `parent` while it is open, else at the top level
 -- (a page whose opener closed meanwhile still gets its tab).
@@ -189,7 +196,7 @@ export opened : &State -> Option<TabId> -> String -> NavHandle -> bool -> (State
 opened st parent uri nav select =
   (tree, id) = placed (&st.tree) parent
   mut tabs = st.tabs.clone ()
-  tabs.insert id (TabInfo { title = String::new (), uri, nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new () })
+  tabs.insert id (TabInfo { title = String::new (), uri, nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None })
   (State { tree, tabs, selected = chosen st.selected id select, closed = st.closed.clone () }, id)
 
 -- The selection once `closed` is closed: `after` if it was the selected one.
@@ -230,7 +237,7 @@ export reopened_in : &State -> &ClosedTab -> NavHandle -> (State, TabId)
 reopened_in st gone nav =
   (tree, id) = crate::tabtree::open_at (&st.tree) gone.parent gone.index
   mut tabs = st.tabs.clone ()
-  tabs.insert id (TabInfo { title = gone.title.clone (), uri = gone.uri.clone (), nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new () })
+  tabs.insert id (TabInfo { title = gone.title.clone (), uri = gone.uri.clone (), nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None })
   mut stack = st.closed.clone ()
   stack.truncate (stack.len () |> .saturating_sub 1)
   (State { tree, tabs, selected = Some id, closed = stack }, id)
@@ -266,13 +273,17 @@ with_info st id info =
   tabs.insert id info
   State { tree = st.tree.clone (), tabs, selected = st.selected, closed = st.closed.clone () }
 
+-- `st` with `tree` in place of its tree.
+with_tree : &State -> TabTree -> State
+with_tree st tree = State { tree, tabs = st.tabs.clone (), selected = st.selected, closed = st.closed.clone () }
+
 -- The tree as session rows, in sidebar order.
 export session_of : &State -> Vec<SessionTab>
 session_of st = crate::tabtree::positions (&st.tree) |> .into_iter |> .map (\p -> session_tab st p.0 p.1) |> .collect
 
 session_tab : &State -> TabId -> Option<usize> -> SessionTab
 session_tab st id parent = case st.tabs.get (&id) of
-  Some info -> SessionTab { parent, url = info.uri.clone (), title = info.title.clone (), selected = st.selected == Some id, collapsed = false }
+  Some info -> SessionTab { parent, url = info.uri.clone (), title = info.title.clone (), selected = st.selected == Some id, collapsed = info.collapsed && !(crate::tabtree::children_of (&st.tree) id).is_empty () }
   None -> SessionTab { parent, url = String::new (), title = String::new (), selected = false, collapsed = false }
 
 -- `saved` as the State (the tree rebuilt with fresh ids, one machine each
@@ -295,7 +306,7 @@ restored_state saved machines select =
     id = row.0.0
     tab = row.0.1
     load = selected == Some id
-    tabs.insert id (TabInfo { title = tab.title.clone (), uri = tab.url.clone (), nav = row.1, state = NavState::Blank, pending = !load, visit = None, asks = Vec::new () })
+    tabs.insert id (TabInfo { title = tab.title.clone (), uri = tab.url.clone (), nav = row.1, state = NavState::Blank, pending = !load, visit = None, asks = Vec::new (), collapsed = tab.collapsed, closing = None })
     cmds.push (UiCmd::OpenTab { id, url = tab.url.clone (), load })
     cmds.push (UiCmd::SetAddress id (tab.url.clone ()))
   if selected is Some s
@@ -402,11 +413,106 @@ close_tab id =
     let node = ~ProcessNode;
     let st = ~now();
     let (next, selected, info) = closed(&st, id)?;
+    settle(&info);
     node.exit(info.nav.pid(), ExitReason::Shutdown);
     ~store(next.clone());
     ~each_cmd(denials(&info.asks));
     ~cmd(UiCmd::CloseTab(id));
     ~after_close(next, selected)
+
+-- Closing asks the page first (TryClose: its beforeunload handler runs) and
+-- the page agreeing is PageClosed, which removes the tab (close_tab). The
+-- page may ask the user instead (CloseAsked): the close is then theirs to
+-- confirm (PageClosed) or cancel (the tab stays). A page that does neither
+-- within CLOSE_TIMEOUT_SECS is hung: the watchdog's CloseOverdue closes it
+-- anyway. A second request while one is waiting is dropped.
+close_requested : TabId -> Effect<Flow, TabsError, TabsEnv>
+close_requested id =
+  effect!
+    let st = ~now();
+    let info = info_of(&st, id)?;
+    ~close_unless_closing(st, id, info)
+
+close_unless_closing : State -> TabId -> TabInfo -> Effect<Flow, TabsError, TabsEnv>
+close_unless_closing st id info =
+  if info.closing.is_some ()
+    debug_on ("tab #{id.id} is waiting for its page to close already")
+  else
+    try_close st id info
+
+try_close : State -> TabId -> TabInfo -> Effect<Flow, TabsError, TabsEnv>
+try_close st id info =
+  effect!
+    let done: Deferred<(), TabsError> = Deferred::new();
+    ~store(with_info(&st, id, TabInfo { closing: Some(done.clone()), ..info }));
+    ~cmd(UiCmd::TryClose(id));
+    let _watchdog = ~watchdog(id, done).fork();
+    Flow::Continue
+
+-- The close of `id` settling (the tab gone, or its page asking the user),
+-- or, past CLOSE_TIMEOUT_SECS, CloseOverdue for the consumer: an id_effect
+-- timeout on the tab's Deferred. A child of the consumer's fiber, so it
+-- ends with the consumer.
+watchdog : TabId -> Deferred<(), TabsError> -> Effect<(), TabsError, TabsEnv>
+watchdog id done =
+  effect!
+    let settled = ~done.wait::<TabsEnv>().timeout(Duration::from_secs(CLOSE_TIMEOUT_SECS));
+    ~overdue_if(id, settled.is_none())
+
+overdue_if : TabId -> bool -> Effect<(), TabsError, TabsEnv>
+overdue_if id overdue =
+  if overdue
+    overdue_sent id
+  else
+    succeed (())
+
+overdue_sent : TabId -> Effect<(), TabsError, TabsEnv>
+overdue_sent id =
+  effect!
+    let events = ~UiEvents;
+    let _ = ~events.0.offer::<TabsError, HNil>(UiEvent::CloseOverdue(id));
+    ()
+
+-- The tab's waiting close settled: its watchdog stops waiting.
+settle : &TabInfo -> ()
+settle info =
+  if (&info.closing) is Some done
+    _ = done.try_succeed (())
+  ()
+
+-- The page asked the user (the leave-page dialog): the close is no longer
+-- waiting on the page, so the watchdog stands down; the user's answer is a
+-- PageClosed, or nothing (the tab stays).
+close_asked : TabId -> Effect<Flow, TabsError, TabsEnv>
+close_asked id =
+  effect!
+    let st = ~now();
+    let info = info_of(&st, id)?;
+    settle(&info);
+    ~store(with_info(&st, id, TabInfo { closing: None, ..info }));
+    ~crate::log::info::<TabsError>(format!("tab #{}: its page asks before it goes", id.id));
+    Flow::Continue
+
+-- The watchdog: a page still waiting on its close is hung, and closed.
+close_overdue : TabId -> Effect<Flow, TabsError, TabsEnv>
+close_overdue id =
+  effect!
+    let st = ~now();
+    let info = info_of(&st, id)?;
+    ~forced_if(id, info.closing.is_some())
+
+forced_if : TabId -> bool -> Effect<Flow, TabsError, TabsEnv>
+forced_if id waiting =
+  if waiting
+    forced id
+  else
+    succeed Flow::Continue
+
+forced : TabId -> Effect<Flow, TabsError, TabsEnv>
+forced id =
+  effect!
+    ~crate::log::warn::<TabsError>(format!("tab #{}: the page did not answer its close in {} s; closing it", id.id, CLOSE_TIMEOUT_SECS));
+    ~close_tab(id)
 
 after_close : State -> Option<TabId> -> Effect<Flow, TabsError, TabsEnv>
 after_close st selected = case selected of
@@ -477,6 +583,40 @@ select_tab id =
     let next = selected_to(&st, id)?;
     let shown = ~shown(next, id);
     ~commit(shown);
+    Flow::Continue
+
+-- A tab dragged in the sidebar: moved, with its subtree, to where it was
+-- dropped (tabtree::drop_slot, tabtree::move_tab), and the tree redrawn. A
+-- drop under its own subtree, or against a row that closed meanwhile, is
+-- logged at debug and changes nothing.
+moved : TabId -> Option<TabId> -> DropPlace -> Effect<Flow, TabsError, TabsEnv>
+moved id target place =
+  effect!
+    let st = ~now();
+    let _ = info_of(&st, id)?;
+    let slot = crate::tabtree::drop_slot(&st.tree, target, place);
+    ~moved_to(st, id, slot)
+
+moved_to : State -> TabId -> Option<(Option<TabId>, usize)> -> Effect<Flow, TabsError, TabsEnv>
+moved_to st id slot = case slot of
+  None -> debug_on ("not moving tab #{id.id}: its drop target is not open")
+  Some s ->
+    result = crate::tabtree::move_tab (&st.tree) id s.0 s.1
+    relocated st id result
+
+relocated : State -> TabId -> Result<TabTree, crate::tabtree::TreeError> -> Effect<Flow, TabsError, TabsEnv>
+relocated st id result = case result of
+  Ok tree -> (commit (with_tree (&st) tree)).map (\_ -> Flow::Continue)
+  Err e -> debug_on ("not moving tab #{id.id}: #{e}")
+
+-- The user folded (or unfolded) `id`'s branch in the sidebar: kept with the
+-- tab, so the session saves it and a restart shows it folded.
+collapse : TabId -> bool -> Effect<Flow, TabsError, TabsEnv>
+collapse id collapsed =
+  effect!
+    let st = ~now();
+    let info = info_of(&st, id)?;
+    ~commit(with_info(&st, id, TabInfo { collapsed, ..info }));
     Flow::Continue
 
 -- Ctrl+Tab / Ctrl+Shift+Tab.
@@ -1569,7 +1709,9 @@ handle event = case event of
   UiEvent::ChildRequested { parent, nonce, uri } -> adopt_child parent nonce uri
   UiEvent::PageClosed id -> close_tab id
   UiEvent::NewTabRequested -> new_tab ()
-  UiEvent::CloseRequested id -> close_tab id
+  UiEvent::CloseRequested id -> close_requested id
+  UiEvent::CloseAsked id -> close_asked id
+  UiEvent::CloseOverdue id -> close_overdue id
   UiEvent::ReopenClosedRequested -> reopen ()
   UiEvent::SelectRequested id -> select_tab id
   UiEvent::NextTabRequested -> cycle true
@@ -1613,6 +1755,9 @@ handle event = case event of
   UiEvent::SiteDataCleared { host, removed, error } -> site_cleared host removed error
   UiEvent::HttpsUpgraded { tab, from } -> https_upgraded tab from
   UiEvent::ExitDataCleared { .. } -> debug_on (.to_string "a clear-on-exit answer while running; ignored")
+  UiEvent::MoveRequested { tab, target, place } -> moved tab target place
+  UiEvent::CollapseToggled id collapsed -> collapse id collapsed
+  UiEvent::HistoryState { tab, can_back, can_forward } -> to_tab tab (UiCmd::SetHistory { tab, back = can_back, forward = can_forward })
 
 -- An event that failed: dropped (stale tab, silent machine) or, when the
 -- window refused a command, the end of the program.

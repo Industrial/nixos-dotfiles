@@ -14,9 +14,70 @@ use gtk::{gdk, gio, glib, pango};
 use gtk4 as gtk;
 
 use super::Shared;
-use crate::ui::{TabId, TabRow, TreeSnapshot, UiEvent};
+use crate::ui::{DropPlace, TabId, TabRow, TreeSnapshot, UiEvent};
 
 const GENERIC_ICON: &str = "text-html-symbolic";
+
+/// Where a drop at `y` lands on a row `height` tall: its upper third is in
+/// front of the row, the middle onto it, the lower third after it.
+pub(super) fn place_at(y: f64, height: f64) -> DropPlace {
+    if height <= 0.0 {
+        return DropPlace::Into;
+    }
+    let at = y / height;
+    if at < 1.0 / 3.0 {
+        DropPlace::Before
+    } else if at < 2.0 / 3.0 {
+        DropPlace::Into
+    } else {
+        DropPlace::After
+    }
+}
+
+/// The event for the tab `dragged` dropped at `y` on the row of `target`
+/// (`height` tall), or below the rows (None: the end of the top-level tabs).
+/// None for a tab dropped on its own row.
+pub(super) fn drop_event(
+    dragged: u64,
+    target: Option<TabId>,
+    y: f64,
+    height: f64,
+) -> Option<UiEvent> {
+    let tab = TabId { id: dragged };
+    match target {
+        Some(row) if row == tab => None,
+        Some(row) => Some(UiEvent::MoveRequested {
+            tab,
+            target: Some(row),
+            place: place_at(y, height),
+        }),
+        None => Some(UiEvent::MoveRequested {
+            tab,
+            target: None,
+            place: DropPlace::After,
+        }),
+    }
+}
+
+/// A drop target for a dragged tab (its id, a `u64`) that emits what
+/// `event` makes of the drop.
+fn tab_drop(
+    shared: &Rc<Shared>,
+    event: impl Fn(&gtk::DropTarget, u64, f64) -> Option<UiEvent> + 'static,
+) -> gtk::DropTarget {
+    let drop = gtk::DropTarget::new(glib::Type::U64, gdk::DragAction::MOVE);
+    let s = Rc::clone(shared);
+    drop.connect_drop(move |drop, value, _, y| {
+        match value.get::<u64>().ok().and_then(|id| event(drop, id, y)) {
+            Some(e) => {
+                s.outbox.emit(e);
+                true
+            }
+            None => false,
+        }
+    });
+    drop
+}
 
 /// The parent of each row, from the depth-first depths: the nearest
 /// earlier row one level up. A depth that skips levels hangs off the
@@ -81,6 +142,9 @@ pub(super) struct RowWidgets {
     crashed: gtk::Image,
     /// The tab the item shows (the close button's target).
     id: Rc<Cell<Option<TabId>>>,
+    /// The bound row and its `notify::expanded` handler (the user folding
+    /// or unfolding the branch).
+    expanded: Rc<RefCell<Option<(gtk::TreeListRow, glib::SignalHandlerId)>>>,
 }
 
 impl RowWidgets {
@@ -106,7 +170,22 @@ impl RowWidgets {
         line.append(&close);
         let expander = gtk::TreeExpander::new();
         expander.set_child(Some(&line));
-        let id = Rc::new(Cell::new(None));
+        let id: Rc<Cell<Option<TabId>>> = Rc::new(Cell::new(None));
+        // Drag a row onto another to re-parent it, between two to reorder.
+        let drag = gtk::DragSource::new();
+        drag.set_actions(gdk::DragAction::MOVE);
+        let dragged = Rc::clone(&id);
+        drag.connect_prepare(move |_, _, _| {
+            dragged
+                .get()
+                .map(|tab| gdk::ContentProvider::for_value(&tab.id.to_value()))
+        });
+        expander.add_controller(drag);
+        let row = Rc::clone(&id);
+        expander.add_controller(tab_drop(shared, move |drop, dragged, y| {
+            let height = drop.widget().map_or(0, |w| w.height());
+            drop_event(dragged, Some(row.get()?), y, f64::from(height))
+        }));
         let (target, s) = (Rc::clone(&id), Rc::clone(shared));
         close.connect_clicked(move |_| {
             if let Some(id) = target.get() {
@@ -120,6 +199,7 @@ impl RowWidgets {
             spinner,
             crashed,
             id,
+            expanded: Rc::default(),
         }
     }
 }
@@ -182,7 +262,6 @@ impl Rows {
 pub(super) struct Tree {
     rows: Vec<TabRow>,
     items: HashMap<TabId, glib::BoxedAnyObject>,
-    collapsed: HashSet<TabId>,
 }
 
 impl Tree {
@@ -236,6 +315,21 @@ pub(super) fn build(shared: &Rc<Shared>) -> (gtk::ScrolledWindow, gtk::SingleSel
             return;
         };
         w.expander.set_list_row(Some(&list_row));
+        let s2 = Rc::clone(&s);
+        let handler = list_row.connect_expanded_notify(move |row| {
+            // The edge's own expansion (a render) is not the user's.
+            if s2.syncing.get() || !row.is_expandable() {
+                return;
+            }
+            if let Some(cell) = cell_of_row(row) {
+                let id = cell.row.borrow().id;
+                s2.outbox
+                    .emit(UiEvent::CollapseToggled(id, !row.is_expanded()));
+            }
+        });
+        if let Some((old, h)) = w.expanded.replace(Some((list_row.clone(), handler))) {
+            old.disconnect(h);
+        }
         if let Some(cell) = cell_of_row(&list_row) {
             let row = cell.row.borrow().clone();
             w.id.set(Some(row.id));
@@ -257,6 +351,9 @@ pub(super) fn build(shared: &Rc<Shared>) -> (gtk::ScrolledWindow, gtk::SingleSel
                 bound.remove(&id);
             }
         }
+        if let Some((row, h)) = w.expanded.take() {
+            row.disconnect(h);
+        }
         w.expander.set_list_row(None);
     });
     let s = Rc::clone(shared);
@@ -268,6 +365,10 @@ pub(super) fn build(shared: &Rc<Shared>) -> (gtk::ScrolledWindow, gtk::SingleSel
 
     let list = gtk::ListView::new(Some(selection.clone()), Some(factory));
     list.add_css_class("navigation-sidebar");
+    // Below the rows (a row's own target takes a drop on it first).
+    list.add_controller(tab_drop(shared, |_, dragged, _| {
+        drop_event(dragged, None, 0.0, 0.0)
+    }));
     let scrolled = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .child(&list)
@@ -279,32 +380,33 @@ fn tree_model(selection: &gtk::SingleSelection) -> Option<gtk::TreeListModel> {
     selection.model().and_downcast::<gtk::TreeListModel>()
 }
 
-/// Which parents the user collapsed, read off the visible rows (rows under
-/// a collapsed parent keep what they had).
-fn remember_expansion(tree: &mut Tree, model: &gtk::TreeListModel) {
-    for i in 0..model.n_items() {
-        let Some(row) = model.row(i) else { continue };
-        if !row.is_expandable() {
-            continue;
-        }
-        if let Some(cell) = cell_of_row(&row) {
-            let id = cell.row.borrow().id;
-            if row.is_expanded() {
-                tree.collapsed.remove(&id);
-            } else {
-                tree.collapsed.insert(id);
+/// The tabs whose branch the snapshot has folded.
+pub(super) fn folded(rows: &[TabRow]) -> HashSet<TabId> {
+    rows.iter()
+        .filter(|row| row.collapsed)
+        .map(|row| row.id)
+        .collect()
+}
+
+/// Every visible parent expanded or folded as `collapsed` says. Expanding a
+/// row inserts its children right after it, so one pass reaches every
+/// level (children shown again by the user's unfolding get theirs too).
+fn apply_expansion(model: &gtk::TreeListModel, collapsed: &HashSet<TabId>) {
+    let mut i = 0;
+    while let Some(row) = model.row(i) {
+        if row.is_expandable()
+            && let Some(cell) = cell_of_row(&row)
+        {
+            let open = !collapsed.contains(&cell.row.borrow().id);
+            if row.is_expanded() != open {
+                row.set_expanded(open);
             }
         }
+        i += 1;
     }
 }
 
 fn rebuild(tree: &mut Tree, snap: &TreeSnapshot, selection: &gtk::SingleSelection) {
-    if let Some(model) = tree_model(selection) {
-        remember_expansion(tree, &model);
-    }
-    let open: HashSet<TabId> = snap.rows.iter().map(|row| row.id).collect();
-    tree.collapsed.retain(|id| open.contains(id));
-
     let depths: Vec<usize> = snap.rows.iter().map(|row| row.depth).collect();
     let parent_of = parents(&depths);
     let mut has_kids = vec![false; snap.rows.len()];
@@ -335,17 +437,7 @@ fn rebuild(tree: &mut Tree, snap: &TreeSnapshot, selection: &gtk::SingleSelectio
             .map(|store| store.upcast())
     });
     selection.set_model(Some(&model));
-    // Expanding a row inserts its children right after it, so one pass
-    // reaches every level.
-    let mut i = 0;
-    while let Some(row) = model.row(i) {
-        if row.is_expandable()
-            && let Some(cell) = cell_of_row(&row)
-        {
-            row.set_expanded(!tree.collapsed.contains(&cell.row.borrow().id));
-        }
-        i += 1;
-    }
+    apply_expansion(&model, &folded(&snap.rows));
 }
 
 fn select(selection: &gtk::SingleSelection, selected: Option<TabId>) {
@@ -385,6 +477,9 @@ pub(super) fn render(
                 shared.rows.refresh(new);
             }
         }
+        if let Some(model) = tree_model(selection) {
+            apply_expansion(&model, &folded(&snap.rows));
+        }
     } else {
         rebuild(tree, snap, selection);
     }
@@ -407,7 +502,16 @@ mod tests {
             progress: None,
             crashed: false,
             has_children,
+            collapsed: false,
         }
+    }
+
+    #[test]
+    fn folded_lists_the_collapsed_rows() {
+        let mut rows = vec![row(1, 0, true), row(2, 1, true), row(3, 2, false)];
+        rows[1].collapsed = true;
+        assert_eq!(folded(&rows), HashSet::from([TabId { id: 2 }]));
+        assert!(folded(&[]).is_empty());
     }
 
     #[test]
@@ -439,6 +543,39 @@ mod tests {
         d[0].has_children = false;
         assert!(!same_shape(&a, &d));
         assert!(!same_shape(&a, &a[..1]));
+    }
+
+    #[test]
+    fn a_row_splits_into_thirds_for_drops() {
+        assert_eq!(place_at(0.0, 30.0), DropPlace::Before);
+        assert_eq!(place_at(9.9, 30.0), DropPlace::Before);
+        assert_eq!(place_at(10.0, 30.0), DropPlace::Into);
+        assert_eq!(place_at(19.9, 30.0), DropPlace::Into);
+        assert_eq!(place_at(20.0, 30.0), DropPlace::After);
+        assert_eq!(place_at(30.0, 30.0), DropPlace::After);
+        assert_eq!(place_at(5.0, 0.0), DropPlace::Into);
+    }
+
+    #[test]
+    fn drops_become_move_requests_except_on_the_own_row() {
+        let two = TabId { id: 2 };
+        assert_eq!(
+            drop_event(1, Some(two), 25.0, 30.0),
+            Some(UiEvent::MoveRequested {
+                tab: TabId { id: 1 },
+                target: Some(two),
+                place: DropPlace::After
+            })
+        );
+        assert_eq!(drop_event(2, Some(two), 15.0, 30.0), None);
+        assert_eq!(
+            drop_event(2, None, 0.0, 0.0),
+            Some(UiEvent::MoveRequested {
+                tab: two,
+                target: None,
+                place: DropPlace::After
+            })
+        );
     }
 
     #[test]
