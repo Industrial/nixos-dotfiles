@@ -491,7 +491,28 @@ export target_of : &State -> &UiEvent -> WindowId
 target_of st event = case event of
   UiEvent::WindowCloseRequested w -> *w
   UiEvent::WindowFocused _ -> st.window
+  UiEvent::RemoteOpen { .. } -> remote_target st
   _ -> tab_of event |> .and_then (\t -> window_of st t) |> .unwrap_or st.focused
+
+-- Where another invocation's tabs go (RemoteOpen): the focused window
+-- unless it is private, else the first normal one; a private one only when
+-- no other is open (remote_open then opens a normal window).
+export remote_target : &State -> WindowId
+remote_target st =
+  if !(is_private_window st st.focused)
+    st.focused
+  else if !st.private
+    st.window
+  else
+    st.others.iter () |> .find (\e -> !e.1.private) |> .map (\e -> *e.0) |> .unwrap_or st.focused
+
+-- Whether the window `w` is private (an unknown one: as the current one).
+export is_private_window : &State -> WindowId -> bool
+is_private_window st w =
+  if w == st.window
+    st.private
+  else
+    st.others.get (&w) |> .map (\x -> x.private) |> .unwrap_or st.private
 
 -- `st` with `w` current: the current window parked in `others`, `w`'s tree
 -- and selection taken up (its tree seeded past every id given out). `st`
@@ -2683,6 +2704,7 @@ handle event = case event of
   UiEvent::WindowFocused w -> focused_on w
   UiEvent::NewWindowRequested private -> new_window private
   UiEvent::MoveToWindowRequested { tab, window } -> move_to_window tab window
+  UiEvent::RemoteOpen { urls, new_window } -> remote_open urls new_window
   UiEvent::TitleChanged id title -> retitle id title
   UiEvent::UriChanged id uri -> reuri id uri
   UiEvent::LoadStarted id uri -> started id (uri.clone ()) (NavEvent::Started uri)
@@ -2798,6 +2820,53 @@ focused_on w =
     ~store(State { focused: w, ..st });
     Flow::Continue
 
+
+-- Another invocation's command line (RemoteOpen), in a normal window
+-- already if one is open (remote_target): a new window when asked, or when
+-- only private windows are open; then each address in a top-level tab of
+-- its own through the omnibox (none: the homepage), the last one selected,
+-- and the window raised.
+remote_open : Vec<String> -> bool -> Effect<Flow, TabsError, TabsEnv>
+remote_open urls new_window =
+  effect!
+    let st = ~now();
+    let settings = ~live_settings();
+    let w = ~remote_window(st, new_window);
+    let inputs = remote_inputs(urls, &settings.homepage, &settings.search_template);
+    let n = inputs.len();
+    ~Stream::from_iterable(inputs).run_for_each_effect(remote_tab);
+    ~crate::log::info::<TabsError>(format!("remote open: {} tab(s) in window {}", n, w.id));
+    ~cmd(UiCmd::PresentWindow(w));
+    Flow::Continue
+
+-- The window a remote open lands in: the current one, or a new normal one.
+remote_window : State -> bool -> Effect<WindowId, TabsError, TabsEnv>
+remote_window st new_window =
+  if new_window || st.private
+    opened_window st
+  else
+    succeed st.window
+
+opened_window : State -> Effect<WindowId, TabsError, TabsEnv>
+opened_window st =
+  effect!
+    let (next, w) = with_window(&st, false);
+    ~store(next);
+    ~cmd(UiCmd::OpenWindow { window: w, private: false });
+    ~crate::log::info::<TabsError>(format!("window {} opened", w.id));
+    w
+
+-- One (address, homepage, search template) per tab to open; no addresses
+-- is one homepage tab.
+export remote_inputs : Vec<String> -> &str -> &str -> Vec<(Option<String>, String, String)>
+remote_inputs urls homepage template =
+  if urls.is_empty ()
+    .to_vec ([(None, .to_string homepage, .to_string template)])
+  else
+    urls |> .into_iter |> .map (\u -> (Some u, .to_string homepage, .to_string template)) |> .collect
+
+remote_tab : (Option<String>, String, String) -> Effect<(), TabsError, TabsEnv>
+remote_tab input = (first_url input.0 input.1 input.2).flat_map (\url -> open_top url) |> .map (\_ -> ())
 -- Ctrl+N / Ctrl+Shift+N: a new window (`private`: its tabs on the private
 -- session, nothing of it saved or recorded), the homepage in its first tab
 -- and the address bar focused.
