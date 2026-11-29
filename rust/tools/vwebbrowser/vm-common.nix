@@ -61,6 +61,12 @@
     ln -s ${vwebbrowser}/share/vwebbrowser/filters/*.json $out/
     echo '||${tracker}^' > test.txt
     ${vwebbrowser}/bin/vwebbrowser-filtergen $out test=test.txt
+    # The engine's lists (src/cosmetic.vlt): the package's raw lists and
+    # scriptlets, plus a test list whose rules cosmetic.html needs: uBlock
+    # Origin's set-constant scriptlet and a procedural :has-text filter.
+    mkdir $out/cosmetic
+    ln -s ${vwebbrowser}/share/vwebbrowser/filters/cosmetic/* $out/cosmetic/
+    printf '%s\n' '${host}##+js(set-constant, vwbAd, false)' '${host}#?#p.sponsor:has-text(Sponsored)' > $out/cosmetic/vmtest.txt
   '';
 
   # Runs the browser as the session user and records its exit status, so the

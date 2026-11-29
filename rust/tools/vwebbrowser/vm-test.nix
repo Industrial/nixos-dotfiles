@@ -21,7 +21,10 @@
 # for an image (BLOCK-OK when blocked, ALLOW-OK when loaded; nginx counts the
 # requests). The shield switches blocking off for site.test, and the switch
 # must survive a restart. The browser log shows the lists compiled on the
-# first start and reused from the cache on the next.
+# first start and reused from the cache on the next. cosmetic.html needs a
+# scriptlet (uBlock Origin's set-constant, from the pinned resources) and a
+# procedural :has-text filter (src/cosmetic.vlt): COSMETIC-NOAD-HIDDEN on the
+# site's first load, COSMETIC-AD-SHOWN once the shield switched it off.
 #
 # Downloads and internal pages (src/downloads.vlt, src/pages.vlt): file.bin,
 # served as an attachment, lands in ~/Downloads byte for byte and is stored
@@ -169,6 +172,23 @@ in
           wait_title("BLOCK-OK")
           assert tracker_hits() == 0, "the blocked request reached the tracker"
           client.succeed(f"grep -q 'filter list easylist-.*reused the compiled cache' {vwb_log}")
+          close_and_wait("BLOCK-OK")
+
+      def vwb_rss_kb() -> str:
+          return client.succeed("ps -o rss= -C .vwebbrowser-wrapped | head -n 1").strip()
+
+      with subtest("scriptlets and procedural filters apply on the site's first load"):
+          client.succeed(as_alice("${launch} https://${host}/cosmetic.html >/dev/null 2>&1 &"))
+          try:
+              wait_title("COSMETIC-NOAD-HIDDEN", timeout=120)
+          finally:
+              client.screenshot("cosmetic")
+          client.succeed(f"grep -q 'cosmetic filters: 3 lists and [0-9]* scriptlets, engine built in' {vwb_log}")
+          client.succeed(f"grep -h 'cosmetic filters:' {vwb_log} >&2")
+          print(f"vwebbrowser RSS with the cosmetic engine: {vwb_rss_kb()} KB")
+          close_and_wait("COSMETIC-NOAD-HIDDEN")
+          client.succeed(as_alice("${launch} https://${host}/blocking.html >/dev/null 2>&1 &"))
+          wait_title("BLOCK-OK")
 
       with subtest("the shield switches blocking off for the site: the page reloads and the tracker loads"):
           # The shield is the toolbar's last button, at the window's top right.
@@ -188,6 +208,11 @@ in
           client.succeed(as_alice("${launch} https://${host}/blocking.html >/dev/null 2>&1 &"))
           wait_title("ALLOW-OK")
           close_and_wait("ALLOW-OK")
+
+      with subtest("switched off for the site, its scriptlets and procedural filters stay off"):
+          client.succeed(as_alice("${launch} https://${host}/cosmetic.html >/dev/null 2>&1 &"))
+          wait_title("COSMETIC-AD-SHOWN")
+          close_and_wait("COSMETIC-AD-SHOWN")
 
       downloads_dir = "/home/alice/Downloads"
       state_db = "/home/alice/.local/share/vwebbrowser/state.db"
