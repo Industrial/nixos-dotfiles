@@ -380,5 +380,7 @@ nothing is saved or logged.
 - **The TLS first-load retry.** WebKit can cancel the first load of a site
   with an untrusted certificate before the TLS page shows. The browser
   retries once by itself (#532). A load cut off twice shows "Loading <host>
-  was interrupted" rather than the TLS page.
+  was interrupted" rather than the TLS page. The retried load can also hang
+  with neither page shown, which makes `vwebbrowser-vm`'s TLS step fail
+  intermittently (seen on main at 0.2.0; follow-up #541).
 - Single instance and `--new-tab` wait on a local transport for id_effect RPC.
