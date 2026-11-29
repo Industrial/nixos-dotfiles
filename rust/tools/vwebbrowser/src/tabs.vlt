@@ -91,13 +91,23 @@ initial = State { tree = crate::tabtree::empty (), tabs = BTreeMap::new (), sele
 
 -- The capability: the one cell the State lives in, and the address bar's
 -- edits waiting for their suggestions (suggest.vlt), and what the session
--- let through insecurely (privacy.vlt; in memory only, never saved).
+-- let through insecurely (privacy.vlt; in memory only, never saved); and
+-- vwb:settings's: the settings it last saved (None: as resolved at start),
+-- its last form's answer, and the store it reads and writes.
 #[derive(Clone)]
-export data Tabs { export cell SubscriptionRef<State>, export typed crate::suggest::Typed, export lenience Ref<Guard> }
+export data Tabs { export cell SubscriptionRef<State>, export typed crate::suggest::Typed, export lenience Ref<Guard>, export saved Ref<Option<Settings>>, export form Ref<crate::settingspage::Form>, export store crate::settings::SettingsStore }
 
--- A fresh, empty Tabs.
+-- A fresh, empty Tabs; its settings store is in memory and empty.
 export fresh : Tabs
-fresh = Tabs { cell = SubscriptionRef::new (initial ()), typed = crate::suggest::fresh (), lenience = Ref::new (Guard::default ()) }
+fresh = Tabs { cell = SubscriptionRef::new (initial ()), typed = crate::suggest::fresh (), lenience = Ref::new (Guard::default ()), saved = Ref::new None, form = Ref::new (crate::settingspage::Form::default ()), store = crate::settings::memory_store (crate::settings::EnvVars::default ()) (BTreeMap::new ()) }
+
+-- A fresh Tabs whose settings store is `store`.
+export with_store : crate::settings::SettingsStore -> Tabs
+with_store store = Tabs { store, ...fresh () }
+
+-- The program's Tabs: vwb:settings saves to the disk.
+export live : Tabs
+live = with_store (crate::settings::live_store ())
 
 export type TabsCell = caps!(Tabs)
 
@@ -394,7 +404,7 @@ open_top url =
 new_tab : Effect<Flow, TabsError, TabsEnv>
 new_tab =
   effect!
-    let settings = ~Settings;
+    let settings = ~live_settings();
     let flow = ~open_top(settings.homepage.clone());
     ~cmd(UiCmd::FocusAddress);
     flow
@@ -650,7 +660,7 @@ select_last =
 go_home : TabId -> Effect<Flow, TabsError, TabsEnv>
 go_home id =
   effect!
-    let settings = ~Settings;
+    let settings = ~live_settings();
     ~to_tab(id, UiCmd::Navigate(id, settings.homepage.clone()))
 
 select_maybe : Option<TabId> -> Effect<Flow, TabsError, TabsEnv>
@@ -894,7 +904,7 @@ to_tab id c =
 address : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
 address id input =
   effect!
-    let settings = ~Settings;
+    let settings = ~live_settings();
     let st = ~now();
     let info = info_of(&st, id)?;
     let target = crate::omnibox::classify(&input, &settings.search_template);
@@ -939,7 +949,7 @@ suggesting typing = Stream::from_queue typing |> .debounce (Duration::from_milli
 suggested : crate::suggest::Typing -> Effect<(), TabsError, TabsEnv>
 suggested t =
   effect!
-    let settings = ~Settings;
+    let settings = ~live_settings();
     let found = ~candidates_for(t.text.clone());
     let st = ~now();
     let tabs = ~Tabs;
@@ -1128,7 +1138,7 @@ site_panel id =
 panel_for : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
 panel_for id uri =
   effect!
-    let settings = ~Settings;
+    let settings = ~live_settings();
     let host = crate::blocker::host_of(&uri);
     let site = ~crate::sitepanel::settings_at::<TabsError>(host.clone());
     let panel = crate::sitepanel::panel_of(&uri, host, &site, settings.block_third_party_cookies);
@@ -1535,6 +1545,8 @@ page_html uri = case crate::pages::page_of (&uri) of
     history_page (uri.clone ())
   else if page == crate::bookmarks::PAGE
     bookmarks_page (uri.clone ())
+  else if page == crate::settingspage::PAGE
+    settings_page ()
   else
     succeed (crate::pages::not_found (&uri))
   None -> succeed (crate::pages::not_found (&uri))
@@ -1577,8 +1589,66 @@ acted tab action =
     bookmark_action tab action
   else if action.page == crate::errorpages::PAGE
     error_action tab action
+  else if action.page == crate::settingspage::PAGE
+    settings_action action
   else
     warn_on ("tab #{tab.id}: no internal page offers the action #{action.page}/#{action.verb}")
+
+-- Settings (settingspage.vlt).
+
+-- The settings in effect: as vwb:settings last saved them, else as
+-- resolved at start.
+export live_settings : Effect<Settings, TabsError, TabsEnv>
+live_settings =
+  effect!
+    let start = ~Settings;
+    let tabs = ~Tabs;
+    let saved = ~tabs.saved.get::<TabsError, HNil>();
+    saved.unwrap_or_else(|| Settings::clone(&start))
+
+-- vwb:settings, showing the last form's answer once.
+settings_page : Effect<String, TabsError, TabsEnv>
+settings_page =
+  effect!
+    let tabs = ~Tabs;
+    let live = ~live_settings();
+    let form = ~tabs.form.get_and_set::<TabsError, HNil>(crate::settingspage::Form::default());
+    ~crate::settingspage::page_now::<TabsError>(tabs.store.clone(), live, form)
+
+settings_action : crate::pages::Action -> Effect<Flow, TabsError, TabsEnv>
+settings_action action =
+  if action.verb == crate::settingspage::SAVE
+    settings_saved action.args
+  else
+    warn_on ("no settings action #{action.verb}")
+
+-- The form saved (or refused): the outcome for the page, the new settings
+-- in effect, and every vwb:settings tab reloads to show it.
+settings_saved : BTreeMap<String, String> -> Effect<Flow, TabsError, TabsEnv>
+settings_saved args =
+  effect!
+    let tabs = ~Tabs;
+    let before = ~live_settings();
+    let saved = ~crate::settingspage::save_now::<TabsError>(tabs.store.clone(), args, before);
+    ~tabs.form.set::<TabsError, HNil>(saved.form.clone());
+    ~settings_applied(saved.settings, saved.form.notice.unwrap_or_default());
+    ~refresh_page(crate::settingspage::PAGE);
+    Flow::Continue
+
+settings_applied : Option<Settings> -> String -> Effect<(), TabsError, TabsEnv>
+settings_applied next notice = case next of
+  Some s -> settings_in_effect s notice
+  None -> (warn_on ("vwb:settings: #{notice}")).map (\_ -> ())
+
+-- The view settings go to the window again: WebKit applies them to every
+-- open view.
+settings_in_effect : Settings -> String -> Effect<(), TabsError, TabsEnv>
+settings_in_effect s notice =
+  effect!
+    let tabs = ~Tabs;
+    ~tabs.saved.set::<TabsError, HNil>(Some(s.clone()));
+    ~crate::log::info::<TabsError>(format!("vwb:settings: {notice}"));
+    ~cmd(UiCmd::Configure(view_config(&s)))
 
 download_action : crate::pages::Action -> Effect<Flow, TabsError, TabsEnv>
 download_action action =
@@ -1739,6 +1809,13 @@ refresh_page page =
     let st = ~now();
     ~each_cmd(showing(&st, page).into_iter().map(UiCmd::Reload).collect())
 
+-- Where a download goes, by the settings in effect.
+download_destination : u64 -> String -> Effect<Flow, TabsError, TabsEnv>
+download_destination key suggested =
+  effect!
+    let settings = ~live_settings();
+    ~downloaded(crate::downloads::destination::<TabsError>(key, suggested, settings), false)
+
 -- A download event: the service's step, then (for a change the page lists,
 -- not mere progress, which the page refreshes for itself) the open pages.
 downloaded : Effect<(), TabsError, crate::downloads::DownloadsEnv> -> bool -> Effect<Flow, TabsError, TabsEnv>
@@ -1832,7 +1909,7 @@ handle event = case event of
   UiEvent::DownloadsRequested -> show_downloads ()
   UiEvent::HistoryRequested -> show_page crate::history::PAGE
   UiEvent::DownloadStarted { key, uri } -> downloaded (crate::downloads::started key uri) true
-  UiEvent::DownloadDestination { key, suggested } -> downloaded (crate::downloads::destination key suggested) false
+  UiEvent::DownloadDestination { key, suggested } -> download_destination key suggested
   UiEvent::DownloadCreated { key, path } -> downloaded (crate::downloads::created key path) true
   UiEvent::DownloadProgress { key, received, total } -> downloaded (crate::downloads::progress key received total) false
   UiEvent::DownloadFinished { key, received } -> downloaded (crate::downloads::finished key received) true
@@ -1877,7 +1954,7 @@ handled event = (handle event).catch recovered
 export start : Option<String> -> Effect<(), TabsError, TabsEnv>
 start argv =
   effect!
-    let settings = ~Settings;
+    let settings = ~live_settings();
     ~cmd(UiCmd::Configure(view_config(&settings)));
     ~scripts_primed();
     ~crate::blocker::load::<TabsError>(settings.filter_dir.clone());
@@ -2019,7 +2096,7 @@ clear_on_exit = (clear_step ()).catch (\e -> (warn_on ("clear on exit skipped: #
 clear_step : Effect<(), TabsError, TabsEnv>
 clear_step =
   effect!
-    let settings = ~Settings;
+    let settings = ~live_settings();
     ~clear_if(settings.clear_on_exit)
 
 clear_if : bool -> Effect<(), TabsError, TabsEnv>

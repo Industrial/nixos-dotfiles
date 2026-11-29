@@ -1,0 +1,616 @@
+-- vwb:settings: every user setting as a typed form field, saved to
+-- $XDG_CONFIG_HOME/vwebbrowser/config.toml (settings.vlt's user file).
+--
+--   fields   FIELDS, one descriptor per setting the page edits: its TOML key,
+--            label, widget, environment variable, and whether a change
+--            applies at once (live) or at the next start. `filter_dir` is
+--            environment-only and never shown.
+--   locked   a field the environment sets (VWEBBROWSER_*) or an
+--            $XDG_CONFIG_DIRS file sets (/etc/xdg: the NixOS feature) is
+--            shown read-only, with where it comes from ("Managed by your
+--            system"), and the page never writes it: saving drops a
+--            system-set key from the user file, so the system's value is
+--            the one in effect, and keeps an environment-set one as it was.
+--   save     vwb-action:settings/save?<key>=<value>&… (a GET form: the gate
+--            passes only the address). Each field is checked; any error and
+--            nothing is written (the form comes back with the messages).
+--            Otherwise the user file is rendered from the values that
+--            differ from the system's (so a default is not pinned), read
+--            back and resolved with every other source, and only then
+--            replaced atomically (settings.vlt `replace_text`).
+--   apply    the saved settings are re-resolved from every source and become
+--            the program's (tabs.vlt `live_settings`); the view settings go
+--            to the window again (`Configure`). A field that is not live
+--            gets "Restart vwebbrowser to apply" in the notice.
+
+import std::collections::BTreeMap
+import id_effect::{Effect, HNil, succeed, suspend}
+import crate::pages::{Html, el, join, text, void}
+import crate::settings::{CONFIG_FILE, DEFAULT_SEARCH_TEMPLATE, HwAccel, Partial, QUERY_PLACEHOLDER, Settings, SettingsError, SettingsStore, config_paths, default_download_dir, env_partial, parse_file, resolve, resolved, user_dirs_path, user_file}
+
+-- The page's name (vwb:settings).
+export const PAGE : &str = "settings"
+
+-- The form's verb (vwb-action:settings/save).
+export const SAVE : &str = "save"
+
+rust """
+  /// How a field is edited.
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  pub enum Widget {
+      /// A line of text; empty is "not set".
+      Text,
+      /// An absolute path; empty is "not set".
+      Path,
+      /// One of the listed values.
+      Choice(&'static [&'static str]),
+      /// On or off (true / false).
+      Toggle,
+  }
+
+  /// One user setting as the page edits it.
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  pub struct Field {
+      pub key: &'static str,
+      pub label: &'static str,
+      pub help: &'static str,
+      pub env: &'static str,
+      pub widget: Widget,
+      /// A change applies at once (else at the next start).
+      pub live: bool,
+  }
+
+  /// Every setting the page edits, in page order. Live: the program reads
+  /// homepage, search template, downloads and clear-on-exit when it uses
+  /// them, and `Configure` re-applies the view settings (developer extras,
+  /// third-party cookies, HTTPS-only) to every open view. Hardware
+  /// acceleration needs a restart: WebKit picks the compositing mode for a
+  /// web process when it starts.
+  pub const FIELDS: [Field; 9] = [
+      Field { key: "homepage", label: "Homepage", help: "The address a new window or tab opens. Empty: about:blank.", env: "VWEBBROWSER_HOMEPAGE", widget: Widget::Text, live: true },
+      Field { key: "search_template", label: "Search", help: "Where text typed in the address bar is searched; the query goes in place of", env: "VWEBBROWSER_SEARCH_TEMPLATE", widget: Widget::Text, live: true },
+      Field { key: "https_only", label: "HTTPS only", help: "Load plain http pages as https; a site without https asks first.", env: "VWEBBROWSER_HTTPS_ONLY", widget: Widget::Toggle, live: true },
+      Field { key: "block_third_party_cookies", label: "Block third-party cookies", help: "Refuse every cookie set by a site other than the page's own.", env: "VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES", widget: Widget::Toggle, live: true },
+      Field { key: "clear_on_exit", label: "Clear site data on exit", help: "Remove cookies, storage and caches when the browser exits, except for sites marked keep me logged in.", env: "VWEBBROWSER_CLEAR_ON_EXIT", widget: Widget::Toggle, live: true },
+      Field { key: "download_dir", label: "Download folder", help: "An absolute path. Empty: the XDG download folder.", env: "VWEBBROWSER_DOWNLOAD_DIR", widget: Widget::Path, live: true },
+      Field { key: "download_ask", label: "Ask where to save each download", help: "Open a save dialog, starting in the download folder.", env: "VWEBBROWSER_DOWNLOAD_ASK", widget: Widget::Toggle, live: true },
+      Field { key: "developer_extras", label: "Developer tools", help: "The web inspector on every page (F12 turns it on for the session).", env: "VWEBBROWSER_DEVELOPER_EXTRAS", widget: Widget::Toggle, live: true },
+      Field { key: "hardware_acceleration", label: "Hardware acceleration", help: "Composite pages on the GPU (always) or not (never).", env: "VWEBBROWSER_HARDWARE_ACCELERATION", widget: Widget::Choice(&["always", "never"]), live: false },
+  ];
+
+  /// Where a field's value comes from, when the page may not change it.
+  #[derive(Debug, Clone, PartialEq, Eq)]
+  pub enum Lock {
+      Free,
+      /// An $XDG_CONFIG_DIRS file (its path) sets it.
+      System(String),
+      /// The environment variable sets it.
+      Environment(&'static str),
+  }
+
+  /// What the form came back with: the values sent (so a refused form
+  /// keeps them), an error per field, and the outcome.
+  #[derive(Debug, Clone, Default, PartialEq, Eq)]
+  pub struct Form {
+      pub values: BTreeMap<String, String>,
+      pub errors: BTreeMap<String, String>,
+      pub notice: Option<String>,
+      pub saved: bool,
+  }
+
+  /// A save's outcome: the form to show, and the settings now in effect
+  /// when the file was written.
+  #[derive(Debug, Clone)]
+  pub struct Saved {
+      pub form: Form,
+      pub settings: Option<Settings>,
+  }
+
+  /// Every source as the page needs them: the system files (lowest first),
+  /// the user file, the environment, and the download folder that applies
+  /// when no source sets one.
+  #[derive(Debug, Clone)]
+  pub struct Sources {
+      pub system: Vec<Partial>,
+      pub user: Partial,
+      pub user_path: Option<String>,
+      pub env: Partial,
+      pub fallback_download: Option<String>,
+  }
+
+  fn on_off(b: bool) -> String {
+      if b { "true" } else { "false" }.to_string()
+  }
+
+  fn hw_text(h: HwAccel) -> String {
+      match h {
+          HwAccel::Always => "always",
+          HwAccel::Never => "never",
+      }
+      .to_string()
+  }
+
+  /// A field's value in resolved settings, as the form shows it.
+  pub fn shown(s: &Settings, key: &str) -> String {
+      match key {
+          "homepage" => s.homepage.clone(),
+          "search_template" => s.search_template.clone(),
+          "hardware_acceleration" => hw_text(s.hardware_acceleration),
+          "developer_extras" => on_off(s.developer_extras),
+          "download_dir" => s.download_dir.clone().unwrap_or_default(),
+          "download_ask" => on_off(s.download_ask),
+          "block_third_party_cookies" => on_off(s.block_third_party_cookies),
+          "https_only" => on_off(s.https_only),
+          "clear_on_exit" => on_off(s.clear_on_exit),
+          _ => String::new(),
+      }
+  }
+
+  /// A field's value in one source; None when the source leaves it alone.
+  pub fn set_by(p: &Partial, key: &str) -> Option<String> {
+      match key {
+          "homepage" => p.homepage.clone(),
+          "search_template" => p.search_template.clone(),
+          "hardware_acceleration" => p.hardware_acceleration.clone(),
+          "developer_extras" => p.developer_extras.map(on_off),
+          "download_dir" => p.download_dir.clone(),
+          "download_ask" => p.download_ask.map(on_off),
+          "block_third_party_cookies" => p.block_third_party_cookies.map(on_off),
+          "https_only" => p.https_only.map(on_off),
+          "clear_on_exit" => p.clear_on_exit.map(on_off),
+          _ => None,
+      }
+  }
+
+  fn toggle(v: &str) -> Result<Option<bool>, String> {
+      match v {
+          "" => Ok(None),
+          "true" => Ok(Some(true)),
+          "false" => Ok(Some(false)),
+          _ => Err("Choose on or off.".to_string()),
+      }
+  }
+
+  /// `raw` from the form as `key`'s value in `p` (empty: not set), or the
+  /// message the field shows when it does not accept it.
+  pub fn put(p: &mut Partial, key: &str, raw: &str) -> Result<(), String> {
+      let v = raw.trim();
+      let given = (!v.is_empty()).then(|| v.to_string());
+      match key {
+          "homepage" => p.homepage = given,
+          "search_template" => {
+              if given.as_ref().is_some_and(|t| !t.contains(QUERY_PLACEHOLDER)) {
+                  return Err(["Put ", QUERY_PLACEHOLDER, " where the query goes, e.g. ", DEFAULT_SEARCH_TEMPLATE].concat());
+              }
+              p.search_template = given;
+          }
+          "hardware_acceleration" => {
+              let l = v.to_ascii_lowercase();
+              if !l.is_empty() && l != "always" && l != "never" {
+                  return Err("Choose always or never.".to_string());
+              }
+              p.hardware_acceleration = (!l.is_empty()).then_some(l);
+          }
+          "download_dir" => {
+              if given.as_ref().is_some_and(|d| !d.starts_with('/')) {
+                  return Err("Use an absolute path (starting with /), or leave it empty.".to_string());
+              }
+              p.download_dir = given;
+          }
+          "developer_extras" => p.developer_extras = toggle(v)?,
+          "download_ask" => p.download_ask = toggle(v)?,
+          "block_third_party_cookies" => p.block_third_party_cookies = toggle(v)?,
+          "https_only" => p.https_only = toggle(v)?,
+          "clear_on_exit" => p.clear_on_exit = toggle(v)?,
+          _ => return Err("Not a setting.".to_string()),
+      }
+      Ok(())
+  }
+
+  /// Who sets `f` above the user file, if anyone: the environment wins,
+  /// then the most important system file.
+  pub fn lock_of(src: &Sources, f: &Field) -> Lock {
+      if set_by(&src.env, f.key).is_some() {
+          return Lock::Environment(f.env);
+      }
+      match src.system.iter().rev().find(|p| set_by(p, f.key).is_some()) {
+          Some(p) => Lock::System(p.origin.clone()),
+          None => Lock::Free,
+      }
+  }
+
+  /// Every source, read now through the store.
+  pub fn sources_now(store: &SettingsStore) -> Result<Sources, SettingsError> {
+      let user_path = user_file(&store.vars);
+      let paths = config_paths(&store.vars);
+      let last = paths.len().saturating_sub(1);
+      let mut system = Vec::new();
+      let mut user = Partial { origin: user_path.clone().unwrap_or_default(), ..Partial::default() };
+      for (i, path) in paths.iter().enumerate() {
+          let parsed = match store.files.0.read_text(path)? {
+              Some(t) => parse_file(path, &t)?,
+              None => Partial { origin: path.clone(), ..Partial::default() },
+          };
+          if user_path.is_some() && i == last {
+              user = parsed;
+          } else {
+              system.push(parsed);
+          }
+      }
+      let user_dirs = match user_dirs_path(&store.vars) {
+          Some(p) => store.files.0.read_text(&p)?,
+          None => None,
+      };
+      Ok(Sources {
+          system,
+          user,
+          user_path,
+          env: env_partial(&store.vars)?,
+          fallback_download: default_download_dir(&store.vars, user_dirs),
+      })
+  }
+
+  /// The settings below the user file: the defaults and the system files.
+  pub fn base_of(src: &Sources) -> Result<Settings, SettingsError> {
+      let s = resolve(&src.system)?;
+      Ok(Settings { download_dir: s.download_dir.clone().or_else(|| src.fallback_download.clone()), ..s })
+  }
+
+  /// The user file the form asks for, or an error per field. Locked fields
+  /// are not taken from the form: a system-set one is left out, an
+  /// environment-set one keeps the user file's value. A value equal to the
+  /// one below the user file is left out too (not pinned).
+  pub fn planned(src: &Sources, base: &Settings, path: &str, args: &BTreeMap<String, String>) -> Result<Partial, BTreeMap<String, String>> {
+      let mut out = Partial { origin: path.to_string(), ..Partial::default() };
+      let mut errors = BTreeMap::new();
+      for f in FIELDS.iter() {
+          match lock_of(src, f) {
+              Lock::System(_) => {}
+              Lock::Environment(_) => {
+                  if let Some(v) = set_by(&src.user, f.key) {
+                      let _ = put(&mut out, f.key, &v);
+                  }
+              }
+              Lock::Free => {
+                  let raw = args.get(f.key).cloned().or_else(|| set_by(&src.user, f.key)).unwrap_or_default();
+                  match put(&mut out, f.key, &raw) {
+                      Err(e) => {
+                          errors.insert(f.key.to_string(), e);
+                      }
+                      Ok(()) => {
+                          if set_by(&out, f.key) == Some(shown(base, f.key)) {
+                              let _ = put(&mut out, f.key, "");
+                          }
+                      }
+                  }
+              }
+          }
+      }
+      if errors.is_empty() { Ok(out) } else { Err(errors) }
+  }
+
+  /// The first line of a file the page writes.
+  pub const HEADER: &str = "# vwebbrowser settings, written by vwb:settings (keys set in /etc/xdg are managed by your system and left out).\n";
+
+  /// `p` as a TOML document: one `key = value` line per set field.
+  pub fn toml_of(p: &Partial) -> String {
+      let mut out = String::from(HEADER);
+      for f in FIELDS.iter() {
+          if let Some(v) = set_by(p, f.key) {
+              let value = if f.widget == Widget::Toggle { v } else { quoted(&v) };
+              out.push_str(f.key);
+              out.push_str(" = ");
+              out.push_str(&value);
+              out.push('\n');
+          }
+      }
+      out
+  }
+
+  /// A TOML basic string.
+  fn quoted(s: &str) -> String {
+      let mut q = String::from("\"");
+      for c in s.chars() {
+          match c {
+              '"' => q.push_str("\\\""),
+              '\\' => q.push_str("\\\\"),
+              '\n' => q.push_str("\\n"),
+              '\t' => q.push_str("\\t"),
+              '\r' => q.push_str("\\r"),
+              c if c < ' ' || c == '\x7f' => q.push_str(&format!("\\u{:04X}", u32::from(c))),
+              c => q.push(c),
+          }
+      }
+      q.push('"');
+      q
+  }
+
+  /// The form sent, saved: written only when every field is valid and the
+  /// file reads back to the same values and resolves with every source.
+  pub fn save(store: &SettingsStore, args: &BTreeMap<String, String>, before: &Settings) -> Saved {
+      match saving(store, args, before) {
+          Ok(s) => s,
+          Err(e) => Saved { form: refused(args, BTreeMap::new(), ["Not saved: ", &e.to_string()].concat()), settings: None },
+      }
+  }
+
+  fn refused(args: &BTreeMap<String, String>, errors: BTreeMap<String, String>, notice: String) -> Form {
+      Form { values: args.clone(), errors, notice: Some(notice), saved: false }
+  }
+
+  fn saving(store: &SettingsStore, args: &BTreeMap<String, String>, before: &Settings) -> Result<Saved, SettingsError> {
+      let src = sources_now(store)?;
+      let path = src.user_path.clone().ok_or_else(|| SettingsError::Unwritable {
+          path: CONFIG_FILE.to_string(),
+          detail: "there is no home directory (HOME or XDG_CONFIG_HOME) to keep it in".to_string(),
+      })?;
+      let base = base_of(&src)?;
+      let wanted = match planned(&src, &base, &path, args) {
+          Ok(p) => p,
+          Err(errors) => return Ok(Saved { form: refused(args, errors, "Not saved: fix the fields marked below.".to_string()), settings: None }),
+      };
+      let text = toml_of(&wanted);
+      let back = parse_file(&path, &text)?;
+      if back != wanted {
+          return Err(SettingsError::Unwritable { path, detail: "the file would not read back the same".to_string() });
+      }
+      let mut all = src.system.clone();
+      all.push(back);
+      all.push(src.env.clone());
+      resolve(&all)?;
+      store.files.0.replace_text(&path, &text)?;
+      let after = resolved(&store.files, &store.vars)?;
+      let restart: Vec<&str> = FIELDS.iter().filter(|f| !f.live && shown(before, f.key) != shown(&after, f.key)).map(|f| f.label).collect();
+      let notice = if restart.is_empty() {
+          ["Saved to ", &path, "."].concat()
+      } else {
+          ["Saved to ", &path, ". Restart vwebbrowser to apply: ", &restart.join(", "), "."].concat()
+      };
+      Ok(Saved { form: Form { notice: Some(notice), saved: true, ..Form::default() }, settings: Some(after) })
+  }
+
+  // The page.
+
+  fn attr(name: &'static str, value: &str) -> (&'static str, String) {
+      (name, value.to_string())
+  }
+
+  fn div(class: &str, children: Vec<Html>) -> Html {
+      el("div", vec![attr("class", class)], children)
+  }
+
+  fn option(value: &str, label: &str, selected: bool) -> Html {
+      let mut attrs = vec![attr("value", value)];
+      if selected {
+          attrs.push(attr("selected", "selected"));
+      }
+      el("option", attrs, vec![text(label)])
+  }
+
+  fn help_of(f: &Field) -> String {
+      let help = if f.key == "search_template" { [f.help, " ", QUERY_PLACEHOLDER, "."].concat() } else { f.help.to_string() };
+      [help.as_str(), if f.live { " Applies at once." } else { " Applies after a restart." }].concat()
+  }
+
+  fn row(f: &Field, src: &Sources, base: &Settings, live: &Settings, form: &Form, focus: bool) -> Html {
+      let lock = lock_of(src, f);
+      let value = match &lock {
+          Lock::Free => form.values.get(f.key).cloned().unwrap_or_else(|| shown(live, f.key)),
+          Lock::System(_) => shown(base, f.key),
+          Lock::Environment(_) => shown(live, f.key),
+      };
+      let mut attrs = vec![attr("name", f.key), attr("id", f.key)];
+      if lock != Lock::Free {
+          attrs.push(attr("disabled", "disabled"));
+      } else if focus {
+          attrs.push(attr("autofocus", "autofocus"));
+      }
+      if form.errors.contains_key(f.key) {
+          attrs.push(attr("aria-invalid", "true"));
+      }
+      let input = match f.widget {
+          Widget::Text | Widget::Path => {
+              attrs.push(attr("type", "text"));
+              attrs.push(attr("value", &value));
+              attrs.push(attr("placeholder", &shown(base, f.key)));
+              void("input", attrs)
+          }
+          Widget::Choice(options) => el("select", attrs, options.iter().map(|o| option(o, o, *o == value)).collect()),
+          Widget::Toggle => el("select", attrs, vec![option("true", "On", value == "true"), option("false", "Off", value == "false")]),
+      };
+      let mut parts = vec![el("label", vec![attr("for", f.key)], vec![text(f.label)]), input];
+      if let Some(e) = form.errors.get(f.key) {
+          parts.push(div("error", vec![text(e)]));
+      }
+      match &lock {
+          Lock::System(path) => parts.push(div("locked", vec![text(&["Managed by your system (", path, ")."].concat())])),
+          Lock::Environment(var) => parts.push(div("locked", vec![text(&["Set by the environment (", var, ")."].concat())])),
+          Lock::Free => {}
+      }
+      parts.push(div("meta", vec![text(&help_of(f))]));
+      div("field", parts)
+  }
+
+  /// The page title: what the last save did, if the form is its answer.
+  pub fn title_of(form: &Form) -> &'static str {
+      match (&form.notice, form.saved) {
+          (Some(_), true) => "Settings: saved",
+          (Some(_), false) => "Settings: not saved",
+          (None, _) => "Settings",
+      }
+  }
+
+  /// vwb:settings: the form, every field showing its value now (or the
+  /// value a refused form sent), locked fields read-only.
+  pub fn page_of(store: &SettingsStore, live: &Settings, form: &Form) -> String {
+      let read = sources_now(store).and_then(|src| base_of(&src).map(|base| (src, base)));
+      let (src, base) = match read {
+          Ok(r) => r,
+          Err(e) => {
+              let body = join(vec![el("h1", Vec::new(), vec![text("Settings")]), div("error", vec![text(&e.to_string())])]);
+              return crate::pages::document("Settings: not readable", body, None);
+          }
+      };
+      let first_free = FIELDS.iter().find(|f| lock_of(&src, f) == Lock::Free).map(|f| f.key);
+      let mut fields: Vec<Html> = FIELDS.iter().map(|f| row(f, &src, &base, live, form, Some(f.key) == first_free)).collect();
+      fields.push(el("button", vec![attr("type", "submit")], vec![text("Save")]));
+      let target = crate::pages::action_href(PAGE, SAVE, Vec::new());
+      let mut body = vec![el("h1", Vec::new(), vec![text("Settings")])];
+      if let Some(n) = &form.notice {
+          body.push(div(if form.saved { "notice" } else { "error" }, vec![text(n)]));
+      }
+      body.push(el("form", vec![attr("action", crate::pages::href_text(&target)), attr("method", "get"), attr("class", "settings")], fields));
+      let file = src.user_path.unwrap_or_else(|| "no file: there is no home directory".to_string());
+      body.push(div("meta", vec![text(&["Saved to ", &file, ". The environment and system settings (/etc/xdg) win over this page."].concat())]));
+      crate::pages::document(title_of(form), join(body), None)
+  }
+"""
+
+-- The Effect face: the files are read (and written) in one `suspend`.
+
+-- vwb:settings, rendered now from the store, the settings in effect and
+-- the last form's answer.
+export page_now : given <E: Send + 'static> SettingsStore -> Settings -> Form -> Effect<String, E, HNil>
+page_now store live form = suspend (move \-> succeed (page_of (&store) (&live) (&form)))
+
+-- The form's arguments saved (or refused); `before` is the settings in
+-- effect, for the "restart needed" note.
+export save_now : given <E: Send + 'static> SettingsStore -> BTreeMap<String, String> -> Settings -> Effect<Saved, E, HNil>
+save_now store args before = suspend (move \-> succeed (save (&store) (&args) (&before)))
+
+-- Tests
+
+#[cfg(test)]
+import crate::settings::{EnvVars, defaults, memory_store}
+
+#[cfg(test)]
+const SYSTEM : &str = "/etc/xdg/vwebbrowser/config.toml"
+
+#[cfg(test)]
+const USER : &str = "/h/.config/vwebbrowser/config.toml"
+
+#[cfg(test)]
+vars : EnvVars
+vars = EnvVars { home = Some (.to_string "/h"), ...EnvVars::default () }
+
+#[cfg(test)]
+store_of : EnvVars -> Vec<(&str, &str)> -> SettingsStore
+store_of v files = memory_store v (files |> .into_iter |> .map (\kv -> (kv.0.to_string (), kv.1.to_string ())) |> .collect)
+
+#[cfg(test)]
+args_of : Vec<(&str, &str)> -> BTreeMap<String, String>
+args_of pairs = pairs |> .into_iter |> .map (\kv -> (kv.0.to_string (), kv.1.to_string ())) |> .collect
+
+#[cfg(test)]
+user_text : &SettingsStore -> Option<String>
+user_text store = store.files.0.read_text USER |> .unwrap ()
+
+#[cfg(test)]
+html_of : &SettingsStore -> String
+html_of store = page_of store (&(resolved (&store.files) (&store.vars) |> .unwrap ())) (&(Form::default ()))
+
+test "every editable setting has a field; filter_dir (environment only) has none"
+  keys = FIELDS |> .iter |> .map (\f -> f.key) |> .collect : Vec<&str>
+  assert_eq! \-> keys.len () \-> 9
+  assert! \-> !keys.contains (&"filter_dir")
+  store = store_of (vars ()) (Vec::new ())
+  html = html_of (&store)
+  assert! \-> html.contains "<title>Settings</title>"
+  assert! \-> html.contains "action=\"vwb-action:settings/save\""
+  assert! \-> !html.contains "filter_dir"
+
+test "save writes the user file, which reads back to the settings now in effect"
+  store = store_of (vars ()) (Vec::new ())
+  args = args_of (.to_vec ([("homepage", "https://start.example/"), ("search_template", "https://search.example/?q={query}"), ("https_only", "false"), ("download_dir", "/srv/dl"), ("hardware_acceleration", "always")]))
+  saved = save (&store) (&args) (&(defaults ()))
+  assert! \-> saved.form.saved
+  assert_eq! \-> title_of (&saved.form) \-> "Settings: saved"
+  s = saved.settings |> .expect "settings after a save"
+  assert_eq! \-> s.homepage \-> "https://start.example/"
+  assert! \-> !s.https_only
+  assert_eq! \-> s.download_dir \-> Some (.to_string "/srv/dl")
+  text = user_text (&store) |> .expect "the user file"
+  assert! \-> text.starts_with HEADER
+  assert! \-> parse_file USER (&text) |> .is_ok
+  assert_eq! \-> resolved (&store.files) (&store.vars) \-> Ok (s)
+
+test "a value equal to the default is not written"
+  store = store_of (vars ()) (Vec::new ())
+  args = args_of (.to_vec ([("homepage", "about:blank"), ("https_only", "true"), ("download_dir", "/h/Downloads"), ("hardware_acceleration", "always")]))
+  saved = save (&store) (&args) (&(defaults ()))
+  assert! \-> saved.form.saved
+  assert_eq! \-> user_text (&store) \-> Some (.to_string HEADER)
+
+test "invalid input gives field errors and writes nothing"
+  store = store_of (vars ()) (.to_vec ([(USER, "homepage = \"https://kept.example/\"\n")]))
+  args = args_of (.to_vec ([("homepage", "https://new.example/"), ("search_template", "https://search.example/"), ("download_dir", "relative/dir"), ("https_only", "maybe")]))
+  saved = save (&store) (&args) (&(defaults ()))
+  assert! \-> !saved.form.saved
+  assert! \-> saved.settings.is_none ()
+  assert_eq! \-> title_of (&saved.form) \-> "Settings: not saved"
+  errs = saved.form.errors |> .keys |> .cloned |> .collect : Vec<String>
+  assert_eq! \-> errs \-> .to_vec ([.to_string "download_dir", .to_string "https_only", .to_string "search_template"])
+  assert_eq! \-> user_text (&store) \-> Some (.to_string "homepage = \"https://kept.example/\"\n")
+  live = resolved (&store.files) (&store.vars) |> .unwrap ()
+  html = page_of (&store) (&live) (&saved.form)
+  assert! \-> html.contains "value=\"https://new.example/\""
+  assert! \-> html.contains "aria-invalid=\"true\""
+
+test "a system-set field is locked: read-only, its system value shown, dropped from the user file on save"
+  store = store_of (vars ()) (.to_vec ([(SYSTEM, "search_template = \"http://localhost:4001/search?q={query}\"\n"), (USER, "search_template = \"https://mine.example/?q={query}\"\nhomepage = \"https://kept.example/\"\n")]))
+  html = html_of (&store)
+  assert! \-> html.contains "name=\"search_template\" id=\"search_template\" disabled=\"disabled\""
+  assert! \-> html.contains "Managed by your system (/etc/xdg/vwebbrowser/config.toml)."
+  assert! \-> html.contains "value=\"http://localhost:4001/search?q={query}\""
+  assert! \-> html.contains "name=\"homepage\" id=\"homepage\" autofocus=\"autofocus\""
+  args = args_of (.to_vec ([("homepage", "https://kept.example/"), ("search_template", "https://sneaky.example/?q={query}")]))
+  saved = save (&store) (&args) (&(defaults ()))
+  s = saved.settings |> .expect "saved"
+  searx = "http://localhost:4001/search?q={query}"
+  assert_eq! \-> s.search_template \-> searx
+  text = user_text (&store) |> .unwrap ()
+  assert! \-> !text.contains "search_template"
+  assert! \-> text.contains "homepage = \"https://kept.example/\""
+
+test "an environment-set field is locked and keeps the user file's value"
+  env = EnvVars { download_ask = Some (.to_string "true"), ...vars () }
+  store = store_of env (.to_vec ([(USER, "download_ask = false\n")]))
+  html = html_of (&store)
+  assert! \-> html.contains "name=\"download_ask\" id=\"download_ask\" disabled=\"disabled\""
+  assert! \-> html.contains "Set by the environment (VWEBBROWSER_DOWNLOAD_ASK)."
+  saved = save (&store) (&(args_of (.to_vec ([("download_ask", "true"), ("homepage", "https://x.example/")])))) (&(defaults ()))
+  assert! \-> saved.form.saved
+  text = user_text (&store) |> .unwrap ()
+  assert! \-> text.contains "download_ask = false"
+
+test "hardware acceleration is not live: a change says restart"
+  store = store_of (vars ()) (Vec::new ())
+  saved = save (&store) (&(args_of (.to_vec ([("hardware_acceleration", "never")])))) (&(defaults ()))
+  notice = saved.form.notice |> .unwrap ()
+  assert! \-> notice.contains "Restart vwebbrowser to apply: Hardware acceleration."
+  same = save (&store) (&(args_of (.to_vec ([("homepage", "https://y.example/")])))) (&(saved.settings |> .unwrap ()))
+  assert! \-> !(same.form.notice |> .unwrap () |> .contains "Restart")
+
+test "the TOML writer escapes what a basic string needs; the file reads back the same"
+  mut p = Partial { origin = .to_string USER, ...Partial::default () }
+  assert! \-> put (&mut p) "homepage" "https://e.example/?a=\"b\"\\c\td" |> .is_ok
+  back = parse_file USER (&(toml_of (&p))) |> .unwrap ()
+  assert_eq! \-> back \-> p
+
+test "no home directory: nothing can be saved, and the page says so"
+  store = store_of (EnvVars::default ()) (Vec::new ())
+  saved = save (&store) (&(args_of (.to_vec ([("homepage", "https://x.example/")])))) (&(defaults ()))
+  assert! \-> !saved.form.saved
+  assert! \-> saved.form.notice |> .unwrap () |> .contains "no home directory"
+
+test "the disk writer replaces the file whole and leaves no temporary file"
+  dir = std::env::temp_dir () |> .join (format! \-> "vwb-settings-test-#{std::process::id ()}")
+  path = dir.join "vwebbrowser" |> .join "config.toml"
+  p = path.to_string_lossy () |> .into_owned
+  disk = crate::settings::DiskFiles
+  assert! \-> crate::settings::FileSource::replace_text (&disk) (&p) "homepage = \"a\"\n" |> .is_ok
+  assert! \-> crate::settings::FileSource::replace_text (&disk) (&p) "homepage = \"b\"\n" |> .is_ok
+  assert_eq! \-> std::fs::read_to_string (&path) |> .unwrap () \-> "homepage = \"b\"\n"
+  left = std::fs::read_dir (dir.join "vwebbrowser") |> .unwrap () |> .count
+  assert_eq! \-> left \-> 1
+  std::fs::remove_dir_all (&dir) |> .ok

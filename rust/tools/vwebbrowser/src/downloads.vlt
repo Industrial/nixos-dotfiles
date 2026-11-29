@@ -436,11 +436,10 @@ started key uri =
 
 -- The edge needs a destination (DownloadDestination): a dialog, or a
 -- unique name in the download directory.
-export destination : given <E: From<UiError> + From<StateError> + Send + 'static> u64 -> String -> Effect<(), E, DownloadsEnv>
-destination key suggested =
+export destination : given <E: From<UiError> + From<StateError> + Send + 'static> u64 -> String -> Settings -> Effect<(), E, DownloadsEnv>
+destination key suggested settings =
   effect!
     let book = ~book_now::<E>();
-    let settings = ~Settings;
     let folder = settings.download_dir.clone().unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned());
     ~destined::<E>(by_key(&book, key), suggested, folder, settings.download_ask)
 

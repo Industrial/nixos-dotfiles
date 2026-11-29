@@ -19,7 +19,7 @@ in
     librewolfInstalled = assay.eq [base.features.network.firefox.enable on.features.network.firefox.enable] [true true];
     # Boots without the default and switches into it.
     bootsWithoutTheDefault = assay.eq base.features.network.vwebbrowser.default false;
-    entersTheDefault = assay.eq [on.features.network.vwebbrowser.default on.xdg.mime.defaultApplications."x-scheme-handler/https"] [true "vwebbrowser.desktop"];
+    entersTheDefault = assay.eq [on.features.network.vwebbrowser.default on.xdg.mime.defaultApplications."x-scheme-handler/https"] [true "io.github.Industrial.vwebbrowser.desktop"];
     # drakkar as it runs: /etc is the overlay in both generations.
     etcOverlayAsOnDrakkar = assay.eq [base.system.etc.overlay.enable on.system.etc.overlay.enable] [true true];
     switchable = assay.eq [base.system.switch.enable on.system.switch.enable] [true true];

@@ -51,7 +51,7 @@ let
   };
 
   browsers = cfg: builtins.filter (p: (p.pname or "") == "vwebbrowser") cfg.environment.systemPackages;
-  desktopFiles = cfg: builtins.filter (p: lib.getName p == "vwebbrowser.desktop") cfg.environment.systemPackages;
+  desktopFiles = cfg: builtins.filter (p: lib.getName p == "io.github.Industrial.vwebbrowser.desktop") cfg.environment.systemPackages;
   # Read from the derivations' attributes, not their outputs: no import-from-derivation.
   # formats.toml's generate keeps the attrset as `value`; writeTextFile keeps `text`.
   generated = cfg: cfg.environment.etc."xdg/vwebbrowser/config.toml".source.value;
@@ -68,6 +68,9 @@ in
     # The desktop entry: installed, launching the binary with the URL, offered for web links.
     desktopItemInstalled = assay.eq (builtins.length (desktopFiles without)) 1;
     desktopItemExec = assay.eq (hasLine "Exec=vwebbrowser %u") true;
+    # Named after the app id (src/gtk_edge.rs APP_ID), which is also the window's class.
+    desktopItemWMClass = assay.eq (hasLine "StartupWMClass=io.github.Industrial.vwebbrowser") true;
+    desktopItemName = assay.eq (hasLine "Name=vwebbrowser") true;
     desktopItemCategories = assay.eq (hasLine "Categories=Network;WebBrowser") true;
     desktopItemMimeTypes = assay.eq (hasLine "MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https") true;
 
@@ -93,17 +96,17 @@ in
     offNoBrowserVariable = assay.eq (without.environment.sessionVariables ? BROWSER) false;
     offNoUserList = assay.eq (without.environment.etc ? "xdg/vwebbrowser/mimeapps.list") false;
     offRemovesOnlyItsLink = assay.eq (with userScript without; [(hasInfix "ln -s" text) (hasInfix "= /etc/xdg/vwebbrowser/mimeapps.list ]; then rm \"$link\"" text)]) [false true];
-    # On: html, xhtml and http(s) to vwebbrowser.desktop, system-wide and per user.
+    # On: html, xhtml and http(s) to io.github.Industrial.vwebbrowser.desktop, system-wide and per user.
     onMimeDefaults = assay.eq asDefault.xdg.mime.defaultApplications {
-      "text/html" = "vwebbrowser.desktop";
-      "application/xhtml+xml" = "vwebbrowser.desktop";
-      "x-scheme-handler/http" = "vwebbrowser.desktop";
-      "x-scheme-handler/https" = "vwebbrowser.desktop";
+      "text/html" = "io.github.Industrial.vwebbrowser.desktop";
+      "application/xhtml+xml" = "io.github.Industrial.vwebbrowser.desktop";
+      "x-scheme-handler/http" = "io.github.Industrial.vwebbrowser.desktop";
+      "x-scheme-handler/https" = "io.github.Industrial.vwebbrowser.desktop";
     };
     onBrowserVariable = assay.eq asDefault.environment.sessionVariables.BROWSER "vwebbrowser";
     onUserList =
       assay.eq asDefault.environment.etc."xdg/vwebbrowser/mimeapps.list".text
-      "[Default Applications]\ntext/html=vwebbrowser.desktop\napplication/xhtml+xml=vwebbrowser.desktop\nx-scheme-handler/http=vwebbrowser.desktop\nx-scheme-handler/https=vwebbrowser.desktop\n";
+      "[Default Applications]\ntext/html=io.github.Industrial.vwebbrowser.desktop\napplication/xhtml+xml=io.github.Industrial.vwebbrowser.desktop\nx-scheme-handler/http=io.github.Industrial.vwebbrowser.desktop\nx-scheme-handler/https=io.github.Industrial.vwebbrowser.desktop\n";
     onLinksPerDesktop = assay.eq (with userScript asDefault; [(hasInfix "for d in gnome hyprland" text) (hasInfix "ln -s /etc/xdg/vwebbrowser/mimeapps.list \"$link\"" text) (hasInfix "rm \"$link\"" text)]) [true true false];
     # Never librewolf: the rollback is the user's own choice, not a module's.
     noModuleNamesLibrewolf = assay.eq (lib.any (lib.hasInfix "librewolf") (builtins.attrValues asDefault.xdg.mime.defaultApplications)) false;

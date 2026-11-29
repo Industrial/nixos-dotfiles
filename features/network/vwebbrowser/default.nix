@@ -34,7 +34,10 @@
 }: let
   # What the browser opens, and takes over with `default`.
   webTypes = ["text/html" "application/xhtml+xml" "x-scheme-handler/http" "x-scheme-handler/https"];
-  desktopFile = "vwebbrowser.desktop";
+  # The app id (GApplication, Wayland app id, X11 WM class: src/gtk_edge.rs APP_ID); the
+  # desktop entry is named after it so shells match the window to the entry.
+  appId = "io.github.Industrial.vwebbrowser";
+  desktopFile = "${appId}.desktop";
   # The desktop sessions drakkar runs (XDG_CURRENT_DESKTOP, lower-cased).
   desktops = ["gnome" "hyprland"];
   userList = "/etc/xdg/vwebbrowser/mimeapps.list";
@@ -42,8 +45,9 @@
   vwebbrowser = pkgs.callPackage ../../../rust/tools/vwebbrowser/default.nix {};
 
   desktopItem = pkgs.makeDesktopItem {
-    name = "vwebbrowser";
+    name = appId;
     desktopName = "vwebbrowser";
+    startupWMClass = appId;
     genericName = "Web Browser";
     comment = "Browse the web (Voltaic, WebKitGTK)";
     exec = "vwebbrowser %u";

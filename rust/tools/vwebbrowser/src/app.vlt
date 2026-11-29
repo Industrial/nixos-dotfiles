@@ -84,7 +84,7 @@ program address = (root address).ensuring (quit ())
 -- which shares the queue with the GTK thread), the settings from the
 -- environment and XDG files, the log, the node, and an empty Tabs.
 export live_layer : Ui -> UiEvents -> ProcessNode -> Layer<AppEnv, AppError>
-live_layer ui events node = (crate::ui::layer ui events) |> .merge (crate::settings::live_layer ()) |> .merge ((crate::state::live_or_memory_layer ()).provide_merge (crate::log::live_or_memory_layer LogLevel::Info)) |> .merge (crate::tabs::node_layer node) |> .merge (crate::tabs::layer (crate::tabs::fresh ())) |> .merge (crate::downloads::layer (crate::downloads::fresh ()))
+live_layer ui events node = (crate::ui::layer ui events) |> .merge (crate::settings::live_layer ()) |> .merge ((crate::state::live_or_memory_layer ()).provide_merge (crate::log::live_or_memory_layer LogLevel::Info)) |> .merge (crate::tabs::node_layer node) |> .merge (crate::tabs::layer (crate::tabs::live ())) |> .merge (crate::downloads::layer (crate::downloads::fresh ()))
 
 -- The exit byte of a finished program, id_effect_cli's contract
 -- (exit_code_for_exit maps the same way): 0 / 1 / 101 / 130.
@@ -182,7 +182,12 @@ ran s = ran_on s (id_effect_sql::TestSqlClient::new ())
 -- `s` over a store client the test scripted (queries it answers).
 #[cfg(test)]
 ran_on : Scenario -> id_effect_sql::TestSqlClient -> Run
-ran_on s sql =
+ran_on s sql = ran_tabs s sql (crate::tabs::fresh ())
+
+-- `s` over a store client and a Tabs the test made (its settings store).
+#[cfg(test)]
+ran_tabs : Scenario -> id_effect_sql::TestSqlClient -> Tabs -> Run
+ran_tabs s sql tabs =
   sent = Arc::new (Mutex::new (Vec::new ()))
   ui = Ui (Arc::new (FakeUi { sent = Arc::clone (&sent), refuse = s.refuse, trap = Arc::new (Mutex::new s.trap) }))
   events = new_events ()
@@ -194,7 +199,6 @@ ran_on s sql =
   exec = TestExecutor::new ()
   node = ProcessNode::on_executor (NodeName::new "vwebbrowser@test") (Arc::new (exec.clone ()))
   (log, memory) = crate::log::memory LogLevel::Debug
-  tabs = crate::tabs::fresh ()
   downloads = crate::downloads::fresh ()
   assert_exit_success (&(run_test (sql.connect ()))) (&())
   graph = (crate::ui::layer ui events) |> .merge (crate::settings::layer_from s.vars (BTreeMap::new ())) |> .merge (crate::log::layer log) |> .merge (crate::state::layer (crate::state::over (Arc::new (sql.clone ())))) |> .merge (crate::tabs::node_layer node) |> .merge (crate::tabs::layer (tabs.clone ())) |> .merge (crate::downloads::layer (downloads.clone ()))
@@ -490,6 +494,33 @@ test "internal pages: a request is answered with its HTML; refusals and unknown 
   assert! \-> answers[0].1.contains "Page not found"
   assert! \-> logged (&r) "refused a vwb: address from a web page"
   assert! \-> logged (&r) "no internal page offers the action nowhere/go"
+
+test "vwb:settings: a save writes the user file, configures the views again, and the next new tab opens the saved homepage"
+  store = crate::settings::memory_store (crate::settings::EnvVars { home = Some (s "/h"), ...crate::settings::EnvVars::default () }) (BTreeMap::new ())
+  saving = UiEvent::InternalAction { tab = tab 1, uri = s "vwb-action:settings/save?homepage=https%3A%2F%2Fsaved.example%2F&developer_extras=true" }
+  asked = UiEvent::InternalPageRequested { tab = tab 1, request = 3, uri = s "vwb:settings" }
+  r = ran_tabs (scenario (.to_vec ([saving, asked, UiEvent::NewTabRequested, UiEvent::WindowClosed]))) (id_effect_sql::TestSqlClient::new ()) (crate::tabs::with_store (store.clone ()))
+  assert_exit_success (&r.exit) (&())
+  configured = r.sent |> .iter |> .filter (\c -> matches!(c, UiCmd::Configure(_))) |> .count
+  assert_eq! \-> configured \-> 2
+  assert! \-> r.sent.contains (&(UiCmd::Configure (ViewConfig { hardware_acceleration = true, developer_extras = true, block_third_party_cookies = true, https_only = true })))
+  assert! \-> r.sent.iter ().any (\c -> matches!(c, UiCmd::OpenTab { url, .. } if url == "https://saved.example/"))
+  text = store.files.0.read_text "/h/.config/vwebbrowser/config.toml" |> .unwrap () |> .expect "the user file"
+  assert! \-> text.contains "homepage = \"https://saved.example/\""
+  answers = r.sent |> .iter |> .filter_map response_of |> .collect : Vec<(u64, String)>
+  assert! \-> answers[0].1.contains "<title>Settings: saved</title>"
+  assert! \-> logged (&r) "vwb:settings: Saved to /h/.config/vwebbrowser/config.toml."
+
+test "vwb:settings: a refused save writes nothing and keeps the settings"
+  store = crate::settings::memory_store (crate::settings::EnvVars { home = Some (s "/h"), ...crate::settings::EnvVars::default () }) (BTreeMap::new ())
+  saving = UiEvent::InternalAction { tab = tab 1, uri = s "vwb-action:settings/save?homepage=https%3A%2F%2Fsaved.example%2F&download_dir=relative" }
+  r = ran_tabs (scenario (.to_vec ([saving, UiEvent::NewTabRequested, UiEvent::WindowClosed]))) (id_effect_sql::TestSqlClient::new ()) (crate::tabs::with_store (store.clone ()))
+  assert_exit_success (&r.exit) (&())
+  configured = r.sent |> .iter |> .filter (\c -> matches!(c, UiCmd::Configure(_))) |> .count
+  assert_eq! \-> configured \-> 1
+  assert! \-> !r.sent.iter ().any (\c -> matches!(c, UiCmd::OpenTab { url, .. } if url == "https://saved.example/"))
+  assert_eq! \-> store.files.0.read_text "/h/.config/vwebbrowser/config.toml" \-> Ok None
+  assert! \-> logged (&r) "vwb:settings: Not saved: fix the fields marked below."
 
 -- Error pages and sign-in (errorpages.vlt).
 

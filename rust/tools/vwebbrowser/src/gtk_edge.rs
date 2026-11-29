@@ -60,7 +60,7 @@ use crate::error::UiError;
 use crate::ui::{self, TabId, Ui, UiCmd, UiEvent, UiEvents, UiPort, ViewConfig, ZoomStep};
 
 /// The application id (GApplication, the desktop entry, the Wayland app id).
-pub const APP_ID: &str = "org.industrial.vwebbrowser";
+pub const APP_ID: &str = "io.github.Industrial.vwebbrowser";
 
 const WINDOW_TITLE: &str = "vwebbrowser";
 
