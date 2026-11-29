@@ -1,0 +1,921 @@
+-- Import: bookmarks (with their folders) and history from another
+-- browser's profile into the store's `folders`, `bookmarks` and `visits`
+-- tables (migrations 0003, 0004), and the vwb:import page.
+--
+--   discover  Firefox and LibreWolf profiles from the profiles.ini under
+--             ~/.mozilla/firefox and ~/.librewolf (a profile with a
+--             places.sqlite); Chromium and Chrome profiles are the
+--             directories under ~/.config/chromium and ~/.config/google-chrome
+--             holding a Bookmarks or History file
+--   read      the profile's database (places.sqlite, History) and its -wal /
+--             -journal are copied into a private temp directory first (the
+--             running browser locks them; the source is never opened), read
+--             there, and the copy is removed however the read ends.
+--             Chromium's Bookmarks is JSON, read in place
+--   map       each source's bookmarks go under a top-level folder named after
+--             the browser, then its root ("Bookmarks Toolbar", "Bookmarks
+--             bar", ...), then its own folders; Firefox's tags, place: queries,
+--             bookmarklets and separators are skipped. Only web pages and
+--             files are imported (history::recorded)
+--   store     one transaction. A bookmark whose URL is already bookmarked is
+--             skipped, and its folders are not made; a folder is reused when
+--             one with the same name exists under the same parent; a visit is
+--             skipped when one with the same URL and time (UTC, to the
+--             millisecond) exists. So a second import adds nothing
+--   page      vwb:import lists the profiles found, each with an Import
+--             button (a GET form to vwb-action:import/run?browser=&dir=: the
+--             action imports only a profile discovery finds); after an
+--             import, vwb:import?from=&bookmarks=&folders=&visits= shows
+--             what was added (or ?failed= why not)
+
+import std::collections::{BTreeMap, BTreeSet}
+import std::path::{Path, PathBuf}
+import std::sync::Arc
+import id_effect::{Effect, ExitKind, HNil, Never, acquire_use_release, effect, fail, from_async, succeed, suspend}
+import id_effect_sql::{SqlClient, SqlRow, SqlTransaction, SqlValue, with_transaction}
+import id_effect_sql::serde_json::Value
+import id_effect_sql::sqlite::{SqlitePoolConfig, SqliteSqlClient, sqlite_pool_from_config}
+import crate::pages::{Action, Html, el, join, text, void}
+import crate::state::{State, StateEnv, StateError}
+
+-- The page's name (vwb:import) and its action's verb.
+export const PAGE : &str = "import"
+export const RUN : &str = "run"
+
+-- The files a profile is read from.
+export const PLACES : &str = "places.sqlite"
+export const HISTORY_FILE : &str = "History"
+export const BOOKMARKS_FILE : &str = "Bookmarks"
+
+-- Chromium's times are microseconds since 1601-01-01: this many before 1970.
+export const CHROMIUM_EPOCH_US : i64 = 11644473600000000
+
+-- How many rows one INSERT carries (a JSON array, json_each).
+export const BATCH : usize = 500
+
+export const FIREFOX_MARKS_SQL : &str = "SELECT b.id AS id, COALESCE(b.type, 0) AS kind, COALESCE(b.parent, 0) AS parent, COALESCE(b.title, '') AS title, COALESCE(b.guid, '') AS guid, p.url AS url FROM moz_bookmarks b LEFT JOIN moz_places p ON p.id = b.fk ORDER BY b.parent, b.position, b.id"
+
+export const FIREFOX_VISITS_SQL : &str = "SELECT p.url AS url, COALESCE(p.title, '') AS title, v.visit_date AS at FROM moz_historyvisits v JOIN moz_places p ON p.id = v.place_id ORDER BY v.visit_date, v.id"
+
+export const CHROMIUM_VISITS_SQL : &str = "SELECT u.url AS url, COALESCE(u.title, '') AS title, v.visit_time AS at FROM visits v JOIN urls u ON u.id = v.url ORDER BY v.visit_time, v.id"
+
+-- The URLs of a JSON array that no bookmark has yet.
+export const NEW_URLS_SQL : &str = "SELECT j.value AS url FROM json_each(?1) j WHERE NOT EXISTS (SELECT 1 FROM bookmarks b WHERE b.url = j.value)"
+
+export const FOLDER_FIND_SQL : &str = "SELECT id FROM folders WHERE parent_id IS ?1 AND name = ?2 ORDER BY id LIMIT 1"
+
+-- Bookmarks from a JSON array of {url, title, folder}, after their
+-- folders' current ones.
+export const MARKS_INSERT_SQL : &str = "INSERT INTO bookmarks (url, title, folder_id, position) SELECT json_extract(j.value, '$.url'), json_extract(j.value, '$.title'), json_extract(j.value, '$.folder'), (SELECT COALESCE(MAX(b.position), -1) + 1 FROM bookmarks b WHERE b.folder_id IS json_extract(j.value, '$.folder')) + j.key FROM json_each(?1) j"
+
+-- Visits from a JSON array of {url, title, host, at}, each unless one with
+-- the same URL and time is stored.
+export const VISITS_INSERT_SQL : &str = "INSERT INTO visits (url, title, host, visited_at) SELECT json_extract(j.value, '$.url'), json_extract(j.value, '$.title'), json_extract(j.value, '$.host'), json_extract(j.value, '$.at') FROM json_each(?1) j WHERE NOT EXISTS (SELECT 1 FROM visits v WHERE v.visited_at = json_extract(j.value, '$.at') AND v.url = json_extract(j.value, '$.url'))"
+
+-- The browsers imported from.
+export data Browser
+  = Firefox
+  | LibreWolf
+  | Chromium
+  | Chrome
+  deriving (Debug, Clone, Copy, PartialEq, Eq)
+
+-- A profile found on disk: its browser, its name, its directory.
+export data Profile { export browser Browser, export name String, export dir String }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- A bookmark read from a profile, with its folder path (the browser's
+-- name first).
+export data Mark { export url String, export title String, export folder Vec<String> }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- A visit read from a profile, at `visited_at` (UTC, ISO 8601, ms).
+export data Seen { export url String, export title String, export visited_at String }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- What a profile holds.
+export data Loaded { export marks Vec<Mark>, export visits Vec<Seen> }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- What an import added.
+export data Added { export folders u64, export bookmarks u64, export visits u64 }
+  deriving (Debug, Clone, Copy, PartialEq, Eq)
+
+-- What an import asks of the tab that ran it: load `show` (the page with
+-- the summary); `note` is for the log (no URLs).
+export data Ran { export show String, export note String }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+rust """
+  /// The browsers, in the order the page lists them.
+  pub const BROWSERS: [Browser; 4] = [Browser::Firefox, Browser::LibreWolf, Browser::Chromium, Browser::Chrome];
+
+  /// A browser's name on the page, in the log and as its top-level folder.
+  pub fn label(b: Browser) -> &'static str {
+      match b {
+          Browser::Firefox => "Firefox",
+          Browser::LibreWolf => "LibreWolf",
+          Browser::Chromium => "Chromium",
+          Browser::Chrome => "Chrome",
+      }
+  }
+
+  /// A browser's name in the action's arguments.
+  pub fn key(b: Browser) -> &'static str {
+      match b {
+          Browser::Firefox => "firefox",
+          Browser::LibreWolf => "librewolf",
+          Browser::Chromium => "chromium",
+          Browser::Chrome => "chrome",
+      }
+  }
+
+  /// Whether `b` keeps a places.sqlite (else Chromium's Bookmarks + History).
+  pub fn places_kept(b: Browser) -> bool {
+      matches!(b, Browser::Firefox | Browser::LibreWolf)
+  }
+
+  /// "LibreWolf: default", for the page and the log.
+  pub fn profile_label(p: &Profile) -> String {
+      format!("{}: {}", label(p.browser), p.name)
+  }
+
+  /// The profiles a profiles.ini names: (name, directory), a relative path
+  /// taken under `base`. Sections other than [ProfileN] are skipped.
+  pub fn ini_profiles(text_: &str, base: &Path) -> Vec<(String, PathBuf)> {
+      type Section = (Option<String>, Option<String>, bool);
+      fn flushed(s: Option<Section>, base: &Path, out: &mut Vec<(String, PathBuf)>) {
+          if let Some((name, Some(path), relative)) = s {
+              let dir = if relative { base.join(&path) } else { PathBuf::from(&path) };
+              out.push((name.unwrap_or(path), dir));
+          }
+      }
+      let mut out = Vec::new();
+      let mut section: Option<Section> = None;
+      for raw in text_.lines() {
+          let line = raw.trim();
+          if line.starts_with('[') {
+              flushed(section.take(), base, &mut out);
+              if line.to_ascii_lowercase().starts_with("[profile") {
+                  section = Some((None, None, true));
+              }
+          } else if let (Some(s), Some((k, v))) = (section.as_mut(), line.split_once('=')) {
+              match k.trim() {
+                  "Name" => s.0 = Some(v.trim().to_string()),
+                  "Path" => s.1 = Some(v.trim().to_string()),
+                  "IsRelative" => s.2 = v.trim() != "0",
+                  _ => {}
+              }
+          }
+      }
+      flushed(section, base, &mut out);
+      out
+  }
+
+  /// Every profile under `home`, Firefox's and LibreWolf's in profiles.ini
+  /// order, Chromium's and Chrome's by directory name.
+  pub fn discovered(home: &Path) -> Vec<Profile> {
+      let mut out = Vec::new();
+      for (browser, dir) in [(Browser::Firefox, ".mozilla/firefox"), (Browser::LibreWolf, ".librewolf")] {
+          let base = home.join(dir);
+          let Ok(ini) = std::fs::read_to_string(base.join("profiles.ini")) else { continue };
+          for (name, path) in ini_profiles(&ini, &base) {
+              if path.join(PLACES).is_file() {
+                  out.push(Profile { browser, name, dir: path.to_string_lossy().into_owned() });
+              }
+          }
+      }
+      for (browser, dir) in [(Browser::Chromium, ".config/chromium"), (Browser::Chrome, ".config/google-chrome")] {
+          let Ok(entries) = std::fs::read_dir(home.join(dir)) else { continue };
+          let mut dirs: Vec<PathBuf> = entries
+              .filter_map(Result::ok)
+              .map(|e| e.path())
+              .filter(|p| p.join(BOOKMARKS_FILE).is_file() || p.join(HISTORY_FILE).is_file())
+              .collect();
+          dirs.sort();
+          for path in dirs {
+              let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+              out.push(Profile { browser, name, dir: path.to_string_lossy().into_owned() });
+          }
+      }
+      out
+  }
+
+  /// The profiles under the home directory `home` (none without one).
+  pub fn profiles_of(home: Option<String>) -> Vec<Profile> {
+      home.map(|h| discovered(Path::new(&h))).unwrap_or_default()
+  }
+
+  /// The profile an action names (`browser`, `dir`), if discovery found it.
+  pub fn chosen(found: &[Profile], action: &Action) -> Option<Profile> {
+      let browser = action.args.get("browser")?;
+      let dir = action.args.get("dir")?;
+      found.iter().find(|p| key(p.browser) == browser.as_str() && &p.dir == dir).cloned()
+  }
+
+  /// Microseconds since 1970 as UTC ISO 8601 to the millisecond, the form
+  /// the store's visited_at takes.
+  pub fn iso_of_micros(us: i64) -> String {
+      let ms = us.div_euclid(1000);
+      let (secs, milli) = (ms.div_euclid(1000), ms.rem_euclid(1000));
+      let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+      // Days to a civil date (Howard Hinnant's algorithm).
+      let z = days + 719_468;
+      let era = z.div_euclid(146_097);
+      let doe = z.rem_euclid(146_097);
+      let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+      let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+      let mp = (5 * doy + 2) / 153;
+      let d = doy - (153 * mp + 2) / 5 + 1;
+      let m = if mp < 10 { mp + 3 } else { mp - 9 };
+      let y = yoe + era * 400 + i64::from(m <= 2);
+      format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{milli:03}Z", rest / 3600, rest % 3600 / 60, rest % 60)
+  }
+
+  struct Node {
+      kind: i64,
+      parent: i64,
+      title: String,
+      guid: String,
+  }
+
+  /// A Firefox root's folder name; Some(None) for the roots skipped whole
+  /// (tags, and the root of roots).
+  fn firefox_root(guid: &str) -> Option<Option<&'static str>> {
+      match guid {
+          "menu________" => Some(Some("Bookmarks Menu")),
+          "toolbar_____" => Some(Some("Bookmarks Toolbar")),
+          "unfiled_____" => Some(Some("Other Bookmarks")),
+          "mobile______" => Some(Some("Mobile Bookmarks")),
+          "tags________" | "root________" => Some(None),
+          _ => None,
+      }
+  }
+
+  /// The folder path of a Firefox item whose parent is `at` (None: skipped).
+  fn firefox_path(nodes: &BTreeMap<i64, Node>, mut at: i64, browser: Browser) -> Option<Vec<String>> {
+      let mut names = Vec::new();
+      for _ in 0..64 {
+          let Some(node) = nodes.get(&at) else { break };
+          match firefox_root(&node.guid) {
+              Some(Some(name)) => {
+                  names.push(name.to_string());
+                  break;
+              }
+              Some(None) => return None,
+              None => {
+                  names.push(node.title.clone());
+                  at = node.parent;
+              }
+          }
+      }
+      names.push(label(browser).to_string());
+      names.reverse();
+      Some(names)
+  }
+
+  /// The bookmarks of FIREFOX_MARKS_SQL's rows.
+  pub fn firefox_marks(rows: &[SqlRow], browser: Browser) -> Result<Vec<Mark>, StateError> {
+      let mut nodes = BTreeMap::new();
+      let mut order = Vec::new();
+      for r in rows {
+          let id: i64 = r.get("id")?;
+          let url: Option<String> = r.get("url")?;
+          nodes.insert(id, Node { kind: r.get("kind")?, parent: r.get("parent")?, title: r.get("title")?, guid: r.get("guid")? });
+          order.push((id, url));
+      }
+      let mut out = Vec::new();
+      for (id, url) in order {
+          let (Some(url), Some(node)) = (url, nodes.get(&id)) else { continue };
+          if node.kind != 1 || !crate::history::recorded(&url) {
+              continue;
+          }
+          if let Some(folder) = firefox_path(&nodes, node.parent, browser) {
+              out.push(Mark { url, title: node.title.clone(), folder });
+          }
+      }
+      Ok(out)
+  }
+
+  fn chromium_walk(node: &Value, path: &[String], out: &mut Vec<Mark>, depth: usize) {
+      let Some(children) = node.get("children").and_then(Value::as_array) else { return };
+      if depth > 64 {
+          return;
+      }
+      for child in children {
+          let name = child.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+          match child.get("type").and_then(Value::as_str) {
+              Some("url") => {
+                  if let Some(url) = child.get("url").and_then(Value::as_str) {
+                      if crate::history::recorded(url) {
+                          out.push(Mark { url: url.to_string(), title: name, folder: path.to_vec() });
+                      }
+                  }
+              }
+              Some("folder") => {
+                  let mut sub = path.to_vec();
+                  sub.push(name);
+                  chromium_walk(child, &sub, out, depth + 1);
+              }
+              _ => {}
+          }
+      }
+  }
+
+  /// The bookmarks of a Chromium Bookmarks file.
+  pub fn chromium_marks(json: &str, browser: Browser) -> Result<Vec<Mark>, String> {
+      let doc: Value = id_effect_sql::serde_json::from_str(json).map_err(|e| e.to_string())?;
+      let mut out = Vec::new();
+      for (root, name) in [("bookmark_bar", "Bookmarks bar"), ("other", "Other bookmarks"), ("synced", "Mobile bookmarks")] {
+          if let Some(node) = doc.get("roots").and_then(|r| r.get(root)) {
+              chromium_walk(node, &[label(browser).to_string(), name.to_string()], &mut out, 0);
+          }
+      }
+      Ok(out)
+  }
+
+  /// The visits of a visits query's rows (url, title, at), `at` taken as
+  /// microseconds since 1970 plus `epoch_us`; a repeat (same URL and time)
+  /// once.
+  pub fn seen_of(rows: &[SqlRow], epoch_us: i64) -> Result<Vec<Seen>, StateError> {
+      let mut out = Vec::new();
+      let mut kept = BTreeSet::new();
+      for r in rows {
+          let url: Option<String> = r.get("url")?;
+          let at: Option<i64> = r.get("at")?;
+          let (Some(url), Some(at)) = (url, at) else { continue };
+          if !crate::history::recorded(&url) {
+              continue;
+          }
+          let visited_at = iso_of_micros(at.saturating_sub(epoch_us));
+          if kept.insert((url.clone(), visited_at.clone())) {
+              out.push(Seen { url, title: r.get("title")?, visited_at });
+          }
+      }
+      Ok(out)
+  }
+
+  /// The first bookmark of each URL.
+  pub fn unique_marks(marks: Vec<Mark>) -> Vec<Mark> {
+      let mut kept = BTreeSet::new();
+      marks.into_iter().filter(|m| kept.insert(m.url.clone())).collect()
+  }
+
+  /// Every folder path the bookmarks need, each parent before its children.
+  pub fn folder_paths(marks: &[Mark]) -> Vec<Vec<String>> {
+      let mut kept = BTreeSet::new();
+      let mut out = Vec::new();
+      for m in marks {
+          for n in 1..=m.folder.len() {
+              let path = m.folder[..n].to_vec();
+              if kept.insert(path.clone()) {
+                  out.push(path);
+              }
+          }
+      }
+      out
+  }
+
+  fn chunks_of(items: Vec<Value>) -> Vec<String> {
+      items.chunks(BATCH).map(|c| Value::Array(c.to_vec()).to_string()).collect()
+  }
+
+  /// The bookmarks as MARKS_INSERT_SQL's JSON arrays.
+  pub fn marks_json(marks: &[Mark], ids: &BTreeMap<Vec<String>, u64>) -> Vec<String> {
+      chunks_of(
+          marks
+              .iter()
+              .map(|m| {
+                  let mut o = id_effect_sql::serde_json::Map::new();
+                  o.insert("url".into(), Value::String(m.url.clone()));
+                  o.insert("title".into(), Value::String(m.title.clone()));
+                  o.insert("folder".into(), ids.get(&m.folder).map_or(Value::Null, |id| Value::from(*id)));
+                  Value::Object(o)
+              })
+              .collect(),
+      )
+  }
+
+  /// The visits as VISITS_INSERT_SQL's JSON arrays.
+  pub fn visits_json(visits: &[Seen]) -> Vec<String> {
+      chunks_of(
+          visits
+              .iter()
+              .map(|v| {
+                  let mut o = id_effect_sql::serde_json::Map::new();
+                  o.insert("url".into(), Value::String(v.url.clone()));
+                  o.insert("title".into(), Value::String(v.title.clone()));
+                  o.insert("host".into(), crate::blocker::host_of(&v.url).map_or(Value::Null, Value::String));
+                  o.insert("at".into(), Value::String(v.visited_at.clone()));
+                  Value::Object(o)
+              })
+              .collect(),
+      )
+  }
+
+  fn opt_int(n: Option<u64>) -> SqlValue {
+      n.map_or(SqlValue::Null, |v| SqlValue::I64(i64::try_from(v).unwrap_or(i64::MAX)))
+  }
+
+  fn lifted_r<A: Send + 'static>(r: Result<A, StateError>) -> Effect<A, StateError, HNil> {
+      match r {
+          Ok(a) => succeed(a),
+          Err(e) => fail(e),
+      }
+  }
+
+  type FolderIds = (BTreeMap<Vec<String>, u64>, u64);
+
+  /// The folder `path` found or made under its parent (already in `ids`).
+  fn folder_found(tx: Arc<dyn SqlTransaction>, ids: FolderIds, path: Vec<String>) -> Effect<FolderIds, StateError, HNil> {
+      let (mut ids, made) = ids;
+      let parent = ids.get(&path[..path.len().saturating_sub(1)]).copied();
+      let name = path.last().cloned().unwrap_or_default();
+      let again = Arc::clone(&tx);
+      let named = name.clone();
+      tx.query(FOLDER_FIND_SQL, &[opt_int(parent), SqlValue::Text(name)]).map_err(StateError::from).flat_map(move |rows| {
+          match crate::history::id_of(&rows) {
+              Some(id) => {
+                  ids.insert(path, id);
+                  succeed((ids, made))
+              }
+              None => again
+                  .query(crate::bookmarks::FOLDER_INSERT_SQL, &[opt_int(parent), SqlValue::Text(named)])
+                  .map_err(StateError::from)
+                  .flat_map(move |rows| match crate::history::id_of(&rows) {
+                      Some(id) => {
+                          ids.insert(path, id);
+                          succeed((ids, made + 1))
+                      }
+                      None => fail(StateError::Sql { detail: "a folder insert answered no id".to_string() }),
+                  }),
+          }
+      })
+  }
+
+  fn folders_made(tx: Arc<dyn SqlTransaction>, paths: Vec<Vec<String>>) -> Effect<FolderIds, StateError, HNil> {
+      paths.into_iter().fold(succeed((BTreeMap::new(), 0)), |done, path| {
+          let tx = Arc::clone(&tx);
+          done.flat_map(move |ids| folder_found(tx, ids, path))
+      })
+  }
+
+  /// Each JSON batch through `sql`; the rows it added.
+  fn batched(tx: Arc<dyn SqlTransaction>, sql: &'static str, chunks: Vec<String>) -> Effect<u64, StateError, HNil> {
+      chunks.into_iter().fold(succeed(0), |done, chunk| {
+          let tx = Arc::clone(&tx);
+          done.flat_map(move |n| tx.execute(sql, &[SqlValue::Text(chunk)]).map(move |k| n + k).map_err(StateError::from))
+      })
+  }
+
+  /// A profile's bookmarks and visits into the store, in the transaction
+  /// `tx`: only what is new.
+  pub fn stored(tx: Arc<dyn SqlTransaction>, loaded: Loaded) -> Effect<Added, StateError, HNil> {
+      let Loaded { marks, visits } = loaded;
+      let marks = unique_marks(marks);
+      let urls = Value::Array(marks.iter().map(|m| Value::String(m.url.clone())).collect()).to_string();
+      let (t1, t2, t3) = (Arc::clone(&tx), Arc::clone(&tx), Arc::clone(&tx));
+      tx.query(NEW_URLS_SQL, &[SqlValue::Text(urls)])
+          .map_err(StateError::from)
+          .flat_map(move |rows| {
+              let fresh: BTreeSet<String> = rows.iter().filter_map(|r| r.get::<String>("url").ok()).collect();
+              let marks: Vec<Mark> = marks.into_iter().filter(|m| fresh.contains(&m.url)).collect();
+              let paths = folder_paths(&marks);
+              folders_made(t1, paths).map(move |ids| (marks, ids))
+          })
+          .flat_map(move |(marks, (ids, made))| batched(t2, MARKS_INSERT_SQL, marks_json(&marks, &ids)).map(move |n| (made, n)))
+          .flat_map(move |(made, n)| batched(t3, VISITS_INSERT_SQL, visits_json(&visits)).map(move |v| Added { folders: made, bookmarks: n, visits: v }))
+  }
+
+  /// A private copy of a profile's database.
+  #[derive(Clone)]
+  pub struct Copied {
+      pub dir: PathBuf,
+      pub db: Option<PathBuf>,
+  }
+
+  static NEXT_COPY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+  /// A fresh directory path under the temp directory, unique in this process.
+  pub fn copy_dir() -> PathBuf {
+      let n = NEXT_COPY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+      std::env::temp_dir().join(format!("vwebbrowser-import-{}-{n}", std::process::id()))
+  }
+
+  /// The profile's database (and its -wal / -journal) copied into `into`, a
+  /// new directory only this user can read. No database: `db` is None.
+  pub fn copied(profile: &Profile, into: PathBuf) -> Result<Copied, StateError> {
+      use std::os::unix::fs::DirBuilderExt;
+      let name = if places_kept(profile.browser) { PLACES } else { HISTORY_FILE };
+      let source = Path::new(&profile.dir).join(name);
+      let failed = |e: std::io::Error| StateError::Open { path: source.to_string_lossy().into_owned(), detail: e.to_string() };
+      std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&into).map_err(failed)?;
+      if !source.is_file() {
+          return Ok(Copied { dir: into, db: None });
+      }
+      let db = into.join(name);
+      std::fs::copy(&source, &db).map_err(failed)?;
+      for suffix in ["-wal", "-journal"] {
+          let side = Path::new(&profile.dir).join(format!("{name}{suffix}"));
+          if side.is_file() {
+              std::fs::copy(&side, into.join(format!("{name}{suffix}"))).map_err(failed)?;
+          }
+      }
+      Ok(Copied { dir: into, db: Some(db) })
+  }
+
+  /// The copy gone.
+  fn removed_copy(c: Copied) -> Effect<(), Never, HNil> {
+      suspend(move || {
+          let _ = std::fs::remove_dir_all(&c.dir);
+          succeed(())
+      })
+  }
+
+  /// A client on the copied database `path` (never created).
+  fn source_client(path: PathBuf) -> Effect<Arc<dyn SqlClient>, StateError, HNil> {
+      let shown = path.to_string_lossy().into_owned();
+      let config = SqlitePoolConfig { create_if_missing: false, max_size: 1, ..SqlitePoolConfig::file(&path) };
+      from_async(move || async move {
+          match sqlite_pool_from_config(config).await {
+              Ok(pool) => Ok(Arc::new(SqliteSqlClient::new(pool)) as Arc<dyn SqlClient>),
+              Err(e) => Err(StateError::Open { path: shown, detail: e.0.to_string() }),
+          }
+      })
+  }
+
+  fn queried(client: Arc<dyn SqlClient>, browser: Browser, marks: Vec<Mark>) -> Effect<Loaded, StateError, HNil> {
+      if places_kept(browser) {
+          let again = Arc::clone(&client);
+          client
+              .query(FIREFOX_MARKS_SQL, &[])
+              .map_err(StateError::from)
+              .flat_map(move |rows| lifted_r(firefox_marks(&rows, browser)))
+              .flat_map(move |marks| {
+                  again
+                      .query(FIREFOX_VISITS_SQL, &[])
+                      .map_err(StateError::from)
+                      .flat_map(move |rows| lifted_r(seen_of(&rows, 0)).map(move |visits| Loaded { marks, visits }))
+              })
+      } else {
+          client
+              .query(CHROMIUM_VISITS_SQL, &[])
+              .map_err(StateError::from)
+              .flat_map(move |rows| lifted_r(seen_of(&rows, CHROMIUM_EPOCH_US)).map(move |visits| Loaded { marks, visits }))
+      }
+  }
+
+  /// Chromium's bookmarks, read in place (none without the file).
+  fn chromium_marks_at(profile: &Profile) -> Result<Vec<Mark>, StateError> {
+      let path = Path::new(&profile.dir).join(BOOKMARKS_FILE);
+      if !path.is_file() {
+          return Ok(Vec::new());
+      }
+      let shown = path.to_string_lossy().into_owned();
+      let json = std::fs::read_to_string(&path).map_err(|e| StateError::Open { path: shown.clone(), detail: e.to_string() })?;
+      chromium_marks(&json, profile.browser).map_err(|detail| StateError::Open { path: shown, detail })
+  }
+
+  fn read_copy(profile: Profile, c: Copied) -> Effect<Loaded, StateError, HNil> {
+      suspend(move || {
+          let browser = profile.browser;
+          let marks = if places_kept(browser) { Ok(Vec::new()) } else { chromium_marks_at(&profile) };
+          match (marks, c.db) {
+              (Err(e), _) => fail(e),
+              (Ok(marks), None) => succeed(Loaded { marks, visits: Vec::new() }),
+              (Ok(marks), Some(db)) => acquire_use_release(
+                  source_client(db),
+                  move |client: Arc<dyn SqlClient>| queried(client, browser, marks),
+                  |client: Arc<dyn SqlClient>, _kind: ExitKind| client.close(),
+              ),
+          }
+      })
+  }
+
+  /// What `profile` holds, read from a private copy under `into` that is
+  /// removed however the read ends.
+  pub fn loaded_via(profile: Profile, into: PathBuf) -> Effect<Loaded, StateError, HNil> {
+      let source = profile.clone();
+      acquire_use_release(
+          suspend(move || lifted_r(copied(&source, into))),
+          move |c: Copied| read_copy(profile, c),
+          |c: Copied, _kind: ExitKind| removed_copy(c),
+      )
+  }
+
+  /// The page's address after an import of `shown` added `a`.
+  pub fn done_address(shown: &str, a: Added) -> String {
+      let enc = crate::omnibox::percent_encode;
+      format!("{}:{PAGE}?from={}&bookmarks={}&folders={}&visits={}", crate::pages::SCHEME, enc(shown), a.bookmarks, a.folders, a.visits)
+  }
+
+  /// The tab's outcome of an import of `shown` that added `a`.
+  pub fn done_ran(shown: &str, a: Added) -> Ran {
+      Ran {
+          show: done_address(shown, a),
+          note: format!("import from {shown}: {} bookmarks, {} folders, {} visits added", a.bookmarks, a.folders, a.visits),
+      }
+  }
+
+  /// The tab's outcome of an import of `shown` that failed with `e`.
+  pub fn failed_ran(shown: &str, e: &StateError) -> Ran {
+      Ran {
+          show: format!("{}:{PAGE}?failed={}", crate::pages::SCHEME, crate::omnibox::percent_encode(&format!("{shown}: {e}"))),
+          note: format!("import from {shown} failed: {e}"),
+      }
+  }
+
+  /// An import of `p` as the tab's outcome: never fails (a failure is
+  /// shown on the page).
+  pub fn ran<E: Send + 'static>(p: Profile) -> Effect<Ran, E, StateEnv> {
+      let shown = profile_label(&p);
+      let again = shown.clone();
+      imported::<StateError>(p).map(move |a| done_ran(&shown, a)).catch(move |e| succeed(failed_ran(&again, &e)))
+  }
+
+  fn attr(name: &'static str, value: &str) -> (&'static str, String) {
+      (name, value.to_string())
+  }
+
+  fn row_html(p: &Profile) -> Html {
+      let target = crate::pages::action_href(PAGE, RUN, Vec::new());
+      let form = el(
+          "form",
+          vec![attr("action", crate::pages::href_text(&target)), attr("method", "get")],
+          vec![
+              void("input", vec![attr("type", "hidden"), attr("name", "browser"), attr("value", key(p.browser))]),
+              void("input", vec![attr("type", "hidden"), attr("name", "dir"), attr("value", &p.dir)]),
+              el("button", vec![attr("type", "submit")], vec![text("Import")]),
+          ],
+      );
+      el(
+          "li",
+          Vec::new(),
+          vec![
+              el("div", vec![attr("class", "name")], vec![text(&profile_label(p))]),
+              el("div", vec![attr("class", "source")], vec![text(&p.dir)]),
+              el("div", vec![attr("class", "actions")], vec![form]),
+          ],
+      )
+  }
+
+  fn count_arg(uri: &str, name: &str) -> u64 {
+      crate::pages::query_arg(uri, name).and_then(|v| v.parse().ok()).unwrap_or(0)
+  }
+
+  /// The page's title and its note on the last import (from `uri`'s
+  /// arguments).
+  pub fn title_and_note(n: usize, uri: &str) -> (String, Option<String>) {
+      if let Some(why) = crate::pages::query_arg(uri, "failed") {
+          return ("Import failed".to_string(), Some(format!("The import failed: {why}")));
+      }
+      match crate::pages::query_arg(uri, "from") {
+          Some(from) => {
+              let (b, f, v) = (count_arg(uri, "bookmarks"), count_arg(uri, "folders"), count_arg(uri, "visits"));
+              (format!("Imported: {b} bookmarks, {v} visits"), Some(format!("From {from}: {b} bookmarks ({f} new folders) and {v} visits added.")))
+          }
+          None => (format!("Import ({n})"), None),
+      }
+  }
+
+  /// vwb:import for the profiles found, with `uri`'s note on the last import.
+  pub fn page(profiles: &[Profile], uri: &str) -> String {
+      let (title, note) = title_and_note(profiles.len(), uri);
+      let heading = el("h1", Vec::new(), vec![text("Import")]);
+      let intro = el("p", Vec::new(), vec![text("Bookmarks (with their folders) and history from another browser. Importing a profile again adds only what is new.")]);
+      let noted = note.map_or_else(crate::pages::empty, |n| el("p", vec![attr("class", "note")], vec![text(&n)]));
+      let listed = if profiles.is_empty() {
+          el("p", vec![attr("class", "empty")], vec![text("No Firefox, LibreWolf, Chromium or Chrome profile found.")])
+      } else {
+          el("ul", vec![attr("class", "rows")], profiles.iter().map(row_html).collect())
+      };
+      crate::pages::document(&title, join(vec![heading, intro, noted, listed]), None)
+  }
+"""
+
+-- The Effect face.
+
+-- The home directory the process environment names.
+home_now : Option<String>
+home_now = std::env::var "HOME" |> .ok
+
+-- What `p` holds into the store (one transaction): only what is new.
+export imported : given <E: From<StateError> + Send + 'static> Profile -> Effect<Added, E, StateEnv>
+imported p =
+  effect!
+    let loaded = ~loaded_via(p, copy_dir());
+    let st = ~State;
+    ~with_transaction::<Added, StateError, _>(crate::state::client_of(&st), move |tx| stored(tx, loaded))
+
+-- vwb:import for the profiles under `home`, rendered now.
+export page_in : given <E: Send + 'static> Option<String> -> String -> Effect<String, E, HNil>
+page_in home uri = suspend (move \-> succeed (page (&(profiles_of (home.clone ()))) (&uri)))
+
+-- vwb:import for the profiles under $HOME.
+export page_now : given <E: Send + 'static> String -> Effect<String, E, HNil>
+page_now uri = page_in (home_now ()) uri
+
+-- An action from the page, for the profiles under `home`: None for an
+-- unknown verb or a profile discovery does not find.
+export act_in : given <E: From<StateError> + Send + 'static> Option<String> -> Action -> Effect<Option<Ran>, E, StateEnv>
+act_in home action =
+  effect!
+    let found = ~suspend(move || succeed::<Vec<Profile>, StateError, HNil>(profiles_of(home)));
+    let wanted = if action.verb == RUN { chosen(&found, &action) } else { None };
+    ~run_chosen::<E>(wanted)
+
+run_chosen : given <E: From<StateError> + Send + 'static> Option<Profile> -> Effect<Option<Ran>, E, StateEnv>
+run_chosen wanted = case wanted of
+  Some p -> (ran p).map Some
+  None -> succeed None
+
+-- An action from the page, for the profiles under $HOME.
+export act : given <E: From<StateError> + Send + 'static> Action -> Effect<Option<Ran>, E, StateEnv>
+act action = act_in (home_now ()) action
+
+-- Tests
+
+#[cfg(test)]
+import id_effect::Exit
+#[cfg(test)]
+import id_effect_tokio::TokioRuntime
+
+rust """
+  /// The fixture home: tests/fixtures/import/home (make.sh).
+  #[cfg(test)]
+  pub fn fixture_home() -> String {
+      concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/import/home").to_string()
+  }
+
+  /// Every file under the fixture home with its bytes, to show an import
+  /// writes nothing there.
+  #[cfg(test)]
+  pub fn fixture_bytes() -> Vec<(PathBuf, Vec<u8>)> {
+      fn walk(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+          let mut entries: Vec<PathBuf> = std::fs::read_dir(dir).expect("a fixture dir").filter_map(Result::ok).map(|e| e.path()).collect();
+          entries.sort();
+          for p in entries {
+              if p.is_dir() {
+                  walk(&p, out);
+              } else {
+                  let bytes = std::fs::read(&p).expect("a fixture file");
+                  out.push((p, bytes));
+              }
+          }
+      }
+      let mut out = Vec::new();
+      walk(Path::new(&fixture_home()), &mut out);
+      out
+  }
+
+  /// Each fixture profile imported in turn; the counts each added.
+  #[cfg(test)]
+  pub fn each_imported(profiles: Vec<Profile>) -> Effect<Vec<Added>, StateError, StateEnv> {
+      profiles.into_iter().fold(succeed(Vec::new()), |done, p| {
+          done.flat_map(move |mut all: Vec<Added>| {
+              imported::<StateError>(p).map(move |a| {
+                  all.push(a);
+                  all
+              })
+          })
+      })
+  }
+
+  /// The store's rows after the imports: (bookmark url, folder path) and
+  /// (visit url, visited_at), sorted.
+  #[cfg(test)]
+  pub type Rows = (Vec<(String, String)>, Vec<(String, String)>);
+
+  /// (a, b) of each row.
+  #[cfg(test)]
+  pub fn pairs_of(rows: &[SqlRow], a: &str, b: &str) -> Vec<(String, String)> {
+      rows.iter().map(|r| (r.get(a).unwrap_or_default(), r.get(b).unwrap_or_default())).collect()
+  }
+
+  #[cfg(test)]
+  pub const MARK_ROWS_SQL: &str = "WITH RECURSIVE p(id, path) AS (SELECT id, name FROM folders WHERE parent_id IS NULL UNION ALL SELECT f.id, p.path || ' / ' || f.name FROM folders f JOIN p ON f.parent_id = p.id) SELECT b.url AS url, COALESCE(p.path, '') AS path FROM bookmarks b LEFT JOIN p ON p.id = b.folder_id ORDER BY b.url";
+
+  #[cfg(test)]
+  pub const VISIT_ROWS_SQL: &str = "SELECT url, visited_at FROM visits ORDER BY url, visited_at";
+
+  #[cfg(test)]
+  pub fn on_tokio<A: Send + 'static>(eff: Effect<A, StateError, HNil>) -> A {
+      let rt = TokioRuntime::new_current_thread().expect("a tokio runtime");
+      match rt.block_on(rt.run(eff)) {
+          Exit::Success(a) => a,
+          Exit::Failure(cause) => panic!("expected success, got {cause:?}"),
+      }
+  }
+
+  #[cfg(test)]
+  pub fn added(folders: u64, bookmarks: u64, visits: u64) -> Added {
+      Added { folders, bookmarks, visits }
+  }
+
+  #[cfg(test)]
+  pub fn pair(a: &str, b: &str) -> (String, String) {
+      (a.to_string(), b.to_string())
+  }
+"""
+
+#[cfg(test)]
+rows_now : Effect<Rows, StateError, StateEnv>
+rows_now =
+  effect!
+    let st = ~State;
+    let marks = ~crate::state::client_of(&st).query(MARK_ROWS_SQL, &[]).map_err(StateError::from);
+    let visits = ~crate::state::client_of(&st).query(VISIT_ROWS_SQL, &[]).map_err(StateError::from);
+    (pairs_of(&marks, "url", "path"), pairs_of(&visits, "url", "visited_at"))
+
+test "times: microseconds since 1970 as the store's UTC ISO 8601"
+  assert_eq! \-> iso_of_micros 0 \-> .to_string "1970-01-01T00:00:00.000Z"
+  assert_eq! \-> iso_of_micros 1700000000123456 \-> .to_string "2023-11-14T22:13:20.123Z"
+  assert_eq! \-> iso_of_micros (13345000000000000 - CHROMIUM_EPOCH_US) \-> .to_string "2023-11-21T00:26:40.000Z"
+  assert_eq! \-> iso_of_micros 951782400000000 \-> .to_string "2000-02-29T00:00:00.000Z"
+
+test "profiles.ini: [ProfileN] sections, relative paths under the base, absolute ones as they are"
+  ini = "[General]\nVersion=2\n[Profile1]\nName=work\nIsRelative=0\nPath=/srv/work\n[Profile0]\nName=default\nIsRelative=1\nPath=ab.default\n[Install1]\nDefault=ab.default\n"
+  got = ini_profiles ini (Path::new "/home/u/.librewolf")
+  assert_eq! \-> got \-> .to_vec ([(.to_string "work", PathBuf::from "/srv/work"), (.to_string "default", PathBuf::from "/home/u/.librewolf/ab.default")])
+
+test "discovery finds the fixture profiles: Firefox and LibreWolf with a places.sqlite, Chromium and Chrome directories with Bookmarks or History"
+  home = fixture_home ()
+  got = discovered (Path::new (&home)) |> .iter |> .map (\p -> profile_label p) |> .collect : Vec<String>
+  assert_eq! \-> got \-> .to_vec ([.to_string "Firefox: default-release", .to_string "LibreWolf: default", .to_string "Chromium: Default", .to_string "Chrome: Profile 1"])
+  assert! \-> profiles_of None |> .is_empty
+
+test "Chromium's Bookmarks: roots and folders become the path, non-web addresses are skipped"
+  home = fixture_home ()
+  json = std::fs::read_to_string ("#{home}/.config/chromium/Default/Bookmarks") |> .expect "the fixture"
+  marks = chromium_marks (&json) Browser::Chromium |> .expect "parsed"
+  urls = marks |> .iter |> .map (\m -> m.url.clone ()) |> .collect : Vec<String>
+  assert_eq! \-> urls \-> .to_vec ([.to_string "https://chrome.test/", .to_string "https://work.test/a", .to_string "https://work.test/b", .to_string "https://news.test/"])
+  assert_eq! \-> marks[2].folder.join " / " \-> .to_string "Chromium / Bookmarks bar / Work / Deeper"
+  assert_eq! \-> marks[3].folder.join " / " \-> .to_string "Chromium / Other bookmarks"
+  assert! \-> chromium_marks "not json" Browser::Chrome |> .is_err
+
+test "importing the fixture profiles adds the expected rows; a second import adds nothing; the profiles are untouched and the copies removed"
+  before = fixture_bytes ()
+  profiles = discovered (Path::new (&(fixture_home ())))
+  again = profiles.clone ()
+  program = (each_imported profiles).flat_map (move \first -> (each_imported again).flat_map (move \second -> (rows_now ()).map (move \rows -> (first, second, rows))))
+  got = on_tokio (program.provide_layer (crate::state::temp_file_layer ()))
+  assert_eq! \-> got.0 \-> .to_vec ([added 4 3 3, added 2 1 1, added 4 3 1, added 2 1 0])
+  assert_eq! \-> got.1 \-> .to_vec ([added 0 0 0, added 0 0 0, added 0 0 0, added 0 0 0])
+  rows = got.2.clone ()
+  marks = rows.0.clone ()
+  assert_eq! \-> marks \-> .to_vec ([pair "https://chrome.test/" "Chromium / Bookmarks bar", pair "https://deep.test/x" "Firefox / Bookmarks Toolbar / Reading", pair "https://g.test/" "Chrome / Bookmarks bar", pair "https://libre.test/" "LibreWolf / Bookmarks Toolbar", pair "https://news.test/" "Firefox / Bookmarks Menu", pair "https://rust.test/book" "Firefox / Bookmarks Toolbar", pair "https://work.test/a" "Chromium / Bookmarks bar / Work", pair "https://work.test/b" "Chromium / Bookmarks bar / Work / Deeper"])
+  visits = rows.1.clone ()
+  assert_eq! \-> visits \-> .to_vec ([pair "https://chrome.test/" "2023-11-21T00:26:40.000Z", pair "https://libre.test/" "2023-11-14T22:16:20.000Z", pair "https://news.test/" "2023-11-14T22:15:20.000Z", pair "https://rust.test/book" "2023-11-14T22:13:20.000Z", pair "https://rust.test/book" "2023-11-14T22:14:20.000Z"])
+  assert! \-> before == fixture_bytes ()
+
+test "the copy is made in a fresh directory and removed after the read"
+  profile = discovered (Path::new (&(fixture_home ()))) |> .into_iter |> .next |> .expect "the Firefox fixture"
+  pid = std::process::id ()
+  into = std::env::temp_dir () |> .join ("vwebbrowser-import-test-#{pid}")
+  probe = into.clone ()
+  loaded = on_tokio (loaded_via profile into)
+  assert_eq! \-> loaded.marks.len () \-> 4
+  assert_eq! \-> loaded.visits.len () \-> 3
+  assert! \-> !(probe.exists ())
+
+test "the page lists the profiles with Import forms; after an import it shows what was added"
+  profiles = discovered (Path::new (&(fixture_home ())))
+  html = page (&profiles) "vwb:import"
+  assert! \-> html.contains "<title>Import (4)</title>"
+  assert! \-> html.contains "LibreWolf: default"
+  assert! \-> html.contains "action=\"vwb-action:import/run\""
+  assert! \-> html.contains "name=\"browser\" value=\"chrome\""
+  assert_eq! \-> html.matches "<button" |> .count \-> 4
+  shown = done_ran "LibreWolf: default" (added 2 1 5)
+  assert_eq! \-> shown.show \-> .to_string "vwb:import?from=LibreWolf%3A%20default&bookmarks=1&folders=2&visits=5"
+  assert! \-> !(shown.note.contains "http")
+  after = page (&profiles) (&shown.show)
+  assert! \-> after.contains "<title>Imported: 1 bookmarks, 5 visits</title>"
+  assert! \-> after.contains "From LibreWolf: default: 1 bookmarks (2 new folders) and 5 visits added."
+  none = page (&(Vec::new ())) "vwb:import"
+  assert! \-> none.contains "<title>Import (0)</title>"
+  assert! \-> none.contains "No Firefox, LibreWolf, Chromium or Chrome profile found."
+
+#[cfg(test)]
+acted_in : Option<String> -> Action -> Effect<Option<Ran>, StateError, StateEnv>
+acted_in home action = act_in home action
+
+#[cfg(test)]
+action_for : &str -> Action
+action_for uri = crate::pages::action_of uri |> .expect "an action"
+
+test "the action imports only a profile discovery finds"
+  root = fixture_home ()
+  home = Some (root.clone ())
+  dir = "#{root}/.config/google-chrome/Profile 1"
+  good = action_for (&("vwb-action:import/run?browser=chrome&dir=#{crate::omnibox::percent_encode (&dir)}"))
+  wrong = action_for "vwb-action:import/run?browser=chrome&dir=%2Fetc"
+  other = action_for "vwb-action:import/frobnicate"
+  h2 = home.clone ()
+  h3 = home.clone ()
+  program = (acted_in home good).flat_map (move \a -> (acted_in (h2.clone ()) wrong).flat_map (move \b -> (acted_in (h3.clone ()) other).map (move \c -> (a, b, c))))
+  got = on_tokio (program.provide_layer (crate::state::temp_file_layer ()))
+  assert_eq! \-> got.0.map (\r -> r.show) \-> Some (.to_string "vwb:import?from=Chrome%3A%20Profile%201&bookmarks=1&folders=2&visits=0")
+  assert_eq! \-> got.1 \-> None
+  assert_eq! \-> got.2 \-> None

@@ -78,6 +78,8 @@ in
         ./migrations
         # Checked against src/keymap.vlt by a test in src/gtk_edge.rs.
         ./README.md
+        # Read by src/import.vlt's tests (fixture browser profiles).
+        ./tests/fixtures/import
       ];
     };
 

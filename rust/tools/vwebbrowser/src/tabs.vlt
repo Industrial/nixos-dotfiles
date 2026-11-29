@@ -1831,6 +1831,8 @@ page_html uri = case crate::pages::page_of (&uri) of
     settings_page ()
   else if page == crate::userscripts::PAGE
     user_content_page ()
+  else if page == crate::import::PAGE
+    import_page (uri.clone ())
   else
     succeed (crate::pages::not_found (&uri))
   None -> succeed (crate::pages::not_found (&uri))
@@ -1877,8 +1879,39 @@ acted tab action =
     settings_action action
   else if action.page == crate::userscripts::PAGE
     user_content_action tab action
+  else if action.page == crate::import::PAGE
+    import_action tab action
   else
     warn_on ("tab #{tab.id}: no internal page offers the action #{action.page}/#{action.verb}")
+
+-- Import (import.vlt).
+
+import_page : String -> Effect<String, TabsError, TabsEnv>
+import_page uri =
+  effect!
+    ~crate::import::page_now::<TabsError>(uri)
+
+-- An action from vwb:import: the profile's bookmarks and history go into
+-- the store, the bookmarks and history pages (and the stars) follow, and
+-- the tab shows what was added.
+import_action : TabId -> crate::pages::Action -> Effect<Flow, TabsError, TabsEnv>
+import_action tab action =
+  effect!
+    let ran = ~crate::import::act::<TabsError>(action);
+    ~import_followed(tab, ran)
+
+import_followed : TabId -> Option<crate::import::Ran> -> Effect<Flow, TabsError, TabsEnv>
+import_followed tab ran = case ran of
+  Some r -> import_shown tab r
+  None -> warn_on ("tab #{tab.id}: no such profile to import from")
+
+import_shown : TabId -> crate::import::Ran -> Effect<Flow, TabsError, TabsEnv>
+import_shown tab r =
+  effect!
+    ~crate::log::info::<TabsError>(r.note.clone());
+    ~bookmarks_changed();
+    ~refresh_page(crate::history::PAGE);
+    ~sent(UiCmd::Navigate(tab, r.show))
 
 -- User scripts and styles (userscripts.vlt).
 

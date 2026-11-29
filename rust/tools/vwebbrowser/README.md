@@ -369,6 +369,29 @@ up to its parent. Its search box (`vwb:bookmarks?q=…`) lists the bookmarks
 whose title or address contains the text, each with its folder. Bookmarks and
 folders live in the state database (`bookmarks`, `folders`).
 
+## Import from Firefox and Chrome
+
+`vwb:import` (type it in the address bar) lists the profiles it finds, each
+with an Import button:
+
+- Firefox and LibreWolf: every profile named in `~/.mozilla/firefox/profiles.ini`
+  or `~/.librewolf/profiles.ini` that has a `places.sqlite`;
+- Chromium and Chrome: every directory under `~/.config/chromium` or
+  `~/.config/google-chrome` with a `Bookmarks` or `History` file.
+
+Import adds the profile's bookmarks with their folders, under a top-level
+folder named after the browser (then "Bookmarks Toolbar", "Bookmarks bar",
+...), and its history. Firefox's tags, `place:` queries, bookmarklets and
+separators are skipped, and so is any address that is not a web page or a
+file. The database (`places.sqlite`, `History`) is copied into a private temp
+directory first and read there, because the other browser locks it while it
+runs; the profile itself is never written, and the copy is removed after.
+Importing again adds only what is new: a bookmark whose address is already
+bookmarked is skipped, an existing folder of the same name and parent is
+reused, and a visit with the same address and time (to the millisecond) is
+skipped. The page then shows what was added; the log says so too, without
+addresses (`src/import.vlt`).
+
 ## Address-bar suggestions
 
 Typing in the address bar opens a dropdown under it: up to 8 visited or
@@ -403,7 +426,7 @@ script world, out of the page's scripts' reach.
 
 The browser's own pages use the `vwb:` scheme (`vwb:downloads`,
 `vwb:history`, `vwb:bookmarks`, `vwb:source?tab=N`, `vwb:settings`,
-`vwb:scripts`). Their links and forms to actions use
+`vwb:scripts`, `vwb:import`). Their links and forms to actions use
 `vwb-action:<page>/<verb>?<args>` (`src/pages.vlt`). A web page cannot open,
 frame or read a `vwb:` page, and cannot follow a `vwb-action:` link: every
 navigation passes a gate in WebKit's `decide-policy`, and the scheme is
