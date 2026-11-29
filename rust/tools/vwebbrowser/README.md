@@ -46,6 +46,7 @@ or the window, exits 0. A usage error exits 2, and a failure exits 1.
 | Ctrl+U | View the page's source (`vwb:source?tab=N`, a child tab) |
 | F11 | Fullscreen (Escape or F11 leaves; a page's own fullscreen hides the toolbar and sidebar too) |
 | F12 | Open or close the inspector (developer extras are turned on for it) |
+| Alt+A / Alt+D / Alt+R | Permission bar: Allow / Deny / Remember for this site |
 
 ## Page tools
 
@@ -56,6 +57,22 @@ shows the tab's main resource as WebKit has it, escaped, one numbered line per
 row (at most 2 MB). The find bar, printing, fullscreen and the inspector stay
 in the window (`src/gtk_edge/pagetools.rs`); zoom and view source go through
 the program (`src/pagetools.vlt`).
+
+## Permissions
+
+A page asking for the camera, the microphone, the location, notifications or
+the clipboard gets an inline bar above the view: Allow (Alt+A), Deny (Alt+D),
+and "Remember for this site" (Alt+R). Nothing is granted until it is answered,
+and a request still waiting when the tab navigates or closes is denied. A
+remembered answer is stored per host in `site_settings.permissions`
+(`{"camera": false, "notifications": true, …}`) and applies with no bar,
+also after a restart; a page with no host (`file:`, `about:`) is always
+asked. Other WebKit requests (device info, media keys, pointer lock, website
+data access, XR) are denied without asking. Allowed notifications show as
+desktop notifications. Location needs GeoClue:
+`features.network.vwebbrowser.geolocation = true;` (off by default).
+`src/permissions.vlt` decides; `src/gtk_edge/permissions.rs` holds the
+requests and draws the bar.
 
 ## Configuration
 

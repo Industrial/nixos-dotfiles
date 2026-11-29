@@ -56,6 +56,11 @@
 # basic auth: a wrong password brings the dialog back ("... again"), the right
 # one loads AUTH-OK, and the password is in no file the browser wrote.
 #
+# Permissions (src/permissions.vlt): a click on perm.html asks for
+# notifications. The inline bar waits (the title stays PERM-asking) until
+# Alt+R (remember) and Alt+A; the page gets PERM-granted and site_settings
+# stores it. After a restart the same request is granted with no bar.
+#
 # CI does not build VM tests on pull requests (only the STIG job, on main), so
 # this is run by hand, e.g. on drakkar through .tmp/vnla/vmtest.sh.
 {pkgs}: let
@@ -329,7 +334,6 @@ in
               "sh -c 'eval $(xdotool getactivewindow getwindowgeometry --shell);"
               " xdotool mousemove --window $WINDOW $((WIDTH * 3 / 4)) $((HEIGHT * 2 / 3)) click 1'"
           ))
-          client.sleep(3)
           assert title() == "INTERNAL-TRIED", f"a web page opened an internal page: {title()}"
           client.execute(f"grep -h refused {vwb_log} >&2")
           client.succeed(f"grep -q 'refused a vwb-action: address from a web page' {vwb_log}")
@@ -398,7 +402,6 @@ in
           before = {p: requests_for(p) for p in tree_pages}
           client.succeed(as_alice("${launch} >/dev/null 2>&1 &"))
           wait_title("T-r1")
-          client.sleep(5)
           after = {p: requests_for(p) for p in tree_pages}
           assert after["/tree.html?r1"] == before["/tree.html?r1"] + 1, f"r1: {before} -> {after}"
           for p in ["/tree.html", "/tree.html?r11", "/tree.html?r2"]:
@@ -569,5 +572,45 @@ in
           client.succeed(as_alice(f"${launch} {untrusted_url} >/dev/null 2>&1 &"))
           wait_tls_page()
           close_and_wait("Certificate")
+
+      def wait_logged(text: str) -> None:
+          try:
+              client.wait_until_succeeds(f"grep -qF '{text}' {vwb_log}", timeout=60)
+          except Exception:
+              client.execute(f"tail -n 20 {vwb_log} >&2; cat /tmp/vwb.log >&2")
+              raise
+
+      def perm_page() -> None:
+          as_alice_sql("delete from session_tabs")
+          client.succeed(as_alice("${launch} https://${host}/perm.html >/dev/null 2>&1 &"))
+          wait_title("PERM-ready")
+          click_page()
+
+      with subtest("a notification request shows the bar; Alt+R, Alt+A allow and remember it; after a restart no bar asks"):
+          perm_page()
+          wait_title("PERM-asking")
+          wait_logged("site.test asks for notifications")
+          client.sleep(2)
+          client.screenshot("permission-bar")
+          assert title() == "PERM-asking", title()
+          # The bar is part of the window: activate it, then its keys.
+          client.succeed(as_alice("sh -c 'xdotool windowactivate --sync $(xdotool search --name \"^PERM-asking$\" | head -1)'"))
+          key("alt+r")
+          # Alt held, then A, as a person types it. A press right after Alt+R
+          # can be missed (follow-up), so it is sent again until answered.
+          answered = "notifications for site.test: allowed (remembered)"
+          def allow_pressed(_last: bool) -> bool:
+              client.succeed(as_alice("xdotool keydown Alt_L key a keyup Alt_L"))
+              client.sleep(2)
+              return client.execute(f"grep -qF '{answered}' {vwb_log}")[0] == 0
+          with client.nested("pressing Alt+A until the bar answers"):
+              retry(allow_pressed, 40)
+          wait_title("PERM-granted", timeout=60)
+          stored_json = as_alice_sql("select json from site_settings where host = '${host}'")
+          assert '"notifications":true' in stored_json, stored_json
+          close_and_wait("PERM-granted")
+          perm_page()
+          wait_title("PERM-granted", timeout=60)
+          close_and_wait("PERM-granted")
     '';
   }

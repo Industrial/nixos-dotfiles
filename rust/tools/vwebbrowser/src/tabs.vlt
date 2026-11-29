@@ -48,14 +48,16 @@ import crate::errorpages::Answer
 import crate::settings::{HwAccel, Settings}
 import crate::state::{StateEnv, StateError}
 import crate::tabtree::TabTree
-import crate::ui::{TabId, TabRow, TreeSnapshot, Ui, UiCmd, UiEvent, UiEvents, ViewConfig, ZoomStep}
+import crate::ui::{PermissionKind, TabId, TabRow, TreeSnapshot, Ui, UiCmd, UiEvent, UiEvents, ViewConfig, ZoomStep}
+import crate::permissions::{Ask, Decision}
 
 -- One tab: what the sidebar shows of it, and its navigation machine with the
 -- state the machine last answered. `pending`: a restored tab whose page has
 -- not loaded yet (it loads the first time it is selected). `visit`: the
 -- history row of the page it shows (history.vlt), which follows its title.
+-- `asks`: its permission requests waiting for the bar (permissions.vlt).
 #[derive(Clone)]
-export data TabInfo { export title String, export uri String, export nav NavHandle, export state NavState, export pending bool, export visit Option<u64> }
+export data TabInfo { export title String, export uri String, export nav NavHandle, export state NavState, export pending bool, export visit Option<u64>, export asks Vec<crate::permissions::Ask> }
 
 -- A closed tab, as Ctrl+Shift+T reopens it: its address and title, its
 -- parent then (None: a top-level tab) and its index among its siblings.
@@ -185,7 +187,7 @@ export opened : &State -> Option<TabId> -> String -> NavHandle -> bool -> (State
 opened st parent uri nav select =
   (tree, id) = placed (&st.tree) parent
   mut tabs = st.tabs.clone ()
-  tabs.insert id (TabInfo { title = String::new (), uri, nav, state = NavState::Blank, pending = false, visit = None })
+  tabs.insert id (TabInfo { title = String::new (), uri, nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new () })
   (State { tree, tabs, selected = chosen st.selected id select, closed = st.closed.clone () }, id)
 
 -- The selection once `closed` is closed: `after` if it was the selected one.
@@ -226,7 +228,7 @@ export reopened_in : &State -> &ClosedTab -> NavHandle -> (State, TabId)
 reopened_in st gone nav =
   (tree, id) = crate::tabtree::open_at (&st.tree) gone.parent gone.index
   mut tabs = st.tabs.clone ()
-  tabs.insert id (TabInfo { title = gone.title.clone (), uri = gone.uri.clone (), nav, state = NavState::Blank, pending = false, visit = None })
+  tabs.insert id (TabInfo { title = gone.title.clone (), uri = gone.uri.clone (), nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new () })
   mut stack = st.closed.clone ()
   stack.truncate (stack.len () |> .saturating_sub 1)
   (State { tree, tabs, selected = Some id, closed = stack }, id)
@@ -291,7 +293,7 @@ restored_state saved machines select =
     id = row.0.0
     tab = row.0.1
     load = selected == Some id
-    tabs.insert id (TabInfo { title = tab.title.clone (), uri = tab.url.clone (), nav = row.1, state = NavState::Blank, pending = !load, visit = None })
+    tabs.insert id (TabInfo { title = tab.title.clone (), uri = tab.url.clone (), nav = row.1, state = NavState::Blank, pending = !load, visit = None, asks = Vec::new () })
     cmds.push (UiCmd::OpenTab { id, url = tab.url.clone (), load })
     cmds.push (UiCmd::SetAddress id (tab.url.clone ()))
   if selected is Some s
@@ -400,6 +402,7 @@ close_tab id =
     let (next, selected, info) = closed(&st, id)?;
     node.exit(info.nav.pid(), ExitReason::Shutdown);
     ~store(next.clone());
+    ~each_cmd(denials(&info.asks));
     ~cmd(UiCmd::CloseTab(id));
     ~after_close(next, selected)
 
@@ -810,10 +813,12 @@ on_site info host = crate::blocker::host_of (&info.uri) == Some (host.to_string 
 
 -- A load starts (or is redirected) to `uri`: the tab's content filters
 -- follow that site's switch first, before the page asks for anything else,
--- then the machine steps.
+-- then the machine steps. The page it leaves gets no answer to the
+-- permission requests it left waiting: they are denied.
 started : TabId -> String -> NavEvent -> Effect<Flow, TabsError, TabsEnv>
 started id uri event =
   effect!
+    ~denied_pending(id);
     ~primed(id, uri);
     ~nav_event(id, event)
 
@@ -959,6 +964,166 @@ source_wanted : u64 -> String -> Effect<Flow, TabsError, TabsEnv>
 source_wanted request uri = case crate::pagetools::source_tab (&uri) of
   Some origin -> sent (UiCmd::FetchSource { tab = origin, request })
   None -> sent (UiCmd::InternalPageResponse { request, html = crate::pagetools::source_page "" None })
+
+-- Permissions (permissions.vlt).
+
+-- ResolvePermission denials for waiting requests.
+denials : &[Ask] -> Vec<UiCmd>
+denials asks = asks.iter () |> .map (\a -> UiCmd::ResolvePermission { nonce = a.nonce, allow = false }) |> .collect
+
+verdict : bool -> &'static str
+verdict allow =
+  if allow
+    "allowed"
+  else
+    "denied"
+
+-- The page the tab leaves gets no answer to what it asked: its waiting
+-- requests are denied. Nothing happens when none waits.
+denied_pending : TabId -> Effect<(), TabsError, TabsEnv>
+denied_pending id =
+  effect!
+    let st = ~now();
+    let asks = st.tabs.get(&id).map(|i| i.asks.clone()).unwrap_or_default();
+    ~denied_all(st, id, asks)
+
+denied_all : State -> TabId -> Vec<Ask> -> Effect<(), TabsError, TabsEnv>
+denied_all st id asks =
+  if asks.is_empty ()
+    succeed (())
+  else
+    denying st id asks
+
+denying : State -> TabId -> Vec<Ask> -> Effect<(), TabsError, TabsEnv>
+denying st id asks =
+  effect!
+    let info = info_of(&st, id)?;
+    ~store(with_info(&st, id, TabInfo { asks: Vec::new(), ..info }));
+    ~each_cmd(denials(&asks));
+    ~crate::log::debug::<TabsError>(format!("tab {}: {} waiting permission request(s) denied (the page was left)", id.id, asks.len()))
+
+-- A page asks for a permission: the site's remembered answer applies at
+-- once, else the bar asks. A store that cannot answer decides nothing for
+-- the user: the bar asks.
+permission_requested : TabId -> u64 -> String -> Vec<PermissionKind> -> Effect<Flow, TabsError, TabsEnv>
+permission_requested id nonce uri kinds =
+  effect!
+    let host = crate::blocker::host_of(&uri);
+    let outcome = ~decision_looked_up(host.clone(), kinds.clone());
+    let decision = ~decision_unless(outcome);
+    ~permission_decided(id, Ask { nonce, host, kinds }, decision)
+
+decision_looked_up : Option<String> -> Vec<PermissionKind> -> Effect<Result<Decision, TabsError>, TabsError, StateEnv>
+decision_looked_up host kinds = (crate::permissions::decision_at host kinds).map (\d -> Ok d) |> .catch (\e -> succeed (Err e))
+
+decision_unless : Result<Decision, TabsError> -> Effect<Decision, TabsError, TabsEnv>
+decision_unless outcome = case outcome of
+  Ok d -> succeed d
+  Err e -> decision_after ("#{e}; the permission is asked")
+
+decision_after : String -> Effect<Decision, TabsError, TabsEnv>
+decision_after message =
+  effect!
+    ~crate::log::warn::<TabsError>(message);
+    Decision::Prompt
+
+permission_decided : TabId -> Ask -> Decision -> Effect<Flow, TabsError, TabsEnv>
+permission_decided id ask decision = case decision of
+  Decision::Allow -> resolved id ask true "the site's setting"
+  Decision::Deny -> resolved id ask false "the site's setting"
+  Decision::Prompt -> asked id ask
+
+-- The request is answered. Only the site is logged, never the address.
+resolved : TabId -> Ask -> bool -> &'static str -> Effect<Flow, TabsError, TabsEnv>
+resolved id ask allow how =
+  effect!
+    ~crate::log::info::<TabsError>(format!("tab {}: {} for {}: {} ({how})", id.id, crate::permissions::names(&ask.kinds), ask.host.clone().unwrap_or_default(), verdict(allow)));
+    ~cmd(UiCmd::ResolvePermission { nonce: ask.nonce, allow });
+    Flow::Continue
+
+-- The bar for `ask`; the request waits in its tab. A tab that is gone
+-- denies it.
+asked : TabId -> Ask -> Effect<Flow, TabsError, TabsEnv>
+asked id ask =
+  effect!
+    let st = ~now();
+    ~asked_in(st, id, ask)
+
+asked_in : State -> TabId -> Ask -> Effect<Flow, TabsError, TabsEnv>
+asked_in st id ask =
+  found = st.tabs.get (&id) |> .cloned
+  case found of
+    Some info -> waiting st id info ask
+    None -> resolved id ask false "the tab is gone"
+
+waiting : State -> TabId -> TabInfo -> Ask -> Effect<Flow, TabsError, TabsEnv>
+waiting st id info ask =
+  effect!
+    let message = crate::permissions::prompt(&ask.host, &ask.kinds);
+    ~crate::log::info::<TabsError>(format!("tab {}: {} asks for {}", id.id, ask.host.clone().unwrap_or_else(|| "a page with no site".to_string()), crate::permissions::names(&ask.kinds)));
+    let nonce = ask.nonce;
+    let mut asks = info.asks.clone();
+    asks.push(ask);
+    ~store(with_info(&st, id, TabInfo { asks, ..info }));
+    ~cmd(UiCmd::AskPermission { tab: id, nonce, message });
+    Flow::Continue
+
+-- The bar's answer: the request leaves its tab and is resolved; with
+-- "Remember for this site" the answer is stored for the site. An answer
+-- for a request that no longer waits (a navigation denied it) is ignored.
+permission_answered : TabId -> u64 -> bool -> bool -> Effect<Flow, TabsError, TabsEnv>
+permission_answered id nonce allow remember =
+  effect!
+    let st = ~now();
+    let ask = st.tabs.get(&id).and_then(|i| i.asks.iter().find(|a| a.nonce == nonce).cloned());
+    ~answer_for(st, id, ask, allow, remember)
+
+answer_for : State -> TabId -> Option<Ask> -> bool -> bool -> Effect<Flow, TabsError, TabsEnv>
+answer_for st id ask allow remember = case ask of
+  Some a -> answered_ask st id a allow remember
+  None -> debug_on ("tab #{id.id}: a permission answer for a request that no longer waits is ignored")
+
+answered_ask : State -> TabId -> Ask -> bool -> bool -> Effect<Flow, TabsError, TabsEnv>
+answered_ask st id ask allow remember =
+  effect!
+    let info = info_of(&st, id)?;
+    let nonce = ask.nonce;
+    let asks = info.asks.iter().filter(|a| a.nonce != nonce).cloned().collect();
+    ~store(with_info(&st, id, TabInfo { asks, ..info }));
+    ~remembered_if(ask.clone(), allow, remember);
+    ~resolved(id, ask, allow, "answered")
+
+remembered_if : Ask -> bool -> bool -> Effect<(), TabsError, TabsEnv>
+remembered_if ask allow remember =
+  if remember
+    remembered_for ask.host ask.kinds allow
+  else
+    succeed (())
+
+remembered_for : Option<String> -> Vec<PermissionKind> -> bool -> Effect<(), TabsError, TabsEnv>
+remembered_for host kinds allow = case host of
+  Some h -> remember_noted h kinds allow
+  None -> (debug_on (.to_string "a page with no site: the permission answer is not remembered")).map (\_ -> ())
+
+remember_noted : String -> Vec<PermissionKind> -> bool -> Effect<(), TabsError, TabsEnv>
+remember_noted host kinds allow =
+  effect!
+    let note = format!("{} for {host}: {} (remembered)", crate::permissions::names(&kinds), verdict(allow));
+    let outcome = ~remember_outcome(host, kinds, allow);
+    ~remember_logged(outcome, note)
+
+remember_outcome : String -> Vec<PermissionKind> -> bool -> Effect<Result<(), TabsError>, TabsError, StateEnv>
+remember_outcome host kinds allow = (crate::permissions::remember_at host kinds allow).map (\_ -> Ok (())) |> .catch (\e -> succeed (Err e))
+
+remember_logged : Result<(), TabsError> -> String -> Effect<(), TabsError, TabsEnv>
+remember_logged outcome note = case outcome of
+  Ok _ -> info_noted note
+  Err e -> (warn_on ("#{e}; the permission answer is not remembered")).map (\_ -> ())
+
+info_noted : String -> Effect<(), TabsError, TabsEnv>
+info_noted message =
+  effect!
+    ~crate::log::info::<TabsError>(message)
 
 -- Internal pages (pages.vlt).
 
@@ -1203,6 +1368,8 @@ handle event = case event of
   UiEvent::ZoomRequested id step -> zoom id step
   UiEvent::SourceRequested id -> view_source id
   UiEvent::SourceFetched { request, uri, source } -> sent (UiCmd::InternalPageResponse { request, html = crate::pagetools::source_page (&uri) source })
+  UiEvent::PermissionRequested { tab, nonce, uri, kinds } -> permission_requested tab nonce uri kinds
+  UiEvent::PermissionAnswered { tab, nonce, allow, remember } -> permission_answered tab nonce allow remember
 
 -- An event that failed: dropped (stale tab, silent machine) or, when the
 -- window refused a command, the end of the program.

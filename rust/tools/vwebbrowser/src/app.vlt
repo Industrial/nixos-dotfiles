@@ -112,7 +112,7 @@ import id_effect_sql::SqlClient
 #[cfg(test)]
 import crate::tabs::TabsError
 #[cfg(test)]
-import crate::ui::{TabId, TabRow, TreeSnapshot, UiEvent, UiPort, ViewConfig, ZoomStep, new_events, offer}
+import crate::ui::{PermissionKind, TabId, TabRow, TreeSnapshot, UiEvent, UiPort, ViewConfig, ZoomStep, new_events, offer}
 #[cfg(test)]
 import id_effect_sql::{SqlRow, SqlValue}
 
@@ -876,3 +876,78 @@ test "view source: Ctrl+U opens vwb:source?tab=N under the tab, selected; its pa
   assert_eq! \-> answers[0].0 \-> 4
   assert! \-> answers[0].1.contains "<title>Source: https://site.test/</title>"
   assert! \-> answers[0].1.contains "&lt;p&gt;hi&lt;/p&gt;"
+
+-- Permissions (permissions.vlt) against the fake window and store.
+
+#[cfg(test)]
+permission_ask_of : &UiCmd -> Option<(TabId, u64, String)>
+permission_ask_of c = case c of
+  UiCmd::AskPermission { tab, nonce, message } -> Some ((*tab, *nonce, message.clone ()))
+  _ -> None
+
+#[cfg(test)]
+asks_sent : &Run -> Vec<(TabId, u64, String)>
+asks_sent r = r.sent |> .iter |> .filter_map permission_ask_of |> .collect
+
+#[cfg(test)]
+resolve_of : &UiCmd -> Option<(u64, bool)>
+resolve_of c = case c of
+  UiCmd::ResolvePermission { nonce, allow } -> Some ((*nonce, *allow))
+  _ -> None
+
+#[cfg(test)]
+resolves : &Run -> Vec<(u64, bool)>
+resolves r = r.sent |> .iter |> .filter_map resolve_of |> .collect
+
+#[cfg(test)]
+asking : u64 -> u64 -> Vec<PermissionKind> -> UiEvent
+asking t nonce kinds = UiEvent::PermissionRequested { tab = tab t, nonce, uri = s "https://Site.Test/call", kinds }
+
+test "permissions: nothing stored shows the bar; Allow with Remember resolves it and stores it for the site"
+  t = tab 1
+  answer = UiEvent::PermissionAnswered { tab = t, nonce = 7, allow = true, remember = true }
+  r = ran (scenario (.to_vec ([asking 1 7 (.to_vec ([PermissionKind::Notifications])), answer, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> asks_sent (&r) \-> .to_vec ([(t, 7, s "site.test wants to show notifications")])
+  assert_eq! \-> resolves (&r) \-> .to_vec ([(7, true)])
+  written = site_json_written (&r)
+  assert! \-> written.contains "site.test"
+  assert! \-> written.contains "\\\"notifications\\\":true"
+
+test "permissions: an answer without Remember resolves the request and stores nothing"
+  answer = UiEvent::PermissionAnswered { tab = tab 1, nonce = 3, allow = false, remember = false }
+  r = ran (scenario (.to_vec ([asking 1 3 (.to_vec ([PermissionKind::Camera, PermissionKind::Microphone])), answer, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> resolves (&r) \-> .to_vec ([(3, false)])
+  assert_eq! \-> site_json_written (&r) \-> "[]"
+
+test "permissions: a remembered answer applies at once, with no bar; a remembered denial wins"
+  sql = id_effect_sql::TestSqlClient::new ()
+  sql.script_query "SELECT json FROM site_settings WHERE host = ?1" (.to_vec ([SqlRow::from_pairs ([("json", "{\"permissions\":{\"notifications\":true,\"camera\":false,\"microphone\":true}}")])]))
+  r = ran_on (scenario (.to_vec ([asking 1 1 (.to_vec ([PermissionKind::Notifications])), asking 1 2 (.to_vec ([PermissionKind::Camera, PermissionKind::Microphone])), UiEvent::WindowClosed]))) sql
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> asks_sent (&r) \-> Vec::new ()
+  assert_eq! \-> resolves (&r) \-> .to_vec ([(1, true), (2, false)])
+
+test "permissions: a navigation denies the waiting request, and a late answer for it is ignored"
+  t = tab 1
+  late = UiEvent::PermissionAnswered { tab = t, nonce = 5, allow = true, remember = true }
+  r = ran (scenario (.to_vec ([asking 1 5 (.to_vec ([PermissionKind::Location])), UiEvent::LoadStarted t (s "https://other.test/"), late, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> asks_sent (&r) |> .len \-> 1
+  assert_eq! \-> resolves (&r) \-> .to_vec ([(5, false)])
+  assert! \-> !(site_json_written (&r)).contains "location"
+
+test "permissions: closing the tab denies its waiting requests before its view goes"
+  r = ran (scenario (.to_vec ([UiEvent::NewTabRequested, asking 2 8 (.to_vec ([PermissionKind::Clipboard])), UiEvent::CloseRequested (tab 2), UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  denied = r.sent |> .iter |> .position (\c -> *c == UiCmd::ResolvePermission { nonce = 8, allow = false })
+  closed = r.sent |> .iter |> .position (\c -> *c == UiCmd::CloseTab (tab 2))
+  assert! \-> denied.is_some ()
+  assert! \-> denied < closed
+
+test "permissions: a request from a tab that is gone is denied at once"
+  r = ran (scenario (.to_vec ([asking 9 4 (.to_vec ([PermissionKind::Camera])), UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> asks_sent (&r) \-> Vec::new ()
+  assert_eq! \-> resolves (&r) \-> .to_vec ([(4, false)])

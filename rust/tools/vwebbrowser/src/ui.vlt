@@ -77,6 +77,16 @@ export data TlsProblem
 export data CertificateInfo { export subject String, export issuer String, export valid_from String, export valid_until String }
   deriving (Debug, Clone, PartialEq, Eq)
 
+-- What a page asks to use (permissions.vlt). A camera-and-microphone
+-- request (getUserMedia with both) is the two kinds at once.
+export data PermissionKind
+  = Camera
+  | Microphone
+  | Location
+  | Notifications
+  | Clipboard
+  deriving (Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)
+
 -- One sidebar row. `depth` is the number of ancestors (0 for a top-level
 -- tab); `progress` is the load bar's fill, 0.0..=1.0, while loading.
 export data TabRow { export id TabId, export depth usize, export title String, export uri String, export loading bool, export progress Option<f64>, export crashed bool, export has_children bool }
@@ -137,6 +147,9 @@ export data TreeSnapshot { export rows Vec<TabRow>, export selected Option<TabId
 --                  title and message; the user name and password go
 --                  straight to WebKit, for that request only (never stored,
 --                  never sent here)
+--   AskPermission  the inline permission bar for the request `nonce` of
+--                  `tab`, saying `message`; shown while `tab` is selected
+--   ResolvePermission  answer the request `nonce` (and hide its bar)
 --   Quit           close the window and end the GTK main loop
 export data UiCmd
   = OpenTab { id TabId, url String, load bool }
@@ -171,6 +184,8 @@ export data UiCmd
   | ShowErrorPage { tab TabId, uri String, html String }
   | AllowCertificate TabId
   | AskCredentials { key u64, title String, message String }
+  | AskPermission { tab TabId, nonce u64, message String }
+  | ResolvePermission { nonce u64, allow bool }
   | Quit
   deriving (Debug, Clone, PartialEq)
 
@@ -223,6 +238,12 @@ export data UiCmd
 -- tab's address and its main resource as text (None: no such tab, or the
 -- resource could not be read). The find bar, printing, fullscreen and the
 -- inspector stay in the edge.
+--
+-- Permissions (permissions.vlt): PermissionRequested is WebKit's
+-- `permission-request` for the page at `uri`, held by the edge under the
+-- edge-local `nonce` until ResolvePermission (a request nobody answers is
+-- denied when WebKit drops it). PermissionAnswered is the bar's Allow / Deny,
+-- with its "Remember for this site".
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -273,6 +294,8 @@ export data UiEvent
   | ZoomRequested TabId ZoomStep
   | SourceRequested TabId
   | SourceFetched { request u64, uri String, source Option<String> }
+  | PermissionRequested { tab TabId, nonce u64, uri String, kinds Vec<PermissionKind> }
+  | PermissionAnswered { tab TabId, nonce u64, allow bool, remember bool }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all

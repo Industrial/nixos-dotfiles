@@ -7,9 +7,14 @@
 # features.network.searx on, that is the local SearXNG, on the port its service
 # listens on (localhost, never a hostname); otherwise DuckDuckGo.
 #
+# Location for pages (src/permissions.vlt asks first) needs GeoClue:
+# `features.network.vwebbrowser.geolocation = true;` turns services.geoclue2 on. Off by
+# default, so a page asking for the location gets nothing even when allowed.
+#
 # Rollback: drop the host's `features.network.vwebbrowser.enable` line.
 {
   config,
+  lib,
   pkgs,
   ...
 }: let
@@ -38,8 +43,14 @@
       else "https://duckduckgo.com/?q={query}";
   };
 in {
-  environment.systemPackages = [vwebbrowser desktopItem];
+  options.features.network.vwebbrowser.geolocation = lib.mkEnableOption "GeoClue (services.geoclue2), so pages allowed the location get one";
 
-  environment.etc."xdg/vwebbrowser/config.toml".source =
-    (pkgs.formats.toml {}).generate "vwebbrowser-config.toml" settings;
+  config = {
+    environment.systemPackages = [vwebbrowser desktopItem];
+
+    environment.etc."xdg/vwebbrowser/config.toml".source =
+      (pkgs.formats.toml {}).generate "vwebbrowser-config.toml" settings;
+
+    services.geoclue2.enable = lib.mkIf config.features.network.vwebbrowser.geolocation true;
+  };
 }
