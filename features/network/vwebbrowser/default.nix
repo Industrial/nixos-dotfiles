@@ -1,7 +1,19 @@
 # vwebbrowser (rust/tools/vwebbrowser): a WebKitGTK browser written in Voltaic on
-# id_effect. 0.x and installed alongside librewolf, never instead of it: the desktop
-# entry offers it for web links, but the xdg.mime defaults are left alone, so librewolf
-# stays the default browser. Binary: vwebbrowser.
+# id_effect. Binary: vwebbrowser. Installed beside librewolf (features.network.firefox);
+# its desktop entry offers it for web links.
+#
+# The default browser (#492): `features.network.vwebbrowser.default = true;` makes it the
+# xdg default for text/html, application/xhtml+xml and http(s) links:
+#   - /etc/xdg/mimeapps.list (xdg.mime.defaultApplications) and BROWSER=vwebbrowser, for
+#     users with no choice of their own;
+#   - per user, on every switch and login (system.userActivationScripts, run as the
+#     user): a link ~/.config/<desktop>-mimeapps.list -> /etc/xdg/vwebbrowser/mimeapps.list
+#     for GNOME and Hyprland. The desktop-specific list is read before the user's own
+#     mimeapps.list (xdg mime-apps spec; GIO and xdg-mime both), so it beats a librewolf
+#     pin there (drakkar's GNOME wrote one) without editing the user's file. A file of the
+#     user's own at that path is left alone.
+# With the option off, the same script removes that link (only when it is ours), so the
+# user's own choice, librewolf on drakkar, is the default again.
 #
 # Its search engine is /etc/xdg/vwebbrowser/config.toml's search_template. With
 # features.network.searx on, that is the local SearXNG, on the port its service
@@ -11,13 +23,22 @@
 # `features.network.vwebbrowser.geolocation = true;` turns services.geoclue2 on. Off by
 # default, so a page asking for the location gets nothing even when allowed.
 #
-# Rollback: drop the host's `features.network.vwebbrowser.enable` line.
+# Rollback: of the default, drop the host's `features.network.vwebbrowser.default` line
+# (librewolf stays installed and is the default again on the next switch); of the whole
+# browser, drop its `features.network.vwebbrowser.enable` line.
 {
   config,
   lib,
   pkgs,
   ...
 }: let
+  # What the browser opens, and takes over with `default`.
+  webTypes = ["text/html" "application/xhtml+xml" "x-scheme-handler/http" "x-scheme-handler/https"];
+  desktopFile = "vwebbrowser.desktop";
+  # The desktop sessions drakkar runs (XDG_CURRENT_DESKTOP, lower-cased).
+  desktops = ["gnome" "hyprland"];
+  userList = "/etc/xdg/vwebbrowser/mimeapps.list";
+
   vwebbrowser = pkgs.callPackage ../../../rust/tools/vwebbrowser/default.nix {};
 
   desktopItem = pkgs.makeDesktopItem {
@@ -28,7 +49,7 @@
     exec = "vwebbrowser %u";
     icon = "web-browser";
     categories = ["Network" "WebBrowser"];
-    mimeTypes = ["text/html" "x-scheme-handler/http" "x-scheme-handler/https"];
+    mimeTypes = webTypes;
     startupNotify = true;
   };
 
@@ -55,6 +76,7 @@ in {
     clearOnExit =
       lib.mkEnableOption "clearing cookies, storage and caches on exit, except for sites marked keep me logged in (history and bookmarks stay)"
       // {default = true;};
+    default = lib.mkEnableOption "vwebbrowser as the default browser: xdg mime defaults for html and http(s), BROWSER, and per user a desktop-specific mimeapps.list that beats the user's own pin; off, the user's own choice is the default again";
   };
 
   config = {
@@ -64,5 +86,32 @@ in {
       (pkgs.formats.toml {}).generate "vwebbrowser-config.toml" settings;
 
     services.geoclue2.enable = lib.mkIf cfg.geolocation true;
+
+    xdg.mime.defaultApplications = lib.mkIf cfg.default (lib.genAttrs webTypes (_: desktopFile));
+    environment.sessionVariables.BROWSER = lib.mkIf cfg.default "vwebbrowser";
+    environment.etc."xdg/vwebbrowser/mimeapps.list" = lib.mkIf cfg.default {
+      text = "[Default Applications]\n" + lib.concatMapStrings (t: "${t}=${desktopFile}\n") webTypes;
+    };
+
+    # Runs as each user on every switch and login (nixos-activation.service, user manager).
+    system.userActivationScripts.vwebbrowserDefault = ''
+      for d in ${lib.escapeShellArgs desktops}; do
+        link="$HOME/.config/$d-mimeapps.list"
+        ${
+        if cfg.default
+        then ''
+          if [ ! -e "$link" ] && [ ! -L "$link" ]; then
+            mkdir -p "$HOME/.config"
+            ln -s ${userList} "$link"
+          elif [ "$(readlink "$link")" != ${userList} ]; then
+            echo "vwebbrowser: $link is the user's own, left alone" >&2
+          fi
+        ''
+        else ''
+          if [ "$(readlink "$link")" = ${userList} ]; then rm "$link"; fi
+        ''
+      }
+      done
+    '';
   };
 }

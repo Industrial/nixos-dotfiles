@@ -380,6 +380,9 @@
       # vwebbrowser's egress proof: a full session behind a client firewall that
       # lets only the fixture server through refuses nothing (egress-vm-test.nix).
       // {vwebbrowser-egress-vm = import ./rust/tools/vwebbrowser/egress-vm-test.nix {inherit pkgs;};}
+      # vwebbrowser's take-over of the default browser on drakkar, switched into and out of
+      # live, probed as the user (features/network/vwebbrowser/test-live-switch.nix, #492).
+      // {vwebbrowser-live-switch = import ./features/network/vwebbrowser/test-live-switch.nix {inherit pkgs inputs;};}
       # features/nixos/boot's Secure Boot path (GH-184): systemd-boot -> lanzaboote -> reboot
       # -> rollback to systemd-boot -> reboot, through OVMF and the ESP. lanzaboote-vm deploys
       # comin's way on muninn's profile layout; lanzaboote-vdeploy-vm runs the real vdeploy

@@ -43,6 +43,13 @@ let
     ];
   };
 
+  asDefault = nixos.eval {modules = [./default.nix {features.network.vwebbrowser.default = true;}];};
+  userScript = cfg: {
+    # The option's apply merges every entry into one script.
+    text = cfg.system.userActivationScripts.script;
+    inherit (lib) hasInfix;
+  };
+
   browsers = cfg: builtins.filter (p: (p.pname or "") == "vwebbrowser") cfg.environment.systemPackages;
   desktopFiles = cfg: builtins.filter (p: lib.getName p == "vwebbrowser.desktop") cfg.environment.systemPackages;
   # Read from the derivations' attributes, not their outputs: no import-from-derivation.
@@ -62,7 +69,7 @@ in
     desktopItemInstalled = assay.eq (builtins.length (desktopFiles without)) 1;
     desktopItemExec = assay.eq (hasLine "Exec=vwebbrowser %u") true;
     desktopItemCategories = assay.eq (hasLine "Categories=Network;WebBrowser") true;
-    desktopItemMimeTypes = assay.eq (hasLine "MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https") true;
+    desktopItemMimeTypes = assay.eq (hasLine "MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https") true;
 
     # User ruling R2: the local SearXNG when the searx feature is on, on its own port.
     searxTemplate = assay.eq (generated withSearx).search_template "http://localhost:4001/search?q={query}";
@@ -78,9 +85,28 @@ in
     # #488: HTTPS-only and clear-on-exit are on by default; the host may switch them off.
     privacyOffWhenAsked = assay.eq (with generated withoutPrivacy; [https_only clear_on_exit]) [false false];
 
-    # Not a take-over (plan D5): librewolf stays the default browser.
-    noMimeDefaults = assay.eq without.xdg.mime.defaultApplications nixos.baseline.xdg.mime.defaultApplications;
-    noMimeDefaultsWithSearx = assay.eq withSearx.xdg.mime.defaultApplications nixos.baseline.xdg.mime.defaultApplications;
+    # The default browser (#492). Off unless the host asks: the mime defaults, BROWSER and
+    # /etc stay the baseline, and the user script only removes its own link.
+    defaultOffUnlessAsked = assay.eq [without.features.network.vwebbrowser.default withSearx.features.network.vwebbrowser.default] [false false];
+    offNoMimeDefaults = assay.eq without.xdg.mime.defaultApplications nixos.baseline.xdg.mime.defaultApplications;
+    offNoMimeDefaultsWithSearx = assay.eq withSearx.xdg.mime.defaultApplications nixos.baseline.xdg.mime.defaultApplications;
+    offNoBrowserVariable = assay.eq (without.environment.sessionVariables ? BROWSER) false;
+    offNoUserList = assay.eq (without.environment.etc ? "xdg/vwebbrowser/mimeapps.list") false;
+    offRemovesOnlyItsLink = assay.eq (with userScript without; [(hasInfix "ln -s" text) (hasInfix "= /etc/xdg/vwebbrowser/mimeapps.list ]; then rm \"$link\"" text)]) [false true];
+    # On: html, xhtml and http(s) to vwebbrowser.desktop, system-wide and per user.
+    onMimeDefaults = assay.eq asDefault.xdg.mime.defaultApplications {
+      "text/html" = "vwebbrowser.desktop";
+      "application/xhtml+xml" = "vwebbrowser.desktop";
+      "x-scheme-handler/http" = "vwebbrowser.desktop";
+      "x-scheme-handler/https" = "vwebbrowser.desktop";
+    };
+    onBrowserVariable = assay.eq asDefault.environment.sessionVariables.BROWSER "vwebbrowser";
+    onUserList =
+      assay.eq asDefault.environment.etc."xdg/vwebbrowser/mimeapps.list".text
+      "[Default Applications]\ntext/html=vwebbrowser.desktop\napplication/xhtml+xml=vwebbrowser.desktop\nx-scheme-handler/http=vwebbrowser.desktop\nx-scheme-handler/https=vwebbrowser.desktop\n";
+    onLinksPerDesktop = assay.eq (with userScript asDefault; [(hasInfix "for d in gnome hyprland" text) (hasInfix "ln -s /etc/xdg/vwebbrowser/mimeapps.list \"$link\"" text) (hasInfix "rm \"$link\"" text)]) [true true false];
+    # Never librewolf: the rollback is the user's own choice, not a module's.
+    noModuleNamesLibrewolf = assay.eq (lib.any (lib.hasInfix "librewolf") (builtins.attrValues asDefault.xdg.mime.defaultApplications)) false;
 
     # Location for pages: GeoClue only when the host asks for it.
     noGeoclueByDefault = assay.eq without.services.geoclue2.enable false;
