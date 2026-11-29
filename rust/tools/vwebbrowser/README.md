@@ -4,8 +4,33 @@ A minimal WebKitGTK 6.0 browser with a tree of tabs. The program is an
 id_effect value written in Voltaic (`src/*.vlt`). The only Rust is the GTK edge
 (`src/gtk_edge.rs`, `src/gtk_edge/`, `src/main.rs`). Plain GTK4, no libadwaita.
 
-It is installed alongside librewolf by `features/network/vwebbrowser` (drakkar
-only) and is not the default browser.
+Since 0.2.0 it is drakkar's default browser. `features/network/vwebbrowser`
+installs it (drakkar only), and `features.network.vwebbrowser.default = true;`
+makes it the xdg default for `text/html`, `application/xhtml+xml`, `http` and
+`https`. The system's `/etc/xdg/mimeapps.list` and `BROWSER` are set. Per user,
+on every switch, a link `~/.config/gnome-mimeapps.list` (and
+`hyprland-mimeapps.list`) to `/etc/xdg/vwebbrowser/mimeapps.list` outranks the
+user's own `mimeapps.list` without editing it. LibreWolf stays installed.
+
+**Rollback:** remove the one `features.network.vwebbrowser.default` line from
+`hosts/drakkar/configuration.nix`. On the next deploy the links are removed
+and the user's own choice (LibreWolf) is the default again.
+
+## Features (0.2.0)
+
+- A tree of tabs: child tabs for `target=_blank`, drag and drop, folding,
+  reopen closed tab, and session restore with lazy loading.
+- Keyboard first: one keymap table (see [Shortcuts](#shortcuts)), find in
+  page, zoom per site, print, view source, fullscreen and the inspector.
+- History, bookmarks with folders, downloads, and address-bar suggestions by
+  frecency.
+- Privacy: ad and tracker blocking (EasyList and EasyPrivacy), HTTPS-only,
+  third-party cookies blocked, clear on exit except kept sites, a site panel,
+  and permission prompts remembered per site.
+- Error, TLS and sign-in pages; no extensions and no saved passwords (owner
+  ruling).
+- No network traffic of its own beyond the pages you open (the egress VM
+  test).
 
 ## Usage
 
@@ -332,14 +357,28 @@ nothing is saved or logged.
   cookie and storage, a `beforeunload` page kept open when its close is
   cancelled, and a hung one closed within 10 seconds with exit 0).
   CI does not run VM tests on pull requests, so run this by hand.
+- `nix build .#checks.x86_64-linux.vwebbrowser-egress-vm -L`
+  (`egress-vm-test.nix`): the browser's own network traffic, counted and
+  dropped by nftables in the VM.
+- `nix build .#checks.x86_64-linux.vwebbrowser-live-switch -L`
+  (`features/network/vwebbrowser/test-live-switch.nix`): drakkar's own
+  configuration, booted without the default and with a LibreWolf pin in the
+  user's `mimeapps.list`, switched live into the default and out again.
+  After each step, as the user: `xdg-mime query default`, `gio mime`, and
+  `xdg-open` starting the right browser.
 
-## Known gaps (for 0.2)
+## Known gaps (0.2.0)
 
-- WebKitGTK's `decide-policy` cannot tell a frame's navigation from the
-  page's. A link clicked inside an iframe to a site with JavaScript off
-  turns the page's JavaScript off until the next main-frame load. A plain
-  http link or form inside a frame is upgraded as a page load, and the tab
-  goes there.
-- Closing the window does not run `beforeunload` handlers (only closing a
-  tab does).
+- **The iframe JavaScript edge.** WebKitGTK's `decide-policy` cannot tell a
+  frame's navigation from the page's. A link clicked inside an iframe to a
+  site with JavaScript off turns the page's JavaScript off until the next
+  main-frame load.
+- **The frame http upgrade.** For the same reason, a plain http link or form
+  inside a frame is upgraded as a page load, and the whole tab goes there.
+- **Window-close `beforeunload`.** Closing the window does not run
+  `beforeunload` handlers; only closing a tab does.
+- **The TLS first-load retry.** WebKit can cancel the first load of a site
+  with an untrusted certificate before the TLS page shows. The browser
+  retries once by itself (#532). A load cut off twice shows "Loading <host>
+  was interrupted" rather than the TLS page.
 - Single instance and `--new-tab` wait on a local transport for id_effect RPC.
