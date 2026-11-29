@@ -54,7 +54,9 @@ export data Status
 
 -- One download. `key` is the edge's handle while it runs in this session
 -- (None for rows from an earlier run); `total` is None while unknown.
-export data Download { export id u64, export key Option<u64>, export uri String, export name String, export path Option<String>, export received u64, export total Option<u64>, export status Status }
+-- `private`: started in a private window, so it is listed this session
+-- only and never written to the store.
+export data Download { export id u64, export key Option<u64>, export uri String, export name String, export path Option<String>, export received u64, export total Option<u64>, export status Status, export private bool }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- Every download, by id, and the id the next one gets.
@@ -163,10 +165,11 @@ without book id =
   rows.remove (&id)
   Book { rows, next = book.next }
 
--- A download the edge started (under `key`) for `uri`: a new active row.
-export started_in : &Book -> u64 -> String -> (Book, Download)
-started_in book key uri =
-  d = Download { id = book.next, key = Some key, name = name_from_uri (&uri), uri, path = None, received = 0, total = None, status = Status::Active }
+-- A download the edge started (under `key`) for `uri` (`private`: in a
+-- private window): a new active row.
+export started_in : &Book -> u64 -> String -> bool -> (Book, Download)
+started_in book key uri private =
+  d = Download { id = book.next, key = Some key, name = name_from_uri (&uri), uri, path = None, received = 0, total = None, status = Status::Active, private }
   mut rows = book.rows.clone ()
   rows.insert d.id (d.clone ())
   (Book { rows, next = book.next + 1 }, d)
@@ -248,6 +251,7 @@ rust """
           received: u64::try_from(received).unwrap_or(0),
           total: total.and_then(|t| u64::try_from(t).ok()),
           status: status_of(&status, error),
+          private: false,
       })
   }
 
@@ -396,9 +400,16 @@ cmd c =
     let ui = ~Ui;
     ~ui.0.send(c)
 
--- One row into the store.
+-- One row into the store (none for a private download).
 save : given <E: From<StateError> + Send + 'static> Download -> Effect<(), E, DownloadsEnv>
 save d =
+  if d.private
+    succeed (())
+  else
+    stored_row d
+
+stored_row : given <E: From<StateError> + Send + 'static> Download -> Effect<(), E, DownloadsEnv>
+stored_row d =
   effect!
     let st = ~State;
     ~crate::state::client_of(&st).execute(SAVE_SQL, &params_of(&d)).map_err(StateError::from);
@@ -425,11 +436,11 @@ load =
     ~Stream::from_iterable(stale).run_for_each_effect(save::<E>)
 
 -- A download started (DownloadStarted).
-export started : given <E: From<UiError> + From<StateError> + Send + 'static> u64 -> String -> Effect<(), E, DownloadsEnv>
-started key uri =
+export started : given <E: From<UiError> + From<StateError> + Send + 'static> u64 -> String -> bool -> Effect<(), E, DownloadsEnv>
+started key uri private =
   effect!
     let book = ~book_now::<E>();
-    let (next, d) = started_in(&book, key, uri);
+    let (next, d) = started_in(&book, key, uri, private);
     ~keep::<E>(next);
     ~crate::log::info::<E>(format!("download {} started: {}", d.id, crate::log::redact_url(&d.uri)));
     ~save::<E>(d)
@@ -631,7 +642,7 @@ set_of xs = xs |> .into_iter |> .map (\x -> x.to_string ()) |> .collect
 
 #[cfg(test)]
 row : u64 -> Status -> Download
-row id status = Download { id, key = Some (id + 100), uri = "https://site.test/f#{id}.bin", name = "f#{id}.bin", path = None, received = 0, total = None, status }
+row id status = Download { id, key = Some (id + 100), uri = "https://site.test/f#{id}.bin", name = "f#{id}.bin", path = None, received = 0, total = None, status, private = false }
 
 test "collisions get a numeric suffix before the extension"
   none = set_of (Vec::new ())
@@ -664,7 +675,7 @@ test "safe names: the last component only, no hidden files, no control character
   assert_eq! \-> name_from_uri "https://site.test/" \-> "download"
 
 test "a started download is a new active row with the next id; rows left active are failed on load"
-  (book, d) = started_in (&(empty_book ())) 7 (s "https://site.test/file.bin")
+  (book, d) = started_in (&(empty_book ())) 7 (s "https://site.test/file.bin") false
   assert_eq! \-> d.id \-> 1
   assert_eq! \-> d.name \-> "file.bin"
   assert_eq! \-> book.next \-> 2

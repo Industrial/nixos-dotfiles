@@ -79,13 +79,14 @@ fn path_of(destination: &str) -> String {
     }
 }
 
-/// Every download of `session` is reported (once, when the session is made).
-pub(super) fn wire_session(session: &NetworkSession, shared: &Rc<Shared>) {
+/// Every download of `session` is reported (once, when the session is made);
+/// `private` for the private session (its downloads are never stored).
+pub(super) fn wire_session(session: &NetworkSession, shared: &Rc<Shared>, private: bool) {
     let s = Rc::clone(shared);
-    session.connect_download_started(move |_, download| started(&s, download));
+    session.connect_download_started(move |_, download| started(&s, download, private));
 }
 
-fn started(shared: &Rc<Shared>, download: &Download) {
+fn started(shared: &Rc<Shared>, download: &Download, private: bool) {
     let key = shared.next_nonce();
     let uri = download
         .request()
@@ -100,7 +101,9 @@ fn started(shared: &Rc<Shared>, download: &Download) {
             mark: Cell::new(0),
         }),
     );
-    shared.outbox.emit(UiEvent::DownloadStarted { key, uri });
+    shared
+        .outbox
+        .emit(UiEvent::DownloadStarted { key, uri, private });
 
     let s = Rc::clone(shared);
     download.connect_decide_destination(move |_, suggested| {

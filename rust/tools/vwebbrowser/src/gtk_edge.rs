@@ -63,7 +63,7 @@ use crate::app;
 use crate::error::UiError;
 use crate::keymap::{self, Action, Chord, Phase};
 use crate::ui::{
-    self, Container, TabId, Ui, UiCmd, UiEvent, UiEvents, UiPort, ViewConfig, ZoomStep,
+    self, Container, TabId, Ui, UiCmd, UiEvent, UiEvents, UiPort, ViewConfig, WindowId, ZoomStep,
 };
 
 /// The application id (GApplication, the desktop entry, the Wayland app id).
@@ -148,27 +148,18 @@ struct Widgets {
     keys: Keys,
 }
 
-/// What signal handlers may read and update (main thread only).
-struct Shared {
+/// What every window's signal handlers share (main thread only).
+struct Common {
     outbox: Outbox,
-    widgets: OnceCell<Widgets>,
     /// The program's `Configure`: every view's own settings start from it.
     config: RefCell<Option<ViewConfig>>,
     /// Set once F12 turned developer extras on (for every view).
     inspecting: Cell<bool>,
     /// The sites where JavaScript is off (`ScriptsOff`).
     scripts_off: RefCell<HashSet<String>>,
-    /// The tab the program last selected.
-    selected: Cell<Option<TabId>>,
-    /// Whether the selected tab is loading (the Reload button stops it then).
-    loading: Cell<bool>,
-    /// Set while the edge itself changes the sidebar's model or selection,
-    /// so the change is not reported as the user's.
-    syncing: Cell<bool>,
     nonce: Cell<u64>,
     /// Views made for `create`, waiting for their `AdoptChild`.
     stash: RefCell<HashMap<u64, (WebView, view::Tag)>>,
-    rows: sidebar::Rows,
     /// Content filters (ad and tracker blocking), per tab.
     blocking: RefCell<view::Blocking>,
     /// Injected scripts and style sheets, per group (`SetUserContent`).
@@ -186,8 +177,6 @@ struct Shared {
     requests: RefCell<HashMap<u64, URISchemeRequest>>,
     /// The downloads in progress.
     downloads: downloads::Downloads,
-    /// Set while the edge itself sets the shield, so it is not the user's toggle.
-    shield_sync: Cell<bool>,
     /// Which tabs show a bookmarked page (the star).
     stars: bookmarks::Stars,
     /// What SetHistory last said per tab: (can go back, can go forward).
@@ -202,11 +191,70 @@ struct Shared {
     /// The hosts whose certificate was accepted with Proceed (this session
     /// only): the site button shows them as not secure.
     overridden: RefCell<HashSet<String>>,
+    /// The configured containers (SetContainers; Default is not listed).
+    containers: RefCell<Vec<Container>>,
+    /// The last SetKeymap's table, for windows made after it.
+    keymap: RefCell<Option<Vec<keymap::Binding>>>,
+    /// Every open window, and the window each tab is in.
+    windows: RefCell<HashMap<WindowId, Rc<Shared>>>,
+    placement: RefCell<HashMap<TabId, WindowId>>,
+}
+
+/// One window's: its widgets and what its signal handlers read and update
+/// (main thread only); what every window shares is the `Common` it derefs
+/// to.
+struct Shared {
+    common: Rc<Common>,
+    window: WindowId,
+    /// A private window (its tabs use the ephemeral ui::PRIVATE session).
+    private: bool,
+    widgets: OnceCell<Widgets>,
+    /// The tab the program last selected in this window.
+    selected: Cell<Option<TabId>>,
+    /// Whether the selected tab is loading (the Reload button stops it then).
+    loading: Cell<bool>,
+    /// Set while the edge itself changes the sidebar's model or selection,
+    /// so the change is not reported as the user's.
+    syncing: Cell<bool>,
+    rows: sidebar::Rows,
+    /// Set while the edge itself sets the shield, so it is not the user's toggle.
+    shield_sync: Cell<bool>,
     /// The tab whose link hints show: its keys go to the program, not the
     /// page (hints.rs).
     hinting: Cell<Option<TabId>>,
-    /// The configured containers (SetContainers; Default is not listed).
-    containers: RefCell<Vec<Container>>,
+}
+
+impl std::ops::Deref for Shared {
+    type Target = Common;
+    fn deref(&self) -> &Common {
+        &self.common
+    }
+}
+
+impl Shared {
+    /// A window's state, no widgets yet.
+    fn new(common: &Rc<Common>, window: WindowId, private: bool) -> Rc<Shared> {
+        Rc::new(Shared {
+            common: Rc::clone(common),
+            window,
+            private,
+            widgets: OnceCell::new(),
+            selected: Cell::new(None),
+            loading: Cell::new(false),
+            syncing: Cell::new(false),
+            rows: sidebar::Rows::default(),
+            shield_sync: Cell::new(false),
+            hinting: Cell::new(None),
+        })
+    }
+
+    /// The window `tab` is in now (a tab moves between windows), else this
+    /// one: what a view's signal handlers update.
+    fn home(self: &Rc<Self>, tab: TabId) -> Rc<Shared> {
+        let at = self.placement.borrow().get(&tab).copied();
+        at.and_then(|w| self.windows.borrow().get(&w).cloned())
+            .unwrap_or_else(|| Rc::clone(self))
+    }
 }
 
 impl Shared {
@@ -218,11 +266,17 @@ impl Shared {
 
     fn title_window(&self, title: &str) {
         if let Some(w) = self.widgets.get() {
-            w.window.set_title(Some(if title.is_empty() {
+            let title = if title.is_empty() {
                 WINDOW_TITLE
             } else {
                 title
-            }));
+            };
+            // A private window says so in its title.
+            if self.private {
+                w.window.set_title(Some(&format!("{title} (private)")));
+            } else {
+                w.window.set_title(Some(title));
+            }
         }
     }
 
@@ -272,7 +326,11 @@ impl Shared {
 /// it, both on the main thread.
 struct Registry {
     app: gtk::Application,
-    shared: Rc<Shared>,
+    common: Rc<Common>,
+    /// The window the commands that name no tab are for (InWindow).
+    current: WindowId,
+    /// Set once `activate` built the first window.
+    activated: bool,
     /// One network session per container key ("" is Default), each made
     /// on first use.
     sessions: HashMap<String, NetworkSession>,
@@ -282,7 +340,8 @@ struct Registry {
     /// The address bar text and load progress per tab, shown on selection.
     addresses: HashMap<TabId, String>,
     progress: HashMap<TabId, f64>,
-    tree: sidebar::Tree,
+    /// Each window's sidebar rows.
+    trees: HashMap<WindowId, sidebar::Tree>,
     /// Commands that arrived before the window existed, replayed on activate
     /// (the view settings, the first tab, its selection, the first tree).
     pending: Vec<UiCmd>,
@@ -312,7 +371,7 @@ fn apply(cmd: UiCmd) {
             reg.hold = None;
             reg.quitting = true;
             reg.app.quit();
-        } else if reg.shared.widgets.get().is_none() {
+        } else if !reg.activated {
             reg.pending.push(cmd);
         } else {
             command(reg, cmd);
@@ -324,8 +383,161 @@ fn view_of(reg: &Registry, tab: TabId) -> Option<WebView> {
     reg.tabs.get(&tab).cloned()
 }
 
+/// The window `at`'s state (None once it closed).
+fn window_state(reg: &Registry, at: WindowId) -> Option<Rc<Shared>> {
+    reg.common.windows.borrow().get(&at).cloned()
+}
+
+/// The window a command is for: the window of the tab it names, else the
+/// last InWindow's.
+fn target(reg: &Registry, cmd: &UiCmd) -> WindowId {
+    tab_of(cmd)
+        .and_then(|t| reg.common.placement.borrow().get(&t).copied())
+        .unwrap_or(reg.current)
+}
+
+/// The tab a command names (a new tab's OpenTab or AdoptChild has no window
+/// yet: it goes to the current one).
+fn tab_of(cmd: &UiCmd) -> Option<TabId> {
+    match cmd {
+        UiCmd::OpenTab { id, .. } => Some(*id),
+        UiCmd::TryClose(t)
+        | UiCmd::CloseTab(t)
+        | UiCmd::UnloadTab(t)
+        | UiCmd::Navigate(t, _)
+        | UiCmd::Reload(t)
+        | UiCmd::Stop(t)
+        | UiCmd::GoBack(t)
+        | UiCmd::GoForward(t)
+        | UiCmd::Select(t)
+        | UiCmd::SetAddress(t, _)
+        | UiCmd::SetProgress(t, _)
+        | UiCmd::AllowCertificate(t)
+        | UiCmd::FindHints(t) => Some(*t),
+        UiCmd::SetHistory { tab, .. }
+        | UiCmd::SetBlocking { tab, .. }
+        | UiCmd::SetBookmarked { tab, .. }
+        | UiCmd::EditBookmark { tab, .. }
+        | UiCmd::ShowSuggestions { tab, .. }
+        | UiCmd::SetZoom { tab, .. }
+        | UiCmd::FetchSource { tab, .. }
+        | UiCmd::ShowErrorPage { tab, .. }
+        | UiCmd::AskPermission { tab, .. }
+        | UiCmd::ShowSitePanel { tab, .. }
+        | UiCmd::ShowHints { tab, .. }
+        | UiCmd::EndHints { tab, .. } => Some(*tab),
+        _ => None,
+    }
+}
+
 fn command(reg: &mut Registry, cmd: UiCmd) {
-    let shared = Rc::clone(&reg.shared);
+    let cmd = match cmd {
+        UiCmd::OpenWindow { window, private } => return open_window(reg, window, private),
+        UiCmd::InWindow(window) => {
+            reg.current = window;
+            return;
+        }
+        UiCmd::CloseWindow(window) => return close_window(reg, window),
+        UiCmd::MoveTabs { tabs, window } => return move_tabs(reg, &tabs, window),
+        other => other,
+    };
+    // Every window's toolbar and shortcuts follow these.
+    if matches!(
+        cmd,
+        UiCmd::SetContainers(_) | UiCmd::SetKeymap(_) | UiCmd::ShowDownloads { .. }
+    ) {
+        let all: Vec<WindowId> = reg.common.windows.borrow().keys().copied().collect();
+        for at in all {
+            command_in(reg, at, cmd.clone());
+        }
+        return;
+    }
+    let at = target(reg, &cmd);
+    command_in(reg, at, cmd);
+}
+
+/// A new window (OpenWindow), current from now on, with the keymap and
+/// the containers in effect.
+fn open_window(reg: &mut Registry, window: WindowId, private: bool) {
+    let shared = Shared::new(&reg.common, window, private);
+    let widgets = build_window(&reg.app, &shared);
+    if let Some(table) = reg.common.keymap.borrow().as_ref() {
+        bind(&widgets.keys, &shared, table);
+    }
+    if !private {
+        widgets
+            .containers
+            .set(&shared, &reg.common.containers.borrow());
+    }
+    let win = widgets.window.clone();
+    if shared.widgets.set(widgets).is_err() {
+        return;
+    }
+    shared.title_window("");
+    reg.common
+        .windows
+        .borrow_mut()
+        .insert(window, Rc::clone(&shared));
+    reg.trees.insert(window, sidebar::Tree::default());
+    reg.current = window;
+    win.present();
+}
+
+/// CloseWindow: the window goes (its tabs closed before). The private
+/// session goes with the last private window: nothing of it is kept.
+fn close_window(reg: &mut Registry, window: WindowId) {
+    let gone = reg.common.windows.borrow_mut().remove(&window);
+    reg.trees.remove(&window);
+    let Some(shared) = gone else {
+        return;
+    };
+    if let Some(w) = shared.widgets.get() {
+        w.window.destroy();
+    }
+    let private_left = reg.common.windows.borrow().values().any(|s| s.private);
+    if shared.private && !private_left {
+        reg.sessions.remove(ui::PRIVATE);
+    }
+}
+
+/// MoveTabs: each view leaves its window's stack for `window`'s, as it is
+/// (same session: a move between private and normal is refused before).
+fn move_tabs(reg: &mut Registry, tabs: &[TabId], window: WindowId) {
+    let Some(to) = window_state(reg, window) else {
+        return;
+    };
+    let Some(tw) = to.widgets.get() else {
+        return;
+    };
+    for tab in tabs {
+        let from = reg.common.placement.borrow().get(tab).copied();
+        if let Some(src) = from.and_then(|f| window_state(reg, f)) {
+            if src.selected.get() == Some(*tab) {
+                src.selected.set(None);
+            }
+            if src.hinting.get() == Some(*tab) {
+                src.hinting.set(None);
+            }
+            src.rows.forget(*tab);
+            if let (Some(view), Some(sw)) = (view_of(reg, *tab), src.widgets.get()) {
+                sw.stack.remove(&view);
+            }
+        }
+        if let Some(view) = view_of(reg, *tab) {
+            tw.stack.add_child(&view);
+            if let Some(favicon) = view.favicon() {
+                to.rows.set_favicon(*tab, Some(favicon));
+            }
+        }
+        reg.common.placement.borrow_mut().insert(*tab, window);
+    }
+    tw.window.present();
+}
+
+fn command_in(reg: &mut Registry, at: WindowId, cmd: UiCmd) {
+    let Some(shared) = window_state(reg, at) else {
+        return;
+    };
     let Some(w) = shared.widgets.get() else {
         return;
     };
@@ -336,12 +548,12 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
             load,
             container,
         } => {
-            let view = open_tab(reg, w, id, &container);
+            let view = open_tab(reg, &shared, w, id, &container);
             if load {
                 view::load(&shared, &view, &url);
             }
         }
-        UiCmd::AdoptChild { nonce, id } => adopt(reg, w, nonce, id),
+        UiCmd::AdoptChild { nonce, id } => adopt(reg, &shared, w, nonce, id),
         UiCmd::TryClose(tab) => match view_of(reg, tab) {
             // The page's beforeunload runs; its `close` is PageClosed.
             Some(view) => view.try_close(),
@@ -353,6 +565,7 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
                 w.stack.remove(&view);
             }
             reg.addresses.remove(&tab);
+            shared.placement.borrow_mut().remove(&tab);
             reg.progress.remove(&tab);
             shared.history.borrow_mut().remove(&tab);
             shared.rows.forget(tab);
@@ -381,13 +594,18 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
                 shared.show_history(tab);
             }
         }
-        UiCmd::Select(tab) => select(reg, w, tab),
+        UiCmd::Select(tab) => select(reg, &shared, w, tab),
         UiCmd::RenderTree(snap) => {
-            sidebar::render(&mut reg.tree, &snap, &w.selection, &shared);
+            sidebar::render(
+                reg.trees.entry(at).or_default(),
+                &snap,
+                &w.selection,
+                &shared,
+            );
             let loading = shared
                 .selected
                 .get()
-                .and_then(|id| reg.tree.row(id))
+                .and_then(|id| reg.trees.get(&at).and_then(|t| t.row(id)))
                 .is_some_and(|row| row.loading);
             shared.show_loading(loading);
         }
@@ -520,8 +738,12 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
             sitepanel::clear_except(&shared, sessions, keep)
         }
         UiCmd::SetContainers(list) => {
-            shared.rows.set_colours(&list, reg.tree.rows());
-            w.containers.set(&shared, &list);
+            shared
+                .rows
+                .set_colours(&list, reg.trees.entry(at).or_default().rows());
+            if !shared.private {
+                w.containers.set(&shared, &list);
+            }
             *shared.containers.borrow_mut() = list;
         }
         UiCmd::AllowHttp(host) => {
@@ -535,8 +757,16 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
         UiCmd::EndHints { tab, click } => {
             hints::end(&shared, view_of(reg, tab).as_ref(), tab, click)
         }
-        UiCmd::SetKeymap(table) => bind(&w.keys, &shared, &table),
-        UiCmd::Quit => {}
+        UiCmd::SetKeymap(table) => {
+            bind(&w.keys, &shared, &table);
+            *shared.keymap.borrow_mut() = Some(table);
+        }
+        // Handled in `command` (and `apply`).
+        UiCmd::OpenWindow { .. }
+        | UiCmd::InWindow(_)
+        | UiCmd::CloseWindow(_)
+        | UiCmd::MoveTabs { .. }
+        | UiCmd::Quit => {}
     }
 }
 
@@ -574,7 +804,9 @@ fn probe_unload(view: &WebView, tab: TabId) {
 /// with it. Not for a view related to another (`create`): they may share
 /// the process, and the other's page would crash; that view is dropped.
 fn unload_answered(reg: &mut Registry, tab: TabId, probed: Option<WebView>, clean: bool) {
-    let shared = Rc::clone(&reg.shared);
+    let Some(shared) = window_state(reg, target(reg, &UiCmd::UnloadTab(tab))) else {
+        return;
+    };
     let same = probed.is_some() && view_of(reg, tab) == probed;
     let Some(w) = shared.widgets.get() else {
         return;
@@ -598,14 +830,24 @@ fn unload_answered(reg: &mut Registry, tab: TabId, probed: Option<WebView>, clea
     shared.outbox.emit(UiEvent::Unloaded(tab));
 }
 
-/// The network session of the container `key` ("" Default), made on first
+/// The network session of the container `key` ("" Default; ui::PRIVATE the
+/// private windows' ephemeral one), made on first
 /// use with its downloads wired and the third-party cookie rule applied.
 fn session(reg: &mut Registry, key: &str) -> NetworkSession {
     if let Some(session) = reg.sessions.get(key) {
         return session.clone();
     }
-    let session = persistent_session(key);
-    downloads::wire_session(&session, &reg.shared);
+    // The private session keeps nothing on disk (cookies, storage, cache).
+    let session = if key == ui::PRIVATE {
+        private_session()
+    } else {
+        persistent_session(key)
+    };
+    if let Some(shared) = window_state(reg, reg.current)
+        .or_else(|| reg.common.windows.borrow().values().next().cloned())
+    {
+        downloads::wire_session(&session, &shared, key == ui::PRIVATE);
+    }
     if let Some(block) = reg.block_third_party {
         sitepanel::cookie_policy(&session, block);
     }
@@ -615,19 +857,26 @@ fn session(reg: &mut Registry, key: &str) -> NetworkSession {
 
 /// The tab's view, made (in its container's session, with the shared
 /// settings) and put in the stack if it is new.
-fn open_tab(reg: &mut Registry, w: &Widgets, tab: TabId, container: &str) -> WebView {
+fn open_tab(
+    reg: &mut Registry,
+    shared: &Rc<Shared>,
+    w: &Widgets,
+    tab: TabId,
+    container: &str,
+) -> WebView {
     if let Some(view) = view_of(reg, tab) {
         return view;
     }
     let session = session(reg, container);
     let view = WebView::builder()
         .network_session(&session)
-        .user_content_manager(&view::content_manager(&reg.shared, Some(tab)))
-        .settings(&view::settings_for(&reg.shared))
+        .user_content_manager(&view::content_manager(shared, Some(tab)))
+        .settings(&view::settings_for(shared))
         .hexpand(true)
         .vexpand(true)
         .build();
-    view::wire(&view, &view::Tag::bound(tab), &reg.shared);
+    view::wire(&view, &view::Tag::bound(tab), shared);
+    shared.placement.borrow_mut().insert(tab, shared.window);
     w.stack.add_child(&view);
     reg.tabs.insert(tab, view.clone());
     view
@@ -635,26 +884,26 @@ fn open_tab(reg: &mut Registry, w: &Widgets, tab: TabId, container: &str) -> Web
 
 /// The view made for a `ChildRequested` is the tab `tab` from now on: what
 /// it reported meanwhile goes out under that id.
-fn adopt(reg: &mut Registry, w: &Widgets, nonce: u64, tab: TabId) {
-    let stashed = reg.shared.stash.borrow_mut().remove(&nonce);
+fn adopt(reg: &mut Registry, shared: &Rc<Shared>, w: &Widgets, nonce: u64, tab: TabId) {
+    let stashed = shared.stash.borrow_mut().remove(&nonce);
     let Some((view, tag)) = stashed else {
         eprintln!("vwebbrowser: no view waits for child request {nonce}");
         return;
     };
     w.stack.add_child(&view);
     reg.tabs.insert(tab, view.clone());
-    reg.shared.related.borrow_mut().insert(tab);
+    shared.related.borrow_mut().insert(tab);
+    shared.placement.borrow_mut().insert(tab, shared.window);
     if let Some(favicon) = view.favicon() {
-        reg.shared.rows.set_favicon(tab, Some(favicon));
+        shared.rows.set_favicon(tab, Some(favicon));
     }
-    tag.bind(tab, &reg.shared);
+    tag.bind(tab, shared);
 }
 
-fn select(reg: &mut Registry, w: &Widgets, tab: TabId) {
+fn select(reg: &mut Registry, shared: &Rc<Shared>, w: &Widgets, tab: TabId) {
     let Some(view) = view_of(reg, tab) else {
         return;
     };
-    let shared = &reg.shared;
     // Another tab selected: the hints on the last one end.
     if let Some(hinted) = shared.hinting.get().filter(|t| *t != tab) {
         shared.outbox.emit(UiEvent::HintKey {
@@ -681,7 +930,12 @@ fn select(reg: &mut Registry, w: &Widgets, tab: TabId) {
     w.entry
         .set_progress_fraction(reg.progress.get(&tab).copied().unwrap_or(0.0));
     shared.title_window(&view.title().map(|t| t.to_string()).unwrap_or_default());
-    shared.show_loading(reg.tree.row(tab).is_some_and(|row| row.loading));
+    shared.show_loading(
+        reg.trees
+            .get(&shared.window)
+            .and_then(|t| t.row(tab))
+            .is_some_and(|row| row.loading),
+    );
     shared.show_shield(shared.blocking.borrow().is_on(tab));
     bookmarks::show(&w.star, shared.stars.is_on(tab));
     shared.show_history(tab);
@@ -704,6 +958,15 @@ fn focus_address(entry: &gtk::Entry) {
 
 fn app_dir(base: PathBuf) -> PathBuf {
     base.join("vwebbrowser")
+}
+
+/// The private windows' session: ephemeral (WebKit keeps its cookies,
+/// storage and cache in memory, gone with the session), with Intelligent
+/// Tracking Prevention as every session.
+fn private_session() -> NetworkSession {
+    let session = NetworkSession::new_ephemeral();
+    session.set_itp_enabled(true);
+    session
 }
 
 /// Cookies, local storage, favicons and the HTTP cache under the XDG data
@@ -767,6 +1030,8 @@ fn act(s: &Shared, action: Action) -> bool {
         Action::NewTab => s.outbox.emit(UiEvent::NewTabRequested),
         Action::CloseTab => s.emit_for_selected(UiEvent::CloseRequested),
         Action::ReopenClosed => s.outbox.emit(UiEvent::ReopenClosedRequested),
+        Action::NewWindow => s.outbox.emit(UiEvent::NewWindowRequested(false)),
+        Action::NewPrivateWindow => s.outbox.emit(UiEvent::NewWindowRequested(true)),
         Action::FocusAddress => s.outbox.emit(UiEvent::FocusAddressRequested),
         Action::Reload => s.emit_for_selected(UiEvent::ReloadRequested),
         Action::Back => s.emit_for_selected(UiEvent::BackRequested),
@@ -1092,8 +1357,24 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
     let keys = shortcuts(&window, shared);
     let s = Rc::clone(shared);
     window.connect_close_request(move |_| {
-        s.outbox.emit(UiEvent::WindowClosed);
-        glib::Propagation::Proceed
+        // The last window closing ends the program. Another one stays
+        // until the program closed its tabs (each page asked first) and
+        // sends CloseWindow.
+        if s.windows.borrow().len() > 1 {
+            s.outbox.emit(UiEvent::WindowCloseRequested(s.window));
+            glib::Propagation::Stop
+        } else {
+            s.outbox.emit(UiEvent::WindowClosed);
+            glib::Propagation::Proceed
+        }
+    });
+    // The events that name no tab (Ctrl+T, Ctrl+J, ...) are for the window
+    // the user is in.
+    let s = Rc::clone(shared);
+    window.connect_is_active_notify(move |window| {
+        if window.is_active() {
+            s.outbox.emit(UiEvent::WindowFocused(s.window));
+        }
     });
 
     Widgets {
@@ -1123,10 +1404,10 @@ fn activate(app: &gtk::Application) {
     let unbuilt = REGISTRY.with(|cell| {
         let guard = cell.borrow();
         let reg = guard.as_ref()?;
-        if reg.shared.widgets.get().is_some() {
+        if reg.activated {
             return None;
         }
-        Some(Rc::clone(&reg.shared))
+        window_state(reg, WindowId { id: 1 })
     });
     let Some(shared) = unbuilt else {
         return;
@@ -1140,7 +1421,10 @@ fn activate(app: &gtk::Application) {
     let pending = REGISTRY.with(|cell| {
         cell.borrow_mut()
             .as_mut()
-            .map(|reg| std::mem::take(&mut reg.pending))
+            .map(|reg| {
+                reg.activated = true;
+                std::mem::take(&mut reg.pending)
+            })
             .unwrap_or_default()
     });
     for cmd in pending {
@@ -1168,25 +1452,19 @@ pub fn run(address: Option<String>) -> ExitCode {
         .build();
     app.connect_activate(activate);
     let hold = app.hold();
-    let shared = Rc::new(Shared {
+    let common = Rc::new(Common {
         outbox: Outbox {
             events: events.clone(),
             runtime: runtime.clone(),
         },
-        widgets: OnceCell::new(),
         config: RefCell::new(None),
         inspecting: Cell::new(false),
         scripts_off: RefCell::new(HashSet::new()),
-        selected: Cell::new(None),
-        loading: Cell::new(false),
-        syncing: Cell::new(false),
         nonce: Cell::new(0),
         stash: RefCell::new(HashMap::new()),
-        rows: sidebar::Rows::default(),
         blocking: RefCell::new(view::Blocking::default()),
         injection: RefCell::default(),
         cosmetic: RefCell::default(),
-        shield_sync: Cell::new(false),
         stars: bookmarks::Stars::default(),
         history: RefCell::default(),
         auths: RefCell::default(),
@@ -1197,19 +1475,29 @@ pub fn run(address: Option<String>) -> ExitCode {
         downloads: downloads::Downloads::default(),
         http_allowed: RefCell::new(HashSet::new()),
         overridden: RefCell::new(HashSet::new()),
-        hinting: Cell::new(None),
         containers: RefCell::new(Vec::new()),
+        keymap: RefCell::new(None),
+        windows: RefCell::new(HashMap::new()),
+        placement: RefCell::new(HashMap::new()),
     });
+    // The first window's state; `activate` builds its widgets.
+    let first = WindowId { id: 1 };
+    common
+        .windows
+        .borrow_mut()
+        .insert(first, Shared::new(&common, first, false));
     REGISTRY.with(|cell| {
         *cell.borrow_mut() = Some(Registry {
             app: app.clone(),
-            shared,
+            common,
+            current: first,
+            activated: false,
             sessions: HashMap::new(),
             block_third_party: None,
             tabs: HashMap::new(),
             addresses: HashMap::new(),
             progress: HashMap::new(),
-            tree: sidebar::Tree::default(),
+            trees: HashMap::from([(first, sidebar::Tree::default())]),
             pending: Vec::new(),
             hold: Some(hold),
             quitting: false,

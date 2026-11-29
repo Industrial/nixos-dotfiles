@@ -911,7 +911,7 @@ saves r = r.sql.recorded_executes () |> .iter |> .filter (\e -> e.0.starts_with 
 
 #[cfg(test)]
 started_ev : u64 -> UiEvent
-started_ev key = UiEvent::DownloadStarted { key, uri = s "https://site.test/file.bin" }
+started_ev key = UiEvent::DownloadStarted { key, uri = s "https://site.test/file.bin", private = false }
 
 test "downloads: a completed download goes to the directory under a unique name, with progress, and is stored"
   dir = download_dir "flow"
@@ -1064,8 +1064,8 @@ test "the session is saved before the program quits: the whole tree, in one tran
   assert! \-> n >= 3
   -- the last save: the old rows cleared, then one row per tab in sidebar order
   assert_eq! \-> writes[n - 3].0 \-> s crate::session::CLEAR_SQL
-  assert_eq! \-> writes[n - 2].1 \-> .to_vec ([SqlValue::I64 0, SqlValue::Null, SqlValue::Text (s "https://home.example/"), SqlValue::Text (String::new ()), SqlValue::I64 1, SqlValue::I64 0, SqlValue::Text (String::new ())])
-  assert_eq! \-> writes[n - 1].1 \-> .to_vec ([SqlValue::I64 1, SqlValue::I64 0, SqlValue::Text (s "https://child.example/"), SqlValue::Text (String::new ()), SqlValue::I64 0, SqlValue::I64 0, SqlValue::Text (String::new ())])
+  assert_eq! \-> writes[n - 2].1 \-> .to_vec ([SqlValue::I64 0, SqlValue::Null, SqlValue::Text (s "https://home.example/"), SqlValue::Text (String::new ()), SqlValue::I64 1, SqlValue::I64 0, SqlValue::Text (String::new ()), SqlValue::I64 0])
+  assert_eq! \-> writes[n - 1].1 \-> .to_vec ([SqlValue::I64 1, SqlValue::I64 0, SqlValue::Text (s "https://child.example/"), SqlValue::Text (String::new ()), SqlValue::I64 0, SqlValue::I64 0, SqlValue::Text (String::new ()), SqlValue::I64 0])
   assert! \-> r.sql.commits () >= 1
   assert_eq! \-> r.sql.open_transactions () \-> 0
 
@@ -1748,3 +1748,93 @@ test "containers survive a restart: a restored tab reopens in its saved containe
   assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 1, url = s "https://w.test/", load = true, container = s "work" }))
   assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = s "https://old.test/", load = false, container = String::new () }))
   assert_eq! \-> containers_of (&r) \-> .to_vec ([(1, s "work"), (2, String::new ())])
+
+-- Windows (#501).
+
+#[cfg(test)]
+win : u64 -> crate::ui::WindowId
+win id = crate::ui::WindowId { id }
+
+#[cfg(test)]
+render_ids : &Run -> Vec<Vec<u64>>
+render_ids r = renders r |> .iter |> .map (\snap -> snap.rows |> .iter |> .map (\row -> row.id.id) |> .collect) |> .collect
+
+test "Ctrl+N opens a window with a tree of its own; a non-last window closes with its tabs, the program goes on"
+  events = .to_vec ([UiEvent::NewWindowRequested false, UiEvent::NewTabRequested, UiEvent::WindowFocused (win 1), UiEvent::NewTabRequested, UiEvent::TitleChanged (tab 2) (s "two"), UiEvent::WindowCloseRequested (win 2), UiEvent::PageClosed (tab 2), UiEvent::PageClosed (tab 3), UiEvent::TitleChanged (tab 4) (s "four"), UiEvent::WindowClosed])
+  r = ran (scenario events)
+  assert_exit_success (&r.exit) (&())
+  opened = r.sent |> .iter |> .position (\c -> *c == UiCmd::OpenWindow { window = win 2, private = false }) |> .expect "window 2 was opened"
+  tab2 = r.sent |> .iter |> .position (\c -> matches!(c, UiCmd::OpenTab { id, .. } if id.id == 2)) |> .expect "tab 2 was opened"
+  assert! \-> opened < tab2
+  ids = render_ids (&r)
+  assert! \-> ids.contains (&(.to_vec ([2, 3]))) \-> "window 2's tree: #{ids:?}"
+  assert! \-> ids.contains (&(.to_vec ([1, 4]))) \-> "window 1's tree: #{ids:?}"
+  -- the title of tab 2 is window 2's: it becomes current first
+  assert! \-> r.sent.contains (&(UiCmd::InWindow (win 2)))
+  assert! \-> r.sent.contains (&(UiCmd::TryClose (tab 2))) && r.sent.contains (&(UiCmd::TryClose (tab 3)))
+  assert! \-> !(r.sent.contains (&(UiCmd::TryClose (tab 1))))
+  gone = r.sent |> .iter |> .position (\c -> *c == UiCmd::CloseWindow (win 2)) |> .expect "window 2 closed"
+  after = r.sent |> .iter |> .skip gone |> .filter_map render_of |> .next_back |> .expect "a render after"
+  assert_eq! \-> shape (&after) \-> .to_vec ([(1, 0), (4, 0)])
+  assert! \-> logged (&r) "window 2 closed"
+
+test "the last window's close button ends the program, its last tab too"
+  r = ran (scenario (.to_vec ([UiEvent::WindowCloseRequested (win 1)])))
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> r.sent |> .last \-> Some (&UiCmd::Quit)
+
+test "a private window's tabs use the private session; nothing of it is recorded or saved"
+  t = tab 2
+  events = .to_vec ([UiEvent::NewWindowRequested true, UiEvent::LoadStarted t (s "https://secret.test/"), UiEvent::LoadCommitted t, UiEvent::NewTabInRequested (s "work"), UiEvent::CloseRequested t, UiEvent::PageClosed t, UiEvent::ReopenClosedRequested, UiEvent::WindowClosed])
+  r = ran (with_vars (homepage_vars ()) (scenario events))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::OpenWindow { window = win 2, private = true }))
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = t, url = s "https://home.example/", load = true, container = s crate::ui::PRIVATE }))
+  -- containers do not apply in a private window
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 3, url = s "https://home.example/", load = true, container = s crate::ui::PRIVATE }))
+  visits = r.sql.recorded_queries () |> .into_iter |> .filter (\q -> q.0.contains "visits") |> .count
+  assert_eq! \-> visits \-> 0
+  -- a closed private tab is not remembered for Ctrl+Shift+T
+  reopened = r.sent |> .iter |> .filter (\c -> matches!(c, UiCmd::OpenTab { url, .. } if url.contains("secret"))) |> .count
+  assert_eq! \-> reopened \-> 0
+  saved = r.sql.recorded_executes () |> .into_iter |> .filter (\e -> e.0 == crate::session::INSERT_SQL) |> .collect : Vec<(String, Vec<SqlValue>)>
+  assert! \-> !saved.is_empty ()
+  assert! \-> saved |> .iter |> .all (\e -> e.1[6] != SqlValue::Text (s crate::ui::PRIVATE))
+
+test "a tab moves to another window with its subtree; private and normal windows do not mix"
+  child = UiEvent::ChildRequested { parent = tab 2, nonce = 7, uri = s "https://child.example/" }
+  events = .to_vec ([UiEvent::NewTabRequested, child, UiEvent::NewWindowRequested false, UiEvent::MoveToWindowRequested { tab = tab 2, window = Some (win 2) }, UiEvent::NewWindowRequested true, UiEvent::MoveToWindowRequested { tab = tab 5, window = Some (win 2) }, UiEvent::MoveToWindowRequested { tab = tab 4, window = None }, UiEvent::WindowClosed])
+  r = ran (scenario events)
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::MoveTabs { tabs = .to_vec ([tab 2, tab 3]), window = win 2 }))
+  ids = render_ids (&r)
+  assert! \-> ids.contains (&(.to_vec ([4, 2, 3]))) \-> "window 2 after the move: #{ids:?}"
+  assert! \-> ids.contains (&(.to_vec ([1]))) \-> "window 1 after the move: #{ids:?}"
+  moved = renders (&r) |> .into_iter |> .find (\snap -> shape (&snap) == .to_vec ([(4, 0), (2, 0), (3, 1)])) |> .expect "the subtree kept its shape"
+  assert_eq! \-> moved.selected \-> Some (tab 2)
+  assert! \-> !(r.sent |> .iter |> .any (\c -> matches!(c, UiCmd::MoveTabs { tabs, .. } if tabs.contains(&tab(5)))))
+  assert! \-> logged (&r) "tab 5 stays in its window"
+  -- a move to a new window: one is made of the same kind
+  assert! \-> r.sent.contains (&(UiCmd::OpenWindow { window = win 4, private = false }))
+  assert! \-> r.sent.contains (&(UiCmd::MoveTabs { tabs = .to_vec ([tab 4]), window = win 4 }))
+
+test "session restore brings back every saved window, each with its selected tab loaded"
+  sql = id_effect_sql::TestSqlClient::new ()
+  rows = .to_vec ([windowed_row 0 None "https://a.test/" true 0, windowed_row 1 (Some 0) "https://a.test/c" false 0, windowed_row 2 None "https://b.test/" false 1, windowed_row 3 None "https://b2.test/" true 1])
+  sql.script_query crate::session::LOAD_SQL rows
+  r = ran_tabs (scenario (.to_vec ([UiEvent::WindowClosed]))) sql (crate::tabs::fresh ())
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::OpenWindow { window = win 2, private = false }))
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 1, url = s "https://a.test/", load = true, container = String::new () }))
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 3, url = s "https://b.test/", load = false, container = String::new () }))
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 4, url = s "https://b2.test/", load = true, container = String::new () }))
+  assert! \-> r.sent.contains (&(UiCmd::InWindow (win 1)))
+  ids = render_ids (&r)
+  assert! \-> ids.contains (&(.to_vec ([3, 4]))) \-> "window 2 restored: #{ids:?}"
+  assert! \-> ids.contains (&(.to_vec ([1, 2]))) \-> "window 1 restored: #{ids:?}"
+
+-- A stored session row in the window `w`.
+#[cfg(test)]
+windowed_row : i64 -> Option<i64> -> &str -> bool -> i64 -> SqlRow
+windowed_row pos parent url selected w =
+  SqlRow::from_pairs (.to_vec ([("pos", SqlValue::I64 pos), ("parent_pos", parent |> .map (\p -> SqlValue::I64 p) |> .unwrap_or SqlValue::Null), ("url", SqlValue::Text (s url)), ("title", SqlValue::Text ("T #{url}")), ("selected", SqlValue::I64 (flag selected)), ("collapsed", SqlValue::I64 0), ("win", SqlValue::I64 w)]))

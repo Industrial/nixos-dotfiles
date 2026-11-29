@@ -17,6 +17,17 @@ import crate::keymap::Action
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 export newtype TabId = TabId { export id u64 }
 
+-- A window's identity (the first window is 1). Tabs belong to one window
+-- at a time; the edge keeps which.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+export newtype WindowId = WindowId { export id u64 }
+
+-- The network session key of private windows: one ephemeral session (no
+-- cookie jar, cache or storage on disk) that every private window shares,
+-- gone with the last of them. No container key can be it (containers are
+-- [a-z0-9-]); containers do not apply in a private window.
+export const PRIVATE : &str = ":private"
+
 -- How every web view is set up, from the Settings (sent once, at start).
 -- `block_third_party_cookies` is the session's cookie policy, for every
 -- site alike. `https_only`: plain http page loads are loaded as https
@@ -90,6 +101,7 @@ export data Pick
   | Load String
   | NewTabIn String
   | ReopenIn String
+  | MoveTo { tab TabId, window Option<WindowId> }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- One palette row: its name, a second line (the keys, the address) and
@@ -285,7 +297,16 @@ export data DropPlace
 --                  EndHints the window's keys go to HintKey, not the page
 --   EndHints       the labels go and the keys go back to the page; with
 --                  `click`, link `click` is clicked first
---   Quit           close the window and end the GTK main loop
+--   OpenWindow     a new, empty window `window` (`private`: its tabs use
+--                  the ephemeral session, ui::PRIVATE); the commands after
+--                  it are for it, as after InWindow
+--   InWindow       the commands that name no tab (OpenTab's new view,
+--                  RenderTree, FocusAddress, ShowPalette, ...) are for
+--                  `window` from now on (until the next InWindow); a
+--                  command that names a tab is for that tab's window
+--   CloseWindow    the window `window` goes (its tabs were closed first)
+--   MoveTabs       the tabs' views move, as they are, into `window`'s stack
+--   Quit           close every window and end the GTK main loop
 export data UiCmd
   = OpenTab { id TabId, url String, load bool, container String }
   | SetContainers (Vec<Container>)
@@ -337,6 +358,10 @@ export data UiCmd
   | FindHints TabId
   | ShowHints { tab TabId, labels Vec<String>, typed String }
   | EndHints { tab TabId, click Option<usize> }
+  | OpenWindow { window WindowId, private bool }
+  | InWindow WindowId
+  | CloseWindow WindowId
+  | MoveTabs { tabs Vec<TabId>, window WindowId }
   | Quit
   deriving (Debug, Clone, PartialEq)
 
@@ -450,6 +475,14 @@ export data UiCmd
 -- label order (empty: none, or the page could not be asked); HintKey is a
 -- key pressed while the tab's hints show (a GDK key name; "Escape" for any
 -- chord with Ctrl or Alt), which the page never sees.
+--
+-- Windows: WindowCloseRequested is a window's close button (the edge keeps
+-- the window until CloseWindow, or Quit for the last one). WindowFocused is
+-- a window becoming the active one: the events that name no tab are for
+-- it. NewWindowRequested is Ctrl+N (false) or Ctrl+Shift+N (true:
+-- private). MoveToWindowRequested moves the tab and its subtree into
+-- `window` (None: a new window). WindowClosed: every window is gone (the
+-- application is ending), which ends the program.
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -490,7 +523,7 @@ export data UiEvent
   | InternalAction { tab TabId, uri String }
   | InternalRefused { tab TabId, uri String }
   | DownloadsRequested
-  | DownloadStarted { key u64, uri String }
+  | DownloadStarted { key u64, uri String, private bool }
   | DownloadDestination { key u64, suggested String }
   | DownloadCreated { key u64, path String }
   | DownloadProgress { key u64, received u64, total u64 }
@@ -532,6 +565,10 @@ export data UiEvent
   | HintsRequested { tab TabId, child bool }
   | HintsFound { tab TabId, links Vec<String> }
   | HintKey { tab TabId, key String }
+  | WindowCloseRequested WindowId
+  | WindowFocused WindowId
+  | NewWindowRequested bool
+  | MoveToWindowRequested { tab TabId, window Option<WindowId> }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all

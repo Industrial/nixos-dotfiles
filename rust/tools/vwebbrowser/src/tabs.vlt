@@ -61,7 +61,7 @@ import crate::errorpages::Answer
 import crate::settings::{HwAccel, Settings}
 import crate::state::{StateEnv, StateError}
 import crate::tabtree::TabTree
-import crate::ui::{DropPlace, PermissionKind, TabId, TabRow, TreeSnapshot, Ui, UiCmd, UiEvent, UiEvents, ViewConfig, ZoomStep}
+import crate::ui::{DropPlace, PermissionKind, TabId, TabRow, TreeSnapshot, Ui, UiCmd, UiEvent, UiEvents, ViewConfig, WindowId, ZoomStep}
 import crate::permissions::{Ask, Decision}
 import crate::hints::{Followed, Step}
 
@@ -100,13 +100,23 @@ export data ClosedTab { export uri String, export title String, export parent Op
 -- How many closed tabs are remembered (the oldest is forgotten first).
 export const MAX_CLOSED : usize = 25
 
--- Every tab, the selection, and the closed tabs (newest last).
+-- Every tab (of every window: `tabs`), the current window's tree and
+-- selection, and the closed tabs (newest last). Windows: `window` is the
+-- current one (the one the last event was for: `routed`), `private` is
+-- whether it is private; the other windows wait in `others`. `focused` is
+-- the window the user is in (the events that name no tab are for it), and
+-- `windows_made` the last window id given out.
 #[derive(Clone)]
-export data State { export tree TabTree, export tabs BTreeMap<TabId, TabInfo>, export selected Option<TabId>, export closed Vec<ClosedTab> }
+export data State { export tree TabTree, export tabs BTreeMap<TabId, TabInfo>, export selected Option<TabId>, export closed Vec<ClosedTab>, export window WindowId, export private bool, export others BTreeMap<WindowId, Win>, export focused WindowId, export windows_made u64 }
+
+-- A window that is not the current one: its tree, its selection, and
+-- whether it is private.
+export data Win { export tree TabTree, export selected Option<TabId>, export private bool }
+  deriving (Debug, Clone, PartialEq, Eq)
 
 -- No tabs yet.
 export initial : State
-initial = State { tree = crate::tabtree::empty (), tabs = BTreeMap::new (), selected = None, closed = Vec::new () }
+initial = State { tree = crate::tabtree::empty (), tabs = BTreeMap::new (), selected = None, closed = Vec::new (), window = first_window (), private = false, others = BTreeMap::new (), focused = first_window (), windows_made = 1 }
 
 -- The capability: the one cell the State lives in, and the address bar's
 -- edits waiting for their suggestions (suggest.vlt), and what the session
@@ -231,7 +241,7 @@ idle_step st counts after =
   (next, due)
 
 counts_on : &State -> TabId -> &TabInfo -> bool
-counts_on st id info = st.selected != Some id && !info.unloaded && !info.audio && info.closing.is_none () && info.asks.is_empty () && !crate::nav::is_loading (&info.state)
+counts_on st id info = !(shown_in_window st id) && !info.unloaded && !info.audio && info.closing.is_none () && info.asks.is_empty () && !crate::nav::is_loading (&info.state)
 
 -- A new tab's place: under `parent` while it is open, else at the top level
 -- (a page whose opener closed meanwhile still gets its tab).
@@ -269,8 +279,8 @@ export opened_in : &State -> Option<TabId> -> String -> String -> NavHandle -> b
 opened_in st parent container uri nav select =
   (tree, id) = placed (&st.tree) parent
   mut tabs = st.tabs.clone ()
-  tabs.insert id (TabInfo { title = String::new (), uri, nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None, retried = false, audio = false, unloaded = false, container })
-  (State { tree, tabs, selected = chosen st.selected id select, closed = st.closed.clone () }, id)
+  tabs.insert id (TabInfo { title = String::new (), uri, nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None, retried = false, audio = false, unloaded = false, container = session_key st container })
+  (State { tree, tabs, selected = chosen st.selected id select, ...st.clone () }, id)
 
 -- The selection once `closed` is closed: `after` if it was the selected one.
 kept : Option<TabId> -> TabId -> Option<TabId> -> Option<TabId>
@@ -292,7 +302,11 @@ closed st id =
   info = (tabs.remove (&id) |> .ok_or (TabsError::Stale id))?
   selected = kept st.selected id after
   gone = ClosedTab { uri = info.uri.clone (), title = info.title.clone (), parent = crate::tabtree::parent_of (&st.tree) id, index = crate::tabtree::index_in_parent (&st.tree) id |> .unwrap_or 0, container = info.container.clone () }
-  Ok ((State { tree, tabs, selected, closed = remembered (&st.closed) gone }, selected, info))
+  stack = if info.container == crate::ui::PRIVATE
+    st.closed.clone ()
+  else
+    remembered (&st.closed) gone
+  Ok ((State { tree, tabs, selected, closed = stack, ...st.clone () }, selected, info))
 
 -- `stack` with `gone` on top, the oldest dropped past MAX_CLOSED.
 export remembered : &[ClosedTab] -> ClosedTab -> Vec<ClosedTab>
@@ -313,7 +327,7 @@ reopened_in st gone nav =
   tabs.insert id (TabInfo { title = gone.title.clone (), uri = gone.uri.clone (), nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None, retried = false, audio = false, unloaded = false, container = gone.container.clone () })
   mut stack = st.closed.clone ()
   stack.truncate (stack.len () |> .saturating_sub 1)
-  (State { tree, tabs, selected = Some id, closed = stack }, id)
+  (State { tree, tabs, selected = Some id, closed = stack, ...st.clone () }, id)
 
 -- `st` with `id` selected.
 export selected_to : &State -> TabId -> Result<State, TabsError>
@@ -321,7 +335,7 @@ selected_to st id =
   if !st.tabs.contains_key (&id)
     Err (TabsError::Stale id)
   else
-    Ok (State { tree = st.tree.clone (), tabs = st.tabs.clone (), selected = Some id, closed = st.closed.clone () })
+    Ok (State { selected = Some id, ...st.clone () })
 
 -- The tab after (or before) the selected one, depth-first, wrapping.
 export neighbour : &State -> bool -> Option<TabId>
@@ -344,47 +358,298 @@ with_info : &State -> TabId -> TabInfo -> State
 with_info st id info =
   mut tabs = st.tabs.clone ()
   tabs.insert id info
-  State { tree = st.tree.clone (), tabs, selected = st.selected, closed = st.closed.clone () }
+  State { tabs, ...st.clone () }
 
 -- `st` with `tree` in place of its tree.
 with_tree : &State -> TabTree -> State
-with_tree st tree = State { tree, tabs = st.tabs.clone (), selected = st.selected, closed = st.closed.clone () }
+with_tree st tree = State { tree, ...st.clone () }
 
--- The tree as session rows, in sidebar order.
+-- Every normal window's tree as session rows, window by window (in window
+-- id order, numbered from 0 in `window`), each in sidebar order with its
+-- parents' positions within its own window. Private windows are never
+-- saved.
 export session_of : &State -> Vec<SessionTab>
-session_of st = crate::tabtree::positions (&st.tree) |> .into_iter |> .map (\p -> session_tab st p.0 p.1) |> .collect
+session_of st =
+  mut out = Vec::new () : Vec<SessionTab>
+  for e in (saved_windows st).iter ().enumerate ()
+    window = u64::try_from e.0 |> .unwrap_or 0
+    for p in crate::tabtree::positions (&e.1.tree)
+      out.push (session_tab st (&e.1) window p.0 p.1)
+  out
 
-session_tab : &State -> TabId -> Option<usize> -> SessionTab
-session_tab st id parent = case st.tabs.get (&id) of
-  Some info -> SessionTab { parent, url = info.uri.clone (), title = info.title.clone (), selected = st.selected == Some id, collapsed = info.collapsed && !(crate::tabtree::children_of (&st.tree) id).is_empty (), container = info.container.clone () }
-  None -> SessionTab { parent, url = String::new (), title = String::new (), selected = false, collapsed = false, container = String::new () }
+-- The normal windows (the current one too), by window id.
+saved_windows : &State -> Vec<Win>
+saved_windows st =
+  mut all = st.others.clone ()
+  all.insert st.window (parked st)
+  all.into_values () |> .filter (\w -> !w.private) |> .collect
 
--- `saved` as the State (the tree rebuilt with fresh ids, one machine each
--- from `machines`, in row order) and the commands that show it: an OpenTab
--- per tab, loading only the selected one, and the tab's address; then the
--- Select. With `select` false (an address on the command line comes next
--- and takes the selection) no tab is selected and none loads.
+-- The current window as a Win.
+export parked : &State -> Win
+parked st = Win { tree = st.tree.clone (), selected = st.selected, private = st.private }
+
+session_tab : &State -> &Win -> u64 -> TabId -> Option<usize> -> SessionTab
+session_tab st win window id parent = case st.tabs.get (&id) of
+  Some info -> SessionTab { parent, url = info.uri.clone (), title = info.title.clone (), selected = win.selected == Some id, collapsed = info.collapsed && !(crate::tabtree::children_of (&win.tree) id).is_empty (), container = info.container.clone (), window }
+  None -> SessionTab { parent, url = String::new (), title = String::new (), selected = false, collapsed = false, container = String::new (), window }
+
+-- `saved` as the State (each saved window's tree rebuilt with fresh ids,
+-- after the last window's, one machine each from `machines`, in row order)
+-- and the commands that show it: per window an OpenWindow (but for the
+-- first, which is window 1), an OpenTab per tab, loading only the window's
+-- selected one, and the tab's address; then the Select and (but for the
+-- first) the window's RenderTree; at the end window 1 is current again.
+-- With `select` false (an address on the command line comes next and takes
+-- the selection) window 1 has no tab selected and none of its tabs loads.
 export restored_state : &[SessionTab] -> Vec<NavHandle> -> bool -> (State, Vec<UiCmd>)
 restored_state saved machines select =
-  (tree, ids) = crate::tabtree::from_rows (&(crate::session::parents_of saved))
+  mut groups = BTreeMap::new () : BTreeMap<u64, Vec<(SessionTab, NavHandle)>>
+  for row in saved.iter ().cloned ().zip (machines)
+    groups.entry (row.0.window) |> .or_default |> .push row
+  mut st = initial ()
+  mut cmds = Vec::new () : Vec<UiCmd>
+  mut first = true
+  for group in groups.into_values ()
+    if !first
+      (next, w) = with_window (&st) false
+      st := next
+      cmds.push (UiCmd::OpenWindow { window = w, private = false })
+    (filled, shown) = restored_window (&st) group (select || !first)
+    st := filled
+    cmds.extend shown
+    if !first
+      cmds.push (UiCmd::RenderTree (snapshot (&st)))
+    first := false
+  if st.window != first_window ()
+    cmds.push (UiCmd::InWindow (first_window ()))
+  home = entered_window (&st) (first_window ())
+  (State { focused = first_window (), ...home }, cmds)
+
+-- One saved window's rows as the current window's tree and tabs (the ids
+-- after every id given out), and the commands that show it.
+restored_window : &State -> Vec<(SessionTab, NavHandle)> -> bool -> (State, Vec<UiCmd>)
+restored_window st rows select =
+  parents = rows |> .iter |> .map (\r -> r.0.parent) |> .collect : Vec<Option<usize>>
+  saved = rows |> .iter |> .map (\r -> r.0.clone ()) |> .collect : Vec<SessionTab>
+  (tree, ids) = crate::tabtree::from_rows_at (&parents) (crate::tabtree::next_of (&st.tree))
   at = if select
-    crate::session::selected_of saved
+    crate::session::selected_of (&saved)
   else
     None
   selected = at |> .map (\i -> ids[i])
-  mut tabs = BTreeMap::new ()
+  mut tabs = st.tabs.clone ()
   mut cmds = Vec::new () : Vec<UiCmd>
-  pairs = ids |> .iter |> .copied |> .zip (saved.iter ())
-  for row in pairs.zip machines
-    id = row.0.0
-    tab = row.0.1
+  for row in ids.iter ().copied ().zip rows
+    id = row.0
+    tab = row.1.0
     load = selected == Some id
-    tabs.insert id (TabInfo { title = tab.title.clone (), uri = tab.url.clone (), nav = row.1, state = NavState::Blank, pending = !load, visit = None, asks = Vec::new (), collapsed = tab.collapsed, closing = None, retried = false, audio = false, unloaded = false, container = tab.container.clone () })
+    tabs.insert id (TabInfo { title = tab.title.clone (), uri = tab.url.clone (), nav = row.1.1, state = NavState::Blank, pending = !load, visit = None, asks = Vec::new (), collapsed = tab.collapsed, closing = None, retried = false, audio = false, unloaded = false, container = tab.container.clone () })
     cmds.push (UiCmd::OpenTab { id, url = tab.url.clone (), load, container = tab.container.clone () })
     cmds.push (UiCmd::SetAddress id (tab.url.clone ()))
   if selected is Some s
     cmds.push (UiCmd::Select s)
-  (State { tree, tabs, selected, closed = Vec::new () }, cmds)
+  (State { tree, tabs, selected, ...st.clone () }, cmds)
+
+-- Windows. Each window has its own tree and selection; one is current at a
+-- time (State.window), and every pure step above works on it. `routed`
+-- makes the window an event is for (target_of) current first, so a step
+-- never sees another window's tabs. TabIds stay unique across windows: the
+-- window that becomes current is seeded past every id given out.
+
+-- The first window (the one the edge makes at start).
+export first_window : WindowId
+first_window = WindowId { id = 1 }
+
+-- The window `id` is in (None: no window has it).
+export window_of : &State -> TabId -> Option<WindowId>
+window_of st id =
+  if crate::tabtree::contains (&st.tree) id
+    Some st.window
+  else
+    st.others.iter () |> .find (\e -> crate::tabtree::contains (&e.1.tree) id) |> .map (\e -> *e.0)
+
+-- Whether `id` is the tab its window shows.
+export shown_in_window : &State -> TabId -> bool
+shown_in_window st id = st.selected == Some id || (st.others.values () |> .any (\w -> w.selected == Some id))
+
+-- A new tab's network session: the private session in a private window
+-- (containers do not apply there), else the container `container`.
+export session_key : &State -> String -> String
+session_key st container =
+  if st.private
+    crate::ui::PRIVATE.to_string ()
+  else
+    container
+
+-- Whether the tab is a private window's (its session is the private one).
+export is_private_tab : &TabInfo -> bool
+is_private_tab info = info.container == crate::ui::PRIVATE
+
+-- The window an event is for: the window a close button belongs to, else
+-- the window of the tab it names, else the focused one.
+export target_of : &State -> &UiEvent -> WindowId
+target_of st event = case event of
+  UiEvent::WindowCloseRequested w -> *w
+  UiEvent::WindowFocused _ -> st.window
+  _ -> tab_of event |> .and_then (\t -> window_of st t) |> .unwrap_or st.focused
+
+-- `st` with `w` current: the current window parked in `others`, `w`'s tree
+-- and selection taken up (its tree seeded past every id given out). `st`
+-- itself for the current window or an unknown one.
+export entered_window : &State -> WindowId -> State
+entered_window st w = case st.others.get (&w) |> .cloned of
+  None -> st.clone ()
+  Some win -> entered_from st w win
+
+entered_from : &State -> WindowId -> Win -> State
+entered_from st w win =
+  mut others = st.others.clone ()
+  others.remove (&w)
+  others.insert st.window (parked st)
+  tree = crate::tabtree::seeded (&win.tree) (crate::tabtree::next_of (&st.tree))
+  State { tree, selected = win.selected, private = win.private, window = w, others, ...st.clone () }
+
+-- `st` with a new, empty window (`private` or not), current and focused;
+-- its id.
+export with_window : &State -> bool -> (State, WindowId)
+with_window st private =
+  w = WindowId { id = st.windows_made + 1 }
+  mut others = st.others.clone ()
+  others.insert st.window (parked st)
+  tree = crate::tabtree::seeded (&(crate::tabtree::empty ())) (crate::tabtree::next_of (&st.tree))
+  (State { tree, selected = None, private, window = w, others, focused = w, windows_made = w.id, ...st.clone () }, w)
+
+-- `st` without the current window (its last tab closed): the focused
+-- window, else the first other one, becomes current. None for the last
+-- window.
+export without_window : &State -> Option<State>
+without_window st =
+  next = (next_window st)?
+  win = (st.others.get (&next) |> .cloned)?
+  mut others = st.others.clone ()
+  others.remove (&next)
+  tree = crate::tabtree::seeded (&win.tree) (crate::tabtree::next_of (&st.tree))
+  Some (State { tree, selected = win.selected, private = win.private, window = next, others, focused = next, ...st.clone () })
+
+next_window : &State -> Option<WindowId>
+next_window st =
+  if st.others.contains_key (&st.focused)
+    Some st.focused
+  else
+    st.others.keys () |> .next |> .copied
+
+-- The current window (the tab's) without the tab and its subtree, and that
+-- subtree, for a move into the window `to`; Err says why not: an unknown
+-- tab or window, or a move between a private and a normal window (their
+-- sessions differ, and a private page must never reach a saved window).
+-- The window's selection, when it moves, goes to its first tab left.
+export pruned_out : &State -> TabId -> WindowId -> Result<(State, TabTree), String>
+pruned_out st tab to = case st.others.get (&to) of
+  None -> Err ("there is no other window #{to.id}")
+  Some win -> pruned_for st tab win.private
+
+pruned_for : &State -> TabId -> bool -> Result<(State, TabTree), String>
+pruned_for st tab private =
+  if private != st.private
+    Err (.to_string "a tab does not move between a private and a normal window")
+  else
+    split = (crate::tabtree::pruned (&st.tree) tab |> .map_err (\e -> e.to_string ()))?
+    moving = crate::tabtree::depth_first (&split.1)
+    selected = st.selected |> .filter (\s -> !moving.contains s) |> .or_else (\-> crate::tabtree::depth_first (&split.0) |> .first |> .copied)
+    Ok ((State { tree = split.0, selected, ...st.clone () }, split.1))
+
+-- `left` (pruned_out's) with `sub` at the end of `to`'s top-level tabs,
+-- `to` current and focused, `sub`'s root selected; the window the tabs
+-- left goes when it has none left.
+export grafted_in : &State -> &TabTree -> WindowId -> State
+grafted_in left sub to =
+  gone = crate::tabtree::is_empty (&left.tree)
+  from = left.window
+  there = entered_window left to
+  tree = crate::tabtree::grafted (&there.tree) sub
+  others = there.others.clone () |> .into_iter |> .filter (\e -> !(gone && e.0 == from)) |> .collect : BTreeMap<WindowId, Win>
+  root = crate::tabtree::roots sub |> .first |> .copied
+  State { tree, selected = root, others, focused = to, ...there }
+
+-- The windows a tab of the current window can move to (the other windows
+-- of its kind), each with the title of the tab it shows.
+export movable_to : &State -> Vec<(WindowId, String)>
+movable_to st = st.others.iter () |> .filter (\e -> e.1.private == st.private) |> .map (\e -> (*e.0, window_title st e.1)) |> .collect
+
+window_title : &State -> &Win -> String
+window_title st win = win.selected |> .and_then (\s -> st.tabs.get (&s)) |> .map (\i -> i.title.clone ()) |> .unwrap_or_default
+
+-- The palette's window rows for the tab `tab`: move it (with its subtree)
+-- to a new window, or to each other window of its kind.
+export window_rows : &State -> TabId -> Vec<crate::ui::PaletteItem>
+window_rows st tab =
+  mut rows = .to_vec ([crate::ui::PaletteItem { title = .to_string "Move tab to a new window", detail = .to_string "With the tabs under it", pick = crate::ui::Pick::MoveTo { tab, window = None } }])
+  for e in movable_to st
+    rows.push (crate::ui::PaletteItem { title = "Move tab to window #{e.0.id}", detail = e.1.clone (), pick = crate::ui::Pick::MoveTo { tab, window = Some e.0 } })
+  rows
+
+rust """
+  /// The tab an event names, if any.
+  pub fn tab_of(event: &UiEvent) -> Option<TabId> {
+      use UiEvent as E;
+      match event {
+          E::TitleChanged(t, _)
+          | E::UriChanged(t, _)
+          | E::LoadStarted(t, _)
+          | E::LoadRedirected(t, _)
+          | E::LoadCommitted(t)
+          | E::LoadFinished(t)
+          | E::Progress(t, _)
+          | E::WebProcessTerminated(t)
+          | E::PageClosed(t)
+          | E::CloseRequested(t)
+          | E::SelectRequested(t)
+          | E::HomeRequested(t)
+          | E::AddressEntered(t, _)
+          | E::ReloadRequested(t)
+          | E::StopRequested(t)
+          | E::BackRequested(t)
+          | E::ForwardRequested(t)
+          | E::BlockingToggled(t, _)
+          | E::BookmarkRequested(t)
+          | E::ZoomRequested(t, _)
+          | E::SourceRequested(t)
+          | E::SitePanelRequested(t)
+          | E::JavascriptToggled(t, _)
+          | E::KeepLoggedInToggled(t, _)
+          | E::ForceDarkToggled(t, _)
+          | E::PermissionRevoked(t, _)
+          | E::SiteDataClearRequested(t)
+          | E::CollapseToggled(t, _)
+          | E::CloseAsked(t)
+          | E::CloseOverdue(t)
+          | E::RetryDue(t, _)
+          | E::AudioChanged(t, _)
+          | E::Unloaded(t)
+          | E::UnloadDeclined(t) => Some(*t),
+          E::LoadFailed { tab, .. }
+          | E::TlsFailed { tab, .. }
+          | E::AuthRequested { tab, .. }
+          | E::ReopenInRequested { tab, .. }
+          | E::InternalPageRequested { tab, .. }
+          | E::InternalAction { tab, .. }
+          | E::InternalRefused { tab, .. }
+          | E::AddressTyping { tab, .. }
+          | E::PermissionRequested { tab, .. }
+          | E::PermissionAnswered { tab, .. }
+          | E::HttpsUpgraded { tab, .. }
+          | E::MoveRequested { tab, .. }
+          | E::HistoryState { tab, .. }
+          | E::PaletteTyping { tab, .. }
+          | E::HintsRequested { tab, .. }
+          | E::HintsFound { tab, .. }
+          | E::HintKey { tab, .. }
+          | E::MoveToWindowRequested { tab, .. } => Some(*tab),
+          E::ChildRequested { parent, .. } => Some(*parent),
+          _ => None,
+      }
+  }
+"""
 
 -- The Effect face.
 
@@ -640,7 +905,7 @@ forced id =
 
 after_close : State -> Option<TabId> -> Effect<Flow, TabsError, TabsEnv>
 after_close st selected = case selected of
-  None -> succeed Flow::Stop
+  None -> window_emptied st
   Some s -> shown_after_close st s
 
 shown_after_close : State -> TabId -> Effect<Flow, TabsError, TabsEnv>
@@ -867,7 +1132,8 @@ committed id =
     let now_committed = matches!(info.state, NavState::Committed { .. });
     let uri = crate::nav::display_uri(&info.state).to_string();
     ~relaxed(move |g| crate::privacy::settled_in(&g, id));
-    ~visit_noted(id, uri.clone(), now_committed);
+    // A private window's pages are never recorded.
+    ~visit_noted(id, uri.clone(), now_committed && !is_private_tab(&info));
     ~zoom_applied(id, uri);
     flow
 
@@ -1086,7 +1352,7 @@ refused id current message =
 
 -- Every open tab and its address.
 export open_uris : &State -> Vec<(TabId, String)>
-open_uris st = st.tabs |> .iter |> .map (\p -> (*p.0, p.1.uri.clone ())) |> .collect
+open_uris st = st.tabs |> .iter |> .filter (\p -> is_private_tab p.1 == st.private) |> .map (\p -> (*p.0, p.1.uri.clone ())) |> .collect
 
 -- An edit of the address bar: it is the newest one now, and it waits for
 -- the suggester.
@@ -1147,7 +1413,7 @@ candidates_noted outcome = case outcome of
 
 -- Every open tab: its id, title and address.
 open_tabs : &State -> Vec<(TabId, String, String)>
-open_tabs st = st.tabs |> .iter |> .map (\p -> (*p.0, p.1.title.clone (), p.1.uri.clone ())) |> .collect
+open_tabs st = st.tabs |> .iter |> .filter (\p -> is_private_tab p.1 == st.private) |> .map (\p -> (*p.0, p.1.title.clone (), p.1.uri.clone ())) |> .collect
 
 -- The palette opened or edited over `tab`: its rows for the text. A store
 -- that cannot answer is logged and leaves the pages out.
@@ -1160,7 +1426,9 @@ palette_typed tab seq text =
     let settings = ~live_settings();
     // The keys in effect, so a remapped action shows its own key.
     let (keymap, _) = crate::keymap::effective(&settings.keys);
-    let rows = crate::containers::palette_rows(&crate::containers::listed(&settings), &inherited(&st, Some(tab)));
+    // Containers do not apply in a private window; moving to a window does.
+    let mut rows = if st.private { Vec::new() } else { crate::containers::palette_rows(&crate::containers::listed(&settings), &inherited(&st, Some(tab))) };
+    rows.extend(window_rows(&st, tab));
     let items = crate::palette::items_with(&keymap, &open_tabs(&st), tab, &found, rows, &text);
     ~cmd(UiCmd::ShowPalette { seq, items });
     Flow::Continue
@@ -2411,6 +2679,10 @@ load_noted outcome = case outcome of
 export handle : UiEvent -> Effect<Flow, TabsError, TabsEnv>
 handle event = case event of
   UiEvent::WindowClosed -> succeed Flow::Stop
+  UiEvent::WindowCloseRequested w -> window_close w
+  UiEvent::WindowFocused w -> focused_on w
+  UiEvent::NewWindowRequested private -> new_window private
+  UiEvent::MoveToWindowRequested { tab, window } -> move_to_window tab window
   UiEvent::TitleChanged id title -> retitle id title
   UiEvent::UriChanged id uri -> reuri id uri
   UiEvent::LoadStarted id uri -> started id (uri.clone ()) (NavEvent::Started uri)
@@ -2458,7 +2730,7 @@ handle event = case event of
   UiEvent::InternalRefused { tab, uri } -> refused_internal tab uri
   UiEvent::DownloadsRequested -> show_downloads ()
   UiEvent::HistoryRequested -> show_page crate::history::PAGE
-  UiEvent::DownloadStarted { key, uri } -> downloaded (crate::downloads::started key uri) true
+  UiEvent::DownloadStarted { key, uri, private } -> downloaded (crate::downloads::started key uri private) true
   UiEvent::DownloadDestination { key, suggested } -> download_destination key suggested
   UiEvent::DownloadCreated { key, path } -> downloaded (crate::downloads::created key path) true
   UiEvent::DownloadProgress { key, received, total } -> downloaded (crate::downloads::progress key received total) false
@@ -2492,6 +2764,191 @@ handle event = case event of
   UiEvent::CollapseToggled id collapsed -> collapse id collapsed
   UiEvent::HistoryState { tab, can_back, can_forward } -> to_tab tab (UiCmd::SetHistory { tab, back = can_back, forward = can_forward })
 
+-- Windows, the Effect face.
+
+-- The event, in its window (target_of): when that is not the current one,
+-- it becomes current first and the edge is told (InWindow), so the
+-- commands the event's step sends that name no tab are for it.
+routed : UiEvent -> Effect<Flow, TabsError, TabsEnv>
+routed event =
+  effect!
+    let st = ~now();
+    let w = target_of(&st, &event);
+    ~entered_if(st, w);
+    ~handle(event)
+
+entered_if : State -> WindowId -> Effect<(), TabsError, TabsEnv>
+entered_if st w =
+  if w == st.window || !st.others.contains_key (&w)
+    succeed (())
+  else
+    entering st w
+
+entering : State -> WindowId -> Effect<(), TabsError, TabsEnv>
+entering st w =
+  effect!
+    ~store(entered_window(&st, w));
+    ~cmd(UiCmd::InWindow(w))
+
+-- The user is in the window `w` now.
+focused_on : WindowId -> Effect<Flow, TabsError, TabsEnv>
+focused_on w =
+  effect!
+    let st = ~now();
+    ~store(State { focused: w, ..st });
+    Flow::Continue
+
+-- Ctrl+N / Ctrl+Shift+N: a new window (`private`: its tabs on the private
+-- session, nothing of it saved or recorded), the homepage in its first tab
+-- and the address bar focused.
+new_window : bool -> Effect<Flow, TabsError, TabsEnv>
+new_window private =
+  effect!
+    let st = ~now();
+    let (next, w) = with_window(&st, private);
+    ~store(next);
+    ~cmd(UiCmd::OpenWindow { window: w, private });
+    ~crate::log::info::<TabsError>(format!("window {} opened{}", w.id, if private { " (private)" } else { "" }));
+    ~new_tab()
+
+-- A window's close button (already current: target_of). The last window
+-- ends the program, as WindowClosed does. Another one closes its tabs, each
+-- asked first (its page's beforeunload, as Ctrl+W), and goes with its last
+-- one (window_emptied).
+window_close : WindowId -> Effect<Flow, TabsError, TabsEnv>
+window_close w =
+  effect!
+    let st = ~now();
+    ~closing_window(st, w)
+
+closing_window : State -> WindowId -> Effect<Flow, TabsError, TabsEnv>
+closing_window st w =
+  if st.others.is_empty ()
+    succeed Flow::Stop
+  else
+    closing_tabs_of st w
+
+closing_tabs_of : State -> WindowId -> Effect<Flow, TabsError, TabsEnv>
+closing_tabs_of st w =
+  if st.window != w
+    debug_on ("a close for window #{w.id}, which is not open")
+  else
+    closing_each (crate::tabtree::depth_first (&st.tree))
+
+closing_each : Vec<TabId> -> Effect<Flow, TabsError, TabsEnv>
+closing_each ids =
+  effect!
+    ~Stream::from_iterable(ids).run_for_each_effect(close_quietly);
+    Flow::Continue
+
+close_quietly : TabId -> Effect<(), TabsError, TabsEnv>
+close_quietly id = (close_requested id).map (\_ -> ()) |> .catch (\_ -> succeed (()))
+
+-- The current window's last tab closed: the window goes (CloseWindow) and
+-- the focused one is current; the last window's last tab ends the program.
+window_emptied : State -> Effect<Flow, TabsError, TabsEnv>
+window_emptied st =
+  if st.others.is_empty ()
+    succeed Flow::Stop
+  else
+    window_left st
+
+window_left : State -> Effect<Flow, TabsError, TabsEnv>
+window_left st =
+  if crate::tabtree::is_empty (&st.tree)
+    window_gone st
+  else
+    succeed Flow::Continue
+
+window_gone : State -> Effect<Flow, TabsError, TabsEnv>
+window_gone st = case without_window (&st) of
+  None -> succeed Flow::Stop
+  Some next -> window_replaced st.window next
+
+window_replaced : WindowId -> State -> Effect<Flow, TabsError, TabsEnv>
+window_replaced gone next =
+  effect!
+    ~store(next.clone());
+    ~cmd(UiCmd::CloseWindow(gone));
+    ~cmd(UiCmd::InWindow(next.window));
+    ~crate::log::info::<TabsError>(format!("window {} closed", gone.id));
+    Flow::Continue
+
+-- The palette's "Move tab to window": the tab and its subtree go to the
+-- end of `window`'s top-level tabs (None: a new window of its kind),
+-- selected there; the window they left shows its next tab, or goes.
+move_to_window : TabId -> Option<WindowId> -> Effect<Flow, TabsError, TabsEnv>
+move_to_window tab window =
+  effect!
+    let st = ~now();
+    ~moving_to(st, tab, window)
+
+moving_to : State -> TabId -> Option<WindowId> -> Effect<Flow, TabsError, TabsEnv>
+moving_to st tab window = case window of
+  Some to -> moved_into st tab to
+  None -> moved_to_new st tab
+
+moved_to_new : State -> TabId -> Effect<Flow, TabsError, TabsEnv>
+moved_to_new st tab =
+  effect!
+    let (made, w) = with_window(&st, st.private);
+    let back = entered_window(&made, st.window);
+    ~store(back.clone());
+    ~cmd(UiCmd::OpenWindow { window: w, private: st.private });
+    ~cmd(UiCmd::InWindow(st.window));
+    ~moved_into(back, tab, w)
+
+moved_into : State -> TabId -> WindowId -> Effect<Flow, TabsError, TabsEnv>
+moved_into st tab to = case pruned_out (&st) tab to of
+  Err why -> info_on ("tab #{tab.id} stays in its window: #{why}")
+  Ok split -> shifted split.0 split.1 tab to
+
+shifted : State -> TabTree -> TabId -> WindowId -> Effect<Flow, TabsError, TabsEnv>
+shifted left sub tab to =
+  effect!
+    let tabs = crate::tabtree::depth_first(&sub);
+    let more = tabs.len() - 1;
+    ~cmd(UiCmd::MoveTabs { tabs, window: to });
+    let rest = ~source_left(left);
+    ~cmd(UiCmd::InWindow(to));
+    let next = ~shown(grafted_in(&rest, &sub, to), tab);
+    ~commit(next);
+    ~crate::log::info::<TabsError>(format!("tab {} moved to window {} with {} more", tab.id, to.id, more));
+    Flow::Continue
+
+-- The window the tabs left: it shows its next tab, or goes (no tab left).
+source_left : State -> Effect<State, TabsError, TabsEnv>
+source_left left =
+  if crate::tabtree::is_empty (&left.tree)
+    source_closed left
+  else
+    source_shown left
+
+source_closed : State -> Effect<State, TabsError, TabsEnv>
+source_closed left =
+  effect!
+    ~cmd(UiCmd::CloseWindow(left.window));
+    ~crate::log::info::<TabsError>(format!("window {} closed", left.window.id));
+    left
+
+source_shown : State -> Effect<State, TabsError, TabsEnv>
+source_shown left =
+  effect!
+    let next = ~selected_shown(left);
+    ~render(next.clone());
+    next
+
+selected_shown : State -> Effect<State, TabsError, TabsEnv>
+selected_shown st = case st.selected of
+  Some s -> shown st s
+  None -> succeed st
+
+info_on : String -> Effect<Flow, TabsError, TabsEnv>
+info_on message =
+  effect!
+    ~crate::log::info::<TabsError>(message);
+    Flow::Continue
+
 -- An event that failed: dropped (stale tab, silent machine) or, when the
 -- window refused a command, the end of the program.
 recovered : TabsError -> Effect<Flow, TabsError, TabsEnv>
@@ -2502,7 +2959,7 @@ recovered e = case e of
   TabsError::Store why -> warn_on ("state store: #{why}")
 
 handled : UiEvent -> Effect<Flow, TabsError, TabsEnv>
-handled event = (handle event).catch recovered
+handled event = (routed event).catch recovered
 
 -- Startup: the view settings, then the first tab (the command-line address
 -- through the omnibox, else the homepage), selected.

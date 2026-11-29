@@ -73,8 +73,10 @@ work.
 | Keys | Action |
 |---|---|
 | Ctrl+T | New tab |
-| Ctrl+W | Close tab (the last one quits) |
+| Ctrl+W | Close tab (a window closes with its last tab, the browser with its last window) |
 | Ctrl+Shift+T | Reopen the last closed tab, in its old place |
+| Ctrl+N | New window |
+| Ctrl+Shift+N | New private window (no history, cookies, downloads list or saved session) |
 | Ctrl+L | Focus the address bar |
 | F5, Ctrl+R | Reload |
 | Alt+Left | Back |
@@ -139,7 +141,7 @@ each error on its action (a save with an error writes nothing). A saved
 change applies at once, without a restart.
 
 The actions, in the table's order: `new_tab`, `close_tab`,
-`reopen_closed`, `focus_address`, `reload`, `back`, `forward`, `home`,
+`reopen_closed`, `new_window`, `new_private_window`, `focus_address`, `reload`, `back`, `forward`, `home`,
 `next_tab`, `prev_tab`, `select_tab_1`, `select_tab_2`, `select_tab_3`,
 `select_tab_4`, `select_tab_5`, `select_tab_6`, `select_tab_7`,
 `select_tab_8`, `select_last`, `history`, `bookmark`, `bookmarks`,
