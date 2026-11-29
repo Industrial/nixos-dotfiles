@@ -1037,7 +1037,7 @@ permission_decided id ask decision = case decision of
 resolved : TabId -> Ask -> bool -> &'static str -> Effect<Flow, TabsError, TabsEnv>
 resolved id ask allow how =
   effect!
-    ~crate::log::debug::<TabsError>(format!("tab {}: {} for {}: {} ({how})", id.id, crate::permissions::names(&ask.kinds), ask.host.clone().unwrap_or_default(), verdict(allow)));
+    ~crate::log::info::<TabsError>(format!("tab {}: {} for {}: {} ({how})", id.id, crate::permissions::names(&ask.kinds), ask.host.clone().unwrap_or_default(), verdict(allow)));
     ~cmd(UiCmd::ResolvePermission { nonce: ask.nonce, allow });
     Flow::Continue
 
@@ -1060,6 +1060,7 @@ waiting : State -> TabId -> TabInfo -> Ask -> Effect<Flow, TabsError, TabsEnv>
 waiting st id info ask =
   effect!
     let message = crate::permissions::prompt(&ask.host, &ask.kinds);
+    ~crate::log::info::<TabsError>(format!("tab {}: {} asks for {}", id.id, ask.host.clone().unwrap_or_else(|| "a page with no site".to_string()), crate::permissions::names(&ask.kinds)));
     let nonce = ask.nonce;
     let mut asks = info.asks.clone();
     asks.push(ask);
