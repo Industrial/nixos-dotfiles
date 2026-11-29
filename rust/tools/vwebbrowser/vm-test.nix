@@ -56,6 +56,11 @@
 # basic auth: a wrong password brings the dialog back ("... again"), the right
 # one loads AUTH-OK, and the password is in no file the browser wrote.
 #
+# Permissions (src/permissions.vlt): a click on perm.html asks for
+# notifications. The inline bar waits (the title stays PERM-asking) until
+# Alt+R (remember) and Alt+A; the page gets PERM-granted and site_settings
+# stores it. After a restart the same request is granted with no bar.
+#
 # CI does not build VM tests on pull requests (only the STIG job, on main), so
 # this is run by hand, e.g. on drakkar through .tmp/vnla/vmtest.sh.
 {pkgs}: let
@@ -569,5 +574,27 @@ in
           client.succeed(as_alice(f"${launch} {untrusted_url} >/dev/null 2>&1 &"))
           wait_tls_page()
           close_and_wait("Certificate")
+
+      def perm_page() -> None:
+          as_alice_sql("delete from session_tabs")
+          client.succeed(as_alice("${launch} https://${host}/perm.html >/dev/null 2>&1 &"))
+          wait_title("PERM-ready")
+          click_page()
+
+      with subtest("a notification request shows the bar; Alt+R, Alt+A allow and remember it; after a restart no bar asks"):
+          perm_page()
+          wait_title("PERM-asking")
+          client.sleep(3)
+          client.screenshot("permission-bar")
+          assert title() == "PERM-asking", title()
+          key("alt+r")
+          key("alt+a")
+          wait_title("PERM-granted", timeout=60)
+          stored_json = as_alice_sql("select json from site_settings where host = '${host}'")
+          assert '"notifications":true' in stored_json, stored_json
+          close_and_wait("PERM-granted")
+          perm_page()
+          wait_title("PERM-granted", timeout=60)
+          close_and_wait("PERM-granted")
     '';
   }

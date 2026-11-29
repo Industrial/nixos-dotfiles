@@ -1,0 +1,27 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>PERM-ready</title>
+<style>html, body { margin: 0; height: 100%; }</style>
+</head>
+<body>
+<script>
+  // A click (a user gesture) asks for notifications; the title is the answer
+  // (vm-test.nix: the bar, Alt+R Alt+A, then no bar after a restart).
+  if (!("Notification" in window)) {
+    document.title = "FAIL-no-notification-api";
+  } else {
+    document.body.addEventListener("click", () => {
+      document.title = "PERM-asking";
+      Notification.requestPermission().then((p) => {
+        document.title = "PERM-" + p;
+        if (p === "granted") {
+          new Notification("vwebbrowser test", { body: "PERM" });
+        }
+      }, () => { document.title = "FAIL-perm-rejected"; });
+    }, { once: true });
+  }
+</script>
+</body>
+</html>
