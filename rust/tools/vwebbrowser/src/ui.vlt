@@ -17,7 +17,9 @@ import crate::error::{AppError, UiError}
 export newtype TabId = TabId { export id u64 }
 
 -- How every web view is set up, from the Settings (sent once, at start).
-export data ViewConfig { export hardware_acceleration bool, export developer_extras bool }
+-- `block_third_party_cookies` is the session's cookie policy, for every
+-- site alike.
+export data ViewConfig { export hardware_acceleration bool, export developer_extras bool, export block_third_party_cookies bool }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- A content-blocker list for the window's filter store: the JSON file and
@@ -87,6 +89,18 @@ export data PermissionKind
   | Clipboard
   deriving (Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)
 
+-- A remembered permission answer as the site panel lists it, with the
+-- words it shows ("Camera: allowed").
+export data SitePermission { export kind PermissionKind, export label String }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- What the site panel (sitepanel.vlt) shows for a tab's page: its site
+-- (None: a page with no site, whose switches are off limits), how it is
+-- connected, the site's switches, the global third-party cookie rule (in
+-- words) and the remembered permissions.
+export data SitePanel { export host Option<String>, export connection String, export javascript bool, export blocking bool, export keep_logged_in bool, export cookies String, export permissions Vec<SitePermission> }
+  deriving (Debug, Clone, PartialEq, Eq)
+
 -- One sidebar row. `depth` is the number of ancestors (0 for a top-level
 -- tab); `progress` is the load bar's fill, 0.0..=1.0, while loading.
 export data TabRow { export id TabId, export depth usize, export title String, export uri String, export loading bool, export progress Option<f64>, export crashed bool, export has_children bool }
@@ -150,6 +164,13 @@ export data TreeSnapshot { export rows Vec<TabRow>, export selected Option<TabId
 --   AskPermission  the inline permission bar for the request `nonce` of
 --                  `tab`, saying `message`; shown while `tab` is selected
 --   ResolvePermission  answer the request `nonce` (and hide its bar)
+--   ShowSitePanel  the site-info popover for `tab` (opened, or brought up
+--                  to date while open); dropped unless `tab` is selected
+--   ScriptsOff     the sites (hosts) where JavaScript is off: the whole
+--                  set, replacing the last one. Every view follows it
+--                  before each navigation (and at once for its page)
+--   ClearSiteData  remove the cookies, storage and caches WebKit keeps for
+--                  the site `host`; answered by SiteDataCleared
 --   Quit           close the window and end the GTK main loop
 export data UiCmd
   = OpenTab { id TabId, url String, load bool }
@@ -186,6 +207,9 @@ export data UiCmd
   | AskCredentials { key u64, title String, message String }
   | AskPermission { tab TabId, nonce u64, message String }
   | ResolvePermission { nonce u64, allow bool }
+  | ShowSitePanel { tab TabId, panel SitePanel }
+  | ScriptsOff (Vec<String>)
+  | ClearSiteData String
   | Quit
   deriving (Debug, Clone, PartialEq)
 
@@ -244,6 +268,13 @@ export data UiCmd
 -- edge-local `nonce` until ResolvePermission (a request nobody answers is
 -- denied when WebKit drops it). PermissionAnswered is the bar's Allow / Deny,
 -- with its "Remember for this site".
+--
+-- Site panel (sitepanel.vlt): SitePanelRequested is the site-info button
+-- (or Ctrl+I) for the tab; JavascriptToggled, KeepLoggedInToggled,
+-- PermissionRevoked and SiteDataClearRequested are its controls, for the
+-- tab's site (its blocking switch is BlockingToggled, like the shield).
+-- SiteDataCleared answers ClearSiteData: how many of WebKit's records for
+-- the site were removed, or why it failed.
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -296,6 +327,12 @@ export data UiEvent
   | SourceFetched { request u64, uri String, source Option<String> }
   | PermissionRequested { tab TabId, nonce u64, uri String, kinds Vec<PermissionKind> }
   | PermissionAnswered { tab TabId, nonce u64, allow bool, remember bool }
+  | SitePanelRequested TabId
+  | JavascriptToggled TabId bool
+  | KeepLoggedInToggled TabId bool
+  | PermissionRevoked TabId PermissionKind
+  | SiteDataClearRequested TabId
+  | SiteDataCleared { host String, removed usize, error Option<String> }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all

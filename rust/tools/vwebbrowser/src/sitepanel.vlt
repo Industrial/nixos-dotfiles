@@ -1,0 +1,239 @@
+-- The per-site panel: the site-info button left of the address bar (or
+-- Ctrl+I) opens it for the selected tab's page (UiEvent::SitePanelRequested
+-- -> UiCmd::ShowSitePanel). It shows, for the page's site:
+--
+--   the connection   from the address: encrypted (https), not encrypted
+--                    (http), a file, a page of the browser
+--   JavaScript       SiteSettings.javascript (default on). The edge holds
+--                    the set of sites where it is off (UiCmd::ScriptsOff,
+--                    the whole set) and sets each view's own WebKit
+--                    settings before its navigations
+--   blocking         the shield's switch (blocker.vlt): the same stored
+--                    value, so the panel and the shield never disagree
+--   keep logged in   SiteSettings.keep_logged_in (default off), kept for
+--                    the clear-on-exit of #488
+--   third-party cookies  the global rule, shown, not switched here:
+--                    Settings.block_third_party_cookies (default on) plus
+--                    Intelligent Tracking Prevention. WebKitGTK's cookie
+--                    policy is per session, so there is no per-site
+--                    exception (owner's ruling, 2026-11-28)
+--   permissions      the remembered answers (permissions.vlt), each with
+--                    a revoke: the next request for that kind asks again
+--   clear site data  WebKit's cookies, storage and caches for the site
+--                    (UiCmd::ClearSiteData), then its open tabs reload
+--
+-- A switch changed for a site is stored and every open tab on that site
+-- reloads under it. A page with no site (about:, file:, vwb:) has no
+-- switches: the panel is shown again as it was.
+
+import std::collections::BTreeMap
+import id_effect::{Effect, HNil, effect, fail, succeed, suspend}
+import id_effect_sql::SqlRow
+import crate::permissions::name_of
+import crate::state::{SiteSettings, State, StateEnv, StateError}
+import crate::ui::{PermissionKind, SitePanel, SitePermission}
+
+-- The sites where JavaScript is off, by name.
+export const SCRIPTS_OFF_SQL : &str = "SELECT host FROM site_settings WHERE json_extract(json, '$.javascript') = 0 ORDER BY host"
+
+rust """
+  /// The hosts SCRIPTS_OFF_SQL answered.
+  pub fn hosts_of(rows: &[SqlRow]) -> Result<Vec<String>, StateError> {
+      rows.iter()
+          .map(|r| -> Result<String, StateError> { Ok(r.get("host")?) })
+          .collect()
+  }
+"""
+
+-- The pure core.
+
+-- Every kind, in the panel's order.
+kinds : Vec<PermissionKind>
+kinds = .to_vec ([PermissionKind::Camera, PermissionKind::Microphone, PermissionKind::Location, PermissionKind::Notifications, PermissionKind::Clipboard])
+
+-- The kind as the panel names it.
+export title_of : PermissionKind -> &'static str
+title_of kind = case kind of
+  PermissionKind::Camera -> "Camera"
+  PermissionKind::Microphone -> "Microphone"
+  PermissionKind::Location -> "Location"
+  PermissionKind::Notifications -> "Notifications"
+  PermissionKind::Clipboard -> "Clipboard"
+
+answer_word : bool -> &'static str
+answer_word allowed =
+  if allowed
+    "allowed"
+  else
+    "blocked"
+
+row_of : PermissionKind -> bool -> SitePermission
+row_of kind allowed =
+  name = title_of kind
+  word = answer_word allowed
+  SitePermission { kind, label = "#{name}: #{word}" }
+
+-- The remembered answers, one row per kind that has one.
+export permission_rows : &BTreeMap<String, bool> -> Vec<SitePermission>
+permission_rows stored = kinds () |> .into_iter |> .filter_map (\k -> stored.get (name_of k) |> .map (\a -> row_of k (*a))) |> .collect
+
+-- `stored` without the answer for `kind`.
+export revoked : &BTreeMap<String, bool> -> PermissionKind -> BTreeMap<String, bool>
+revoked stored kind = stored.iter () |> .filter (\e -> e.0.as_str () != name_of kind) |> .map (\e -> (e.0.clone (), *e.1)) |> .collect
+
+-- How the page at `uri` is connected, in words.
+export connection_of : &str -> String
+connection_of uri =
+  scheme = crate::pages::scheme_of uri |> .unwrap_or_default
+  if scheme == "https"
+    .to_string "Encrypted connection (HTTPS)"
+  else if scheme == "http"
+    .to_string "Not encrypted: what you send can be read on the way"
+  else if scheme == "file"
+    .to_string "A file on this computer"
+  else if scheme == crate::pages::SCHEME
+    .to_string "A page of the browser"
+  else
+    .to_string "No site"
+
+-- The global third-party cookie rule, in words.
+export cookies_text : bool -> String
+cookies_text blocked =
+  if blocked
+    .to_string "Third-party cookies are blocked on every site, and tracking prevention is on"
+  else
+    .to_string "Third-party cookies are allowed on every site; tracking prevention is on"
+
+-- The panel for the page at `uri` on `host` (None: a page with no site,
+-- shown with the defaults), with the site's settings `s`.
+export panel_of : &str -> Option<String> -> &SiteSettings -> bool -> SitePanel
+panel_of uri host s blocked = SitePanel { host, connection = connection_of uri, javascript = s.javascript, blocking = s.blocking, keep_logged_in = s.keep_logged_in, cookies = cookies_text blocked, permissions = permission_rows (&s.permissions) }
+
+-- What the log says when a site's JavaScript is switched.
+export scripts_note : &str -> bool -> String
+scripts_note host enabled =
+  word = if enabled
+    "on"
+  else
+    "off"
+  "JavaScript #{word} for #{host}"
+
+-- What the log says when a site's data is cleared.
+export cleared_note : &str -> usize -> String
+cleared_note host removed = "site data for #{host} cleared (#{removed} records)"
+
+-- The Effect face.
+
+lifted : given <A: Send + 'static> Result<A, StateError> -> Effect<A, StateError, HNil>
+lifted r = case r of
+  Ok a -> succeed a
+  Err e -> fail e
+
+-- The settings for `host` (the defaults for a page with no site).
+export settings_at : given <E: From<StateError> + Send + 'static> Option<String> -> Effect<SiteSettings, E, StateEnv>
+settings_at host = case host of
+  Some h -> crate::state::site_settings h
+  None -> succeed (SiteSettings::default ())
+
+-- Store the JavaScript switch for `host`, keeping its other settings.
+export set_javascript_at : given <E: From<StateError> + Send + 'static> String -> bool -> Effect<(), E, StateEnv>
+set_javascript_at host enabled =
+  effect!
+    let mut s = ~crate::state::site_settings::<E>(host.clone());
+    s.javascript = enabled;
+    ~crate::state::put_site_settings::<E>(host, s)
+
+-- Store "keep me logged in" for `host`, keeping its other settings.
+export set_keep_logged_in_at : given <E: From<StateError> + Send + 'static> String -> bool -> Effect<(), E, StateEnv>
+set_keep_logged_in_at host keep =
+  effect!
+    let mut s = ~crate::state::site_settings::<E>(host.clone());
+    s.keep_logged_in = keep;
+    ~crate::state::put_site_settings::<E>(host, s)
+
+-- Forget the remembered answer for `kind` on `host`: it is asked again.
+export revoke_at : given <E: From<StateError> + Send + 'static> String -> PermissionKind -> Effect<(), E, StateEnv>
+revoke_at host kind =
+  effect!
+    let mut s = ~crate::state::site_settings::<E>(host.clone());
+    s.permissions = revoked(&s.permissions, kind);
+    ~crate::state::put_site_settings::<E>(host, s)
+
+-- The sites where JavaScript is off.
+export scripts_off : given <E: From<StateError> + Send + 'static> Effect<Vec<String>, E, StateEnv>
+scripts_off =
+  effect!
+    let st = ~State;
+    let rows = ~crate::state::client_of(&st).query(SCRIPTS_OFF_SQL, &[]).map_err(StateError::from);
+    ~suspend(move || lifted(hosts_of(&rows)))
+
+-- Tests
+
+#[cfg(test)]
+import id_effect::Exit
+#[cfg(test)]
+import id_effect_tokio::TokioRuntime
+
+#[cfg(test)]
+on_tokio : given <A: Send + 'static> Effect<A, StateError, HNil> -> Exit<A, StateError>
+on_tokio eff =
+  rt = TokioRuntime::new_current_thread () |> .expect "a tokio runtime"
+  rt.block_on (rt.run eff)
+
+#[cfg(test)]
+stored_of : Vec<(&str, bool)> -> BTreeMap<String, bool>
+stored_of pairs = pairs.into_iter () |> .map (\p -> (p.0.to_string (), p.1)) |> .collect
+
+-- What the round trip reads back.
+#[cfg(test)]
+type Trip = (Vec<String>, Vec<String>, crate::permissions::Decision, bool, f64, bool)
+
+#[cfg(test)]
+round_trip : Effect<Trip, StateError, StateEnv>
+round_trip =
+  effect!
+    ~crate::pagetools::set_zoom_at::<StateError>("a.test".to_string(), 1.5);
+    ~crate::permissions::remember_at::<StateError>("a.test".to_string(), vec![PermissionKind::Camera], true);
+    ~set_javascript_at::<StateError>("a.test".to_string(), false);
+    ~set_javascript_at::<StateError>("b.test".to_string(), false);
+    ~set_keep_logged_in_at::<StateError>("a.test".to_string(), true);
+    let off = ~scripts_off::<StateError>();
+    ~set_javascript_at::<StateError>("b.test".to_string(), true);
+    let after = ~scripts_off::<StateError>();
+    ~revoke_at::<StateError>("a.test".to_string(), PermissionKind::Camera);
+    let asked = ~crate::permissions::decision_at::<StateError>(Some("a.test".to_string()), vec![PermissionKind::Camera]);
+    let s = ~crate::state::site_settings::<StateError>("a.test".to_string());
+    (off, after, asked, s.keep_logged_in, s.zoom, s.javascript)
+
+test "the connection is read from the address"
+  assert_eq! \-> connection_of "https://site.test/" \-> "Encrypted connection (HTTPS)"
+  assert! \-> (connection_of "http://site.test/").starts_with "Not encrypted"
+  assert_eq! \-> connection_of "file:///tmp/x.html" \-> "A file on this computer"
+  assert_eq! \-> connection_of "vwb:history" \-> "A page of the browser"
+  assert_eq! \-> connection_of "about:blank" \-> "No site"
+
+test "the panel lists the remembered permissions in order, with their answers"
+  stored = stored_of (.to_vec ([("notifications", false), ("camera", true), ("unknown", true)]))
+  rows = permission_rows (&stored)
+  assert_eq! \-> rows \-> .to_vec ([SitePermission { kind = PermissionKind::Camera, label = .to_string "Camera: allowed" }, SitePermission { kind = PermissionKind::Notifications, label = .to_string "Notifications: blocked" }])
+
+test "revoking forgets one kind and keeps the others"
+  stored = stored_of (.to_vec ([("camera", true), ("location", false)]))
+  assert_eq! \-> revoked (&stored) PermissionKind::Camera \-> stored_of (.to_vec ([("location", false)]))
+  assert_eq! \-> revoked (&stored) PermissionKind::Clipboard \-> stored
+
+test "the panel shows the site's switches and the global cookie rule"
+  s = SiteSettings { javascript = false, keep_logged_in = true, ...SiteSettings::default () }
+  p = panel_of "https://site.test/a" (Some (.to_string "site.test")) (&s) true
+  assert_eq! \-> p.host \-> Some (.to_string "site.test")
+  assert! \-> !p.javascript && p.blocking && p.keep_logged_in
+  assert! \-> p.cookies.starts_with "Third-party cookies are blocked on every site"
+  assert! \-> p.permissions.is_empty ()
+  open = panel_of "about:blank" None (&(SiteSettings::default ())) false
+  assert! \-> open.host.is_none () && open.javascript && open.cookies.contains "allowed"
+
+test "switches are stored per host, keep the other settings, and revoking asks again"
+  program = round_trip.provide_layer (crate::state::temp_file_layer ())
+  case on_tokio program of
+    Exit::Success got -> assert_eq! \-> got \-> (.to_vec ([.to_string "a.test", .to_string "b.test"]), .to_vec ([.to_string "a.test"]), crate::permissions::Decision::Prompt, true, 1.5, false)
+    Exit::Failure cause -> panic! \-> "site panel round trip failed: #{cause:?}"

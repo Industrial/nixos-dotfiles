@@ -1,0 +1,20 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>COOKIE-LOADING</title></head>
+<body>
+<p>Clear site data (src/sitepanel.vlt): cookie.html?set stores a cookie and a
+localStorage item, then drops ?set from the address; the title says what the
+page finds: COOKIE-SET (both), COOKIE-NONE (neither), else FAIL-.
+(vm-test.nix: cleared from the site panel, the reload reads COOKIE-NONE.)</p>
+<script>
+  if (location.search === "?set") {
+    document.cookie = "vwb=1; max-age=3600; path=/; secure; samesite=lax";
+    localStorage.setItem("vwb", "1");
+    history.replaceState(null, "", "cookie.html");
+  }
+  const cookie = document.cookie.split("; ").includes("vwb=1");
+  const stored = localStorage.getItem("vwb") === "1";
+  document.title = cookie && stored ? "COOKIE-SET" : !cookie && !stored ? "COOKIE-NONE" : `FAIL-cookie-${cookie}-storage-${stored}`;
+</script>
+</body>
+</html>
