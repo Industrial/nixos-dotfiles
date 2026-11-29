@@ -543,6 +543,15 @@ fn persistent_session() -> NetworkSession {
     if let Some(manager) = session.website_data_manager() {
         manager.set_favicons_enabled(true);
     }
+    // Cookies stay in memory unless given a file: without it no site stays
+    // logged in across a restart, "keep me logged in" or not (#488).
+    if let Some(cookies) = session.cookie_manager() {
+        let file = std::path::Path::new(&data).join("cookies.sqlite");
+        cookies.set_persistent_storage(
+            &file.to_string_lossy(),
+            webkit6::CookiePersistentStorage::Sqlite,
+        );
+    }
     // Intelligent Tracking Prevention, always; the third-party cookie rule
     // is the program's (Configure, sitepanel::cookie_policy).
     session.set_itp_enabled(true);
