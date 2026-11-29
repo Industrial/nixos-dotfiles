@@ -1,0 +1,36 @@
+{
+  "checksum": "00000000000000000000000000000000",
+  "roots": {
+    "bookmark_bar": {
+      "children": [
+        { "id": "5", "name": "Chrome Test", "type": "url", "url": "https://chrome.test/" },
+        {
+          "children": [
+            { "id": "7", "name": "Work A", "type": "url", "url": "https://work.test/a" },
+            {
+              "children": [{ "id": "9", "name": "Work B", "type": "url", "url": "https://work.test/b" }],
+              "id": "8",
+              "name": "Deeper",
+              "type": "folder"
+            }
+          ],
+          "id": "6",
+          "name": "Work",
+          "type": "folder"
+        },
+        { "id": "10", "name": "Settings", "type": "url", "url": "chrome://settings/" }
+      ],
+      "id": "1",
+      "name": "Bookmarks bar",
+      "type": "folder"
+    },
+    "other": {
+      "children": [{ "id": "11", "name": "News", "type": "url", "url": "https://news.test/" }],
+      "id": "2",
+      "name": "Other bookmarks",
+      "type": "folder"
+    },
+    "synced": { "children": [], "id": "3", "name": "Mobile bookmarks", "type": "folder" }
+  },
+  "version": 1
+}

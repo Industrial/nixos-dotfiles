@@ -54,6 +54,7 @@ voltaic!(downloads);
 voltaic!(history);
 voltaic!(session);
 voltaic!(bookmarks);
+voltaic!(import);
 voltaic!(suggest);
 voltaic!(pagetools);
 voltaic!(errorpages);

@@ -1,0 +1,12 @@
+{
+  "roots": {
+    "bookmark_bar": {
+      "children": [{ "id": "5", "name": "G", "type": "url", "url": "https://g.test/" }],
+      "id": "1",
+      "name": "Bookmarks bar",
+      "type": "folder"
+    },
+    "other": { "children": [], "id": "2", "name": "Other bookmarks", "type": "folder" }
+  },
+  "version": 1
+}

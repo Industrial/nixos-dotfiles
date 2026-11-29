@@ -16,8 +16,8 @@
 --            unfolder?id=F (the folder goes; what it held moves up to its
 --            parent)
 --
--- Only web pages and files are bookmarked (history::recorded). Import is
--- #500.
+-- Only web pages and files are bookmarked (history::recorded). Import from
+-- other browsers is src/import.vlt (vwb:import).
 
 import std::collections::BTreeSet
 import std::sync::Arc
