@@ -46,6 +46,8 @@ rust """
       Choice(&'static [&'static str]),
       /// On or off (true / false).
       Toggle,
+      /// A whole number (0 or more); empty is "not set".
+      Number,
   }
 
   /// One user setting as the page edits it.
@@ -66,12 +68,13 @@ rust """
   /// third-party cookies, HTTPS-only) to every open view. Hardware
   /// acceleration needs a restart: WebKit picks the compositing mode for a
   /// web process when it starts.
-  pub const FIELDS: [Field; 9] = [
+  pub const FIELDS: [Field; 10] = [
       Field { key: "homepage", label: "Homepage", help: "The address a new window or tab opens. Empty: about:blank.", env: "VWEBBROWSER_HOMEPAGE", widget: Widget::Text, live: true },
       Field { key: "search_template", label: "Search", help: "Where text typed in the address bar is searched; the query goes in place of", env: "VWEBBROWSER_SEARCH_TEMPLATE", widget: Widget::Text, live: true },
       Field { key: "https_only", label: "HTTPS only", help: "Load plain http pages as https; a site without https asks first.", env: "VWEBBROWSER_HTTPS_ONLY", widget: Widget::Toggle, live: true },
       Field { key: "block_third_party_cookies", label: "Block third-party cookies", help: "Refuse every cookie set by a site other than the page's own.", env: "VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES", widget: Widget::Toggle, live: true },
       Field { key: "clear_on_exit", label: "Clear site data on exit", help: "Remove cookies, storage and caches when the browser exits, except for sites marked keep me logged in.", env: "VWEBBROWSER_CLEAR_ON_EXIT", widget: Widget::Toggle, live: true },
+      Field { key: "unload_after_minutes", label: "Unload background tabs after (minutes)", help: "A tab not selected for this long gives its memory back, unless it plays audio or holds form input; it reloads when selected. 0: never.", env: "VWEBBROWSER_UNLOAD_AFTER_MINUTES", widget: Widget::Number, live: true },
       Field { key: "download_dir", label: "Download folder", help: "An absolute path. Empty: the XDG download folder.", env: "VWEBBROWSER_DOWNLOAD_DIR", widget: Widget::Path, live: true },
       Field { key: "download_ask", label: "Ask where to save each download", help: "Open a save dialog, starting in the download folder.", env: "VWEBBROWSER_DOWNLOAD_ASK", widget: Widget::Toggle, live: true },
       Field { key: "developer_extras", label: "Developer tools", help: "The web inspector on every page (F12 turns it on for the session).", env: "VWEBBROWSER_DEVELOPER_EXTRAS", widget: Widget::Toggle, live: true },
@@ -142,6 +145,7 @@ rust """
           "block_third_party_cookies" => on_off(s.block_third_party_cookies),
           "https_only" => on_off(s.https_only),
           "clear_on_exit" => on_off(s.clear_on_exit),
+          "unload_after_minutes" => s.unload_after_minutes.to_string(),
           _ => String::new(),
       }
   }
@@ -158,6 +162,7 @@ rust """
           "block_third_party_cookies" => p.block_third_party_cookies.map(on_off),
           "https_only" => p.https_only.map(on_off),
           "clear_on_exit" => p.clear_on_exit.map(on_off),
+          "unload_after_minutes" => p.unload_after_minutes.map(|n| n.to_string()),
           _ => None,
       }
   }
@@ -202,6 +207,12 @@ rust """
           "block_third_party_cookies" => p.block_third_party_cookies = toggle(v)?,
           "https_only" => p.https_only = toggle(v)?,
           "clear_on_exit" => p.clear_on_exit = toggle(v)?,
+          "unload_after_minutes" => {
+              p.unload_after_minutes = match given {
+                  None => None,
+                  Some(n) => Some(n.parse::<u64>().map_err(|_| "A whole number of minutes; 0 never unloads.".to_string())?),
+              };
+          }
           _ => return Err("Not a setting.".to_string()),
       }
       Ok(())
@@ -297,7 +308,7 @@ rust """
       let mut out = String::from(HEADER);
       for f in FIELDS.iter() {
           if let Some(v) = set_by(p, f.key) {
-              let value = if f.widget == Widget::Toggle { v } else { quoted(&v) };
+              let value = if matches!(f.widget, Widget::Toggle | Widget::Number) { v } else { quoted(&v) };
               out.push_str(f.key);
               out.push_str(" = ");
               out.push_str(&value);
@@ -415,6 +426,13 @@ rust """
               attrs.push(attr("placeholder", &shown(base, f.key)));
               void("input", attrs)
           }
+          Widget::Number => {
+              attrs.push(attr("type", "number"));
+              attrs.push(attr("min", "0"));
+              attrs.push(attr("value", &value));
+              attrs.push(attr("placeholder", &shown(base, f.key)));
+              void("input", attrs)
+          }
           Widget::Choice(options) => el("select", attrs, options.iter().map(|o| option(o, o, *o == value)).collect()),
           Widget::Toggle => el("select", attrs, vec![option("true", "On", value == "true"), option("false", "Off", value == "false")]),
       };
@@ -511,13 +529,22 @@ html_of store = page_of store (&(resolved (&store.files) (&store.vars) |> .unwra
 
 test "every editable setting has a field; filter_dir (environment only) has none"
   keys = FIELDS |> .iter |> .map (\f -> f.key) |> .collect : Vec<&str>
-  assert_eq! \-> keys.len () \-> 9
+  assert_eq! \-> keys.len () \-> 10
   assert! \-> !keys.contains (&"filter_dir")
   store = store_of (vars ()) (Vec::new ())
   html = html_of (&store)
   assert! \-> html.contains "<title>Settings</title>"
   assert! \-> html.contains "action=\"vwb-action:settings/save\""
   assert! \-> !html.contains "filter_dir"
+
+test "the unload delay saves as a bare number, and anything but a whole number is refused"
+  store = store_of (vars ()) (Vec::new ())
+  saved = save (&store) (&(args_of (.to_vec ([("unload_after_minutes", "5")])))) (&(defaults ()))
+  assert! \-> saved.form.saved
+  assert_eq! \-> (saved.settings |> .expect "settings after a save").unload_after_minutes \-> 5
+  assert! \-> (user_text (&store) |> .unwrap_or_default).contains "\nunload_after_minutes = 5\n"
+  bad = save (&store) (&(args_of (.to_vec ([("unload_after_minutes", "soon")])))) (&(defaults ()))
+  assert! \-> !bad.form.saved
 
 test "save writes the user file, which reads back to the settings now in effect"
   store = store_of (vars ()) (Vec::new ())
