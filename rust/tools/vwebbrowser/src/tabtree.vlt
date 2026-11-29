@@ -12,7 +12,7 @@
 -- parent's child list (or the roots).
 
 import std::collections::BTreeMap
-import crate::ui::TabId
+import crate::ui::{DropPlace, TabId}
 
 -- One tab's place in the tree.
 export data Node { export parent Option<TabId>, export children Vec<TabId> }
@@ -340,6 +340,24 @@ move_tab tree id parent index =
     index
   out = unlisted tree node.parent id
   Ok (relisted (&out) parent id slot)
+
+-- Where a drop at `place` against `target` (None: the empty area below the
+-- rows) puts a tab, as move_tab's parent and index: in front of or after
+-- `target` among its siblings, last among its children, or last among the
+-- roots. None when `target` is not in the tree.
+export drop_slot : &TabTree -> Option<TabId> -> DropPlace -> Option<(Option<TabId>, usize)>
+drop_slot tree target place = case target of
+  None -> Some ((None, tree.roots.len ()))
+  Some t -> slot_at tree t place
+
+slot_at : &TabTree -> TabId -> DropPlace -> Option<(Option<TabId>, usize)>
+slot_at tree target place =
+  index = (index_in_parent tree target)?
+  parent = parent_of tree target
+  case place of
+    DropPlace::Before -> Some ((parent, index))
+    DropPlace::After -> Some ((parent, index + 1))
+    DropPlace::Into -> Some ((Some target, (children_of tree target).len ()))
 
 -- Tests.
 
@@ -729,3 +747,19 @@ test "move_tab under itself or a descendant is a Cycle; unknown tabs are refused
   assert_eq! \-> (TreeError::Cycle (tab 3)).to_string () \-> .to_string "tab 3 cannot move under itself or its own descendants"
   -- refused moves leave the tree as it was
   assert_eq! \-> t \-> sample ()
+
+test "drop_slot: before, into and after a row; the empty area is the end of the roots"
+  t = sample ()
+  assert_eq! \-> drop_slot (&t) (Some (tab 4)) DropPlace::Before \-> Some ((Some (tab 1), 1))
+  assert_eq! \-> drop_slot (&t) (Some (tab 4)) DropPlace::After \-> Some ((Some (tab 1), 2))
+  assert_eq! \-> drop_slot (&t) (Some (tab 1)) DropPlace::Into \-> Some ((Some (tab 1), 2))
+  assert_eq! \-> drop_slot (&t) (Some (tab 2)) DropPlace::Before \-> Some ((None, 1))
+  assert_eq! \-> drop_slot (&t) None DropPlace::After \-> Some ((None, 2))
+  assert_eq! \-> drop_slot (&t) (Some (tab 99)) DropPlace::Into \-> None
+  -- dropping 2 before 1 makes it the first root; 5 into 2 its child
+  (p, i) = (drop_slot (&t) (Some (tab 1)) DropPlace::Before).unwrap ()
+  a = (move_tab (&t) (tab 2) p i).unwrap ()
+  assert_eq! \-> roots (&a) \-> tabs (.to_vec ([2, 1]))
+  (q, j) = (drop_slot (&a) (Some (tab 2)) DropPlace::Into).unwrap ()
+  b = (move_tab (&a) (tab 5) q j).unwrap ()
+  assert_eq! \-> depth_first (&b) \-> tabs (.to_vec ([2, 5, 1, 3, 4]))

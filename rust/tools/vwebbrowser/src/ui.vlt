@@ -112,6 +112,15 @@ export data TabRow { export id TabId, export depth usize, export title String, e
 export data TreeSnapshot { export rows Vec<TabRow>, export selected Option<TabId> }
   deriving (Debug, Clone, PartialEq)
 
+-- Where a tab dragged in the sidebar was dropped, against the row under the
+-- pointer: in front of it (its upper third), onto it as its last child (the
+-- middle) or after it (the lower third).
+export data DropPlace
+  = Before
+  | Into
+  | After
+  deriving (Debug, Clone, Copy, PartialEq, Eq)
+
 -- What the program asks of the window.
 --
 --   OpenTab        a new web view for `id`, loading `url` when `load` (a
@@ -290,6 +299,10 @@ export data UiCmd
 -- address (the interstitial offers it when the https load fails).
 -- ExitDataCleared answers ClearOnExit: how many of WebKit's site records
 -- were removed and kept, or why it failed.
+--
+-- Tab tree: MoveRequested is a tab dragged in the sidebar and dropped at
+-- `place` against the row `target` (None: the empty area below the rows,
+-- which means the end of the top-level tabs).
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -350,6 +363,7 @@ export data UiEvent
   | SiteDataCleared { host String, removed usize, error Option<String> }
   | HttpsUpgraded { tab TabId, from String }
   | ExitDataCleared { removed usize, kept usize, error Option<String> }
+  | MoveRequested { tab TabId, target Option<TabId>, place DropPlace }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all

@@ -49,7 +49,7 @@ import crate::errorpages::Answer
 import crate::settings::{HwAccel, Settings}
 import crate::state::{StateEnv, StateError}
 import crate::tabtree::TabTree
-import crate::ui::{PermissionKind, TabId, TabRow, TreeSnapshot, Ui, UiCmd, UiEvent, UiEvents, ViewConfig, ZoomStep}
+import crate::ui::{DropPlace, PermissionKind, TabId, TabRow, TreeSnapshot, Ui, UiCmd, UiEvent, UiEvents, ViewConfig, ZoomStep}
 import crate::permissions::{Ask, Decision}
 
 -- One tab: what the sidebar shows of it, and its navigation machine with the
@@ -266,6 +266,10 @@ with_info st id info =
   tabs.insert id info
   State { tree = st.tree.clone (), tabs, selected = st.selected, closed = st.closed.clone () }
 
+-- `st` with `tree` in place of its tree.
+with_tree : &State -> TabTree -> State
+with_tree st tree = State { tree, tabs = st.tabs.clone (), selected = st.selected, closed = st.closed.clone () }
+
 -- The tree as session rows, in sidebar order.
 export session_of : &State -> Vec<SessionTab>
 session_of st = crate::tabtree::positions (&st.tree) |> .into_iter |> .map (\p -> session_tab st p.0 p.1) |> .collect
@@ -478,6 +482,30 @@ select_tab id =
     let shown = ~shown(next, id);
     ~commit(shown);
     Flow::Continue
+
+-- A tab dragged in the sidebar: moved, with its subtree, to where it was
+-- dropped (tabtree::drop_slot, tabtree::move_tab), and the tree redrawn. A
+-- drop under its own subtree, or against a row that closed meanwhile, is
+-- logged at debug and changes nothing.
+moved : TabId -> Option<TabId> -> DropPlace -> Effect<Flow, TabsError, TabsEnv>
+moved id target place =
+  effect!
+    let st = ~now();
+    let _ = info_of(&st, id)?;
+    let slot = crate::tabtree::drop_slot(&st.tree, target, place);
+    ~moved_to(st, id, slot)
+
+moved_to : State -> TabId -> Option<(Option<TabId>, usize)> -> Effect<Flow, TabsError, TabsEnv>
+moved_to st id slot = case slot of
+  None -> debug_on ("not moving tab #{id.id}: its drop target is not open")
+  Some s ->
+    result = crate::tabtree::move_tab (&st.tree) id s.0 s.1
+    relocated st id result
+
+relocated : State -> TabId -> Result<TabTree, crate::tabtree::TreeError> -> Effect<Flow, TabsError, TabsEnv>
+relocated st id result = case result of
+  Ok tree -> (commit (with_tree (&st) tree)).map (\_ -> Flow::Continue)
+  Err e -> debug_on ("not moving tab #{id.id}: #{e}")
 
 -- Ctrl+Tab / Ctrl+Shift+Tab.
 cycle : bool -> Effect<Flow, TabsError, TabsEnv>
@@ -1613,6 +1641,7 @@ handle event = case event of
   UiEvent::SiteDataCleared { host, removed, error } -> site_cleared host removed error
   UiEvent::HttpsUpgraded { tab, from } -> https_upgraded tab from
   UiEvent::ExitDataCleared { .. } -> debug_on (.to_string "a clear-on-exit answer while running; ignored")
+  UiEvent::MoveRequested { tab, target, place } -> moved tab target place
 
 -- An event that failed: dropped (stale tab, silent machine) or, when the
 -- window refused a command, the end of the program.

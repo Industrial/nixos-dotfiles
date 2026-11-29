@@ -754,6 +754,19 @@ test "the session is saved before the program quits: the whole tree, in one tran
 child_of : u64 -> u64 -> UiEvent
 child_of parent n = UiEvent::ChildRequested { parent = tab parent, nonce = n, uri = "https://child.example/#{n}" }
 
+test "a tab dropped before a top-level tab moves there with its subtree; a drop under itself changes nothing"
+  before = UiEvent::MoveRequested { tab = tab 4, target = Some (tab 1), place = crate::ui::DropPlace::Before }
+  into = UiEvent::MoveRequested { tab = tab 3, target = Some (tab 4), place = crate::ui::DropPlace::Into }
+  cycle = UiEvent::MoveRequested { tab = tab 4, target = Some (tab 3), place = crate::ui::DropPlace::Into }
+  r = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([child_of 1 2, child_of 1 3, UiEvent::NewTabRequested, before, into, cycle, UiEvent::WindowClosed]))))
+  assert_exit_success (&r.exit) (&())
+  all = renders (&r)
+  -- 1 [2 3], 4  ->  4, 1 [2 3]  ->  4 [3], 1 [2]; then 4 under its child 3 is refused
+  n = all.len ()
+  assert_eq! \-> shape (&(all[n - 2])) \-> .to_vec ([(4, 0), (1, 0), (2, 1), (3, 1)])
+  assert_eq! \-> shape (&(all[n - 1])) \-> .to_vec ([(4, 0), (3, 1), (1, 0), (2, 1)])
+  assert! \-> logged (&r) "cannot move under itself"
+
 test "Ctrl+Shift+T reopens the last closed tab at its index under its parent, selected and loading"
   r = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([child_of 1 2, child_of 1 3, UiEvent::CloseRequested (tab 2), UiEvent::ReopenClosedRequested, UiEvent::WindowClosed]))))
   assert_exit_success (&r.exit) (&())
