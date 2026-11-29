@@ -612,16 +612,11 @@ in
       tls_title = "Certificate problem: ${untrusted}"
 
       def wait_tls_page() -> None:
-          # WebKit at times reports the refused certificate as a cancelled
-          # load, and nothing shows (follow-up issue): Ctrl+R until it does.
-          for _ in range(4):
-              try:
-                  retry(lambda _last: title() == tls_title, 30)
-                  return
-              except Exception:
-                  client.execute("echo " + shlex.quote(f"no TLS page yet ({title()}); reloading") + " >&2")
-                  key("ctrl+r")
-          wait_title(tls_title, timeout=30)
+          # On the first load, with no reload (#532). A load WebKit reports
+          # as cancelled by no one is tried once more by the browser; the
+          # log says so, and the test prints it.
+          wait_title(tls_title, timeout=60)
+          client.execute(f"grep 'was interrupted' {vwb_log} >&2")
 
       with subtest("an untrusted certificate shows the TLS page; Proceed loads the site, for this session only"):
           as_alice_sql("delete from session_tabs")
