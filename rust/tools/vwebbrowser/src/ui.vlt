@@ -235,6 +235,8 @@ export data DropPlace
 --                  replacing that group's last one; other groups keep
 --                  theirs) on every view, open and future. Applies from
 --                  each view's next load on
+--   CosmeticDone   the host of a CosmeticWanted has its content: its held
+--                  navigations go ahead, and it is not asked for again
 --   Quit           close the window and end the GTK main loop
 export data UiCmd
   = OpenTab { id TabId, url String, load bool }
@@ -280,6 +282,7 @@ export data UiCmd
   | AllowHttp String
   | ClearOnExit (Vec<String>)
   | SetUserContent { group String, items Vec<UserContent> }
+  | CosmeticDone String
   | Quit
   deriving (Debug, Clone, PartialEq)
 
@@ -375,6 +378,11 @@ export data UiCmd
 -- Unloading: AudioChanged is whether the tab's page is playing audio now.
 -- Unloaded and UnloadDeclined answer UnloadTab. IdleTick is the Tabs
 -- service's own: its schedule sends one every tabs::IDLE_TICK_SECS.
+--
+-- CosmeticWanted: a page of this host (http/https) is about to load for the
+-- first time this session. Its navigation is held until CosmeticDone (or
+-- the edge's timeout), so the host's scriptlets and procedural filters
+-- (cosmetic.vlt) are on the page from its first load.
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -449,6 +457,7 @@ export data UiEvent
   | UnloadDeclined TabId
   | IdleTick
   | UserContentPoll
+  | CosmeticWanted String
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all

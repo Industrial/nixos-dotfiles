@@ -213,11 +213,11 @@ for_host cosmetic host on =
 import id_effect::{Exit, run_test}
 
 #[cfg(test)]
-const TEST_LIST : &str = "site.test##+js(set, vwbAd, false)\nsite.test##+js(trusted-set-constant, vwbAd, 1)\nsite.test#?#p.sponsor:has-text(Sponsored)\n||tracker.test^\n"
+export const TEST_LIST : &str = "site.test##+js(set, vwbAd, false)\nsite.test##+js(trusted-set-constant, vwbAd, 1)\nsite.test#?#p.sponsor:has-text(Sponsored)\n||tracker.test^\n"
 
 -- set-constant (alias set), and a trusted-only scriptlet no list may use.
 #[cfg(test)]
-const TEST_SCRIPTLETS : &str = "[{\"name\":\"set-constant.js\",\"aliases\":[\"set.js\"],\"kind\":{\"mime\":\"application/javascript\"},\"content\":\"ZnVuY3Rpb24gc2V0Q29uc3RhbnQoY2hhaW4sIHZhbHVlKSB7IHdpbmRvdy52d2JTZXQgPSBbY2hhaW4sIHZhbHVlXTsgfQ==\"},{\"name\":\"trusted-set-constant.js\",\"kind\":{\"mime\":\"application/javascript\"},\"content\":\"ZnVuY3Rpb24gdHJ1c3RlZFNldENvbnN0YW50KGNoYWluLCB2YWx1ZSkge30=\",\"permission\":1}]"
+export const TEST_SCRIPTLETS : &str = "[{\"name\":\"set-constant.js\",\"aliases\":[\"set.js\"],\"kind\":{\"mime\":\"application/javascript\"},\"content\":\"ZnVuY3Rpb24gc2V0Q29uc3RhbnQoY2hhaW4sIHZhbHVlKSB7IHdpbmRvdy52d2JTZXQgPSBbY2hhaW4sIHZhbHVlXTsgfQ==\"},{\"name\":\"trusted-set-constant.js\",\"kind\":{\"mime\":\"application/javascript\"},\"content\":\"ZnVuY3Rpb24gdHJ1c3RlZFNldENvbnN0YW50KGNoYWluLCB2YWx1ZSkge30=\",\"permission\":1}]"
 
 #[cfg(test)]
 test_dir : &str -> bool -> String
