@@ -22,6 +22,14 @@
   fetchFromGitHub,
   runCommand,
   nodejs,
+  hunspellDicts,
+  # Spell checking (spell_check / spell_languages, src/settings.vlt): WebKit
+  # checks through enchant, whose hunspell provider reads
+  # $XDG_DATA_DIRS/hunspell/<lang>.{aff,dic}. The wrapper appends each
+  # dictionary's share/ there, so they come with the package (nothing is
+  # fetched at run time). Others: `.override { spellDictionaries = [...]; }`,
+  # or a dictionary in ~/.config/enchant/hunspell; spell_languages picks.
+  spellDictionaries ? [hunspellDicts.en_US],
 }: let
   # Ad and tracker blocking (src/blocker.vlt): EasyList and EasyPrivacy,
   # pinned to one commit of the lists' published branch, converted to WebKit
@@ -117,9 +125,10 @@ in
     '';
     preFixup = ''
       gappsWrapperArgs+=(--set-default VWEBBROWSER_FILTER_DIR "$out/share/vwebbrowser/filters")
+      gappsWrapperArgs+=(--suffix XDG_DATA_DIRS : ${lib.makeSearchPath "share" spellDictionaries})
     '';
 
-    passthru = {inherit filterLists ublock scriptletResources;};
+    passthru = {inherit filterLists ublock scriptletResources spellDictionaries;};
 
     meta = {
       description = "A minimal WebKitGTK browser on Voltaic + id_effect";

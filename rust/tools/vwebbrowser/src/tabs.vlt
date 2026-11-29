@@ -191,7 +191,7 @@ export data Flow
 
 -- How web views are set up, from the settings.
 export view_config : &Settings -> ViewConfig
-view_config s = ViewConfig { hardware_acceleration = s.hardware_acceleration == HwAccel::Always, developer_extras = s.developer_extras, block_third_party_cookies = s.block_third_party_cookies, https_only = s.https_only }
+view_config s = ViewConfig { hardware_acceleration = s.hardware_acceleration == HwAccel::Always, developer_extras = s.developer_extras, block_third_party_cookies = s.block_third_party_cookies, https_only = s.https_only, spell_check = s.spell_check, spell_languages = s.spell_languages.clone () }
 
 -- The sidebar's view of `st`.
 export snapshot : &State -> TreeSnapshot

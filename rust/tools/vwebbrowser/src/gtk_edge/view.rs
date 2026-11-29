@@ -372,6 +372,19 @@ pub(super) fn new_settings() -> webkit6::Settings {
     settings
 }
 
+/// Spell checking, on the default web context every view shares: enchant
+/// checks text fields in the listed languages (a language with no installed
+/// dictionary is skipped; the package wrapper adds its dictionaries to
+/// XDG_DATA_DIRS).
+pub(super) fn spelling(config: &ViewConfig) {
+    let Some(context) = webkit6::WebContext::default() else {
+        return;
+    };
+    let languages: Vec<&str> = config.spell_languages.iter().map(String::as_str).collect();
+    context.set_spell_checking_languages(&languages);
+    context.set_spell_checking_enabled(config.spell_check);
+}
+
 pub(super) fn configure(settings: &webkit6::Settings, config: &ViewConfig) {
     settings.set_hardware_acceleration_policy(if config.hardware_acceleration {
         HardwareAccelerationPolicy::Always

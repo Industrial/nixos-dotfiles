@@ -20,8 +20,10 @@ export newtype TabId = TabId { export id u64 }
 -- How every web view is set up, from the Settings (sent once, at start).
 -- `block_third_party_cookies` is the session's cookie policy, for every
 -- site alike. `https_only`: plain http page loads are loaded as https
--- (privacy.vlt), except for the hosts AllowHttp let through.
-export data ViewConfig { export hardware_acceleration bool, export developer_extras bool, export block_third_party_cookies bool, export https_only bool }
+-- (privacy.vlt), except for the hosts AllowHttp let through. `spell_check`
+-- in `spell_languages` (dictionary names, en_US): the web context's spell
+-- checker, for every view's text fields.
+export data ViewConfig { export hardware_acceleration bool, export developer_extras bool, export block_third_party_cookies bool, export https_only bool, export spell_check bool, export spell_languages Vec<String> }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- A content-blocker list for the window's filter store: the JSON file and

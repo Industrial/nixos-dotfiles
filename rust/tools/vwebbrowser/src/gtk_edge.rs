@@ -395,6 +395,7 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
         UiCmd::FocusAddress => focus_address(&w.entry),
         UiCmd::Configure(config) => {
             view::configure_all(&shared, &config);
+            view::spelling(&config);
             sitepanel::cookie_policy(&session(reg), config.block_third_party_cookies);
         }
         UiCmd::LoadFilters(lists) => view::load_filters(&shared, lists),
