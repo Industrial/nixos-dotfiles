@@ -661,6 +661,16 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_close(move |_| t.emit(&s, UiEvent::PageClosed));
 
+    // A beforeunload asking the user: WebKit's default dialog shows it (the
+    // handler returns false), and the program stops waiting on the page.
+    let (t, s) = (tag.clone(), shared.clone());
+    view.connect_script_dialog(move |_, dialog| {
+        if dialog.dialog_type() == webkit6::ScriptDialogType::BeforeUnloadConfirm {
+            t.emit(&s, UiEvent::CloseAsked);
+        }
+        false
+    });
+
     // Back and Forward follow the view's history. webkit6 0.6.1 does not
     // bind the list's `changed`, so it is connected by name.
     if let Some(list) = view.back_forward_list() {

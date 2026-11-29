@@ -306,6 +306,11 @@ fn command(reg: &mut Registry, cmd: UiCmd) {
             }
         }
         UiCmd::AdoptChild { nonce, id } => adopt(reg, w, nonce, id),
+        UiCmd::TryClose(tab) => match view_of(reg, tab) {
+            // The page's beforeunload runs; its `close` is PageClosed.
+            Some(view) => view.try_close(),
+            None => shared.outbox.emit(UiEvent::PageClosed(tab)),
+        },
         UiCmd::CloseTab(tab) => {
             if let Some(view) = reg.tabs.remove(&tab) {
                 shared.tags.borrow_mut().remove(&view);

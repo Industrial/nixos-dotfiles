@@ -303,7 +303,7 @@ test "three levels: closing the middle tab promotes its children and selects its
   c2 = UiEvent::ChildRequested { parent = tab 1, nonce = 1, uri = s "about:blank" }
   c3 = UiEvent::ChildRequested { parent = tab 2, nonce = 2, uri = s "about:blank" }
   c4 = UiEvent::ChildRequested { parent = tab 2, nonce = 3, uri = s "about:blank" }
-  r = ran (scenario (.to_vec ([c2, c3, c4, UiEvent::SelectRequested (tab 2), UiEvent::CloseRequested (tab 2), UiEvent::WindowClosed])))
+  r = ran (scenario (.to_vec ([c2, c3, c4, UiEvent::SelectRequested (tab 2), UiEvent::CloseRequested (tab 2), UiEvent::PageClosed (tab 2), UiEvent::WindowClosed])))
   assert_exit_success (&r.exit) (&())
   all = renders (&r)
   before = all[all.len () - 2].clone ()
@@ -315,12 +315,48 @@ test "three levels: closing the middle tab promotes its children and selects its
   assert_eq! \-> r.sent[at + 1] \-> UiCmd::Select (tab 3)
 
 test "closing the last tab sends Quit and the root succeeds, with no WindowClosed"
-  r = ran (scenario (.to_vec ([UiEvent::CloseRequested (tab 1), UiEvent::TitleChanged (tab 1) (s "never handled")])))
+  r = ran (scenario (.to_vec ([UiEvent::CloseRequested (tab 1), UiEvent::PageClosed (tab 1), UiEvent::TitleChanged (tab 1) (s "never handled")])))
   assert_exit_success (&r.exit) (&())
   n = r.sent.len ()
   assert_eq! \-> r.sent[n - 3] \-> UiCmd::CloseTab (tab 1)
   assert_eq! \-> r.sent[n - 2] \-> UiCmd::ClearOnExit (Vec::new ())
   assert_eq! \-> r.sent[n - 1] \-> UiCmd::Quit
+
+test "closing a tab asks its page first: TryClose, and the tab stays until PageClosed"
+  r = ran (scenario (.to_vec ([UiEvent::NewTabRequested, UiEvent::CloseRequested (tab 2), UiEvent::CloseRequested (tab 2), UiEvent::TitleChanged (tab 2) (s "Still open"), UiEvent::PageClosed (tab 2), UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  tries = r.sent |> .iter |> .filter (\c -> **c == UiCmd::TryClose (tab 2)) |> .count
+  assert_eq! \-> tries \-> 1
+  asked = r.sent |> .iter |> .position (\c -> *c == UiCmd::TryClose (tab 2)) |> .expect "TryClose 2 was sent"
+  dropped = r.sent |> .iter |> .position (\c -> *c == UiCmd::CloseTab (tab 2)) |> .expect "CloseTab 2 was sent"
+  assert! \-> asked < dropped
+  -- still open (retitled) between the request and the page's answer
+  retitled = renders (&r) |> .iter |> .any (\snap -> snap.rows |> .iter |> .any (\row -> row.title == "Still open"))
+  assert! \-> retitled
+  assert_eq! \-> shape (&(last_render (&r))) \-> .to_vec ([(1, 0)])
+  assert! \-> logged (&r) "waiting for its page to close already"
+
+test "a hung page is closed after CLOSE_TIMEOUT_SECS: the last tab closing ends the program"
+  r = ran (scenario (.to_vec ([UiEvent::CloseRequested (tab 1)])))
+  assert_exit_success (&r.exit) (&())
+  n = r.sent.len ()
+  assert_eq! \-> r.sent[n - 4] \-> UiCmd::TryClose (tab 1)
+  assert_eq! \-> r.sent[n - 3] \-> UiCmd::CloseTab (tab 1)
+  -- the root's last steps still run: clear-on-exit, then Quit
+  assert_eq! \-> r.sent[n - 2] \-> UiCmd::ClearOnExit (Vec::new ())
+  assert_eq! \-> r.sent[n - 1] \-> UiCmd::Quit
+  assert! \-> logged (&r) "did not answer its close in 10 s"
+
+test "a page that asked the user keeps its tab: the watchdog stands down and a cancel changes nothing"
+  r = ran (scenario (.to_vec ([UiEvent::NewTabRequested, UiEvent::CloseRequested (tab 2), UiEvent::CloseAsked (tab 2), UiEvent::CloseOverdue (tab 2), UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> !(r.sent.contains (&(UiCmd::CloseTab (tab 2))))
+  assert! \-> !(logged (&r) "did not answer")
+  -- asked again later, the page is asked again
+  again = ran (scenario (.to_vec ([UiEvent::NewTabRequested, UiEvent::CloseRequested (tab 2), UiEvent::CloseAsked (tab 2), UiEvent::CloseRequested (tab 2), UiEvent::PageClosed (tab 2), UiEvent::WindowClosed])))
+  tries = again.sent |> .iter |> .filter (\c -> **c == UiCmd::TryClose (tab 2)) |> .count
+  assert_eq! \-> tries \-> 2
+  assert! \-> again.sent.contains (&(UiCmd::CloseTab (tab 2)))
 
 test "Ctrl+Tab and Ctrl+Shift+Tab follow depth-first order and wrap"
   c2 = UiEvent::ChildRequested { parent = tab 1, nonce = 1, uri = s "about:blank" }
@@ -792,14 +828,14 @@ test "Back and Forward follow the tab's history: SetHistory for an open tab, not
   assert_eq! \-> history \-> .to_vec ([UiCmd::SetHistory { tab = tab 1, back = true, forward = false }, UiCmd::SetHistory { tab = tab 1, back = false, forward = false }])
 
 test "Ctrl+Shift+T reopens the last closed tab at its index under its parent, selected and loading"
-  r = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([child_of 1 2, child_of 1 3, UiEvent::CloseRequested (tab 2), UiEvent::ReopenClosedRequested, UiEvent::WindowClosed]))))
+  r = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([child_of 1 2, child_of 1 3, UiEvent::CloseRequested (tab 2), UiEvent::PageClosed (tab 2), UiEvent::ReopenClosedRequested, UiEvent::WindowClosed]))))
   assert_exit_success (&r.exit) (&())
   assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 4, url = s "https://child.example/2", load = true }))
   assert_eq! \-> selects (&r) |> .last |> .copied \-> Some (tab 4)
   assert_eq! \-> shape (&(last_render (&r))) \-> .to_vec ([(1, 0), (4, 1), (3, 1)])
 
 test "a reopened tab whose parent is gone goes back to the top level at its old index"
-  r = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([child_of 1 2, child_of 1 3, UiEvent::CloseRequested (tab 2), UiEvent::CloseRequested (tab 1), UiEvent::ReopenClosedRequested, UiEvent::ReopenClosedRequested, UiEvent::ReopenClosedRequested, UiEvent::WindowClosed]))))
+  r = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([child_of 1 2, child_of 1 3, UiEvent::CloseRequested (tab 2), UiEvent::PageClosed (tab 2), UiEvent::CloseRequested (tab 1), UiEvent::PageClosed (tab 1), UiEvent::ReopenClosedRequested, UiEvent::ReopenClosedRequested, UiEvent::ReopenClosedRequested, UiEvent::WindowClosed]))))
   assert_exit_success (&r.exit) (&())
   -- tab 1 back first (a root, index 0, before the promoted 3), then tab 2
   -- (its parent 1 is gone: a root at index 0); the third finds nothing
@@ -935,7 +971,7 @@ test "the site's blocking switch is sent before a tab the browser opens starts l
   primed = restored.sent |> .iter |> .position (\c -> *c == UiCmd::SetBlocking { tab = tab 3, enabled = true }) |> .expect "primed"
   woke = restored.sent |> .iter |> .position (\c -> matches!(c, UiCmd::Navigate(t, _) if t.id == 3)) |> .expect "woken"
   assert! \-> primed < woke
-  reopened = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([child_of 1 2, UiEvent::CloseRequested (tab 2), UiEvent::ReopenClosedRequested, UiEvent::WindowClosed]))))
+  reopened = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([child_of 1 2, UiEvent::CloseRequested (tab 2), UiEvent::PageClosed (tab 2), UiEvent::ReopenClosedRequested, UiEvent::WindowClosed]))))
   assert! \-> before_open (&reopened) 1
   assert! \-> before_open (&reopened) 3
 
@@ -1047,7 +1083,7 @@ test "permissions: a navigation denies the waiting request, and a late answer fo
   assert! \-> !(site_json_written (&r)).contains "location"
 
 test "permissions: closing the tab denies its waiting requests before its view goes"
-  r = ran (scenario (.to_vec ([UiEvent::NewTabRequested, asking 2 8 (.to_vec ([PermissionKind::Clipboard])), UiEvent::CloseRequested (tab 2), UiEvent::WindowClosed])))
+  r = ran (scenario (.to_vec ([UiEvent::NewTabRequested, asking 2 8 (.to_vec ([PermissionKind::Clipboard])), UiEvent::CloseRequested (tab 2), UiEvent::PageClosed (tab 2), UiEvent::WindowClosed])))
   assert_exit_success (&r.exit) (&())
   denied = r.sent |> .iter |> .position (\c -> *c == UiCmd::ResolvePermission { nonce = 8, allow = false })
   closed = r.sent |> .iter |> .position (\c -> *c == UiCmd::CloseTab (tab 2))

@@ -129,6 +129,9 @@ export data DropPlace
 --                  loads by a Navigate the first time it is selected)
 --   AdoptChild     the view the edge made for a ChildRequested (stashed
 --                  under `nonce`) is the tab `id` from now on
+--   TryClose       ask the tab's page to close: its beforeunload handler
+--                  runs (WebKit's leave-page dialog, when it asks); the page
+--                  agreeing is PageClosed
 --   CloseTab       drop the tab's view
 --   Navigate, Reload, Stop, GoBack, GoForward: the tab's web view
 --   SetHistory     whether the tab can go back / forward: the Back and
@@ -195,6 +198,7 @@ export data DropPlace
 export data UiCmd
   = OpenTab { id TabId, url String, load bool }
   | AdoptChild { nonce u64, id TabId }
+  | TryClose TabId
   | CloseTab TabId
   | Navigate TabId String
   | Reload TabId
@@ -311,6 +315,12 @@ export data UiCmd
 -- folding (true) or unfolding a tab's branch in the sidebar. HistoryState
 -- is the tab's back-forward list after a change: whether it can go back,
 -- and forward.
+--
+-- Closing: PageClosed is the page agreeing to close (after TryClose, or a
+-- script's window.close()). CloseAsked is the page's beforeunload asking
+-- the user to confirm (the leave-page dialog is up, and the user decides).
+-- CloseOverdue is not the window's: the Tabs service's own watchdog sends
+-- it for a TryClose that got neither answer in time (tabs::CLOSE_TIMEOUT_SECS).
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -374,6 +384,8 @@ export data UiEvent
   | MoveRequested { tab TabId, target Option<TabId>, place DropPlace }
   | CollapseToggled TabId bool
   | HistoryState { tab TabId, can_back bool, can_forward bool }
+  | CloseAsked TabId
+  | CloseOverdue TabId
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all
