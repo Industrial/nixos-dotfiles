@@ -1,0 +1,27 @@
+<!doctype html>
+<!-- Link hints (#497). Two links, top left (labels S and A, in document
+     order); the page logs every keydown it sees into its title, so the VM
+     test can tell which keys reached it: HINTS-READY, then HINTS-<keys>.
+     The right of the page is empty, for click_page(). -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>LOADING</title>
+<style>
+  html, body { margin: 0; height: 100%; font: 24px sans-serif; }
+  a { display: block; width: 12em; padding: 8px; }
+</style>
+</head>
+<body>
+<a href="home.html">home</a>
+<a href="bookmark.html">bookmark</a>
+<script>
+  let seen = "";
+  document.addEventListener("keydown", (e) => {
+    seen += e.key;
+    document.title = "HINTS-" + seen;
+  });
+  document.title = "HINTS-READY";
+</script>
+</body>
+</html>
