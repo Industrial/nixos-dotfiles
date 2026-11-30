@@ -38,6 +38,7 @@ mod internal;
 mod pagetools;
 mod palette;
 mod permissions;
+mod reader;
 mod sidebar;
 mod sitepanel;
 mod suggest;
@@ -129,6 +130,8 @@ struct Widgets {
     /// The bookmark star and its popover.
     star: gtk::Button,
     star_popover: gtk::Popover,
+    /// The reader button: shown while the selected tab's page is readerable.
+    reader: gtk::Button,
     /// The address bar's suggestions.
     dropdown: suggest::Dropdown,
     /// The downloads indicator (hidden while none is active) and its text.
@@ -180,6 +183,8 @@ struct Common {
     downloads: downloads::Downloads,
     /// Which tabs show a bookmarked page (the star).
     stars: bookmarks::Stars,
+    /// Which tabs show a readerable page (the reader button).
+    readers: reader::Readers,
     /// What SetHistory last said per tab: (can go back, can go forward).
     history: RefCell<HashMap<TabId, (bool, bool)>>,
     /// Sign-in requests waiting for the user (and their dialogs).
@@ -422,6 +427,8 @@ fn tab_of(cmd: &UiCmd) -> Option<TabId> {
         | UiCmd::ShowSuggestions { tab, .. }
         | UiCmd::SetZoom { tab, .. }
         | UiCmd::FetchSource { tab, .. }
+        | UiCmd::SetReaderable { tab, .. }
+        | UiCmd::FetchArticle { tab, .. }
         | UiCmd::ShowErrorPage { tab, .. }
         | UiCmd::AskPermission { tab, .. }
         | UiCmd::ShowSitePanel { tab, .. }
@@ -706,6 +713,10 @@ fn command_in(reg: &mut Registry, at: WindowId, cmd: UiCmd) {
         UiCmd::FetchSource { tab, request } => {
             pagetools::fetch_source(&shared, view_of(reg, tab), request)
         }
+        UiCmd::SetReaderable { tab, on } => reader::set(&shared, tab, on),
+        UiCmd::FetchArticle { tab, request } => {
+            reader::fetch_article(&shared, view_of(reg, tab), request)
+        }
         UiCmd::ShowErrorPage { tab, uri, html } => {
             if let Some(view) = view_of(reg, tab) {
                 failures::show(&shared, &view, &uri, &html);
@@ -950,6 +961,7 @@ fn select(reg: &mut Registry, shared: &Rc<Shared>, w: &Widgets, tab: TabId) {
     );
     shared.show_shield(shared.blocking.borrow().is_on(tab));
     bookmarks::show(&w.star, shared.stars.is_on(tab));
+    w.reader.set_visible(shared.readers.is_on(tab));
     shared.show_history(tab);
     permissions::show_for(shared, tab);
 }
@@ -1076,6 +1088,11 @@ fn act(s: &Shared, action: Action) -> bool {
         Action::ZoomOut => s.emit_for_selected(|id| UiEvent::ZoomRequested(id, ZoomStep::Out)),
         Action::ZoomReset => s.emit_for_selected(|id| UiEvent::ZoomRequested(id, ZoomStep::Reset)),
         Action::Source => s.emit_for_selected(UiEvent::SourceRequested),
+        Action::Reader => {
+            if s.selected.get().is_some_and(|t| s.readers.is_on(t)) {
+                s.emit_for_selected(UiEvent::ReaderRequested)
+            }
+        }
         Action::SitePanel => s.emit_for_selected(UiEvent::SitePanelRequested),
         Action::Find => {
             if let Some(w) = s.widgets.get() {
@@ -1206,6 +1223,8 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
         .build();
     // The star: whether the selected tab's page is bookmarked; Ctrl+D.
     let (star, star_popover) = bookmarks::star();
+    // The reader button: the page's article (reader.rs); Ctrl+Alt+R.
+    let reader = reader::button();
     let entry = gtk::Entry::builder()
         .hexpand(true)
         .placeholder_text("Search or enter an address")
@@ -1227,6 +1246,7 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
     toolbar.append(site.button());
     toolbar.append(&entry);
     toolbar.append(&star);
+    toolbar.append(&reader);
     // The container menu (hidden with none configured); the shield stays
     // the last button (the VM test clicks it at the top right).
     let containers = containers::Menu::build();
@@ -1270,6 +1290,8 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
     downloads.connect_clicked(move |_| s.outbox.emit(UiEvent::DownloadsRequested));
     let s = Rc::clone(shared);
     star.connect_clicked(move |_| s.emit_for_selected(UiEvent::BookmarkRequested));
+    let s = Rc::clone(shared);
+    reader.connect_clicked(move |_| s.emit_for_selected(UiEvent::ReaderRequested));
     // The program stores the switch for the site and answers SetBlocking.
     let s = Rc::clone(shared);
     shield.connect_toggled(move |button| {
@@ -1412,6 +1434,7 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
         shield,
         star,
         star_popover,
+        reader,
         dropdown,
         downloads,
         downloads_label,
@@ -1560,6 +1583,7 @@ pub fn run(launch: app::Launch, args: &[String]) -> ExitCode {
         injection: RefCell::default(),
         cosmetic: RefCell::default(),
         stars: bookmarks::Stars::default(),
+        readers: reader::Readers::default(),
         history: RefCell::default(),
         auths: RefCell::default(),
         permissions: permissions::Pending::default(),
