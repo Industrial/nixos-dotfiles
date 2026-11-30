@@ -21,7 +21,24 @@ and X11 WM class), and the desktop entry is named after it:
 `hosts/drakkar/configuration.nix`. On the next deploy the links are removed
 and the user's own choice (LibreWolf) is the default again.
 
-## Features (0.2.0)
+## Features (0.3.0)
+
+New in 0.3.0, "usable by others":
+
+- A Flatpak, `io.github.Industrial.vwebbrowser` (see [Flatpak](#flatpak)),
+  and that app id for the GApplication and the desktop entry.
+- Single instance and remote control (a second `vwebbrowser URL` opens a tab in the running one, `--new-window`), multiple windows
+  and private windows, containers with their own cookie jars.
+- The settings page (`vwb:settings`), remappable shortcuts, a command
+  palette and keyboard link hints.
+- Automatic unloading of idle background tabs.
+- Scriptlet and procedural cosmetic filters (uBlock Origin's scriptlets),
+  dark mode for websites, user scripts and styles, spell checking.
+- Import of bookmarks and history from Firefox and Chrome.
+- HTTP sign-in credentials kept off disk, and the TLS first-load retry no
+  longer hangs.
+
+Since 0.1.0 and 0.2.0:
 
 - A tree of tabs: child tabs for `target=_blank`, drag and drop, folding,
   reopen closed tab, and session restore with lazy loading.
@@ -760,7 +777,7 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
   After each step, as the user: `xdg-mime query default`, `gio mime`, and
   `xdg-open` starting the right browser.
 
-## Known gaps (0.2.0)
+## Known gaps (0.3.0)
 
 - **The iframe JavaScript edge.** WebKitGTK's `decide-policy` cannot tell a
   frame's navigation from the page's. A link clicked inside an iframe to a
@@ -777,6 +794,18 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
   preconnect off). The browser retries once by reloading the interrupted
   page, which WebKit does not preconnect (#532, #541). A load cut off
   twice shows "Loading <host> was interrupted" rather than the TLS page.
+- **Not on Flathub yet.** The Flatpak builds and runs, but it has not been
+  submitted (that is the owner's step, from the owner's account). Flathub's
+  linter requires `github.com/Industrial/vwebbrowser` to exist for this app
+  id, and the code lives in this repository. Before submitting, the owner
+  creates that repository or asks Flathub for the `appid-url-not-reachable`
+  exception (`flatpak/lint-exceptions.json`).
+- **The Flatpak was run on drakkar only.** It was run in a private Xvfb, with
+  a page and a download, but not yet on a non-NixOS host. The save dialog
+  and Open / Show in folder use the portals, which that run did not click
+  through.
+- **Flatpak spell checking** uses the GNOME runtime's dictionaries, not the
+  Nix package's `spellDictionaries`.
 
 ## Licence
 
