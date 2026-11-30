@@ -47,6 +47,37 @@
     easyprivacy = filterList "easyprivacy" "sha256-Bo9x6sNCSisGN6stFM2mLkHCw8DCPZbXGCq6NwWhxPA=";
   };
 
+  # uBlock Origin's own lists (#565): "uBlock filters", its quick fixes,
+  # unbreak and privacy lists, from the uAssets repository at one commit.
+  # They carry what defeats YouTube's ads (json-prune / set on the player
+  # response, the trusted-* response rewrites); EasyList has next to none.
+  # Their `!#include`s (filters.txt pulls in filters-2020..2026.txt and
+  # more) are expanded here, one level, as uBlock Origin does; `!#if`
+  # sections are evaluated by the browser (blocker.vlt `preprocessed`).
+  # They are uBlock Origin's trusted lists, and only they may call its
+  # trusted scriptlets (cosmetic.vlt: filters/cosmetic/trusted). uAssets is
+  # GPL-3.0, like this crate. Nothing is fetched at run time.
+  #
+  # The pin is the root flake's `vwebbrowser-uassets` input, read from
+  # flake.lock (a commit and its NAR hash), so vbump's weekly per-input PR
+  # (.github/workflows/vbump.yml) keeps it fresh, built and gated by CI like
+  # every other input. Bump by hand: `nix flake update vwebbrowser-uassets`.
+  uassetsLock = let
+    lock = builtins.fromJSON (builtins.readFile ../../../flake.lock);
+  in
+    lock.nodes.${lock.nodes.root.inputs.vwebbrowser-uassets}.locked;
+  uassets = fetchFromGitHub {
+    inherit (uassetsLock) owner repo rev;
+    hash = uassetsLock.narHash;
+  };
+  uassetsNames = ["filters" "quick-fixes" "unbreak" "privacy"];
+  # The four lists, `!#include`s expanded (uassets-lists.sh, shared with the
+  # Flatpak manifest).
+  uassetsLists = runCommand "vwebbrowser-uassets-${builtins.substring 0 8 uassets.rev}" {} ''
+    bash ${./uassets-lists.sh} ${uassets} $out
+  '';
+  trustedLists = lib.genAttrs (map (n: "ublock-${n}") uassetsNames) (name: "${uassetsLists}/${name}.txt");
+
   # Scriptlets (`##+js(...)`, src/cosmetic.vlt): uBlock Origin's builtin
   # scriptlets at a release tag, converted to adblock resources at build time
   # by scriptlets.mjs (as Brave's packager does). Nothing is fetched at run
@@ -132,11 +163,13 @@ in
     # them unless VWEBBROWSER_FILTER_DIR is set (empty: no blocking).
     postInstall = ''
       $out/bin/vwebbrowser-filtergen $out/share/vwebbrowser/filters \
-        ${lib.concatStringsSep " " (lib.mapAttrsToList (name: list: "${name}=${list}") filterLists)}
+        ${lib.concatStringsSep " " (lib.mapAttrsToList (name: list: "${name}=${list}") (filterLists // trustedLists))}
       # The raw lists and the scriptlets, for the engine the browser loads once
       # at start (src/cosmetic.vlt): its scriptlets and procedural filters.
-      mkdir -p $out/share/vwebbrowser/filters/cosmetic
+      # uBlock Origin's own lists go in trusted/, and only they.
+      mkdir -p $out/share/vwebbrowser/filters/cosmetic/trusted
       ${lib.concatStringsSep "\n" (lib.mapAttrsToList (name: list: "cp ${list} $out/share/vwebbrowser/filters/cosmetic/${name}.txt") filterLists)}
+      ${lib.concatStringsSep "\n" (lib.mapAttrsToList (name: list: "cp ${list} $out/share/vwebbrowser/filters/cosmetic/trusted/${name}.txt") trustedLists)}
       cp ${scriptletResources} $out/share/vwebbrowser/filters/cosmetic/scriptlets.json
     '';
     preFixup = ''
@@ -144,7 +177,7 @@ in
       gappsWrapperArgs+=(--suffix XDG_DATA_DIRS : ${lib.makeSearchPath "share" spellDictionaries})
     '';
 
-    passthru = {inherit filterLists ublock scriptletResources spellDictionaries readability;};
+    passthru = {inherit filterLists uassets uassetsLists trustedLists ublock scriptletResources spellDictionaries readability;};
 
     meta = {
       description = "A minimal WebKitGTK browser on Voltaic + id_effect";
