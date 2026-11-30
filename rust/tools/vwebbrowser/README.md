@@ -21,7 +21,19 @@ and X11 WM class), and the desktop entry is named after it:
 `hosts/drakkar/configuration.nix`. On the next deploy the links are removed
 and the user's own choice (LibreWolf) is the default again.
 
-## Features (0.3.0)
+## Features (0.4.0)
+
+New in 0.4.0, "reading and routing":
+
+- Reader view: an article alone, in a child tab (`vwb:reader`, Ctrl+Alt+R;
+  see [Reader view](#reader-view)).
+- Tab search (Ctrl+Shift+A) over the open tabs of every window, and a
+  filter field in the sidebar.
+- PDFs shown in the tab (WebKit's PDF.js), Ctrl+S to save the page and
+  Ctrl+Shift+E to open it with the desktop's handler; `pdf_inline = false`
+  downloads them instead.
+- A proxy per container (HTTP or SOCKS, or none), validated, never
+  falling back to a direct connection (see [Proxies](#proxies)).
 
 New in 0.3.0, "usable by others":
 
@@ -825,8 +837,8 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
    ```yaml
    - type: git
      url: https://github.com/Industrial/nixos-dotfiles.git
-     tag: vwebbrowser-v0.3.0
-     commit: <the tag's commit, `git rev-list -n1 vwebbrowser-v0.3.0`>
+     tag: vwebbrowser-v0.4.0
+     commit: <the tag's commit, `git rev-list -n1 vwebbrowser-v0.4.0`>
    ```
 5. Optionally, a `flathub.json` with `{"only-arches": ["x86_64"]}`, for
    x86_64 only (the build is tested there and nowhere else).
@@ -876,8 +888,12 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
   After each step, as the user: `xdg-mime query default`, `gio mime`, and
   `xdg-open` starting the right browser.
 
-## Known gaps (0.3.0)
+## Known gaps (0.4.0)
 
+- **Proxies.** No proxy credentials, no per-container list of hosts that
+  skip the proxy, and the Default container and private windows only ever
+  use the system's proxy. The VM test covers SOCKS5; HTTP proxies use the
+  same WebKit call but are not tested in a VM.
 - **The iframe JavaScript edge.** WebKitGTK's `decide-policy` cannot tell a
   frame's navigation from the page's. A link clicked inside an iframe to a
   site with JavaScript off turns the page's JavaScript off until the next
