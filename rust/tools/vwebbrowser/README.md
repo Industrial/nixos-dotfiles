@@ -128,6 +128,8 @@ work.
 | Ctrl+P | Print |
 | Ctrl+U | View the page's source (`vwb:source?tab=N`, a child tab) |
 | Ctrl+Alt+R | The page's article alone, in reader view (`vwb:reader?tab=N`, a child tab), when the reader button shows |
+| Ctrl+S | Save the page's address (a PDF shown in the tab, an image) to the download folder |
+| Ctrl+Shift+E | Open the page's address (a PDF) in another program: saved to the download folder, then opened with the desktop's handler |
 | Ctrl+I | The site panel (the button left of the address bar does the same) |
 | F11 | Fullscreen (Escape or F11 leaves; a page's own fullscreen hides the toolbar and sidebar too) |
 | F12 | Open or close the inspector (developer extras are turned on for it) |
@@ -177,7 +179,8 @@ The actions, in the table's order: `new_tab`, `close_tab`,
 `select_tab_4`, `select_tab_5`, `select_tab_6`, `select_tab_7`,
 `select_tab_8`, `select_last`, `history`, `bookmark`, `bookmarks`,
 `downloads`, `find`, `find_next`, `find_prev`, `zoom_in`, `zoom_out`,
-`zoom_reset`, `print`, `source`, `reader`, `site_panel`, `fullscreen`, `inspector`,
+`zoom_reset`, `print`, `source`, `reader`, `download_page`,
+`open_externally`, `site_panel`, `fullscreen`, `inspector`,
 `escape`, `allow`, `deny`, `remember`, `palette`, `tab_search`, `hints`, `hints_child`.
 The table above lists the defaults. Link hints (`hints`, `hints_child`) take
 every key while their labels show, whatever the hint keys are.
@@ -275,6 +278,7 @@ Settings are read from these sources, lowest priority first:
 | `developer_extras` | `VWEBBROWSER_DEVELOPER_EXTRAS` | `false` |
 | `download_dir` | `VWEBBROWSER_DOWNLOAD_DIR` | the XDG download directory, else `~/Downloads` (absolute) |
 | `download_ask` | `VWEBBROWSER_DOWNLOAD_ASK` | `false` (`true`: ask where to save each download) |
+| `pdf_inline` | `VWEBBROWSER_PDF_INLINE` | `true` (a PDF opens in WebKit's built-in viewer; `false`: it downloads; see [PDFs](#pdfs)) |
 | `block_third_party_cookies` | `VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES` | `true` (every site; tracking prevention is on regardless) |
 | `https_only` | `VWEBBROWSER_HTTPS_ONLY` | `true` (plain http page loads go to https; see [HTTPS-only](#https-only)) |
 | `clear_on_exit` | `VWEBBROWSER_CLEAR_ON_EXIT` | `true` (cookies, storage and caches go on exit, except kept sites; see [Clear on exit](#clear-on-exit)) |
@@ -378,6 +382,29 @@ Retry, Open, Show in folder and Remove from list. Open and Show in folder use
 the desktop's launcher (the XDG portal when there is one). Downloads are kept
 in the state database (`downloads` table), so the list survives a restart. A
 download that a closed browser left unfinished shows as failed.
+
+## PDFs
+
+A PDF opens in its tab. WebKitGTK 2.54 (nixpkgs' `webkitgtk_6_0`, 2.54.3
+when this was written) has PDF.js built in: `application/pdf` counts as a
+type it can show, so the download rule above lets it through, and WebKit
+renders it with its own viewer page (`webkit-pdfjs-viewer://pdfjs/web/viewer.html`,
+compiled into `libwebkitgtk-6.0`). The tab keeps the PDF's address. The
+viewer runs in a document of its own, so the page reports no title, not even
+the PDF's. vwebbrowser bundles no PDF viewer and fetches nothing for one. The
+VM test reads the rendered page with OCR.
+
+- Ctrl+S downloads the tab's address into `download_dir`, as any download
+  goes (and is listed in `vwb:downloads`).
+- Ctrl+Shift+E (Open externally) downloads it the same way. When it finishes,
+  the file opens with the desktop's handler for its type (the XDG portal when
+  there is one), as Open on `vwb:downloads` does.
+- `pdf_inline = false` (or *Show PDFs in the tab* off in `vwb:settings`)
+  downloads every PDF instead of showing it.
+
+Both keys work on any web page, not only PDFs. Neither works on internal
+pages, and neither works in private tabs, because the download would run
+outside the private session.
 
 ## Session and history
 
@@ -851,6 +878,8 @@ this crate is relicensed; the rest of the repository keeps its own licence.
 The package bundles uBlock Origin's scriptlet resources (GPL-3.0), which Nix
 fetches at build time from a pinned release (`default.nix`). It also bundles
 Mozilla's Readability.js (Apache-2.0, vendored in `src/readability/` with its
-`LICENSE.md`) for the reader view. Apache-2.0 code may be combined with
+`LICENSE.md`) for the reader view. The PDF viewer is WebKitGTK's own
+(PDF.js, Apache-2.0, part of the `webkitgtk_6_0` runtime dependency), so
+the package bundles no copy of it. Apache-2.0 code may be combined with
 GPL-3.0 code, and the combined work is distributed under GPL-3.0-or-later.
 Nothing is fetched at run time.

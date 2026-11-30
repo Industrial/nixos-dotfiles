@@ -283,3 +283,7 @@ test "sidebar filter: clearing it restores every row; Enter picks the first matc
 test "an address found twice is listed once"
   out = joined (.to_vec ([cand "https://a.test/" "A" false])) (.to_vec ([cand "https://a.test/" "A" false, cand "https://b.test/" "B" false]))
   assert_eq! \-> out.len () \-> 2
+
+test "dwnlds still finds Downloads first, past the page-download actions (#507)"
+  rows = items (&crate::keymap::bindings ()) (&Vec::new ()) (tab 1) (&Vec::new ()) "dwnlds"
+  assert_eq! \-> rows[0].pick \-> Pick::Run Action::Downloads

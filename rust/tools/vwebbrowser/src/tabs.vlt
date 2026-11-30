@@ -201,7 +201,7 @@ export data Flow
 
 -- How web views are set up, from the settings.
 export view_config : &Settings -> ViewConfig
-view_config s = ViewConfig { hardware_acceleration = s.hardware_acceleration == HwAccel::Always, developer_extras = s.developer_extras, block_third_party_cookies = s.block_third_party_cookies, https_only = s.https_only, spell_check = s.spell_check, spell_languages = s.spell_languages.clone () }
+view_config s = ViewConfig { hardware_acceleration = s.hardware_acceleration == HwAccel::Always, developer_extras = s.developer_extras, block_third_party_cookies = s.block_third_party_cookies, https_only = s.https_only, spell_check = s.spell_check, spell_languages = s.spell_languages.clone (), pdf_inline = s.pdf_inline }
 
 -- The sidebar's view of `st`.
 export snapshot : &State -> TreeSnapshot
@@ -636,6 +636,8 @@ rust """
           | E::ZoomRequested(t, _)
           | E::SourceRequested(t)
           | E::ReaderRequested(t)
+          | E::DownloadPageRequested(t)
+          | E::OpenExternallyRequested(t)
           | E::SitePanelRequested(t)
           | E::JavascriptToggled(t, _)
           | E::KeepLoggedInToggled(t, _)
@@ -2030,6 +2032,23 @@ source_wanted request uri = case crate::pagetools::source_tab (&uri) of
   Some origin -> sent (UiCmd::FetchSource { tab = origin, request })
   None -> sent (UiCmd::InternalPageResponse { request, html = crate::pagetools::source_page "" None })
 
+-- PDFs and other files (downloads.vlt).
+
+-- Ctrl+S: the tab's address downloads to the download folder; Ctrl+Shift+E
+-- (`open`): it downloads and the file opens with the desktop's handler.
+save_page : TabId -> bool -> Effect<Flow, TabsError, TabsEnv>
+save_page id open =
+  effect!
+    let st = ~now();
+    let info = info_of(&st, id)?;
+    let verdict = crate::downloads::savable(&info.uri, is_private_tab(&info));
+    ~page_saved(verdict, info.uri.clone(), open)
+
+page_saved : Result<(), String> -> String -> bool -> Effect<Flow, TabsError, TabsEnv>
+page_saved verdict uri open = case verdict of
+  Err why -> warn_on why
+  Ok _ -> downloaded (crate::downloads::fetch uri open) false
+
 -- Reader view (reader.vlt).
 
 -- The reader button or Ctrl+Alt+R: the tab's article in a new child tab,
@@ -2837,6 +2856,8 @@ handle event = case event of
   UiEvent::SourceFetched { request, uri, source } -> sent (UiCmd::InternalPageResponse { request, html = crate::pagetools::source_page (&uri) source })
   UiEvent::Readerable { tab, uri, on } -> readerable tab uri on
   UiEvent::ReaderRequested id -> view_reader id
+  UiEvent::DownloadPageRequested id -> save_page id false
+  UiEvent::OpenExternallyRequested id -> save_page id true
   UiEvent::ArticleFetched { request, uri, article } -> sent (UiCmd::InternalPageResponse { request, html = crate::reader::reader_page (&uri) article })
   UiEvent::PermissionRequested { tab, nonce, uri, kinds } -> permission_requested tab nonce uri kinds
   UiEvent::PermissionAnswered { tab, nonce, allow, remember } -> permission_answered tab nonce allow remember

@@ -80,7 +80,7 @@ rust """
   /// third-party cookies, HTTPS-only, spelling) to every open view. Hardware
   /// acceleration needs a restart: WebKit picks the compositing mode for a
   /// web process when it starts.
-  pub const FIELDS: [Field; 13] = [
+  pub const FIELDS: [Field; 14] = [
       Field { key: "homepage", label: "Homepage", help: "The address a new window or tab opens. Empty: about:blank.", env: "VWEBBROWSER_HOMEPAGE", widget: Widget::Text, live: true },
       Field { key: "search_template", label: "Search", help: "Where text typed in the address bar is searched; the query goes in place of", env: "VWEBBROWSER_SEARCH_TEMPLATE", widget: Widget::Text, live: true },
       Field { key: "https_only", label: "HTTPS only", help: "Load plain http pages as https; a site without https asks first.", env: "VWEBBROWSER_HTTPS_ONLY", widget: Widget::Toggle, live: true },
@@ -91,6 +91,7 @@ rust """
       Field { key: "spell_languages", label: "Spelling languages", help: "Dictionary names, separated by commas (en_US, de_DE). The browser ships en_US; another language needs its hunspell dictionary installed.", env: "VWEBBROWSER_SPELL_LANGUAGES", widget: Widget::List, live: true },
       Field { key: "download_dir", label: "Download folder", help: "An absolute path. Empty: the XDG download folder.", env: "VWEBBROWSER_DOWNLOAD_DIR", widget: Widget::Path, live: true },
       Field { key: "download_ask", label: "Ask where to save each download", help: "Open a save dialog, starting in the download folder.", env: "VWEBBROWSER_DOWNLOAD_ASK", widget: Widget::Toggle, live: true },
+      Field { key: "pdf_inline", label: "Show PDFs in the tab", help: "Open a PDF in the built-in viewer; off: download it.", env: "VWEBBROWSER_PDF_INLINE", widget: Widget::Toggle, live: true },
       Field { key: "developer_extras", label: "Developer tools", help: "The web inspector on every page (F12 turns it on for the session).", env: "VWEBBROWSER_DEVELOPER_EXTRAS", widget: Widget::Toggle, live: true },
       Field { key: "hardware_acceleration", label: "Hardware acceleration", help: "Composite pages on the GPU (always) or not (never).", env: "VWEBBROWSER_HARDWARE_ACCELERATION", widget: Widget::Choice(&["always", "never"]), live: false },
       Field { key: "containers", label: "Containers", help: "Tab containers, each with its own cookies and storage: name=colour entries separated by commas (Work=#e5484d, Shopping=#30a46c). Default is always there. Renaming one starts it empty.", env: "", widget: Widget::List, live: true },
@@ -157,6 +158,7 @@ rust """
           "developer_extras" => on_off(s.developer_extras),
           "download_dir" => s.download_dir.clone().unwrap_or_default(),
           "download_ask" => on_off(s.download_ask),
+          "pdf_inline" => on_off(s.pdf_inline),
           "block_third_party_cookies" => on_off(s.block_third_party_cookies),
           "https_only" => on_off(s.https_only),
           "clear_on_exit" => on_off(s.clear_on_exit),
@@ -177,6 +179,7 @@ rust """
           "developer_extras" => p.developer_extras.map(on_off),
           "download_dir" => p.download_dir.clone(),
           "download_ask" => p.download_ask.map(on_off),
+          "pdf_inline" => p.pdf_inline.map(on_off),
           "block_third_party_cookies" => p.block_third_party_cookies.map(on_off),
           "https_only" => p.https_only.map(on_off),
           "clear_on_exit" => p.clear_on_exit.map(on_off),
@@ -225,6 +228,7 @@ rust """
           }
           "developer_extras" => p.developer_extras = toggle(v)?,
           "download_ask" => p.download_ask = toggle(v)?,
+          "pdf_inline" => p.pdf_inline = toggle(v)?,
           "block_third_party_cookies" => p.block_third_party_cookies = toggle(v)?,
           "https_only" => p.https_only = toggle(v)?,
           "clear_on_exit" => p.clear_on_exit = toggle(v)?,
@@ -728,7 +732,7 @@ html_of store = page_of store (&(resolved (&store.files) (&store.vars) |> .unwra
 
 test "every editable setting has a field; filter_dir (environment only) has none"
   keys = FIELDS |> .iter |> .map (\f -> f.key) |> .collect : Vec<&str>
-  assert_eq! \-> keys.len () \-> 13
+  assert_eq! \-> keys.len () \-> 14
   assert! \-> !keys.contains (&"filter_dir")
   store = store_of (vars ()) (Vec::new ())
   html = html_of (&store)
