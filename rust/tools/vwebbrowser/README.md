@@ -632,6 +632,100 @@ nothing is saved or logged. No network session (Default, a container, a
 private window) has WebKit's persistent credential store on, so a password
 cannot reach the desktop's keyring either (#556).
 
+## Flatpak
+
+Outside NixOS, vwebbrowser installs as the Flatpak
+`io.github.Industrial.vwebbrowser`, built from `flatpak/`:
+
+- `io.github.Industrial.vwebbrowser.yml`: the manifest. Runtime
+  `org.gnome.Platform` 51, which ships WebKitGTK 6.0 2.54, GTK 4.24, libsoup 3,
+  GStreamer (with libav) and enchant with the hunspell dictionaries for
+  spell checking. Rust comes from the SDK extension
+  `org.freedesktop.Sdk.Extension.rust-stable` (26.08, rustc 1.98), and node from
+  `node24`, for `scriptlets.mjs` at build time only.
+- `cargo-sources.json`: every crate in `Cargo.lock` as a crates.io archive with
+  its sha256, written by
+  [flatpak-cargo-generator](https://github.com/flatpak/flatpak-builder-tools/tree/master/cargo).
+- The desktop file, the AppStream metainfo (GPL-3.0-or-later) and the icon,
+  all named after the app id.
+
+Every source is pinned and checksummed: the crates, EasyList and EasyPrivacy
+at `default.nix`'s `listsRev` (same hashes), and uBlock Origin's release
+tarball at `default.nix`'s tag. flatpak-builder builds without network, the
+lists are converted at build time exactly as `default.nix` does, and nothing
+is fetched at run time.
+
+```sh
+flatpak --user remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak-builder --user --install-deps-from=flathub --force-clean --install \
+  build-dir rust/tools/vwebbrowser/flatpak/io.github.Industrial.vwebbrowser.yml
+flatpak run io.github.Industrial.vwebbrowser https://example.org
+```
+
+When `Cargo.lock` changes, regenerate the crate sources:
+`python3 flatpak-cargo-generator.py Cargo.lock -o flatpak/cargo-sources.json`.
+When `listsRev` or the uBlock Origin tag changes in `default.nix`, change the
+same URL and sha256 in the manifest.
+
+### Sandbox permissions
+
+The manifest's `finish-args` grant this much and no more:
+
+| Permission | Why |
+|---|---|
+| `--share=network` | web pages |
+| `--socket=wayland`, `--socket=fallback-x11`, `--share=ipc` | the window: Wayland, or X11 where there is no Wayland |
+| `--device=dri` | GPU rendering (`VWEBBROWSER_HARDWARE_ACCELERATION`) |
+| `--socket=pulseaudio` | audio and video sound |
+| `--filesystem=xdg-download` | `download_dir`, the XDG download folder |
+
+There is no access to the rest of home. The save dialog (`download_ask = true`)
+and Open / Show in folder in `vwb:downloads` go through the desktop portals
+(FileChooser, OpenURI), which GTK uses on its own inside a Flatpak. A file
+saved outside the download folder is written through the portal. WebKit's web
+processes run in WebKit's own nested sandbox (the Flatpak portal). Settings,
+state and caches live under `~/.var/app/io.github.Industrial.vwebbrowser/`,
+not in `~/.config/vwebbrowser`.
+
+CI (`.github/workflows/flatpak.yml`) builds the Flatpak on the release tags
+(`vwebbrowser-v*`) only, runs Flathub's `flatpak-builder-lint` on the manifest
+and on the build, and keeps the bundle as an artifact.
+
+### Submitting to Flathub
+
+The submission is made by the owner, from the owner's account, as a pull
+request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/submission):
+
+1. Fork https://github.com/flathub/flathub on GitHub, with "Copy the master
+   branch only" switched off, so that the fork has the `new-pr` branch.
+2. `git clone --branch=new-pr git@github.com:<owner>/flathub.git && cd flathub`,
+   then `git checkout -b io.github.Industrial.vwebbrowser`.
+3. Copy `flatpak/io.github.Industrial.vwebbrowser.yml` and
+   `flatpak/cargo-sources.json` into the root of that clone, and leave
+   everything else in it unchanged.
+4. In the copied manifest, replace the `type: dir` source (its `path`,
+   `dest` and `skip`) with the release tag of the repository. Nothing else
+   changes: the module's `subdir` already points at the crate inside it.
+   ```yaml
+   - type: git
+     url: https://github.com/Industrial/nixos-dotfiles.git
+     tag: vwebbrowser-v0.3.0
+     commit: <the tag's commit, `git rev-list -n1 vwebbrowser-v0.3.0`>
+   ```
+5. Optionally, a `flathub.json` with `{"only-arches": ["x86_64"]}`, for
+   x86_64 only (the build is tested there and nowhere else).
+6. Check it the way Flathub does:
+   `flatpak run --command=flathub-build org.flatpak.Builder --install io.github.Industrial.vwebbrowser.yml`,
+   then `flatpak run --command=flatpak-builder-lint org.flatpak.Builder manifest io.github.Industrial.vwebbrowser.yml`
+   and `… repo repo`.
+7. Commit, push the branch to the fork, and open a pull request against
+   **`new-pr`** (not `master`) titled "Add io.github.Industrial.vwebbrowser".
+8. The reviewers' build bot runs on `bot, build`. Once the pull request is
+   merged, Flathub creates `flathub/io.github.Industrial.vwebbrowser`, and
+   later releases are pull requests there. To get the verified badge, log in at
+   https://flathub.org/developers as the `Industrial` GitHub account and verify
+   the app id `io.github.Industrial.vwebbrowser`.
+
 ## Tests
 
 - `cargo test`: the Voltaic `test` blocks (pure core, and the services against
