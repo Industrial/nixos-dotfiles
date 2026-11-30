@@ -1093,6 +1093,8 @@ fn act(s: &Shared, action: Action) -> bool {
                 s.emit_for_selected(UiEvent::ReaderRequested)
             }
         }
+        Action::DownloadPage => s.emit_for_selected(UiEvent::DownloadPageRequested),
+        Action::OpenExternally => s.emit_for_selected(UiEvent::OpenExternallyRequested),
         Action::SitePanel => s.emit_for_selected(UiEvent::SitePanelRequested),
         Action::Find => {
             if let Some(w) = s.widgets.get() {

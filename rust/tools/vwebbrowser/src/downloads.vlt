@@ -66,12 +66,14 @@ export data Book { export rows BTreeMap<u64, Download>, export next u64 }
 export empty_book : Book
 empty_book = Book { rows = BTreeMap::new (), next = 1 }
 
--- The capability: the one cell the Book lives in.
+-- The capability: the one cell the Book lives in, and the addresses to
+-- open with the desktop's handler once their download finishes (Open
+-- externally; this session only).
 #[derive(Clone)]
-export data Downloads { export cell SubscriptionRef<Book> }
+export data Downloads { export cell SubscriptionRef<Book>, export opening SubscriptionRef<BTreeSet<String>> }
 
 export fresh : Downloads
-fresh = Downloads { cell = SubscriptionRef::new (empty_book ()) }
+fresh = Downloads { cell = SubscriptionRef::new (empty_book ()), opening = SubscriptionRef::new (BTreeSet::new ()) }
 
 export type DownloadsCell = caps!(Downloads)
 
@@ -552,14 +554,70 @@ known_total total was =
   else
     was
 
--- The download completed (DownloadFinished).
+-- The download completed (DownloadFinished); opened when it was asked
+-- for by Open externally.
 export finished : given <E: From<UiError> + From<StateError> + Send + 'static> u64 -> u64 -> Effect<(), E, DownloadsEnv>
 finished key received =
   effect!
     let book = ~book_now::<E>();
     let row = by_key(&book, key).map(|d| Download { received, total: Some(received), status: Status::Done, ..d });
     let kept = ~changed_row::<E>(book, row, true);
-    ~noted::<E>(kept.map(|d| format!("download {} finished: {} bytes", d.id, d.received)))
+    ~noted::<E>(kept.clone().map(|d| format!("download {} finished: {} bytes", d.id, d.received)));
+    let wanted = ~opening_now::<E>();
+    ~opened::<E>(wanted, kept)
+
+-- Whether the tab's address can be downloaded (Ctrl+S, Open externally):
+-- an http(s) page outside a private tab (StartDownload runs in the shared
+-- session, which would keep the address); else why not.
+export savable : &str -> bool -> Result<(), String>
+savable uri private =
+  scheme = crate::pages::scheme_of uri |> .unwrap_or_default
+  if private
+    Err (.to_string "not downloaded: a private tab's page stays out of the shared session")
+  else if scheme == "http" || scheme == "https"
+    Ok (())
+  else
+    Err ("nothing to download at #{crate::log::redact_url uri}")
+
+-- The finished row's path to open, and the addresses still waiting, when
+-- its address was waiting to be opened.
+export to_open : &BTreeSet<String> -> &Download -> Option<(String, BTreeSet<String>)>
+to_open wanted d =
+  if wanted.contains (&d.uri)
+    mut rest = wanted.clone ()
+    rest.remove (&d.uri)
+    d.path.clone () |> .map (\p -> (p, rest))
+  else
+    None
+
+-- Download `uri` (Ctrl+S), and when `open`, open it once it finished.
+export fetch : given <E: From<UiError> + Send + 'static> String -> bool -> Effect<(), E, DownloadsEnv>
+fetch uri open =
+  effect!
+    let d = ~Downloads;
+    let mut wanted = ~d.opening.get::<E, HNil>();
+    if open { wanted.insert(uri.clone()); }
+    ~d.opening.set::<E, HNil>(wanted);
+    ~crate::log::info::<E>(format!("{} {}", if open { "opening externally:" } else { "downloading the page:" }, crate::log::redact_url(&uri)));
+    ~cmd::<E>(UiCmd::StartDownload(uri))
+
+opening_now : given <E: Send + 'static> Effect<BTreeSet<String>, E, DownloadsEnv>
+opening_now =
+  effect!
+    let d = ~Downloads;
+    ~d.opening.get::<E, HNil>()
+
+opened : given <E: From<UiError> + Send + 'static> BTreeSet<String> -> Option<Download> -> Effect<(), E, DownloadsEnv>
+opened wanted row = case row |> .and_then (\d -> to_open (&wanted) (&d)) of
+  None -> succeed (())
+  Some found -> opened_now found.0 found.1
+
+opened_now : given <E: From<UiError> + Send + 'static> String -> BTreeSet<String> -> Effect<(), E, DownloadsEnv>
+opened_now path rest =
+  effect!
+    let d = ~Downloads;
+    ~d.opening.set::<E, HNil>(rest);
+    ~cmd::<E>(UiCmd::OpenFile(path))
 
 -- The download failed, or was cancelled (DownloadFailed).
 export failed : given <E: From<UiError> + From<StateError> + Send + 'static> u64 -> String -> bool -> Effect<(), E, DownloadsEnv>
@@ -643,6 +701,21 @@ set_of xs = xs |> .into_iter |> .map (\x -> x.to_string ()) |> .collect
 #[cfg(test)]
 row : u64 -> Status -> Download
 row id status = Download { id, key = Some (id + 100), uri = "https://site.test/f#{id}.bin", name = "f#{id}.bin", path = None, received = 0, total = None, status, private = false }
+
+test "only a web page outside a private tab can be downloaded as the page"
+  assert_eq! \-> savable "https://site.test/doc.pdf" false \-> Ok (())
+  assert_eq! \-> savable "HTTP://site.test/a" false \-> Ok (())
+  assert! \-> savable "https://site.test/doc.pdf" true |> .is_err
+  assert! \-> savable "vwb:downloads" false |> .is_err
+  assert! \-> savable "about:blank" false |> .is_err
+  assert! \-> savable "file:///etc/passwd" false |> .is_err
+
+test "a finished download opens only when its address waits to be opened, and stops waiting"
+  wanted = set_of (.to_vec (["https://site.test/f1.bin", "https://x.test/y"]))
+  done = Download { path = Some (s "/dl/f1.bin"), ...row 1 Status::Done }
+  assert_eq! \-> to_open (&wanted) (&done) \-> Some ((s "/dl/f1.bin", set_of (.to_vec (["https://x.test/y"]))))
+  assert_eq! \-> to_open (&wanted) (&(row 2 Status::Done)) \-> None
+  assert_eq! \-> to_open (&wanted) (&(row 1 Status::Done)) \-> None
 
 test "collisions get a numeric suffix before the extension"
   none = set_of (Vec::new ())

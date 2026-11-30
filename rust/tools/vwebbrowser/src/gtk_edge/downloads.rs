@@ -8,7 +8,9 @@
 //! - Progress is reported at each whole percent (each MiB while the size is
 //!   unknown), not on every chunk.
 //! - A main-frame response that is an attachment, or that WebKit cannot
-//!   show, is downloaded instead (`response`, from `decide-policy`).
+//!   show, is downloaded instead (`response`, from `decide-policy`); so is
+//!   a PDF when `pdf_inline` is off (WebKitGTK shows PDFs in its built-in
+//!   PDF.js viewer otherwise).
 //! - Open and Show in folder go through `gtk::FileLauncher` (the desktop
 //!   portal when there is one); a failure is reported as `LaunchFailed`.
 
@@ -156,9 +158,16 @@ fn started(shared: &Rc<Shared>, download: &Download, private: bool) {
     });
 }
 
-/// `decide-policy` for a response: an attachment, or a type WebKit cannot
-/// show, in the main frame is downloaded. True when the edge decided.
-pub(super) fn response(decision: &PolicyDecision) -> bool {
+/// Whether a MIME type is a PDF.
+pub(super) fn is_pdf(mime: &str) -> bool {
+    let essence = mime.split(';').next().unwrap_or_default().trim();
+    essence.eq_ignore_ascii_case("application/pdf") || essence.eq_ignore_ascii_case("application/x-pdf")
+}
+
+/// `decide-policy` for a response: an attachment, a type WebKit cannot
+/// show, or (with `pdf_inline` off) a PDF, in the main frame is downloaded.
+/// True when the edge decided.
+pub(super) fn response(shared: &Shared, decision: &PolicyDecision) -> bool {
     let Some(r) = decision.downcast_ref::<ResponsePolicyDecision>() else {
         return false;
     };
@@ -170,7 +179,11 @@ pub(super) fn response(decision: &PolicyDecision) -> bool {
         .and_then(|resp| resp.http_headers())
         .and_then(|h| h.one("Content-Disposition"))
         .map(|v| v.to_string());
-    if is_attachment(disposition.as_deref()) || !r.is_mime_type_supported() {
+    let pdf_out = shared.config.borrow().as_ref().is_some_and(|c| !c.pdf_inline)
+        && r.response()
+            .and_then(|resp| resp.mime_type())
+            .is_some_and(|m| is_pdf(&m));
+    if is_attachment(disposition.as_deref()) || !r.is_mime_type_supported() || pdf_out {
         decision.download();
         true
     } else {
@@ -287,6 +300,15 @@ mod tests {
         assert!(!is_attachment(Some("inline")));
         assert!(!is_attachment(Some("attach")));
         assert!(!is_attachment(None));
+    }
+
+    #[test]
+    fn pdfs_are_recognised_by_their_mime_essence() {
+        assert!(is_pdf("application/pdf"));
+        assert!(is_pdf("Application/PDF; charset=binary"));
+        assert!(is_pdf("application/x-pdf"));
+        assert!(!is_pdf("text/html"));
+        assert!(!is_pdf("application/pdfx"));
     }
 
     #[test]

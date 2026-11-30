@@ -124,6 +124,22 @@
   inherit (common) host tracker untrusted plain launch;
   # GTK 4.20+ reads the dark preference from here when no portal gives one.
   darkGtkSettings = pkgs.writeText "gtk-settings.ini" "[Settings]\ngtk-interface-color-scheme=dark\n";
+  # The desktop's PDF handler for Open externally (#507): it records the
+  # path it was given.
+  pdfOpener = pkgs.writeShellScript "vwb-pdf-opener" ''
+    printf '%s\n' "$1" > /tmp/opened-pdf
+  '';
+  pdfDesktop = pkgs.writeText "vwb-pdf-opener.desktop" ''
+    [Desktop Entry]
+    Type=Application
+    Name=PDF opener (test)
+    Exec=${pdfOpener} %f
+    MimeType=application/pdf;
+  '';
+  pdfMimeapps = pkgs.writeText "mimeapps.list" ''
+    [Default Applications]
+    application/pdf=vwb-pdf-opener.desktop
+  '';
   # A second invocation (single instance, #502): the same session as
   # `launch`, but it neither waits for nor records the browser's exit.
   remote = pkgs.writeShellScript "vwebbrowser-remote" ''
@@ -135,6 +151,8 @@
 in
   pkgs.testers.runNixOSTest {
     name = "vwebbrowser";
+    # The PDF subtest reads the rendered page (#507).
+    enableOCR = true;
 
     nodes.server = common.server;
 
@@ -567,6 +585,38 @@ in
           client.screenshot("reader")
           close_and_wait("Reader:")
 
+      # RESEARCH 1 of #507: WebKitGTK 2.54 shows a PDF itself (its built-in
+      # PDF.js); were it a download instead, doc.pdf would land in Downloads.
+      # The viewer runs in a document of its own, so the page's title stays
+      # empty (the window shows "vwebbrowser"): OCR reads the rendered text.
+      with subtest("PDF: doc.pdf renders in its tab (WebKit's PDF.js); Ctrl+S downloads it; Ctrl+Shift+E opens it with the desktop's handler; pdf_inline = false downloads it (#507)"):
+          client.succeed(as_alice("install -D -m 0644 ${pdfDesktop} ~/.local/share/applications/vwb-pdf-opener.desktop"))
+          client.succeed(as_alice("install -D -m 0644 ${pdfMimeapps} ~/.config/mimeapps.list"))
+          client.succeed("curl --fail -sS -o /tmp/expected.pdf https://${host}/doc.pdf")
+          as_alice_sql("delete from session_tabs")
+          client.succeed(as_alice("${launch} https://${host}/doc.pdf >/dev/null 2>&1 &"))
+          try:
+              client.wait_for_text("PDF fixture", timeout=120)
+          finally:
+              print(f"PDF tab title: {title()!r}")
+              client.screenshot("pdf")
+          client.fail(f"test -e {downloads_dir}/doc.pdf")
+          key("ctrl+s")
+          client.wait_until_succeeds(f"cmp /tmp/expected.pdf {downloads_dir}/doc.pdf", timeout=60)
+          key("ctrl+shift+e")
+          client.wait_until_succeeds("test -s /tmp/opened-pdf", timeout=60)
+          opened = client.succeed("cat /tmp/opened-pdf").strip()
+          assert opened == f"{downloads_dir}/doc (1).pdf", opened
+          client.succeed(f"cmp /tmp/expected.pdf {shlex.quote(opened)}")
+          wait_logged("opening externally: https://${host}")
+          close_and_wait("vwebbrowser")
+          as_alice_sql("delete from session_tabs")
+          client.succeed(as_alice("VWEBBROWSER_PDF_INLINE=false ${launch} https://${host}/doc.pdf >/dev/null 2>&1 &"))
+          client.wait_until_succeeds(f"cmp /tmp/expected.pdf '{downloads_dir}/doc (2).pdf'", timeout=120)
+          key("ctrl+j")
+          retry(lambda _last: title().startswith("Downloads ("), 60)
+          close_and_wait("Downloads")
+
       def perm_page() -> None:
           as_alice_sql("delete from session_tabs")
           client.succeed(as_alice("${launch} https://${host}/perm.html >/dev/null 2>&1 &"))
@@ -861,10 +911,10 @@ in
           wait_title("Settings")
           key("ctrl+a")
           client.succeed(as_alice("xdotool type --delay 20 https://${host}/home.html"))
-          # The ten free settings fields (developer_extras is locked by
+          # The eleven free settings fields (developer_extras is locked by
           # /etc/xdg, hardware acceleration by the environment), then the
           # first keymap row: New tab.
-          for _ in range(10):
+          for _ in range(11):
               key("Tab")
           key("ctrl+a")
           client.succeed(as_alice("xdotool type --delay 20 Ctrl+Y"))

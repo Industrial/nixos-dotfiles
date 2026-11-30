@@ -10,7 +10,7 @@
 --      VWEBBROWSER_HARDWARE_ACCELERATION, VWEBBROWSER_DEVELOPER_EXTRAS,
 --      VWEBBROWSER_FILTER_DIR (the environment only: the package wrapper sets
 --      it to its own filter lists; empty turns blocking off),
---      VWEBBROWSER_DOWNLOAD_DIR, VWEBBROWSER_DOWNLOAD_ASK,
+--      VWEBBROWSER_DOWNLOAD_DIR, VWEBBROWSER_DOWNLOAD_ASK, VWEBBROWSER_PDF_INLINE,
 --      VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES, VWEBBROWSER_HTTPS_ONLY,
 --      VWEBBROWSER_CLEAR_ON_EXIT, VWEBBROWSER_SPELL_CHECK,
 --      VWEBBROWSER_SPELL_LANGUAGES (comma- or space-separated)
@@ -19,6 +19,10 @@
 -- is the XDG download directory (XDG_DOWNLOAD_DIR in
 -- $XDG_CONFIG_HOME/user-dirs.dirs), else ~/Downloads. `download_ask = true`
 -- asks where to save each one instead, starting there.
+--
+-- PDFs: `pdf_inline` (default true) shows a PDF in its tab, in WebKit's
+-- built-in PDF.js viewer; false downloads it like any file WebKit cannot
+-- show.
 --
 -- Cookies: `block_third_party_cookies` (default true) refuses every
 -- third-party cookie, for all sites alike (WebKitGTK's accept policy is
@@ -98,10 +102,10 @@ export data HwAccel
 
 -- The resolved settings: a capability (`need::<Settings>()`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-export data Settings { export homepage String, export search_template String, export hardware_acceleration HwAccel, export developer_extras bool, export filter_dir Option<String>, export download_dir Option<String>, export download_ask bool, export block_third_party_cookies bool, export https_only bool, export clear_on_exit bool, export unload_after_minutes u64, export spell_check bool, export spell_languages Vec<String>, export keys BTreeMap<String, Vec<String>>, export containers Vec<ContainerDef> }
+export data Settings { export homepage String, export search_template String, export hardware_acceleration HwAccel, export developer_extras bool, export filter_dir Option<String>, export download_dir Option<String>, export download_ask bool, export pdf_inline bool, export block_third_party_cookies bool, export https_only bool, export clear_on_exit bool, export unload_after_minutes u64, export spell_check bool, export spell_languages Vec<String>, export keys BTreeMap<String, Vec<String>>, export containers Vec<ContainerDef> }
 
 export defaults : Settings
-defaults = Settings { homepage = .to_string DEFAULT_HOMEPAGE, search_template = .to_string DEFAULT_SEARCH_TEMPLATE, hardware_acceleration = HwAccel::Always, developer_extras = false, filter_dir = None, download_dir = None, download_ask = false, block_third_party_cookies = true, https_only = true, clear_on_exit = true, unload_after_minutes = DEFAULT_UNLOAD_AFTER_MINUTES, spell_check = true, spell_languages = .to_vec ([.to_string DEFAULT_SPELL_LANGUAGE]), keys = BTreeMap::new (), containers = Vec::new () }
+defaults = Settings { homepage = .to_string DEFAULT_HOMEPAGE, search_template = .to_string DEFAULT_SEARCH_TEMPLATE, hardware_acceleration = HwAccel::Always, developer_extras = false, filter_dir = None, download_dir = None, download_ask = false, pdf_inline = true, block_third_party_cookies = true, https_only = true, clear_on_exit = true, unload_after_minutes = DEFAULT_UNLOAD_AFTER_MINUTES, spell_check = true, spell_languages = .to_vec ([.to_string DEFAULT_SPELL_LANGUAGE]), keys = BTreeMap::new (), containers = Vec::new () }
 
 -- The search URL for `query` (already percent-encoded by the caller).
 export search_url : &Settings -> &str -> String
@@ -132,7 +136,7 @@ instance From ConfigError SettingsError
 -- "environment") is for messages; it is never read from the document.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-export data Partial { #[serde(skip)] export origin String, export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<bool>, #[serde(skip)] export filter_dir Option<String>, export download_dir Option<String>, export download_ask Option<bool>, export block_third_party_cookies Option<bool>, export https_only Option<bool>, export clear_on_exit Option<bool>, export unload_after_minutes Option<u64>, export spell_check Option<bool>, export spell_languages Option<Vec<String>>, #[serde(default)] export keys Option<BTreeMap<String, Vec<String>>>, #[serde(default)] export containers Option<Vec<ContainerDef>> }
+export data Partial { #[serde(skip)] export origin String, export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<bool>, #[serde(skip)] export filter_dir Option<String>, export download_dir Option<String>, export download_ask Option<bool>, export pdf_inline Option<bool>, export block_third_party_cookies Option<bool>, export https_only Option<bool>, export clear_on_exit Option<bool>, export unload_after_minutes Option<u64>, export spell_check Option<bool>, export spell_languages Option<Vec<String>>, #[serde(default)] export keys Option<BTreeMap<String, Vec<String>>>, #[serde(default)] export containers Option<Vec<ContainerDef>> }
 
 -- A tab container (`[[containers]]`): its name and its sidebar colour.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -141,7 +145,7 @@ export data ContainerDef { export name String, export colour String }
 
 -- The environment variables settings read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-export data EnvVars { export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<String>, export filter_dir Option<String>, export download_dir Option<String>, export download_ask Option<String>, export block_third_party_cookies Option<String>, export https_only Option<String>, export clear_on_exit Option<String>, export unload_after_minutes Option<String>, export spell_check Option<String>, export spell_languages Option<String>, export config_dirs Option<String>, export config_home Option<String>, export home Option<String> }
+export data EnvVars { export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<String>, export filter_dir Option<String>, export download_dir Option<String>, export download_ask Option<String>, export pdf_inline Option<String>, export block_third_party_cookies Option<String>, export https_only Option<String>, export clear_on_exit Option<String>, export unload_after_minutes Option<String>, export spell_check Option<String>, export spell_languages Option<String>, export config_dirs Option<String>, export config_home Option<String>, export home Option<String> }
 
 -- Pure core
 
@@ -203,6 +207,9 @@ env_partial vars =
   ask = case &vars.download_ask of
     Some raw -> Some ((parse_bool "VWEBBROWSER_DOWNLOAD_ASK" raw)?)
     None -> None
+  pdf = case &vars.pdf_inline of
+    Some raw -> Some ((parse_bool "VWEBBROWSER_PDF_INLINE" raw)?)
+    None -> None
   cookies = case &vars.block_third_party_cookies of
     Some raw -> Some ((parse_bool "VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES" raw)?)
     None -> None
@@ -219,7 +226,7 @@ env_partial vars =
     Some raw -> Some ((parse_bool "VWEBBROWSER_SPELL_CHECK" raw)?)
     None -> None
   languages = vars.spell_languages.as_deref () |> .map languages_of |> .filter (\l -> !l.is_empty ())
-  Ok (Partial { origin = .to_string "environment", homepage = vars.homepage.clone (), search_template = vars.search_template.clone (), hardware_acceleration = vars.hardware_acceleration.clone (), developer_extras = extras, filter_dir = vars.filter_dir.clone () |> .filter (\d -> !d.is_empty ()), download_dir = vars.download_dir.clone () |> .filter (\d -> !d.is_empty ()), download_ask = ask, block_third_party_cookies = cookies, https_only = https, clear_on_exit = clear, unload_after_minutes = unload, spell_check = spell, spell_languages = languages, keys = None, containers = None })
+  Ok (Partial { origin = .to_string "environment", homepage = vars.homepage.clone (), search_template = vars.search_template.clone (), hardware_acceleration = vars.hardware_acceleration.clone (), developer_extras = extras, filter_dir = vars.filter_dir.clone () |> .filter (\d -> !d.is_empty ()), download_dir = vars.download_dir.clone () |> .filter (\d -> !d.is_empty ()), download_ask = ask, pdf_inline = pdf, block_third_party_cookies = cookies, https_only = https, clear_on_exit = clear, unload_after_minutes = unload, spell_check = spell, spell_languages = languages, keys = None, containers = None })
 
 -- Each source's fields over the previous, then validation against the
 -- source that set the value.
@@ -228,7 +235,7 @@ resolve layers =
   mut s = defaults ()
   for p in layers
     (check p)?
-    s := Settings { homepage = p.homepage.clone () |> .unwrap_or (s.homepage.clone ()), search_template = p.search_template.clone () |> .unwrap_or (s.search_template.clone ()), hardware_acceleration = (hw_over p s.hardware_acceleration)?, developer_extras = p.developer_extras |> .unwrap_or s.developer_extras, filter_dir = p.filter_dir.clone () |> .or (s.filter_dir.clone ()), download_dir = p.download_dir.clone () |> .or (s.download_dir.clone ()), download_ask = p.download_ask |> .unwrap_or s.download_ask, block_third_party_cookies = p.block_third_party_cookies |> .unwrap_or s.block_third_party_cookies, https_only = p.https_only |> .unwrap_or s.https_only, clear_on_exit = p.clear_on_exit |> .unwrap_or s.clear_on_exit, unload_after_minutes = p.unload_after_minutes |> .unwrap_or s.unload_after_minutes, spell_check = p.spell_check |> .unwrap_or s.spell_check, spell_languages = p.spell_languages.clone () |> .unwrap_or (s.spell_languages.clone ()), keys = merged_keys (&s.keys) (&p.keys), containers = p.containers.clone () |> .unwrap_or (s.containers.clone ()) }
+    s := Settings { homepage = p.homepage.clone () |> .unwrap_or (s.homepage.clone ()), search_template = p.search_template.clone () |> .unwrap_or (s.search_template.clone ()), hardware_acceleration = (hw_over p s.hardware_acceleration)?, developer_extras = p.developer_extras |> .unwrap_or s.developer_extras, filter_dir = p.filter_dir.clone () |> .or (s.filter_dir.clone ()), download_dir = p.download_dir.clone () |> .or (s.download_dir.clone ()), download_ask = p.download_ask |> .unwrap_or s.download_ask, pdf_inline = p.pdf_inline |> .unwrap_or s.pdf_inline, block_third_party_cookies = p.block_third_party_cookies |> .unwrap_or s.block_third_party_cookies, https_only = p.https_only |> .unwrap_or s.https_only, clear_on_exit = p.clear_on_exit |> .unwrap_or s.clear_on_exit, unload_after_minutes = p.unload_after_minutes |> .unwrap_or s.unload_after_minutes, spell_check = p.spell_check |> .unwrap_or s.spell_check, spell_languages = p.spell_languages.clone () |> .unwrap_or (s.spell_languages.clone ()), keys = merged_keys (&s.keys) (&p.keys), containers = p.containers.clone () |> .unwrap_or (s.containers.clone ()) }
   Ok s
 
 -- A source's [keys] over the current ones, per action. Not checked here:
@@ -498,6 +505,7 @@ rust """
           filter_dir: var("VWEBBROWSER_FILTER_DIR"),
           download_dir: var("VWEBBROWSER_DOWNLOAD_DIR"),
           download_ask: var("VWEBBROWSER_DOWNLOAD_ASK"),
+          pdf_inline: var("VWEBBROWSER_PDF_INLINE"),
           block_third_party_cookies: var("VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES"),
           https_only: var("VWEBBROWSER_HTTPS_ONLY"),
           clear_on_exit: var("VWEBBROWSER_CLEAR_ON_EXIT"),
@@ -540,16 +548,16 @@ type EnvTuple = (Option<String>, Option<String>, Option<String>, Option<String>,
 env_config : Config<EnvVars>
 env_config =
   base = Config::all ((Config::optional_string "VWEBBROWSER_HOMEPAGE", Config::optional_string "VWEBBROWSER_SEARCH_TEMPLATE", Config::optional_string "VWEBBROWSER_HARDWARE_ACCELERATION", Config::optional_string "VWEBBROWSER_DEVELOPER_EXTRAS", Config::optional_string "VWEBBROWSER_FILTER_DIR", Config::optional_string "XDG_CONFIG_DIRS", Config::optional_string "XDG_CONFIG_HOME", Config::optional_string "HOME"))
-  downloads = Config::all ((Config::optional_string "VWEBBROWSER_DOWNLOAD_DIR", Config::optional_string "VWEBBROWSER_DOWNLOAD_ASK", Config::optional_string "VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES", Config::optional_string "VWEBBROWSER_HTTPS_ONLY", Config::optional_string "VWEBBROWSER_CLEAR_ON_EXIT", Config::optional_string "VWEBBROWSER_UNLOAD_AFTER_MINUTES", Config::optional_string "VWEBBROWSER_SPELL_CHECK", Config::optional_string "VWEBBROWSER_SPELL_LANGUAGES"))
+  downloads = Config::all ((Config::optional_string "VWEBBROWSER_DOWNLOAD_DIR", Config::optional_string "VWEBBROWSER_DOWNLOAD_ASK", Config::optional_string "VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES", Config::optional_string "VWEBBROWSER_HTTPS_ONLY", Config::optional_string "VWEBBROWSER_CLEAR_ON_EXIT", Config::optional_string "VWEBBROWSER_UNLOAD_AFTER_MINUTES", Config::optional_string "VWEBBROWSER_SPELL_CHECK", Config::optional_string "VWEBBROWSER_SPELL_LANGUAGES", Config::optional_string "VWEBBROWSER_PDF_INLINE"))
   Config::all ((base, downloads)) |> .map env_vars_of
 
--- The download, cookie, privacy, memory and spelling variables, in env_config's order.
-type MoreTuple = (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)
+-- The download, cookie, privacy, memory, spelling and PDF variables, in env_config's order.
+type MoreTuple = (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)
 
 env_vars_of : (EnvTuple, MoreTuple) -> EnvVars
 env_vars_of fields =
-  ((homepage, search_template, hardware_acceleration, developer_extras, filter_dir, config_dirs, config_home, home), (download_dir, download_ask, block_third_party_cookies, https_only, clear_on_exit, unload_after_minutes, spell_check, spell_languages)) = fields
-  EnvVars { homepage, search_template, hardware_acceleration, developer_extras, filter_dir, download_dir, download_ask, block_third_party_cookies, https_only, clear_on_exit, unload_after_minutes, spell_check, spell_languages, config_dirs, config_home, home }
+  ((homepage, search_template, hardware_acceleration, developer_extras, filter_dir, config_dirs, config_home, home), (download_dir, download_ask, block_third_party_cookies, https_only, clear_on_exit, unload_after_minutes, spell_check, spell_languages, pdf_inline)) = fields
+  EnvVars { homepage, search_template, hardware_acceleration, developer_extras, filter_dir, download_dir, download_ask, block_third_party_cookies, https_only, clear_on_exit, unload_after_minutes, spell_check, spell_languages, pdf_inline, config_dirs, config_home, home }
 
 -- Every file, read in path order, then the merge. Blocking reads: the one
 -- effect that touches files.
@@ -653,6 +661,8 @@ env_with pairs =
       v.download_dir := val
     else if k == "VWEBBROWSER_DOWNLOAD_ASK"
       v.download_ask := val
+    else if k == "VWEBBROWSER_PDF_INLINE"
+      v.pdf_inline := val
     else if k == "VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES"
       v.block_third_party_cookies := val
     else if k == "VWEBBROWSER_HTTPS_ONLY"
@@ -758,7 +768,7 @@ test "the Settings layer, built from injected env and files, provides the merged
   files = files_of (.to_vec ([("/etc/xdg/vwebbrowser/config.toml", "search_template = \"http://localhost:4001/search?q={query}\"\n"), ("/cfg/vwebbrowser/config.toml", "homepage = \"https://start.example\"\n")]))
   program = current () : Effect<Settings, SettingsError, SettingsEnv>
   exit = run_test (program.provide_layer (layer_from vars files))
-  expected = Settings { homepage = .to_string "https://start.example", search_template = .to_string "http://localhost:4001/search?q={query}", hardware_acceleration = HwAccel::Always, developer_extras = true, filter_dir = None, download_dir = None, download_ask = false, block_third_party_cookies = true, https_only = true, clear_on_exit = true, unload_after_minutes = 30, spell_check = true, spell_languages = .to_vec ([.to_string "en_US"]), keys = BTreeMap::new (), containers = Vec::new () }
+  expected = Settings { homepage = .to_string "https://start.example", search_template = .to_string "http://localhost:4001/search?q={query}", hardware_acceleration = HwAccel::Always, developer_extras = true, filter_dir = None, download_dir = None, download_ask = false, pdf_inline = true, block_third_party_cookies = true, https_only = true, clear_on_exit = true, unload_after_minutes = 30, spell_check = true, spell_languages = .to_vec ([.to_string "en_US"]), keys = BTreeMap::new (), containers = Vec::new () }
   assert_exit_success (&exit) (&expected)
 
 test "the Settings layer fails with the typed error when a file is malformed"
@@ -880,3 +890,13 @@ test "[keys] parses, and each source's entries win per action over the earlier o
 
 test "a [keys] entry that is not a list of strings is a malformed file"
   assert! \-> parse_file "/c.toml" "[keys]\nnew_tab = 3\n" |> .is_err
+
+test "pdf_inline: on by default; a file turns it off, the environment over the file, a bad value is Invalid"
+  assert! \-> defaults ().pdf_inline
+  file = "pdf_inline = false\n"
+  r = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", file)])) |> .unwrap
+  assert! \-> !r.pdf_inline
+  e = resolve_with (env_with (.to_vec ([("HOME", "/h"), ("VWEBBROWSER_PDF_INLINE", "yes")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", file)])) |> .unwrap
+  assert! \-> e.pdf_inline
+  bad = resolve_with (env_with (.to_vec ([("VWEBBROWSER_PDF_INLINE", "sometimes")]))) (Vec::new ())
+  assert! \-> matches!(&bad, Err(SettingsError::Invalid { field, .. }) if field == "VWEBBROWSER_PDF_INLINE")

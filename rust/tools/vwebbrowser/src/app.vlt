@@ -325,7 +325,7 @@ test "startup: view settings, the homepage in tab 1, the tree; a closed window e
   assert_exit_success (&r.exit) (&())
   assert_eq! \-> exit_byte (&r.exit) \-> 0
   tree = TreeSnapshot { rows = .to_vec ([blank_row 1 0 "https://home.example/" false]), selected = Some (tab 1) }
-  config = ViewConfig { hardware_acceleration = true, developer_extras = false, block_third_party_cookies = true, https_only = true, spell_check = true, spell_languages = .to_vec ([s "en_US"]) }
+  config = ViewConfig { hardware_acceleration = true, developer_extras = false, block_third_party_cookies = true, https_only = true, spell_check = true, spell_languages = .to_vec ([s "en_US"]), pdf_inline = true }
   assert_eq! \-> r.sent \-> .to_vec ([UiCmd::Configure config, UiCmd::LoadFilters (Vec::new ()), UiCmd::SetBlocking { tab = tab 1, enabled = true }, UiCmd::OpenTab { id = tab 1, url = s "https://home.example/", load = true, container = String::new () }, UiCmd::Select (tab 1), UiCmd::RenderTree tree, UiCmd::ClearOnExit (Vec::new ()), UiCmd::Quit])
 
 test "startup: the command-line address goes through the omnibox"
@@ -482,7 +482,7 @@ test "a window that refuses commands is a typed failure: exit 1, and Quit is sti
   assert_eq! \-> exit_byte (&r.exit) \-> 1
   e = expect_exit_failure r.exit
   assert_eq! \-> e \-> AppError::Tabs (TabsError::Window (UiError::Unavailable (s "no window")))
-  assert_eq! \-> r.sent \-> .to_vec ([UiCmd::Configure (ViewConfig { hardware_acceleration = true, developer_extras = false, block_third_party_cookies = true, https_only = true, spell_check = true, spell_languages = .to_vec ([s "en_US"]) }), UiCmd::Quit])
+  assert_eq! \-> r.sent \-> .to_vec ([UiCmd::Configure (ViewConfig { hardware_acceleration = true, developer_extras = false, block_third_party_cookies = true, https_only = true, spell_check = true, spell_languages = .to_vec ([s "en_US"]), pdf_inline = true }), UiCmd::Quit])
 
 test "blocking: a load sets the tab's filters from its site's switch before the machine steps"
   t = tab 1
@@ -615,7 +615,7 @@ test "vwb:settings: a save writes the user file, configures the views again, and
   assert_exit_success (&r.exit) (&())
   configured = r.sent |> .iter |> .filter (\c -> matches!(c, UiCmd::Configure(_))) |> .count
   assert_eq! \-> configured \-> 2
-  assert! \-> r.sent.contains (&(UiCmd::Configure (ViewConfig { hardware_acceleration = true, developer_extras = true, block_third_party_cookies = true, https_only = true, spell_check = true, spell_languages = .to_vec ([s "en_US"]) })))
+  assert! \-> r.sent.contains (&(UiCmd::Configure (ViewConfig { hardware_acceleration = true, developer_extras = true, block_third_party_cookies = true, https_only = true, spell_check = true, spell_languages = .to_vec ([s "en_US"]), pdf_inline = true })))
   assert! \-> r.sent.iter ().any (\c -> matches!(c, UiCmd::OpenTab { url, .. } if url == "https://saved.example/"))
   text = store.files.0.read_text "/h/.config/vwebbrowser/config.toml" |> .unwrap () |> .expect "the user file"
   assert! \-> text.contains "homepage = \"https://saved.example/\""
@@ -956,6 +956,38 @@ test "downloads: cancel from the page cancels the running download; retry downlo
   assert! \-> r.sent.contains (&(UiCmd::StartDownload (s "https://site.test/file.bin")))
   assert! \-> logged (&r) "download 1 cancelled"
   assert! \-> r.sql.recorded_executes () |> .iter |> .any (\e -> e.0.starts_with "DELETE FROM downloads")
+
+test "PDFs: Ctrl+S downloads the tab's address; Open externally downloads it and opens the finished file"
+  t = tab 1
+  pdf = s "https://site.test/doc.pdf"
+  started = UiEvent::DownloadStarted { key = 7, uri = pdf.clone (), private = false }
+  created = UiEvent::DownloadCreated { key = 7, path = s "/srv/dl/doc.pdf" }
+  done = UiEvent::DownloadFinished { key = 7, received = 10 }
+  r = ran (scenario (.to_vec ([UiEvent::UriChanged t (pdf.clone ()), UiEvent::DownloadPageRequested t, UiEvent::OpenExternallyRequested t, started, created, done, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  starts = r.sent |> .iter |> .filter (\c -> **c == UiCmd::StartDownload (pdf.clone ())) |> .count
+  assert_eq! \-> starts \-> 2
+  assert! \-> r.sent.contains (&(UiCmd::OpenFile (s "/srv/dl/doc.pdf")))
+  assert! \-> logged (&r) "downloading the page:"
+  assert! \-> logged (&r) "opening externally:"
+
+test "PDFs: a plain download of the same address is not opened; an internal page has nothing to download"
+  t = tab 1
+  pdf = s "https://site.test/doc.pdf"
+  started = UiEvent::DownloadStarted { key = 8, uri = pdf.clone (), private = false }
+  created = UiEvent::DownloadCreated { key = 8, path = s "/srv/dl/doc.pdf" }
+  done = UiEvent::DownloadFinished { key = 8, received = 10 }
+  r = ran (scenario (.to_vec ([UiEvent::UriChanged t (pdf.clone ()), UiEvent::DownloadPageRequested t, started, created, done, UiEvent::UriChanged t (s "vwb:downloads"), UiEvent::OpenExternallyRequested t, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> !r.sent.iter ().any (\c -> matches!(c, UiCmd::OpenFile(_)))
+  starts = r.sent |> .iter |> .filter (\c -> matches!(c, UiCmd::StartDownload(_))) |> .count
+  assert_eq! \-> starts \-> 1
+  assert! \-> logged (&r) "nothing to download at vwb:"
+
+test "PDFs: VWEBBROWSER_PDF_INLINE=false reaches the views' configuration"
+  r = ran (with_vars (.to_vec ([(s "VWEBBROWSER_PDF_INLINE", s "false")])) (scenario (.to_vec ([UiEvent::WindowClosed]))))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.iter ().any (\c -> matches!(c, UiCmd::Configure(v) if !v.pdf_inline))
 
 test "downloads: an action that does not fit the row is refused with a warning"
   t = tab 1

@@ -34,7 +34,7 @@ export const PRIVATE : &str = ":private"
 -- (privacy.vlt), except for the hosts AllowHttp let through. `spell_check`
 -- in `spell_languages` (dictionary names, en_US): the web context's spell
 -- checker, for every view's text fields.
-export data ViewConfig { export hardware_acceleration bool, export developer_extras bool, export block_third_party_cookies bool, export https_only bool, export spell_check bool, export spell_languages Vec<String> }
+export data ViewConfig { export hardware_acceleration bool, export developer_extras bool, export block_third_party_cookies bool, export https_only bool, export spell_check bool, export spell_languages Vec<String>, export pdf_inline bool }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- A content-blocker list for the window's filter store: the JSON file and
@@ -451,6 +451,10 @@ export data UiCmd
 -- reader button or its shortcut; ArticleFetched answers FetchArticle with the
 -- tab's address and its article (None: no such tab, or no article).
 --
+-- PDFs and other files (downloads.vlt): DownloadPageRequested (Ctrl+S)
+-- downloads the tab's address; OpenExternallyRequested (Ctrl+Shift+E)
+-- downloads it and opens the file with the desktop's handler.
+--
 -- Permissions (permissions.vlt): PermissionRequested is WebKit's
 -- `permission-request` for the page at `uri`, held by the edge under the
 -- edge-local `nonce` until ResolvePermission (a request nobody answers is
@@ -576,6 +580,8 @@ export data UiEvent
   | SourceFetched { request u64, uri String, source Option<String> }
   | Readerable { tab TabId, uri String, on bool }
   | ReaderRequested TabId
+  | DownloadPageRequested TabId
+  | OpenExternallyRequested TabId
   | ArticleFetched { request u64, uri String, article Option<Article> }
   | PermissionRequested { tab TabId, nonce u64, uri String, kinds Vec<PermissionKind> }
   | PermissionAnswered { tab TabId, nonce u64, allow bool, remember bool }
