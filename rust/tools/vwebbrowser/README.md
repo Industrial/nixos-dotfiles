@@ -285,7 +285,7 @@ Settings are read from these sources, lowest priority first:
 | `unload_after_minutes` | `VWEBBROWSER_UNLOAD_AFTER_MINUTES` | `30` (a background tab idle this long is unloaded; `0`: never; see [Unloading idle tabs](#unloading-idle-tabs)) |
 | `spell_check` | `VWEBBROWSER_SPELL_CHECK` | `true` (misspelled words in text fields are underlined; see [Spell checking](#spell-checking)) |
 | `spell_languages` | `VWEBBROWSER_SPELL_LANGUAGES` | `["en_US"]` (hunspell dictionary names; the variable takes them comma- or space-separated) |
-| `[[containers]]` | none | none (tables of `name` and `colour`; see [Containers](#containers)) |
+| `[[containers]]` | none | none (tables of `name`, `colour` and an optional `proxy`; see [Containers](#containers)) |
 
 `search_template` must contain `{query}`. A malformed file is an error that
 names the file. On a host with `features.network.searx` enabled, the feature
@@ -461,6 +461,42 @@ A later settings source replaces the whole list.
   blocking, keep logged in, permissions), the HTTPS-only exceptions for the
   run, history, bookmarks and downloads (downloads restarted from
   `vwb:downloads` go through Default).
+
+#### Proxies
+
+Each container can have a proxy of its own (#508): every request of that
+container's network session goes through it, and nothing else does.
+
+```toml
+[[containers]]
+name = "Tunnel"
+colour = "#30a46c"
+proxy = "socks5://127.0.0.1:1080"
+```
+
+On `vwb:settings` the proxy follows the colour after a space:
+`Tunnel=#30a46c socks5://127.0.0.1:1080, Work=#e5484d`.
+
+- **Values:** `system` (the desktop's proxy settings, WebKit's default),
+  `none` (always direct), or a proxy address
+  `scheme://host:port` with the scheme one of `http`, `https`, `socks`,
+  `socks4`, `socks4a` or `socks5` (http and https may leave the port
+  out). Nothing may follow `host:port`, and credentials in the address are
+  refused.
+- **Unset:** a container without `proxy` uses the system's, as before 0.4.
+  The Default container and private windows always use the system's; they
+  never take a container's proxy.
+- **Fails closed:** a proxy that is not one of the above makes the
+  settings invalid: the browser does not start and names the container
+  (from a file), or `vwb:settings` refuses to save it. A container never
+  falls back to a direct connection because its proxy was wrong. A proxy
+  that cannot be reached makes that container's loads fail.
+- **DNS:** with `socks5` the proxy is given the host name and resolves it,
+  so no name lookup for that container's pages leaves the machine outside
+  the proxy.
+- **Changes** on `vwb:settings` apply from the next request of the
+  container's open tabs. A container taken out of the list keeps its
+  proxy until its open tabs close.
 
 ### Windows and private windows
 
