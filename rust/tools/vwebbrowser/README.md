@@ -21,7 +21,13 @@ and X11 WM class), and the desktop entry is named after it:
 `hosts/drakkar/configuration.nix`. On the next deploy the links are removed
 and the user's own choice (LibreWolf) is the default again.
 
-## Features (0.4.0)
+## Features (0.4.1)
+
+New in 0.4.1: YouTube's ads are blocked. uBlock Origin's own filter lists
+(uAssets) ship beside EasyList and EasyPrivacy, only they may use uBlock
+Origin's trusted scriptlets, and a weekly pull request keeps them fresh (see
+[Ad and tracker blocking](#ad-and-tracker-blocking)).
+
 
 New in 0.4.0, "reading and routing":
 
@@ -341,15 +347,31 @@ warns in the log and keeps state in memory for that run.
 
 ## Ad and tracker blocking
 
-Blocking is on by default, with EasyList and EasyPrivacy as WebKit content
-filters. The lists are pinned in `default.nix` and converted to WebKit's
+Blocking is on by default, with EasyList, EasyPrivacy and uBlock Origin's own
+lists ("uBlock filters", its quick fixes, unbreak and privacy lists, from the
+uAssets repository) as WebKit content
+filters. EasyList has next to nothing for YouTube, whose ads come from its
+own servers: uBlock Origin's lists remove them from the player response
+with scriptlets (`set`, `json-prune-fetch-response`, `trusted-*`). The lists
+are pinned (`default.nix`, and for uAssets the root flake's
+`vwebbrowser-uassets` input in `flake.lock`) and converted to WebKit's
 content-blocker JSON at build time by `vwebbrowser-filtergen` (Brave's
 `adblock` engine), into `share/vwebbrowser/filters/`. Nothing is fetched at
 run time. Network rules and cosmetic rules (element hiding) are converted.
+uBlock Origin's `!#include`s are expanded at build time
+(`uassets-lists.sh`), and its `!#if` sections are evaluated as uBlock Origin
+on a browser that is neither Chromium nor Firefox does (only `ext_ublock`
+is true; `blocker.vlt` `preprocessed`). A cosmetic exception
+(`site#@#selector`) whose generic rule is not in the same list is left out
+of the conversion: Brave's converter would turn it into a hide on every
+other site, and one such rule (a `:has()` from the unbreak list) stalled
+YouTube's player. The uAssets lists convert to 8904 rules (uBlock filters),
+76 (quick fixes), 1384 (unbreak) and 931 (privacy), far under WebKit's
+150000-rule cap per list.
 
 Scriptlets (`##+js(...)`) and procedural cosmetic rules (`#?#` with
 `:has-text`, `:upward`, ...) cannot be content filters. For these, the
-browser builds Brave's engine once at start (about 60 ms and 11 MB for both
+browser builds Brave's engine once at start (about 80 ms for the six
 lists) from the raw lists and uBlock Origin's scriptlets. uBlock Origin is
 pinned to a release tag and converted at build time by `scriptlets.mjs`. All
 of these are installed in `share/vwebbrowser/filters/cosmetic/`. A site's
@@ -358,11 +380,15 @@ the site's scriptlets and procedural filters. The scriptlets then run in the
 page's own world at document start, because they patch the page's globals.
 The procedural filters run in the isolated world `vwebbrowser-cosmetic` at
 document end. Both run only on that site's http(s) pages, top frame only,
-and never on `vwb:` pages. Trusted-only scriptlets are refused, since no list
-is trusted.
+and never on `vwb:` pages. uBlock Origin lets only its own lists call some
+scriptlets (`trusted-*`, which rewrite responses and arguments). Here, only
+the lists in `cosmetic/trusted/` may: the package puts uBlock Origin's uAssets
+lists there and nothing else, so EasyList, EasyPrivacy or any list you add
+cannot call them.
 
 On the first start WebKit compiles each list into
-`$XDG_CACHE_HOME/vwebbrowser/filters` (about 3 s for both lists). Later starts
+`$XDG_CACHE_HOME/vwebbrowser/filters` (about 4 s for the six lists, compiled
+side by side; measured on drakkar). Later starts
 reuse the compiled lists, and a list that changed is compiled again. The log
 says which happened. Until the lists are ready, no page loads, so no page
 ever loads unblocked.
@@ -379,6 +405,20 @@ with no host (`about:`, `file:`) always block.
 the content filters apply). Set it to an empty value to turn
 blocking off altogether. The package's wrapper sets it to the packaged lists
 when it is unset.
+
+### Keeping the lists fresh
+
+YouTube changes its countermeasures every few weeks, and uBlock Origin's
+lists follow within days, so a pin goes stale quickly. The uAssets pin is the
+root flake's `vwebbrowser-uassets` input (tracking uAssets' master), which
+`default.nix` reads from `flake.lock`. vbump (`.github/workflows/vbump.yml`,
+Mondays) opens one pull request per input, so this input gets its own: the
+new commit and NAR hash, every host dry-built against it, merged by itself
+once CI is green and deployed by the next switch. By hand:
+`nix flake update vwebbrowser-uassets`. Nothing is fetched at run time. The
+Flatpak manifest mirrors the pin as a tarball and its sha256; it moves at
+each release (see [Flatpak](#flatpak)). EasyList and EasyPrivacy are still
+bumped by hand (`listsRev` in `default.nix`).
 
 ## Downloads
 
@@ -778,7 +818,9 @@ Outside NixOS, vwebbrowser installs as the Flatpak
   all named after the app id.
 
 Every source is pinned and checksummed: the crates, EasyList and EasyPrivacy
-at `default.nix`'s `listsRev` (same hashes), and uBlock Origin's release
+at `default.nix`'s `listsRev` (same hashes), uBlock Origin's uAssets at
+`flake.lock`'s `vwebbrowser-uassets` rev (its tarball's sha256), and uBlock
+Origin's release
 tarball at `default.nix`'s tag. flatpak-builder builds without network, the
 lists are converted at build time exactly as `default.nix` does, and nothing
 is fetched at run time.
@@ -792,7 +834,8 @@ flatpak run io.github.Industrial.vwebbrowser https://example.org
 
 When `Cargo.lock` changes, regenerate the crate sources:
 `python3 flatpak-cargo-generator.py Cargo.lock -o flatpak/cargo-sources.json`.
-When `listsRev` or the uBlock Origin tag changes in `default.nix`, change the
+When `listsRev` or the uBlock Origin tag changes in `default.nix`, or at a
+release after vbump moved `vwebbrowser-uassets`, change the
 same URL and sha256 in the manifest.
 
 ### Sandbox permissions
@@ -837,8 +880,8 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
    ```yaml
    - type: git
      url: https://github.com/Industrial/nixos-dotfiles.git
-     tag: vwebbrowser-v0.4.0
-     commit: <the tag's commit, `git rev-list -n1 vwebbrowser-v0.4.0`>
+     tag: vwebbrowser-v0.4.1
+     commit: <the tag's commit, `git rev-list -n1 vwebbrowser-v0.4.1`>
    ```
 5. Optionally, a `flathub.json` with `{"only-arches": ["x86_64"]}`, for
    x86_64 only (the build is tested there and nowhere else).
@@ -877,7 +920,14 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
   cancelled, a hung one closed within 10 seconds with exit 0, and an idle
   background tab unloaded after a minute, one web process fewer, then loaded
   again when selected).
+  A YouTube watch page served offline as `www.youtube.com` must come out with
+  no ad placements (`tests/fixtures/site/youtube.html`, `YT-FIXTURE-CLEAN`).
   CI does not run VM tests on pull requests, so run this by hand.
+- `tests/live/youtube-ads.sh STORE_PATH LABEL` (#565): the built package
+  against the real youtube.com, in a private Xvfb, D-Bus session and temp
+  profile per video. A test-only user script writes the verdict into the
+  title (`YT-AD-SHOWING`, `YT-ADPLACEMENTS-<n>`, `YT-CLEAN`). It needs the
+  network, so it is run by hand, not in CI.
 - `nix build .#checks.x86_64-linux.vwebbrowser-egress-vm -L`
   (`egress-vm-test.nix`): the browser's own network traffic, counted and
   dropped by nftables in the VM.
@@ -888,7 +938,19 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
   After each step, as the user: `xdg-mime query default`, `gio mime`, and
   `xdg-open` starting the right browser.
 
-## Known gaps (0.4.0)
+## Known gaps (0.4.1)
+
+- **Exceptions across lists.** WebKit applies a list's exceptions to that
+  list only, so uBlock Origin's unbreak list cannot lift an EasyList rule,
+  and its exceptions without a rule of their own are dropped (above).
+- **The live YouTube check.** From drakkar's network, YouTube serves a
+  signed-out profile no ads at all, even with blocking off, so the live
+  check proves the lists' YouTube rules run in the real page (an ad-laden
+  player response assigned the way YouTube ships it comes out pruned), not
+  that a pre-roll was skipped. A signed-in profile was not tested.
+- **Hardware acceleration off on YouTube.** With
+  `VWEBBROWSER_HARDWARE_ACCELERATION=never`, YouTube's
+  `document.startViewTransition` aborts WebKitGTK 2.54.3's web process.
 
 - **Proxies.** No proxy credentials, no per-container list of hosts that
   skip the proxy, and the Default container and private windows only ever
@@ -927,8 +989,10 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
 vwebbrowser is licensed under the GNU General Public License, version 3 or
 (at your option) any later version (GPL-3.0-or-later; see `LICENSE`). Only
 this crate is relicensed; the rest of the repository keeps its own licence.
-The package bundles uBlock Origin's scriptlet resources (GPL-3.0), which Nix
-fetches at build time from a pinned release (`default.nix`). It also bundles
+The package bundles uBlock Origin's scriptlet resources and its uAssets filter
+lists (both GPL-3.0), which Nix
+fetches at build time from a pinned release and commit (`default.nix`,
+`flake.lock`). It also bundles
 Mozilla's Readability.js (Apache-2.0, vendored in `src/readability/` with its
 `LICENSE.md`) for the reader view. The PDF viewer is WebKitGTK's own
 (PDF.js, Apache-2.0, part of the `webkitgtk_6_0` runtime dependency), so

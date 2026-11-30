@@ -53,6 +53,11 @@
   </branding>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.1" date="2026-11-30">
+      <description>
+        <p>uBlock Origin's own filter lists (uAssets) beside EasyList and EasyPrivacy, so YouTube's ads are blocked; only those lists may use uBlock Origin's trusted scriptlets.</p>
+      </description>
+    </release>
     <release version="0.4.0" date="2026-11-30">
       <description>
         <p>Reading and routing: reader view, tab search, PDFs shown inline (with save and open externally), and a proxy per container.</p>
