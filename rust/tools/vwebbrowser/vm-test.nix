@@ -25,6 +25,9 @@
 # scriptlet (uBlock Origin's set-constant, from the pinned resources) and a
 # procedural :has-text filter (src/cosmetic.vlt): COSMETIC-NOAD-HIDDEN on the
 # site's first load, COSMETIC-AD-SHOWN once the shield switched it off.
+# youtube.html, served offline as www.youtube.com, carries ad placements in
+# its inline player response and a /player fetch; the pinned
+# uBlock Origin lists (uAssets, #565) clear both: YT-FIXTURE-CLEAN.
 #
 # Downloads and internal pages (src/downloads.vlt, src/pages.vlt): file.bin,
 # served as an attachment, lands in ~/Downloads byte for byte and is stored
@@ -121,7 +124,7 @@
 # egress-vm-test.nix).
 {pkgs}: let
   common = import ./vm-common.nix {inherit pkgs;};
-  inherit (common) host tracker untrusted plain launch;
+  inherit (common) host tracker untrusted plain youtube launch;
   # GTK 4.20+ reads the dark preference from here when no portal gives one.
   darkGtkSettings = pkgs.writeText "gtk-settings.ini" "[Settings]\ngtk-interface-color-scheme=dark\n";
   # The desktop's PDF handler for Open externally (#507): it records the
@@ -264,10 +267,21 @@ in
               wait_title("COSMETIC-NOAD-HIDDEN", timeout=120)
           finally:
               client.screenshot("cosmetic")
-          client.succeed(f"grep -q 'cosmetic filters: 3 lists and [0-9]* scriptlets, engine built in' {vwb_log}")
+          client.succeed(f"grep -q 'cosmetic filters: 7 lists (4 trusted) and [0-9]* scriptlets, engine built in' {vwb_log}")
           client.succeed(f"grep -h 'cosmetic filters:' {vwb_log} >&2")
           print(f"vwebbrowser RSS with the cosmetic engine: {vwb_rss_kb()} KB")
           close_and_wait("COSMETIC-NOAD-HIDDEN")
+
+      with subtest("uBlock Origin's own lists clear YouTube's ad placements (#565)"):
+          # youtube.html, served offline as www.youtube.com: the pinned uAssets
+          # rules prune the inline player response and a /player
+          # fetch. YT-FIXTURE-ADS-<inline>-<fetch> names what was left.
+          client.succeed(as_alice("${launch} https://${youtube}/youtube.html >/dev/null 2>&1 &"))
+          try:
+              wait_title("YT-FIXTURE-CLEAN", timeout=120)
+          finally:
+              client.screenshot("youtube")
+          close_and_wait("YT-FIXTURE-CLEAN")
           client.succeed(as_alice("${launch} https://${host}/blocking.html >/dev/null 2>&1 &"))
           wait_title("BLOCK-OK")
 

@@ -15,6 +15,9 @@
   untrusted = "untrusted.test";
   # Plain http only, served by the client itself (HTTPS-only's interstitial).
   plain = "plain.test";
+  # YouTube's watch-page host, served offline by the server (youtube.html):
+  # the package's pinned uBlock Origin rules for it apply (#565).
+  youtube = "www.youtube.com";
 
   # A test CA and a leaf for site.test, generated at build time. GnuTLS
   # (glib-networking) wants the CA's basicConstraints and keyUsage explicit.
@@ -26,7 +29,7 @@
     openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
       -keyout site.key -out site.csr -subj "/CN=${host}"
     printf '%s\n' "basicConstraints=critical,CA:FALSE" "keyUsage=critical,digitalSignature" \
-      "extendedKeyUsage=serverAuth" "subjectAltName=DNS:${host},DNS:${tracker}" > ext.cnf
+      "extendedKeyUsage=serverAuth" "subjectAltName=DNS:${host},DNS:${tracker},DNS:${youtube}" > ext.cnf
     openssl x509 -req -in site.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
       -out site.pem -days 3650 -extfile ext.cnf
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
@@ -89,7 +92,7 @@
     echo $? > /tmp/vwb.exit
   '';
 in {
-  inherit vwebbrowser host tracker untrusted plain certs site filters launch;
+  inherit vwebbrowser host tracker untrusted plain youtube certs site filters launch;
 
   server = {
     networking.firewall.allowedTCPPorts = [80 443];
@@ -140,6 +143,18 @@ in {
         # certificate again, not a stored response.
         extraConfig = "add_header Cache-Control no-store;";
       };
+      # www.youtube.com, offline: youtube.html, and a /player endpoint that
+      # answers with ad placements, as YouTube's does (#565).
+      virtualHosts.${youtube} = {
+        onlySSL = true;
+        sslCertificate = "${certs}/site.pem";
+        sslCertificateKey = "${certs}/site.key";
+        root = site;
+        locations."= /player" = {
+          return = "200 '{\"adPlacements\":[{\"x\":1}],\"adSlots\":[{\"x\":1}],\"videoDetails\":{\"videoId\":\"vwbfixture\"}}'";
+          extraConfig = "default_type application/json;";
+        };
+      };
       # The "tracker": pixel.gif, each request counted in its own log.
       virtualHosts.${tracker} = {
         onlySSL = true;
@@ -161,7 +176,7 @@ in {
       memorySize = 3072;
       cores = 2;
     };
-    networking.hosts.${nodes.server.networking.primaryIPAddress} = [host tracker untrusted];
+    networking.hosts.${nodes.server.networking.primaryIPAddress} = [host tracker untrusted youtube];
     # plain.test is this machine, where nothing answers https (port 443
     # refuses), and its nginx serves plain.html over http.
     networking.hosts."127.0.0.1" = [plain];

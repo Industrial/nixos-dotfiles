@@ -1,0 +1,42 @@
+<!doctype html>
+<!-- uBlock Origin's own lists on YouTube (#565), offline: the VM serves this
+     page as https://www.youtube.com/youtube.html, so the package's pinned
+     uAssets rules for www.youtube.com apply to it. Two ways a player
+     response carries ads, each one the rules must clear:
+       inline  `var ytInitialPlayerResponse = {...}` in the page, as YouTube
+               ships it (uAssets: `set, ytInitialPlayerResponse.adPlacements,
+               undefined` and the adSlots / playerAds twins);
+       fetch   /player?... answered by the server with adPlacements and
+               adSlots (`json-prune-fetch-response`, `trusted-rpfr`).
+     Title: YT-FIXTURE-CLEAN when no ad key is left in any of them, else
+     YT-FIXTURE-ADS-<inline>-<fetch> (the keys left in each). uAssets prunes
+     JSON.parse only on Firefox (`!#if env_firefox`), so that path is not
+     checked: this browser evaluates those sections as uBlock Origin on
+     Safari or Chromium does. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>LOADING</title>
+<script>
+  var ytInitialPlayerResponse = {"adPlacements":[{"adPlacementRenderer":{}}],"adSlots":[{"adSlotRenderer":{}}],"playerAds":[{"playerLegacyDesktopWatchAdsRenderer":{}}],"videoDetails":{"videoId":"vwbfixture"}};
+</script>
+</head>
+<body>
+<p>A YouTube watch page, offline.</p>
+<script>
+  const KEYS = ["adPlacements", "adSlots", "playerAds"];
+  const left = (o) => (o ? KEYS.filter((k) => o[k] !== undefined).length : 0);
+  const inline = left(window.ytInitialPlayerResponse);
+
+  addEventListener("load", () => {
+    fetch("/player?prettyPrint=false")
+      .then((r) => r.json())
+      .then((j) => left(j))
+      .catch(() => "E")
+      .then((got) => {
+        document.title = inline === 0 && got === 0 ? "YT-FIXTURE-CLEAN" : `YT-FIXTURE-ADS-${inline}-${got}`;
+      });
+  });
+</script>
+</body>
+</html>
