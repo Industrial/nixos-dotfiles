@@ -214,6 +214,17 @@
       url = "github:nushell/nu_scripts/19c49e09e1970a11db235fd38477dd5fa44e56bc";
       flake = false;
     };
+
+    # uBlock Origin's own filter lists (uAssets), for vwebbrowser's ad blocking
+    # (#565). Not read through `inputs`: rust/tools/vwebbrowser/default.nix takes
+    # its locked rev and narHash from flake.lock, so the package builds the same
+    # from the flake or on its own. Tracks master on purpose: YouTube's
+    # countermeasures change weekly, and vbump's weekly PR for this input is
+    # what keeps the lists fresh (README "Keeping the lists fresh").
+    vwebbrowser-uassets = {
+      url = "github:uBlockOrigin/uAssets";
+      flake = false;
+    };
   };
 
   nixConfig = {

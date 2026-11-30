@@ -14,8 +14,8 @@ in
   assay.suite "vwebbrowser-package" {
     nameIsTheCrateName = assay.eq pkg.pname manifest.package.name;
     versionIsTheCrateVersion = assay.eq pkg.version manifest.package.version;
-    # The release this tree is (#477; tag vwebbrowser-v0.4.0).
-    releasedAs = assay.eq pkg.version "0.4.0";
+    # The release this tree is (#565; tag vwebbrowser-v0.4.1).
+    releasedAs = assay.eq pkg.version "0.4.1";
     mainProgramIsVwebbrowser = assay.eq pkg.meta.mainProgram "vwebbrowser";
 
     # Voltaic and id_effect are pinned exactly: Voltaic's surface still moves
@@ -55,6 +55,20 @@ in
     scriptletsBuiltFromThePin = assay.eq (lib.hasInfix (builtins.unsafeDiscardStringContext "scriptlets.mjs ${pkg.passthru.ublock}") pkg.passthru.scriptletResources.buildCommand) true;
     installsRawLists = assay.eq (lib.hasInfix "/share/vwebbrowser/filters/cosmetic/easylist.txt" pkg.postInstall) true;
     installsScriptlets = assay.eq (lib.hasInfix (builtins.unsafeDiscardStringContext "cp ${pkg.passthru.scriptletResources} $out/share/vwebbrowser/filters/cosmetic/scriptlets.json") pkg.postInstall) true;
+    # uBlock Origin's own lists (#565): uAssets at one commit (a rev and a
+    # hash, no run-time fetch), four lists, converted for WebKit like
+    # EasyList, and installed for the engine under cosmetic/trusted, the only
+    # lists allowed uBlock Origin's trusted scriptlets.
+    uassetsIsPinned = assay.eq [(builtins.stringLength pkg.passthru.uassets.rev) (pkg.passthru.uassets.outputHash != "")] [40 true];
+    uassetsLists = assay.eq (builtins.attrNames pkg.passthru.trustedLists) ["ublock-filters" "ublock-privacy" "ublock-quick-fixes" "ublock-unbreak"];
+    uassetsConvertedForWebKit =
+      assay.eq (map (n: lib.hasInfix "${n}=" pkg.postInstall) (builtins.attrNames pkg.passthru.trustedLists)) [true true true true];
+    onlyUassetsAreTrusted = assay.eq [
+      (lib.hasInfix "/share/vwebbrowser/filters/cosmetic/trusted/ublock-quick-fixes.txt" pkg.postInstall)
+      (lib.hasInfix "cosmetic/trusted/easylist" pkg.postInstall)
+      (lib.hasInfix "cosmetic/trusted/easyprivacy" pkg.postInstall)
+      (builtins.any (lib.hasPrefix "ublock-") (builtins.attrNames pkg.passthru.filterLists))
+    ] [true false false false];
     # Spell checking (#503): the en_US hunspell dictionary by default, on
     # XDG_DATA_DIRS where enchant's hunspell provider looks (no run-time fetch).
     shipsEnUsDictionary = assay.eq (names pkg.passthru.spellDictionaries) [(lib.getName pkgs.hunspellDicts.en_US)];

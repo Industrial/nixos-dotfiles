@@ -58,10 +58,14 @@ modules:
       - install -Dm755 target/release/vwebbrowser -t /app/bin
       # Ad and tracker blocking (src/blocker.vlt): the lists as WebKit
       # content-blocker JSON, as default.nix's postInstall does.
-      - target/release/vwebbrowser-filtergen /app/share/vwebbrowser/filters "easylist=$FLATPAK_BUILDER_BUILDDIR/lists/easylist.txt" "easyprivacy=$FLATPAK_BUILDER_BUILDDIR/lists/easyprivacy.txt"
+      # uBlock Origin's own lists (uAssets, #565), includes expanded by the
+      # same script default.nix runs.
+      - bash uassets-lists.sh "$FLATPAK_BUILDER_BUILDDIR/uassets" "$FLATPAK_BUILDER_BUILDDIR/lists"
+      - target/release/vwebbrowser-filtergen /app/share/vwebbrowser/filters "easylist=$FLATPAK_BUILDER_BUILDDIR/lists/easylist.txt" "easyprivacy=$FLATPAK_BUILDER_BUILDDIR/lists/easyprivacy.txt" "ublock-filters=$FLATPAK_BUILDER_BUILDDIR/lists/ublock-filters.txt" "ublock-quick-fixes=$FLATPAK_BUILDER_BUILDDIR/lists/ublock-quick-fixes.txt" "ublock-unbreak=$FLATPAK_BUILDER_BUILDDIR/lists/ublock-unbreak.txt" "ublock-privacy=$FLATPAK_BUILDER_BUILDDIR/lists/ublock-privacy.txt"
       # The raw lists and uBlock Origin's scriptlets, for the cosmetic engine
-      # (src/cosmetic.vlt).
+      # (src/cosmetic.vlt); uBlock Origin's own lists in trusted/, and only they.
       - install -Dm644 -t /app/share/vwebbrowser/filters/cosmetic "$FLATPAK_BUILDER_BUILDDIR"/lists/easylist.txt "$FLATPAK_BUILDER_BUILDDIR"/lists/easyprivacy.txt
+      - install -Dm644 -t /app/share/vwebbrowser/filters/cosmetic/trusted "$FLATPAK_BUILDER_BUILDDIR"/lists/ublock-*.txt
       - node scriptlets.mjs "$FLATPAK_BUILDER_BUILDDIR/ublock" /app/share/vwebbrowser/filters/cosmetic/scriptlets.json
       - install -Dm644 -t /app/share/applications flatpak/io.github.Industrial.vwebbrowser.desktop
       - install -Dm644 -t /app/share/metainfo flatpak/io.github.Industrial.vwebbrowser.metainfo.xml
@@ -86,6 +90,14 @@ modules:
         url: https://raw.githubusercontent.com/easylist/easylist/17264acfa8ccd8161b9653ec529da59db6c7ad81/easyprivacy.txt
         sha256: 068f71eac3424a2b0637ab2d14cda62e41c2c3c0c23d96d7182aba3705a1c4f0
         dest: lists
+      # uBlock Origin's lists (uAssets, GPL-3.0) at flake.lock's
+      # vwebbrowser-uassets rev, the commit default.nix builds. vbump moves
+      # that input weekly; this mirror moves at each release (README
+      # "Keeping the lists fresh").
+      - type: archive
+        url: https://github.com/uBlockOrigin/uAssets/archive/93b0e56afa92abf4918cc26242b3761936fcb84a.tar.gz
+        sha256: 6b834273accefddacaa718808234c7852cc36f534adf6c0d605f493b6cd3c0d6
+        dest: uassets
       # uBlock Origin at default.nix's tag (GPL-3.0; README "Licence").
       - type: archive
         url: https://github.com/gorhill/uBlock/archive/refs/tags/1.77.4.tar.gz

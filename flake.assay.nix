@@ -35,6 +35,14 @@ in
       flake = false;
     };
     nuScriptsLockMatchesPin = assay.eq lock.nodes.nu-scripts.locked.rev "19c49e09e1970a11db235fd38477dd5fa44e56bc";
+    # Source only: rust/tools/vwebbrowser/default.nix reads its locked rev and narHash
+    # (#565). Unpinned on purpose, so vbump's weekly PR moves it.
+    hasVwebbrowserUassets = assay.eq inputs.vwebbrowser-uassets {
+      url = "github:uBlockOrigin/uAssets";
+      flake = false;
+    };
+    vwebbrowserUassetsLocked =
+      assay.eq [lock.nodes.vwebbrowser-uassets.locked.owner lock.nodes.vwebbrowser-uassets.locked.repo (lock.nodes.vwebbrowser-uassets.locked.narHash != "")] ["uBlockOrigin" "uAssets" true];
     # The fleet's own Rust tools come from the checkout, as plain sources. oomkiller is the
     # last one still on a path: input; the rest (nixos-update-notifier since GH-207) are
     # callPackage'd with a lib.fileset source.
