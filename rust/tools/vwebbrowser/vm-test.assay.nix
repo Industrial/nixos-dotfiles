@@ -18,7 +18,9 @@ in
     # The fixtures are served over HTTPS only, by a CA the client trusts.
     httpsOnly = assay.eq [vhost.onlySSL vhost.addSSL vhost.forceSSL] [true false false];
     clientTrustsTheTestCa = assay.eq hasCa true;
-    siteTestResolves = assay.eq (builtins.elem ["site.test" "tracker.test" "untrusted.test"] (builtins.attrValues client.networking.hosts)) true;
+    # www.youtube.com: the offline YouTube fixture (#565), served by the server.
+    siteTestResolves = assay.eq (builtins.elem ["site.test" "tracker.test" "untrusted.test" "www.youtube.com"] (builtins.attrValues client.networking.hosts)) true;
+    youtubeFixtureIsServed = assay.eq (server.services.nginx.virtualHosts."www.youtube.com".onlySSL && lib.hasInfix "adPlacements" server.services.nginx.virtualHosts."www.youtube.com".locations."= /player".return) true;
 
     # Error pages: untrusted.test has its own (self-signed) certificate, not
     # the CA-signed site one; secret.html is behind basic auth.
