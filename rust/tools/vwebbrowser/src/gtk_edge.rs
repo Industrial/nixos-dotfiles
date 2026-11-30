@@ -1113,7 +1113,10 @@ fn act(s: &Shared, action: Action) -> bool {
         Action::Remember => return permissions::toggle_remember(s),
         Action::Escape => return pagetools::escape(s),
         Action::Palette => {
-            return s.widgets.get().is_some_and(|w| w.palette.open(s));
+            return s.widgets.get().is_some_and(|w| w.palette.open(s, false));
+        }
+        Action::TabSearch => {
+            return s.widgets.get().is_some_and(|w| w.palette.open(s, true));
         }
         Action::Hints => return hints::start(s, false),
         Action::HintsChild => return hints::start(s, true),

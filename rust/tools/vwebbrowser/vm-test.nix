@@ -1001,6 +1001,22 @@ in
           retry(lambda _last: title().startswith("Downloads ("), 60)
           close_and_wait("Downloads")
 
+      with subtest("Ctrl+Shift+A: tab search lists the open tabs alone; typing filters by title, Enter selects the tab (#506)"):
+          page("hints.html", "HINTS-READY")
+          key("ctrl+t")
+          key("ctrl+l")
+          client.succeed(as_alice("xdotool type --delay 20 https://${host}/home.html"))
+          key("Return")
+          wait_title("HOME-OK")
+          key("ctrl+shift+a")
+          client.sleep(1)
+          client.succeed(as_alice("xdotool type --delay 40 hintsready"))
+          client.sleep(1)
+          client.screenshot("tab-search")
+          key("Return")
+          wait_title("HINTS-READY")
+          close_and_wait("HINTS-READY")
+
       def hint_lines() -> int:
           return int(client.succeed(f"grep -c 'link hints: 2 links' {vwb_log} || true").strip() or "0")
 
