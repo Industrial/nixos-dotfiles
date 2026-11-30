@@ -1,6 +1,7 @@
 {
   "io.github.Industrial.vwebbrowser": {
     "appid-url-not-reachable": "The code lives in github.com/Industrial/nixos-dotfiles (rust/tools/vwebbrowser), not github.com/Industrial/vwebbrowser. Before submitting to Flathub the owner either creates that repository or asks Flathub for this exception (README, Submitting to Flathub).",
-    "appstream-screenshots-not-mirrored-in-ostree": "Flathub's own build mirrors the screenshots into its repository; a plain flatpak-builder build (CI, local) does not."
+    "appstream-screenshots-not-mirrored-in-ostree": "Flathub's own build mirrors the screenshots into its repository; a plain flatpak-builder build (CI, local) does not.",
+    "appstream-external-screenshot-url": "Same cause: only Flathub's build pipeline mirrors screenshots to dl.flathub.org/media."
   }
 }
