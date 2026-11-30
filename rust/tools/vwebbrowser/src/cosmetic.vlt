@@ -7,6 +7,12 @@
 --              (the package installs them there: default.nix). A missing or
 --              broken directory is one warning; the content filters are not
 --              affected.
+--   trust      uBlock Origin lets only its own lists call some scriptlets
+--              (`trusted-*`, which can rewrite responses and arguments).
+--              Here, likewise: only the lists in cosmetic/trusted (the
+--              package puts uBlock Origin's uAssets lists there, and nothing
+--              else) are parsed with TRUSTED_PERMISSIONS; EasyList,
+--              EasyPrivacy and any other list cannot inject them.
 --   per site   the window asks for a site once per session, holding that
 --              site's first navigation until the answer (CosmeticWanted /
 --              CosmeticDone), so the page's first load already has it.
@@ -35,6 +41,9 @@ export const SUBDIR : &str = "cosmetic"
 
 export const SCRIPTLETS : &str = "scriptlets.json"
 
+-- Under SUBDIR: the trusted lists (uBlock Origin's own, uAssets).
+export const TRUSTED : &str = "trusted"
+
 rust """
   /// The engine, shared by the program's fibres (adblock without its
   /// `single-thread` feature is Send + Sync).
@@ -47,30 +56,58 @@ rust """
   pub struct Built {
       pub engine: Engine,
       pub lists: usize,
+      pub trusted: usize,
       pub scriptlets: usize,
       pub millis: u64,
   }
 
-  /// The engine from `dir`'s lists (*.txt, in name order) and scriptlets.
-  pub fn built(dir: &str) -> Result<Built, String> {
-      let started = std::time::Instant::now();
+  /// What a trusted list may use: the scriptlets uBlock Origin only lets
+  /// its own lists call (`requiresTrust`; scriptlets.mjs marks them with
+  /// this bit). Only the lists under TRUSTED get it.
+  pub const TRUSTED_PERMISSIONS: adblock::resources::PermissionMask =
+      adblock::resources::PermissionMask::from_bits(1);
+
+  /// How a list is parsed: trusted (uBlock Origin's own lists, uAssets) or
+  /// not (EasyList, EasyPrivacy, anything else).
+  pub fn options_for(trusted: bool) -> adblock::lists::ParseOptions {
+      adblock::lists::ParseOptions {
+          permissions: if trusted { TRUSTED_PERMISSIONS } else { Default::default() },
+          ..Default::default()
+      }
+  }
+
+  /// `dir`'s lists (*.txt), in name order.
+  fn txt_files(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
       let mut lists: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
-          .map_err(|e| format!("cannot read {dir}: {e}"))?
+          .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
           .filter_map(|e| e.ok().map(|e| e.path()))
           .filter(|p| p.extension() == Some(std::ffi::OsStr::new("txt")))
           .collect();
       lists.sort();
-      if lists.is_empty() {
+      Ok(lists)
+  }
+
+  /// The engine from `dir`'s lists (*.txt, untrusted), `dir`/TRUSTED's
+  /// lists (trusted; the directory may be missing) and the scriptlets.
+  /// Every list goes through blocker's `!#if` preprocessor first.
+  pub fn built(dir: &str) -> Result<Built, String> {
+      let started = std::time::Instant::now();
+      let root = std::path::Path::new(dir);
+      let plain = txt_files(root)?;
+      let trusted_dir = root.join(TRUSTED);
+      let trusted = if trusted_dir.is_dir() { txt_files(&trusted_dir)? } else { Vec::new() };
+      if plain.is_empty() && trusted.is_empty() {
           return Err(format!("{dir} has no lists"));
       }
       let mut set = adblock::lists::FilterSet::new(false);
-      for list in &lists {
+      let all = plain.iter().map(|p| (p, false)).chain(trusted.iter().map(|p| (p, true)));
+      for (list, is_trusted) in all {
           let text = std::fs::read_to_string(list)
               .map_err(|e| format!("cannot read {}: {e}", list.display()))?;
-          set.add_filter_list(text, adblock::lists::ParseOptions::default());
+          set.add_filter_list(crate::blocker::preprocessed(&text), options_for(is_trusted));
       }
       let mut engine = adblock::Engine::new_with_filter_set(set);
-      let path = std::path::Path::new(dir).join(SCRIPTLETS);
+      let path = root.join(SCRIPTLETS);
       let text = std::fs::read_to_string(&path)
           .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
       let resources: Vec<adblock::resources::Resource> = id_effect_sql::serde_json::from_str(&text)
@@ -79,7 +116,8 @@ rust """
       engine.use_resources(resources);
       Ok(Built {
           engine: std::sync::Arc::new(engine),
-          lists: lists.len(),
+          lists: plain.len() + trusted.len(),
+          trusted: trusted.len(),
           scriptlets,
           millis: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
       })
@@ -166,7 +204,7 @@ regrouped hosts host found =
     (Some (content (&next)), next)
 
 export built_note : &Built -> String
-built_note b = "cosmetic filters: #{b.lists} lists and #{b.scriptlets} scriptlets, engine built in #{b.millis} ms"
+built_note b = "cosmetic filters: #{b.lists} lists (#{b.trusted} trusted) and #{b.scriptlets} scriptlets, engine built in #{b.millis} ms"
 
 -- Edge: start
 
@@ -257,6 +295,28 @@ test "the engine: a site's scriptlets (untrusted lists get no trusted one) and p
   assert! \-> f.procedural[0].contains "Sponsored"
   assert! \-> nothing (&(found_for (&b.engine) "other.test"))
   std::fs::remove_dir_all (&dir) |> .ok
+
+test "trusted scriptlets: only for the lists under trusted/ (uAssets), never the others"
+  dir = test_dir "trusted" true
+  trusted = std::path::Path::new (&dir) |> .join TRUSTED
+  std::fs::create_dir_all (&trusted) |> .expect "a dir"
+  std::fs::write (trusted.join "ublock-quick-fixes.txt") "trusted.test##+js(trusted-set-constant, vwbTrusted, 1)\n!#if env_firefox\ntrusted.test##+js(set, vwbFirefoxOnly, 1)\n!#endif\n" |> .expect "writes"
+  b = built (&dir) |> .expect "builds"
+  assert_eq! \-> (b.lists, b.trusted) \-> (2, 1)
+  t = found_for (&b.engine) "trusted.test"
+  assert! \-> t.script.contains "trustedSetConstant"
+  assert! \-> t.script.contains "vwbTrusted"
+  assert! \-> !(t.script.contains "vwbFirefoxOnly")
+  u = found_for (&b.engine) "site.test"
+  assert! \-> u.script.contains "setConstant"
+  assert! \-> !(u.script.contains "trustedSetConstant")
+  note = built_note (&b)
+  assert! \-> note.starts_with "cosmetic filters: 2 lists (1 trusted) and 2 scriptlets, engine built in "
+  std::fs::remove_dir_all (&dir) |> .ok
+
+test "trust: only a trusted list gets the trusted permission"
+  assert_eq! \-> (options_for true).permissions.to_bits () \-> TRUSTED_PERMISSIONS.to_bits ()
+  assert_eq! \-> (options_for false).permissions.to_bits () \-> 0
 
 test "no lists, or no scriptlets: the engine is not built, with the reason"
   dir = test_dir "broken" false

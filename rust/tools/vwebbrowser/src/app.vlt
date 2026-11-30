@@ -527,7 +527,7 @@ test "cosmetic (#523): the engine is built at start; a site's first page gets it
   sc = with_vars (.to_vec ([(s "VWEBBROWSER_FILTER_DIR", dir.clone ())])) (scenario (.to_vec ([UiEvent::CosmeticWanted (s "site.test"), UiEvent::CosmeticWanted (s "other.test"), UiEvent::WindowClosed])))
   r = ran sc
   assert_exit_success (&r.exit) (&())
-  assert! \-> logged (&r) "cosmetic filters: 1 lists and 2 scriptlets, engine built in"
+  assert! \-> logged (&r) "cosmetic filters: 1 lists (0 trusted) and 2 scriptlets, engine built in"
   sets = r.sent |> .iter |> .filter_map cosmetic_ids_of |> .collect : Vec<Vec<String>>
   assert_eq! \-> sets \-> .to_vec ([.to_vec ([s "scriptlets site.test", s "procedural site.test"])])
   set_at = r.sent |> .iter |> .position (\c -> cosmetic_ids_of c |> .is_some) |> .expect "the group"
