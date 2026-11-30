@@ -53,7 +53,9 @@ rust """
       "form.settings .field { margin: 0 0 1.2em; } form.settings label { display: block; font-weight: 600; } form.settings input[type=text] { width: 100%; box-sizing: border-box; } ",
       ".error { color: #b00020; } .notice { color: #1b5e20; } .locked { color: #555; font-style: italic; } ",
       "ol.src { font: 13px/1.4 monospace; white-space: pre-wrap; word-break: break-all; padding-left: 4.5em; } ol.src li::marker { color: #888; } ",
-      "@media (prefers-color-scheme: dark) { body { color: #eee; background: #1e1e1e; } ul.rows li { background: #2a2a2a; border-color: #444; } .meta, .source, .empty, .locked { color: #aaa; } .error { color: #ff8a80; } .notice { color: #a5d6a7; } a { color: #8ab4f8; } }",
+      "article.reader { font: 19px/1.65 Georgia, 'DejaVu Serif', serif; max-width: 38em; margin: 0 auto; } article.reader h1 { font-size: 1.8em; line-height: 1.25; } ",
+      "article.reader img, article.reader pre, article.reader table { max-width: 100%; } article.reader pre { font-size: .8em; overflow-x: auto; } article.reader blockquote { border-left: 3px solid #bbb; margin-left: 0; padding-left: 1em; color: #444; } .alt { color: #555; font-style: italic; } ",
+      "@media (prefers-color-scheme: dark) { article.reader blockquote, .alt { color: #bbb; } body { color: #eee; background: #1e1e1e; } ul.rows li { background: #2a2a2a; border-color: #444; } .meta, .source, .empty, .locked { color: #aaa; } .error { color: #ff8a80; } .notice { color: #a5d6a7; } a { color: #8ab4f8; } }",
   );
 """
 
@@ -130,6 +132,18 @@ action_href page verb args =
     joined = pairs.join "&"
     "?#{joined}"
   Href ("#{ACTION_SCHEME}:#{crate::omnibox::percent_encode (page)}/#{crate::omnibox::percent_encode (verb)}#{query}")
+
+-- A web address (http or https only) for a link's href: the reader view's
+-- links (reader.vlt). Anything else, or one with a control character, is
+-- None: never javascript:, data:, vwb: or vwb-action: (a link on a trusted
+-- page would pass the gate).
+export web_href : &str -> Option<Href>
+web_href uri =
+  web = scheme_of uri == Some (.to_string "http") || scheme_of uri == Some (.to_string "https")
+  if web && !(uri.chars () |> .any (\c -> c.is_control ()))
+    Some (Href (uri.trim () |> .to_string))
+  else
+    None
 
 -- The scheme of `uri`, lower-cased, read as WebKit and the URL standard do
 -- (leading spaces and control characters ignored). None without one.

@@ -57,6 +57,7 @@ voltaic!(bookmarks);
 voltaic!(import);
 voltaic!(suggest);
 voltaic!(pagetools);
+voltaic!(reader);
 voltaic!(errorpages);
 voltaic!(permissions);
 voltaic!(sitepanel);
