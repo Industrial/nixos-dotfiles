@@ -153,6 +153,31 @@ id_effect test clock: commits land every second, a build takes five, and the age
 plans the newest commit. Every build it starts finishes, and the commits in between are
 skipped.
 
+
+### Measuring supersession (#257)
+
+A plan is never cancelled, so a commit that lands while a plan runs waits for that plan to finish.
+#257 asked whether that wait is worth a supersede path. It was measured over 2026-11-22 to
+2026-11-29: 125 commits on main, about 1 deploy cycle in 16 superseded, and no wait longer than
+about one cycle outside the 2026-11-22 builder incident. The owner closed it with no code on
+2026-11-30. The design that was approved, should it be needed, stays on #257. To re-measure,
+without root:
+
+- **Sources:** `plans.jsonl` and `deploys.jsonl` in `/var/lib/vdeploy` (world-readable), and
+  `journalctl -u vdeploy`.
+- **Start** of a deploy cycle: the journal's `planning <commit>` line. Where the journal does not
+  reach back, use `max(commitTime, end of the previous cycle)`, because vdeploy starts planning
+  as soon as it is free and sees the commit.
+- **End:** the matching `deploys.jsonl` record.
+- **Superseded:** a newer first-parent commit of main landed while the cycle ran.
+- **Wait:** the cycle's end minus that newer commit's landing. A host's `--debounce` counts toward
+  its waits by design.
+- **Close threshold** (2026-11-26): at most about 10 % of cycles superseded per host, and no wait
+  longer than one evaluation, about 60 s.
+
+If this needs to become a tool, it belongs in vdeploy itself (a `vdeploy report` subcommand, in
+Voltaic), not in a script.
+
 ## The user's dotfiles checkout
 
 Each host's nushell config symlinks into `~/.dotfiles`, and comin never updates that
