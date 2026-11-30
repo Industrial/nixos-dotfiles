@@ -154,7 +154,18 @@ in
     # The PDF subtest reads the rendered page (#507).
     enableOCR = true;
 
-    nodes.server = common.server;
+    # The Tunnel container's SOCKS proxy (#508): microsocks logs every
+    # connection it makes, and resolves the names it is given itself
+    # (site.test is this node, so nginx sees the proxy's own address).
+    nodes.server = {
+      imports = [common.server];
+      networking.firewall.allowedTCPPorts = [1080];
+      networking.hosts."127.0.0.1" = [host];
+      systemd.services.vwb-socks = {
+        wantedBy = ["multi-user.target"];
+        serviceConfig.ExecStart = "${pkgs.microsocks}/bin/microsocks -i 0.0.0.0 -p 1080";
+      };
+    };
 
     # System settings (as the NixOS feature writes them) for vwb:settings to
     # lock, and the Work container (locked too, so the page's Tab order to
@@ -167,6 +178,11 @@ in
         [[containers]]
         name = "Work"
         colour = "#e5484d"
+
+        [[containers]]
+        name = "Tunnel"
+        colour = "#30a46c"
+        proxy = "socks5://server:1080"
       '';
     };
 
@@ -174,6 +190,8 @@ in
       ${common.prelude}
       start_all()
       server.wait_for_unit("nginx.service")
+      server.wait_for_unit("vwb-socks.service")
+      server.wait_for_open_port(1080)
       server.wait_for_open_port(443)
 
       client.wait_for_x()
@@ -1151,5 +1169,46 @@ in
           # process is still spinning), and slack.
           client.wait_for_file("/tmp/vwb.exit", timeout=25)
           assert client.succeed("cat /tmp/vwb.exit").strip() == "0"
+
+      # Per-container proxies (#508): nginx's access log names the address
+      # each request came from: the proxy's (this server's own) for the
+      # Tunnel tab, the client's for Default, before and after Tunnel's
+      # proxy was in use. The proxy's log shows the Tunnel connection only.
+      def remotes(tag: str) -> set[str]:
+          log = server.succeed("cat /var/log/nginx/access.log")
+          return {l.split()[0] for l in log.splitlines() if f"via={tag} " in l}
+
+      with subtest("proxies: a tab in Tunnel goes through its SOCKS proxy; Default's tabs connect directly (#508)"):
+          server_addrs = set(server.succeed("ip -o addr show | awk '{print $4}' | cut -d/ -f1").split())
+          # No earlier subtest (all Default, Work or private) used the proxy.
+          assert "connected to" not in server.succeed("journalctl -u vwb-socks -o cat"), "the proxy was used before"
+          as_alice_sql("delete from session_tabs")
+          page("hints.html?via=before", "HINTS-READY")
+          key("ctrl+shift+p")
+          client.sleep(1)
+          client.succeed(as_alice("xdotool type --delay 40 'new tab in tunnel'"))
+          client.sleep(1)
+          key("Return")
+          wait_logged("opened in container tunnel")
+          key("ctrl+l")
+          client.succeed(as_alice("xdotool type --delay 20 'https://${host}/hints.html?via=tunnel'"))
+          key("Return")
+          retry(lambda _last: remotes("tunnel") != set(), 60)
+          wait_title("HINTS-READY", timeout=60)
+          client.screenshot("proxies")
+          key("ctrl+Tab")
+          key("ctrl+l")
+          client.succeed(as_alice("xdotool type --delay 20 'https://${host}/hints.html?via=after'"))
+          key("Return")
+          retry(lambda _last: remotes("after") != set(), 60)
+          socks = server.succeed("journalctl -u vwb-socks -o cat")
+          print(f"proxy log:\n{socks}")
+          print({tag: remotes(tag) for tag in ["before", "tunnel", "after"]})
+          assert remotes("tunnel") <= server_addrs, remotes("tunnel")
+          assert not (remotes("before") | remotes("after")) & server_addrs, (remotes("before"), remotes("after"))
+          assert "connected to" in socks, socks
+          wait_title("HINTS-READY", timeout=60)
+          close_and_wait("HINTS-READY")
+          as_alice_sql("delete from session_tabs")
     '';
   }
