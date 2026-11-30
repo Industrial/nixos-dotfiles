@@ -191,8 +191,22 @@ export data TabRow { export id TabId, export depth usize, export title String, e
 -- A container as the window knows it (settings.vlt `[[containers]]`):
 -- `key` names its own network session (cookies, storage, cache), `name`
 -- and `colour` (#rgb / #rrggbb) are for the menu and the sidebar stripe.
--- The Default container (key "") is implicit and never listed.
-export data Container { export key String, export name String, export colour String }
+-- The Default container (key "") is implicit and never listed. `proxy`
+-- is how its session connects (#508).
+export data Container { export key String, export name String, export colour String, export proxy Proxy }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- A container's proxy (settings.vlt `proxy`, checked by `proxy_of`):
+-- System follows the desktop's proxy settings (WebKit's default mode; also
+-- what a container without `proxy`, the Default container and private
+-- windows get, so the Default and private sessions never take a
+-- container's proxy), NoProxy always connects directly, and Custom sends
+-- every request of the session through the URI (http://, https://,
+-- socks://, socks4://, socks4a:// or socks5:// host:port).
+export data Proxy
+  = System
+  | NoProxy
+  | Custom String
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The whole tab tree as the sidebar shows it: rows in depth-first order

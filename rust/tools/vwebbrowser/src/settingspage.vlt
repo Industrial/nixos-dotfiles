@@ -94,7 +94,7 @@ rust """
       Field { key: "pdf_inline", label: "Show PDFs in the tab", help: "Open a PDF in the built-in viewer; off: download it.", env: "VWEBBROWSER_PDF_INLINE", widget: Widget::Toggle, live: true },
       Field { key: "developer_extras", label: "Developer tools", help: "The web inspector on every page (F12 turns it on for the session).", env: "VWEBBROWSER_DEVELOPER_EXTRAS", widget: Widget::Toggle, live: true },
       Field { key: "hardware_acceleration", label: "Hardware acceleration", help: "Composite pages on the GPU (always) or not (never).", env: "VWEBBROWSER_HARDWARE_ACCELERATION", widget: Widget::Choice(&["always", "never"]), live: false },
-      Field { key: "containers", label: "Containers", help: "Tab containers, each with its own cookies and storage: name=colour entries separated by commas (Work=#e5484d, Shopping=#30a46c). Default is always there. Renaming one starts it empty.", env: "", widget: Widget::List, live: true },
+      Field { key: "containers", label: "Containers", help: "Tab containers, each with its own cookies and storage: name=colour entries separated by commas (Work=#e5484d, Shopping=#30a46c), each with an optional proxy after a space: socks5://host:port, http://host:port, none or system (Work=#e5484d socks5://127.0.0.1:1080). Default is always there and uses the system proxy. Renaming one starts it empty.", env: "", widget: Widget::List, live: true },
   ];
 
   /// Where a field's value comes from, when the page may not change it.
@@ -469,6 +469,10 @@ rust """
           out.push_str(&quoted(&c.name));
           out.push_str("\ncolour = ");
           out.push_str(&quoted(&c.colour));
+          if let Some(proxy) = &c.proxy {
+              out.push_str("\nproxy = ");
+              out.push_str(&quoted(proxy));
+          }
           out.push('\n');
       }
       out
@@ -767,7 +771,13 @@ test "containers save as [[containers]] tables, read back, and a bad list is ref
   assert_eq! \-> s.containers[1].name \-> "My Shop"
   assert_eq! \-> crate::settings::container_key (&s.containers[1].name) \-> "my-shop"
   assert! \-> html_of (&store) |> .contains "value=\"Work=#e5484d, My Shop=#3a6\""
-  for raw in ["Work", "Work=red", "Default=#fff", "Work=#fff, work=#000", "!!=#fff"]
+  proxied = save (&store) (&(args_of (.to_vec ([("containers", "Work=#e5484d socks5://127.0.0.1:1080")])))) (&(defaults ()))
+  assert! \-> proxied.form.saved
+  assert! \-> user_text (&store) |> .unwrap |> .contains "\n[[containers]]\nname = \"Work\"\ncolour = \"#e5484d\"\nproxy = \"socks5://127.0.0.1:1080\"\n"
+  got = proxied.settings |> .unwrap
+  assert_eq! \-> got.containers[0].proxy \-> Some (.to_string "socks5://127.0.0.1:1080")
+  assert! \-> html_of (&store) |> .contains "value=\"Work=#e5484d socks5://127.0.0.1:1080\""
+  for raw in ["Work", "Work=red", "Default=#fff", "Work=#fff, work=#000", "!!=#fff", "Work=#fff socks5://127.0.0.1", "Work=#fff direct"]
     bad = save (&store) (&(args_of (.to_vec ([("containers", raw)])))) (&(defaults ()))
     assert! \-> !bad.form.saved \-> "#{raw} was accepted"
     assert! \-> bad.form.errors.contains_key "containers"
