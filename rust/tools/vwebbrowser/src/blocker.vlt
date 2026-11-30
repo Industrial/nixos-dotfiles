@@ -71,7 +71,7 @@ rust """
   /// same list. Also the length of that trailing run of exceptions.
   pub fn content_rules(text: &str) -> Result<(Vec<adblock::content_blocking::CbRule>, usize), String> {
       let mut set = adblock::lists::FilterSet::new(true);
-      set.add_filter_list(text.to_string(), adblock::lists::ParseOptions::default());
+      set.add_filter_list(without_lone_exceptions(&preprocessed(text)), adblock::lists::ParseOptions::default());
       let (rules, _used) = set
           .into_content_blocking()
           .map_err(|()| "the filter set was not built in debug mode".to_string())?;
@@ -81,6 +81,89 @@ rust """
           .take_while(|r| matches!(r.action.typ, adblock::content_blocking::CbType::IgnorePreviousRules))
           .count();
       Ok((rules, exceptions))
+  }
+
+  /// The preprocessor tokens that are true for this browser. uBlock Origin's
+  /// own lists (uAssets) guard rules with `!#if <token>`: `env_chromium`,
+  /// `env_firefox`, `env_safari`, `env_mobile`, `cap_html_filtering`,
+  /// `ext_ubol` (uBO Lite) and so on are all false here; `ext_ublock` (the
+  /// syntax uBO itself understands, which adblock parses) is true.
+  pub const PREPROCESSOR_TRUE: &[&str] = &["ext_ublock"];
+
+  /// A list with uBlock Origin's `!#if` / `!#else` / `!#endif` sections
+  /// evaluated (nested; a condition is tokens joined by `&&` / `||`, each
+  /// optionally negated with `!`): the lines of a false section are dropped.
+  /// adblock reads those directives as comments and would keep both branches
+  /// (the HTML-filtering and the plain variant, Chromium's and Firefox's).
+  /// An unmatched `!#endif` is ignored; an unclosed `!#if` runs to the end.
+  pub fn preprocessed(text: &str) -> String {
+      // Per open section: whether its parent is on, and its condition.
+      let mut open: Vec<(bool, bool)> = Vec::new();
+      let mut out = String::with_capacity(text.len());
+      for line in text.lines() {
+          let directive = line.trim();
+          let on = open.last().is_none_or(|(parent, cond)| *parent && *cond);
+          if let Some(expr) = directive.strip_prefix("!#if ") {
+              open.push((on, condition(expr)));
+          } else if directive == "!#else" {
+              if let Some(top) = open.last_mut() {
+                  top.1 = !top.1;
+              }
+          } else if directive == "!#endif" {
+              open.pop();
+          } else if on {
+              out.push_str(line);
+              out.push('\n');
+          }
+      }
+      out
+  }
+
+  /// A list without its lone cosmetic exceptions: `domains#@#selector`
+  /// (and procedural `#@?#`) lines whose selector has no generic `##` / `#?#`
+  /// rule in the same list.
+  /// adblock's content-blocker conversion turns such an exception into a
+  /// generic hide on every site but those domains (the opposite of what it
+  /// says), and WebKit cannot apply an exception to another list anyway.
+  /// uBlock Origin's unbreak list is mostly exceptions for other lists'
+  /// rules: `majorgeeks.com#@#[style]:has(...)` became a `:has()` hide on
+  /// every page, and that one stalled YouTube's player (#565). Only for the
+  /// WebKit conversion; the cosmetic engine (cosmetic.vlt) reads exceptions
+  /// correctly. Scriptlet and procedural exceptions are kept (not converted).
+  pub fn without_lone_exceptions(text: &str) -> String {
+      let generic: std::collections::HashSet<&str> = text
+          .lines()
+          .filter_map(|l| {
+              let l = l.trim();
+              l.strip_prefix("##").or_else(|| l.strip_prefix("#?#"))
+          })
+          .collect();
+      let mut out = String::with_capacity(text.len());
+      for line in text.lines() {
+          let trimmed = line.trim();
+          let exception = trimmed.split_once("#@?#").or_else(|| trimmed.split_once("#@#"));
+          let lone = match exception {
+              Some((_, selector)) => !selector.starts_with("+js(") && !generic.contains(selector),
+              None => false,
+          };
+          if !lone {
+              out.push_str(line);
+              out.push('\n');
+          }
+      }
+      out
+  }
+
+  fn condition(expr: &str) -> bool {
+      expr.split("||").any(|any| {
+          any.split("&&").all(|all| {
+              let token = all.trim();
+              match token.strip_prefix('!') {
+                  Some(negated) => !PREPROCESSOR_TRUE.contains(&negated.trim()),
+                  None => PREPROCESSOR_TRUE.contains(&token),
+              }
+          })
+      })
   }
 
   /// Rules as one JSON document, canonical: adblock keeps some fields
@@ -354,6 +437,29 @@ test "conversion is deterministic: the same list gives the same JSON every time"
   first = convert "d" list |> .expect "converts"
   for _round in 0..16
     assert_eq! \-> convert "d" list |> .expect "converts" \-> first
+
+test "preprocessed: uBlock Origin's !#if sections, as this browser (only ext_ublock is true)"
+  list = "a\n!#if env_chromium\nchromium\n!#else\nnot-chromium\n!#endif\n!#if !ext_ubol\nnot-lite\n!#if cap_html_filtering\nhtml\n!#endif\n!#endif\n!#if ext_ublock && !env_mobile\nubo-desktop\n!#endif\n!#if env_safari || ext_ublock\neither\n!#endif\n!#endif\nz\n"
+  assert_eq! \-> preprocessed list \-> .to_string "a\nnot-chromium\nnot-lite\nubo-desktop\neither\nz\n"
+  assert_eq! \-> preprocessed "!#if env_firefox\nx\n" \-> .to_string ""
+  assert_eq! \-> preprocessed "||ads.test^\n! a comment\n" \-> .to_string "||ads.test^\n! a comment\n"
+
+test "a lone cosmetic exception hides nothing anywhere (adblock would make it a generic hide)"
+  c = convert "u" "majorgeeks.com#@#[style]:has([href*=\"&utm_source\"])\n" |> .expect "converts"
+  assert! \-> !(c.chunks[0].contains "utm_source")
+  -- With its generic rule in the same list, the exception still applies.
+  paired = convert "p" "##.ad-box\nsite.test#@#.ad-box\n" |> .expect "converts"
+  assert! \-> paired.chunks[0].contains ".ad-box"
+  assert! \-> paired.chunks[0].contains "site.test"
+  procedural = convert "q" "filecrypt.co#@?#li:not(.buttons):-abp-has(> div)\n" |> .expect "converts"
+  assert! \-> !(procedural.chunks[0].contains "buttons")
+
+test "conversion drops the rules of a false !#if section"
+  c = convert "p" "!#if env_firefox\n||firefox-only.test^\n!#else\n||everyone.test^\n!#endif\n" |> .expect "converts"
+  same = convert "q" "||everyone.test^\n" |> .expect "converts"
+  assert_eq! \-> c.rules \-> same.rules
+  assert! \-> c.chunks[0].contains "everyone"
+  assert! \-> !(c.chunks[0].contains "firefox-only")
 
 test "a list with no rules converts to an empty JSON list"
   c = convert "empty" "! only a comment\n" |> .expect "converts"
