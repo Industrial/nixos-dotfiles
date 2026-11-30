@@ -1,0 +1,32 @@
+VER 3 0000000000000001 "Debug" "134400"
+/run if idDebug_RunStep then idDebug_RunStep() end
+/reload
+END
+VER 3 0000000000000003 "pet" "4640499"
+/petattack [@pettarget,noexists]
+/petfollow [@pettarget,exists]
+END
+VER 3 0000000000000004 "SIC" "457329"
+#showtooltip
+/cleartarget [dead][help]
+/tar [@mouseover,harm,nodead]
+/targetenemy [noharm]
+/use [@target, harm, nodead] Hunter's Mark
+/petattack
+/use !Auto Shot
+END
+VER 3 0000000000000002 "SP" "136006"
+/click idAutomationPrepareButton
+END
+VER 3 0000000000000005 "Upkeep Buffs" "INV_MISC_QUESTIONMARK"
+#showtooltip
+/click idUpkeepBuffsButton
+END
+VER 3 0000000000000006 "Upkeep Health" "INV_MISC_QUESTIONMARK"
+#showtooltip [combat] item:3928; item:4607
+/use [combat] Superior Healing Potion; Delicious Cave Mold
+END
+VER 3 0000000000000007 "Upkeep Mana" "INV_MISC_QUESTIONMARK"
+#showtooltip [combat] item:6149
+/use [combat] Greater Mana Potion
+END

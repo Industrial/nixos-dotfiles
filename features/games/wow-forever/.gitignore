@@ -1,0 +1,17 @@
+# Cache and temporary files
+WTF/Cache/
+*.bak
+*.old
+
+# Logs
+*.log
+
+# Temporary files
+*~
+.DS_Store
+
+# Third-party addons live in Industrial/wow-addons (dotfiles #382), checked out at
+# ~/Games/wow-addons and linked as the game's Interface/AddOns by link-wow-forever.
+# Only our own id* addons are versioned here.
+/Interface/AddOns/*
+!/Interface/AddOns/id*

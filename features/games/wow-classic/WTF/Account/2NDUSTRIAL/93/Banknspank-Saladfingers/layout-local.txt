@@ -1,8 +1,0 @@
-Version: 1
-Frame: BetterBagsBagBackpack
-FrameLevel: 500
-Anchor: CENTER
-X: -651
-Y: 102
-W: 300
-H: 191

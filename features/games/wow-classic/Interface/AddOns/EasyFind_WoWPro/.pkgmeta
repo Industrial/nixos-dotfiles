@@ -1,4 +1,0 @@
-package-as: EasyFind_WoWPro
-
-ignore:
-  - tests

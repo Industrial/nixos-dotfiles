@@ -136,7 +136,7 @@
   ./games/exiled-exchange-2
   ./games/lutris
   ./games/path-of-building
-  ./games/wow-classic
+  ./games/wow-forever
   ./games/wowup
 
   # media

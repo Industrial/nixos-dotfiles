@@ -1,0 +1,74 @@
+VER 3 0100000000000006 "BoF" "134400"
+#showtooltip
+/use [@mouseover,help,nodead]Blessing of Freedom;Blessing of Freedom
+END
+VER 3 0100000000000011 "BoK" "134400"
+#showtooltip
+/use [@mouseover,help,nodead]Blessing of Kings;[@target,help,nodead]Blessing of Kings;Blessing of Kings
+END
+VER 3 0100000000000004 "BoM" "134400"
+#showtooltip
+/use [@mouseover,help,nodead]Blessing of Might;[@target,help,nodead]Blessing of Might;Blessing of Might
+END
+VER 3 0100000000000002 "BoP" "134400"
+#showtooltip
+/use [@mouseover,help,nodead]Blessing of Protection;[@target,help,nodead]Blessing of Protection;Blessing of Protection
+END
+VER 3 010000000000000C "BoW" "134400"
+#showtooltip
+/use [@mouseover,help,nodead]Blessing of Wisdom;[@target,help,nodead]Blessing of Wisdom;Blessing of Wisdom
+END
+VER 3 010000000000000D "CC" "134400"
+#showtooltip
+/use Consecration
+END
+VER 3 010000000000000A "DA" "134400"
+#showtooltip
+/use Devotion Aura
+END
+VER 3 0100000000000008 "DP" "134400"
+#showtooltip
+/use Divine Protection
+END
+VER 3 010000000000000E "EC" "134400"
+#showtooltip
+/use Exorcism
+END
+VER 3 010000000000000F "FoL" "134400"
+#showtooltip
+/use [@mouseover,help,nodead]Flash of Light;[@target,help,nodead]Flash of Light;Flash of Light
+END
+VER 3 0100000000000003 "HL" "134400"
+#showtooltip
+/use [@mouseover,help,nodead]Holy Light;[@target,help,nodead]Holy Light;Holy Light
+END
+VER 3 0100000000000007 "HoJ" "134400"
+#showtooltip
+/use [@mouseover,harm,nodead]Hammer of Justice;[@target,harm,nodead]Hammer of Justice;Hammer of Justice
+END
+VER 3 0100000000000005 "HS" "134400"
+#showtooltip
+/use Holy Strike
+/startattack
+END
+VER 3 0100000000000001 "JM" "134400"
+#showtooltip
+/use Judgement
+/startattack
+END
+VER 3 010000000000000B "RA" "134400"
+#showtooltip
+/use Retribution Aura
+END
+VER 3 0100000000000012 "SoC" "134400"
+#showtooltip
+/use Seal of the Crusader
+END
+VER 3 0100000000000009 "SoF" "134400"
+#showtooltip
+/use Seal of Fury
+END
+VER 3 0100000000000010 "SoR" "134400"
+#showtooltip
+/use Seal of Righteousness
+END

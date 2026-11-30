@@ -1,5 +1,0 @@
-
-idAutomation_BenchDB = {
-["runs"] = {
-},
-}
