@@ -20,6 +20,10 @@ in
     # CPython that NixOS cannot exec (stub-ld, exit 127).
     installsSystemPython = assay.eq (installs pkgs.python3) true;
 
+    # The Bash sandbox runtime (claude-setup #6): bubblewrap for the namespaces, socat for the
+    # bridge to the network proxy.
+    installsSandboxRuntime = assay.eq (builtins.all installs [pkgs.bubblewrap pkgs.socat]) true;
+
     # Every MCP server .claude/mcp.json declares comes in through the imported features,
     # so enabling claude-code alone is enough for the harness to work.
     importsContext7 = assay.eq (nixos.hasPackage cfg "context7-mcp") true;

@@ -31,6 +31,12 @@
       # with "Connection closed". .mcp.json pins UV_PYTHON_PREFERENCE=only-system
       # and UV_PYTHON_DOWNLOADS=never so uv picks this one.
       python3
+
+      # Claude Code's Bash sandbox (claude-setup #6): bubblewrap isolates each command in
+      # namespaces, socat bridges it to the host-side network proxy that applies the domain
+      # allowlist. Without them, failIfUnavailable refuses to start a sandboxed session.
+      bubblewrap
+      socat
     ];
   };
 }
