@@ -1,3 +1,0 @@
-
-TradeSkillMasterDB = nil
-TSMItemInfoDB = nil

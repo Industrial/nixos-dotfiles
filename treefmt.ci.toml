@@ -125,8 +125,8 @@ includes = ["*.{js,jsx,ts,tsx,json}"]
 excludes = [
   "features/ai/openhands/.openhands/*.json",
   "features/ai/openhands/.openhands/**/*.json",
-  "features/games/wow-classic/Interface/AddOns/**",
-  "features/games/wow-classic/WTF/**",
+  "features/games/wow-forever/Interface/AddOns/**",
+  "features/games/wow-forever/WTF/**",
   # Vendored upstream (Mozilla Readability.js), checksummed byte for byte.
   "rust/tools/vwebbrowser/src/readability/**",
 ]

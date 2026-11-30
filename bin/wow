@@ -9,12 +9,12 @@ DOTFILES_ROOT="$(dirname "$SCRIPT_DIR")"
 case "${1:-link}" in
   link)
     cd "$DOTFILES_ROOT"
-    exec features/games/wow-classic/bin/link-wow-classic
+    exec features/games/wow-forever/bin/link-wow-forever
     ;;
   seed-character)
     shift
     cd "$DOTFILES_ROOT"
-    exec features/games/wow-classic/bin/seed-wow-character "$@"
+    exec features/games/wow-forever/bin/seed-wow-character "$@"
     ;;
   *)
     echo "Usage: wow <command> [args]"

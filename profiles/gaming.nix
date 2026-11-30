@@ -13,7 +13,7 @@
     features.games.exiled-exchange-2.enable = true;
     features.games.lutris.enable = true;
     features.games.path-of-building.enable = true;
-    features.games.wow-classic.enable = true;
+    features.games.wow-forever.enable = true;
     features.games.wowup.enable = true;
   };
 }
