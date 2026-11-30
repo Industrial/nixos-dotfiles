@@ -21,8 +21,14 @@
 ;(function () {
   if (location.hostname === 'consent.youtube.com') {
     const accept = () => {
-      const all = Array.from(document.querySelectorAll('button, input[type=submit]'))
-      const b = all.find((x) => /accept all|alle akzeptieren|tout accepter|alles accepteren/i.test(x.innerText || x.value || x.getAttribute('aria-label') || ''))
+      const all = Array.from(
+        document.querySelectorAll('button, input[type=submit]'),
+      )
+      const b = all.find((x) =>
+        /accept all|alle akzeptieren|tout accepter|alles accepteren/i.test(
+          x.innerText || x.value || x.getAttribute('aria-label') || '',
+        ),
+      )
       if (b) {
         document.title = 'YT-CONSENT-ACCEPTING'
         b.click()
@@ -41,14 +47,23 @@
   let kicked = 0
   let played = false
   const len = (x) => (Array.isArray(x) ? x.length : x ? 1 : 0)
-  const counts = (r) => (r && typeof r === 'object' ? [len(r.adPlacements), len(r.adSlots), len(r.playerAds)] : null)
+  const counts = (r) =>
+    r && typeof r === 'object'
+      ? [len(r.adPlacements), len(r.adSlots), len(r.playerAds)]
+      : null
   let consented = 0
   const tick = () => {
     // The in-page EU consent dialog (no redirect to consent.youtube.com):
     // accept it, so the session is like a browser that answered it once.
-    const bump = document.querySelector('ytd-consent-bump-v2-lightbox, tp-yt-paper-dialog #consent-bump, .eom-buttons')
+    const bump = document.querySelector(
+      'ytd-consent-bump-v2-lightbox, tp-yt-paper-dialog #consent-bump, .eom-buttons',
+    )
     if (bump) {
-      const b = Array.from(bump.querySelectorAll('button')).find((x) => /accept all|alle akzeptieren|tout accepter|alles accepteren/i.test(x.innerText || x.getAttribute('aria-label') || ''))
+      const b = Array.from(bump.querySelectorAll('button')).find((x) =>
+        /accept all|alle akzeptieren|tout accepter|alles accepteren/i.test(
+          x.innerText || x.getAttribute('aria-label') || '',
+        ),
+      )
       if (b) {
         b.click()
         consented++
@@ -57,10 +72,10 @@
     const player = document.getElementById('movie_player')
     if (player && player.classList.contains('ad-showing')) sawAd = true
     let ct = -1
-    let ps = "-"
+    let ps = '-'
     try {
       ct = Math.round(player.getCurrentTime())
-      ps = (player.getPlayerResponse().playabilityStatus || {}).status || "-"
+      ps = (player.getPlayerResponse().playabilityStatus || {}).status || '-'
     } catch (e) {}
     let state = -9
     try {
@@ -75,16 +90,23 @@
       } catch (e) {}
     }
     try {
-      const d = player && player.getStatsForNerds && player.getStatsForNerds().debug_info
+      const d =
+        player &&
+        player.getStatsForNerds &&
+        player.getStatsForNerds().debug_info
       if (d && /SSAP, AD/.test(d)) sawSsap = true
     } catch (e) {}
-    if (document.querySelector('ytd-enforcement-message-view-model')) sawEnforcement = true
+    if (document.querySelector('ytd-enforcement-message-view-model'))
+      sawEnforcement = true
     const ipr = window.ytInitialPlayerResponse
-    const hb = ipr && typeof ipr === 'object' && ipr.adBreakHeartbeatParams ? 1 : 0
+    const hb =
+      ipr && typeof ipr === 'object' && ipr.adBreakHeartbeatParams ? 1 : 0
     const i = counts(ipr)
     let live = null
     try {
-      live = counts(player && player.getPlayerResponse && player.getPlayerResponse())
+      live = counts(
+        player && player.getPlayerResponse && player.getPlayerResponse(),
+      )
     } catch (e) {}
     for (const c of [i, live]) {
       if (c) {
@@ -92,8 +114,14 @@
         most = Math.max(most, c[0] + c[1] + c[2])
       }
     }
-    const dom = document.querySelectorAll('.ytp-ad-module *, .ytp-ad-player-overlay, ytd-ad-slot-renderer, ytd-player-legacy-desktop-watch-ads-renderer').length
-    let token = !sawResponse ? 'YT-NORESPONSE' : most > 0 ? `YT-ADPLACEMENTS-${most}` : 'YT-CLEAN'
+    const dom = document.querySelectorAll(
+      '.ytp-ad-module *, .ytp-ad-player-overlay, ytd-ad-slot-renderer, ytd-player-legacy-desktop-watch-ads-renderer',
+    ).length
+    let token = !sawResponse
+      ? 'YT-NORESPONSE'
+      : most > 0
+        ? `YT-ADPLACEMENTS-${most}`
+        : 'YT-CLEAN'
     if (sawEnforcement) token = 'YT-ENFORCEMENT'
     if (sawAd || sawSsap) token = 'YT-AD-SHOWING'
     const t = `${token} [i=${i ? i.join('/') : '-'} l=${live ? live.join('/') : '-'} dom=${dom} hb=${hb} ssap=${sawSsap ? 1 : 0} st=${state} ct=${ct} ps=${ps} c=${consented} ck=${/SOCS=|CONSENT=/.test(document.cookie) ? 1 : 0}]`
@@ -105,8 +133,18 @@
   //   jp  JSON.parse of a player response   (uAssets json-prune; Firefox-only, not counted)
   //   sc  assigned to ytInitialPlayerResponse (uAssets set ... undefined)
   // Each is the number of ad keys that survived (0 = pruned).
-  const AD = { adPlacements: [{ ad: 1 }], adSlots: [{ ad: 1 }], playerAds: [{ ad: 1 }], videoDetails: { videoId: 'probe' } }
-  const kept = (o) => (o ? ['adPlacements', 'adSlots', 'playerAds'].filter((k) => o[k] !== undefined).length : 0)
+  const AD = {
+    adPlacements: [{ ad: 1 }],
+    adSlots: [{ ad: 1 }],
+    playerAds: [{ ad: 1 }],
+    videoDetails: { videoId: 'probe' },
+  }
+  const kept = (o) =>
+    o
+      ? ['adPlacements', 'adSlots', 'playerAds'].filter(
+          (k) => o[k] !== undefined,
+        ).length
+      : 0
   const probe = { jp: '-', sc: '-' }
   try {
     probe.jp = kept(JSON.parse(JSON.stringify(AD)))
@@ -129,7 +167,10 @@
     let t = document.title
     if (left > 0 && /^YT-(CLEAN|ADPLACEMENTS)/.test(t)) {
       const real = /^YT-ADPLACEMENTS-(\d+)/.exec(t)
-      t = t.replace(/^YT-(CLEAN|ADPLACEMENTS-\d+)/, `YT-ADPLACEMENTS-${left + (real ? +real[1] : 0)}`)
+      t = t.replace(
+        /^YT-(CLEAN|ADPLACEMENTS-\d+)/,
+        `YT-ADPLACEMENTS-${left + (real ? +real[1] : 0)}`,
+      )
     }
     t = t.replace(/\]$/, ` jp=${probe.jp} sc=${probe.sc}]`)
     if (document.title !== t) document.title = t
