@@ -58,13 +58,14 @@ use id_effect::{Effect, Exit, sync};
 use id_effect_process::{NodeName, ProcessNode};
 use id_effect_tokio::TokioRuntime;
 use webkit6::prelude::*;
-use webkit6::{NetworkSession, URISchemeRequest, WebView};
+use webkit6::{NetworkProxyMode, NetworkProxySettings, NetworkSession, URISchemeRequest, WebView};
 
 use crate::app;
 use crate::error::UiError;
 use crate::keymap::{self, Action, Chord, Phase};
 use crate::ui::{
-    self, Container, TabId, Ui, UiCmd, UiEvent, UiEvents, UiPort, ViewConfig, WindowId, ZoomStep,
+    self, Container, Proxy, TabId, Ui, UiCmd, UiEvent, UiEvents, UiPort, ViewConfig, WindowId,
+    ZoomStep,
 };
 
 /// The application id (GApplication, the desktop entry, the Wayland app id,
@@ -767,6 +768,14 @@ fn command_in(reg: &mut Registry, at: WindowId, cmd: UiCmd) {
                 w.containers.set(&shared, &list);
             }
             *shared.containers.borrow_mut() = list;
+            // A listed container's session connects as its proxy now says
+            // (from its next request on); one no longer listed keeps the
+            // proxy it had until its tabs close, never going direct.
+            for (key, session) in &reg.sessions {
+                if let Some(c) = shared.containers.borrow().iter().find(|c| &c.key == key) {
+                    proxy_applied(session, &c.proxy);
+                }
+            }
         }
         UiCmd::AllowHttp(host) => {
             shared.http_allowed.borrow_mut().insert(host);
@@ -874,8 +883,32 @@ fn session(reg: &mut Registry, key: &str) -> NetworkSession {
     if let Some(block) = reg.block_third_party {
         sitepanel::cookie_policy(&session, block);
     }
+    proxy_applied(&session, &proxy_for(&reg.common.containers.borrow(), key));
     reg.sessions.insert(key.to_string(), session.clone());
     session
+}
+
+/// The proxy of the container `key`'s session (#508): the configured
+/// one; the system's for Default, the private session and a container not
+/// configured, which never take another container's proxy.
+fn proxy_for(containers: &[Container], key: &str) -> Proxy {
+    containers
+        .iter()
+        .find(|c| c.key == key)
+        .map_or(Proxy::System, |c| c.proxy.clone())
+}
+
+/// The session connects as `proxy` says: WebKit's default mode (the
+/// desktop's proxy settings), directly, or every request through the URI.
+fn proxy_applied(session: &NetworkSession, proxy: &Proxy) {
+    match proxy {
+        Proxy::System => session.set_proxy_settings(NetworkProxyMode::Default, None),
+        Proxy::NoProxy => session.set_proxy_settings(NetworkProxyMode::NoProxy, None),
+        Proxy::Custom(uri) => {
+            let settings = NetworkProxySettings::new(Some(uri), &[]);
+            session.set_proxy_settings(NetworkProxyMode::Custom, Some(&settings));
+        }
+    }
 }
 
 /// The tab's view, made (in its container's session, with the shared
