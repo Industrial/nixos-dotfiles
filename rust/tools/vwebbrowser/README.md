@@ -21,7 +21,19 @@ and X11 WM class), and the desktop entry is named after it:
 `hosts/drakkar/configuration.nix`. On the next deploy the links are removed
 and the user's own choice (LibreWolf) is the default again.
 
-## Features (0.3.0)
+## Features (0.4.0)
+
+New in 0.4.0, "reading and routing":
+
+- Reader view: an article alone, in a child tab (`vwb:reader`, Ctrl+Alt+R;
+  see [Reader view](#reader-view)).
+- Tab search (Ctrl+Shift+A) over the open tabs of every window, and a
+  filter field in the sidebar.
+- PDFs shown in the tab (WebKit's PDF.js), Ctrl+S to save the page and
+  Ctrl+Shift+E to open it with the desktop's handler; `pdf_inline = false`
+  downloads them instead.
+- A proxy per container (HTTP or SOCKS, or none), validated, never
+  falling back to a direct connection (see [Proxies](#proxies)).
 
 New in 0.3.0, "usable by others":
 
@@ -285,7 +297,7 @@ Settings are read from these sources, lowest priority first:
 | `unload_after_minutes` | `VWEBBROWSER_UNLOAD_AFTER_MINUTES` | `30` (a background tab idle this long is unloaded; `0`: never; see [Unloading idle tabs](#unloading-idle-tabs)) |
 | `spell_check` | `VWEBBROWSER_SPELL_CHECK` | `true` (misspelled words in text fields are underlined; see [Spell checking](#spell-checking)) |
 | `spell_languages` | `VWEBBROWSER_SPELL_LANGUAGES` | `["en_US"]` (hunspell dictionary names; the variable takes them comma- or space-separated) |
-| `[[containers]]` | none | none (tables of `name` and `colour`; see [Containers](#containers)) |
+| `[[containers]]` | none | none (tables of `name`, `colour` and an optional `proxy`; see [Containers](#containers)) |
 
 `search_template` must contain `{query}`. A malformed file is an error that
 names the file. On a host with `features.network.searx` enabled, the feature
@@ -461,6 +473,42 @@ A later settings source replaces the whole list.
   blocking, keep logged in, permissions), the HTTPS-only exceptions for the
   run, history, bookmarks and downloads (downloads restarted from
   `vwb:downloads` go through Default).
+
+#### Proxies
+
+Each container can have a proxy of its own (#508): every request of that
+container's network session goes through it, and nothing else does.
+
+```toml
+[[containers]]
+name = "Tunnel"
+colour = "#30a46c"
+proxy = "socks5://127.0.0.1:1080"
+```
+
+On `vwb:settings` the proxy follows the colour after a space:
+`Tunnel=#30a46c socks5://127.0.0.1:1080, Work=#e5484d`.
+
+- **Values:** `system` (the desktop's proxy settings, WebKit's default),
+  `none` (always direct), or a proxy address
+  `scheme://host:port` with the scheme one of `http`, `https`, `socks`,
+  `socks4`, `socks4a` or `socks5` (http and https may leave the port
+  out). Nothing may follow `host:port`, and credentials in the address are
+  refused.
+- **Unset:** a container without `proxy` uses the system's, as before 0.4.
+  The Default container and private windows always use the system's; they
+  never take a container's proxy.
+- **Fails closed:** a proxy that is not one of the above makes the
+  settings invalid: the browser does not start and names the container
+  (from a file), or `vwb:settings` refuses to save it. A container never
+  falls back to a direct connection because its proxy was wrong. A proxy
+  that cannot be reached makes that container's loads fail.
+- **DNS:** with `socks5` the proxy is given the host name and resolves it,
+  so no name lookup for that container's pages leaves the machine outside
+  the proxy.
+- **Changes** on `vwb:settings` apply from the next request of the
+  container's open tabs. A container taken out of the list keeps its
+  proxy until its open tabs close.
 
 ### Windows and private windows
 
@@ -789,8 +837,8 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
    ```yaml
    - type: git
      url: https://github.com/Industrial/nixos-dotfiles.git
-     tag: vwebbrowser-v0.3.0
-     commit: <the tag's commit, `git rev-list -n1 vwebbrowser-v0.3.0`>
+     tag: vwebbrowser-v0.4.0
+     commit: <the tag's commit, `git rev-list -n1 vwebbrowser-v0.4.0`>
    ```
 5. Optionally, a `flathub.json` with `{"only-arches": ["x86_64"]}`, for
    x86_64 only (the build is tested there and nowhere else).
@@ -840,8 +888,12 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
   After each step, as the user: `xdg-mime query default`, `gio mime`, and
   `xdg-open` starting the right browser.
 
-## Known gaps (0.3.0)
+## Known gaps (0.4.0)
 
+- **Proxies.** No proxy credentials, no per-container list of hosts that
+  skip the proxy, and the Default container and private windows only ever
+  use the system's proxy. The VM test covers SOCKS5; HTTP proxies use the
+  same WebKit call but are not tested in a VM.
 - **The iframe JavaScript edge.** WebKitGTK's `decide-policy` cannot tell a
   frame's navigation from the page's. A link clicked inside an iframe to a
   site with JavaScript off turns the page's JavaScript off until the next

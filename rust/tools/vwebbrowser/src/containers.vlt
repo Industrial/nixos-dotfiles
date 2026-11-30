@@ -13,18 +13,35 @@
 -- longer configured keeps its key, so its own session and data, until it
 -- closes; the sidebar shows it without a colour.
 
-import crate::settings::{Settings, container_key}
+import crate::settings::{Settings, container_key, proxy_of}
+import crate::ui::Proxy
+
 import crate::ui::{Container, PaletteItem, Pick}
+
+-- What an unchecked, unusable proxy setting becomes (`proxy_in`): a
+-- SOCKS proxy on a port nothing listens on, so loads fail.
+export const UNUSABLE_PROXY : &str = "socks5://127.0.0.1:9"
 
 -- The name the implicit container shows.
 export const DEFAULT_NAME : &str = "Default"
 
 rust """
+  /// A container's proxy: the system's when none is written. Settings are
+  /// checked as they load and as the page saves them (container_problem),
+  /// so `proxy_of` fails only for an unchecked list; then the session gets
+  /// a proxy nothing listens on, so it fails closed, never direct.
+  pub fn proxy_in(raw: Option<&str>) -> Proxy {
+      match raw {
+          None => Proxy::System,
+          Some(raw) => proxy_of(raw).unwrap_or_else(|_| Proxy::Custom(UNUSABLE_PROXY.to_string())),
+      }
+  }
+
   /// The configured containers as the window knows them (settings order).
   pub fn listed(s: &Settings) -> Vec<Container> {
       s.containers
           .iter()
-          .map(|c| Container { key: container_key(&c.name), name: c.name.clone(), colour: c.colour.clone() })
+          .map(|c| Container { key: container_key(&c.name), name: c.name.clone(), colour: c.colour.clone(), proxy: proxy_in(c.proxy.as_deref()) })
           .collect()
   }
 
@@ -67,15 +84,20 @@ import crate::settings::{ContainerDef, defaults}
 
 #[cfg(test)]
 configured : Settings
-configured = Settings { containers = .to_vec ([ContainerDef { name = .to_string "My Work", colour = .to_string "#e5484d" }]), ...defaults () }
+configured = Settings { containers = .to_vec ([ContainerDef { name = .to_string "My Work", colour = .to_string "#e5484d", proxy = None }]), ...defaults () }
 
 test "the configured containers get their keys; Default is never listed"
   cs = listed (&(configured ()))
-  assert_eq! \-> cs \-> .to_vec ([Container { key = .to_string "my-work", name = .to_string "My Work", colour = .to_string "#e5484d" }])
+  assert_eq! \-> cs \-> .to_vec ([Container { key = .to_string "my-work", name = .to_string "My Work", colour = .to_string "#e5484d", proxy = Proxy::System }])
   assert! \-> listed (&(defaults ())) |> .is_empty
   assert_eq! \-> name_of (&cs) "" \-> "Default"
   assert_eq! \-> name_of (&cs) "my-work" \-> "My Work"
   assert_eq! \-> name_of (&cs) "gone" \-> "gone"
+
+test "a container's proxy reaches the window: written, the system's by default, and an unchecked bad one fails closed (#508)"
+  s = Settings { containers = .to_vec ([ContainerDef { name = .to_string "Tunnel", colour = .to_string "#0a0", proxy = Some (.to_string "socks5://127.0.0.1:1080") }, ContainerDef { name = .to_string "Direct", colour = .to_string "#00f", proxy = Some (.to_string "none") }, ContainerDef { name = .to_string "Plain", colour = .to_string "#f00", proxy = None }, ContainerDef { name = .to_string "Broken", colour = .to_string "#fff", proxy = Some (.to_string "nonsense") }]), ...defaults () }
+  proxies = listed (&s) |> .into_iter |> .map (\c -> c.proxy) |> .collect : Vec<Proxy>
+  assert_eq! \-> proxies \-> .to_vec ([Proxy::Custom (.to_string "socks5://127.0.0.1:1080"), Proxy::NoProxy, Proxy::System, Proxy::Custom (.to_string UNUSABLE_PROXY)])
 
 test "palette rows: a new tab in each container, Default first; reopen in every other one"
   cs = listed (&(configured ()))

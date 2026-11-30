@@ -138,10 +138,11 @@ instance From ConfigError SettingsError
 #[serde(deny_unknown_fields)]
 export data Partial { #[serde(skip)] export origin String, export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<bool>, #[serde(skip)] export filter_dir Option<String>, export download_dir Option<String>, export download_ask Option<bool>, export pdf_inline Option<bool>, export block_third_party_cookies Option<bool>, export https_only Option<bool>, export clear_on_exit Option<bool>, export unload_after_minutes Option<u64>, export spell_check Option<bool>, export spell_languages Option<Vec<String>>, #[serde(default)] export keys Option<BTreeMap<String, Vec<String>>>, #[serde(default)] export containers Option<Vec<ContainerDef>> }
 
--- A tab container (`[[containers]]`): its name and its sidebar colour.
+-- A tab container (`[[containers]]`): its name, its sidebar colour and
+-- its proxy (`proxy_of`; none written = the system's, #508).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-export data ContainerDef { export name String, export colour String }
+export data ContainerDef { export name String, export colour String, #[serde(default)] export proxy Option<String> }
 
 -- The environment variables settings read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -449,18 +450,63 @@ rust """
           if !is_hex_colour(&c.colour) {
               return Some(format!("container {:?} has colour {:?}; use #rgb or #rrggbb", c.name, c.colour));
           }
+          if let Some(Err(why)) = c.proxy.as_deref().map(proxy_of) {
+              return Some(format!("container {:?} has proxy {:?}: {why}", c.name, c.proxy.as_deref().unwrap_or_default()));
+          }
       }
       None
   }
 
-  /// A container list as a form field writes it: `name=colour` entries
-  /// separated by commas ("Work=#e5484d, Shopping=#30a46c").
+  /// The proxy schemes GLib's proxy resolver connects through.
+  pub const PROXY_SCHEMES: [&str; 6] = ["http", "https", "socks", "socks4", "socks4a", "socks5"];
+
+  /// A container's `proxy` as its session uses it: "system" (the
+  /// desktop's proxy settings), "none" (direct), or a proxy URI with one of
+  /// PROXY_SCHEMES, a host and a port (http and https may leave the port
+  /// out), nothing after it. Anything else is an error, so a container
+  /// whose proxy is wrong never loads at all rather than going direct.
+  /// (A SOCKS5 proxy is given the host name, so it resolves it: no DNS
+  /// lookup leaves the machine outside the proxy.)
+  pub fn proxy_of(raw: &str) -> Result<crate::ui::Proxy, String> {
+      use crate::ui::Proxy;
+      let raw = raw.trim();
+      match raw {
+          "system" => return Ok(Proxy::System),
+          "none" => return Ok(Proxy::NoProxy),
+          _ => {}
+      }
+      let url = url::Url::parse(raw).map_err(|e| format!("{e}; write system, none or a URL like socks5://host:1080"))?;
+      if !PROXY_SCHEMES.contains(&url.scheme()) {
+          return Err(format!("scheme {:?} is not one of {}", url.scheme(), PROXY_SCHEMES.join(", ")));
+      }
+      let host = url.host_str().filter(|h| !h.is_empty()).ok_or("it names no host")?;
+      let port = url.port_or_known_default().ok_or("it names no port")?;
+      if !url.username().is_empty() || url.password().is_some() {
+          return Err("credentials in the address are not supported".to_string());
+      }
+      if !matches!(url.path(), "" | "/") || url.query().is_some() || url.fragment().is_some() {
+          return Err("a proxy address ends after host:port".to_string());
+      }
+      Ok(Proxy::Custom(format!("{}://{}:{port}", url.scheme(), host.to_ascii_lowercase())))
+  }
+
+  /// A container list as a form field writes it: `name=colour` entries,
+  /// each with an optional proxy after a space, separated by commas
+  /// ("Work=#e5484d socks5://127.0.0.1:1080, Shopping=#30a46c").
   pub fn containers_of(raw: &str) -> Result<Vec<ContainerDef>, String> {
       raw.split(',')
           .map(str::trim)
           .filter(|e| !e.is_empty())
           .map(|e| match e.split_once('=') {
-              Some((name, colour)) => Ok(ContainerDef { name: name.trim().to_string(), colour: colour.trim().to_string() }),
+              Some((name, rest)) => {
+                  let mut words = rest.split_whitespace();
+                  let colour = words.next().unwrap_or_default().to_string();
+                  let proxy = words.next().map(str::to_string);
+                  match words.next() {
+                      Some(_) => Err(format!("{e:?} has more than a colour and a proxy")),
+                      None => Ok(ContainerDef { name: name.trim().to_string(), colour, proxy }),
+                  }
+              }
               None => Err(format!("{e:?} has no colour; write name=#rrggbb")),
           })
           .collect()
@@ -468,7 +514,14 @@ rust """
 
   /// `containers` as the form field shows them (containers_of's input).
   pub fn containers_text(containers: &[ContainerDef]) -> String {
-      containers.iter().map(|c| format!("{}={}", c.name, c.colour)).collect::<Vec<_>>().join(", ")
+      containers
+          .iter()
+          .map(|c| match &c.proxy {
+              Some(p) => format!("{}={} {p}", c.name, c.colour),
+              None => format!("{}={}", c.name, c.colour),
+          })
+          .collect::<Vec<_>>()
+          .join(", ")
   }
 
   /// A language list as written in a variable or a form field: names split
@@ -866,13 +919,34 @@ test "containers: none by default; [[containers]] tables in a file, a later file
   system = "[[containers]]\nname = \"Work\"\ncolour = \"#e5484d\"\n\n[[containers]]\nname = \"Shopping\"\ncolour = \"#30a46c\"\n"
   user = "homepage = \"https://h.example/\"\n\n[[containers]]\nname = \"Bank\"\ncolour = \"#00f\"\n"
   s = resolve_with (env_with (.to_vec ([("HOME", "/h"), ("XDG_CONFIG_DIRS", "/etc/xdg")]))) (.to_vec ([("/etc/xdg/vwebbrowser/config.toml", system)])) |> .unwrap
-  assert_eq! \-> s.containers \-> .to_vec ([ContainerDef { name = .to_string "Work", colour = .to_string "#e5484d" }, ContainerDef { name = .to_string "Shopping", colour = .to_string "#30a46c" }])
+  assert_eq! \-> s.containers \-> .to_vec ([ContainerDef { name = .to_string "Work", colour = .to_string "#e5484d", proxy = None }, ContainerDef { name = .to_string "Shopping", colour = .to_string "#30a46c", proxy = None }])
   both = resolve_with (env_with (.to_vec ([("HOME", "/h"), ("XDG_CONFIG_DIRS", "/etc/xdg")]))) (.to_vec ([("/etc/xdg/vwebbrowser/config.toml", system), ("/h/.config/vwebbrowser/config.toml", user)])) |> .unwrap
-  assert_eq! \-> both.containers \-> .to_vec ([ContainerDef { name = .to_string "Bank", colour = .to_string "#00f" }])
+  assert_eq! \-> both.containers \-> .to_vec ([ContainerDef { name = .to_string "Bank", colour = .to_string "#00f", proxy = None }])
   assert_eq! \-> container_key "  My  Work! " \-> "my-work"
   for bad in ["[[containers]]\nname = \"Default\"\ncolour = \"#fff\"\n", "[[containers]]\nname = \"W\"\ncolour = \"blue\"\n", "[[containers]]\nname = \"W\"\ncolour = \"#fff\"\n\n[[containers]]\nname = \"w\"\ncolour = \"#000\"\n"]
     r = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", bad)]))
     assert! \-> matches!(&r, Err(SettingsError::Invalid { field, .. }) if field == "containers") \-> "#{bad} resolved"
+
+test "proxies: a container's proxy is system, none or a proxy URL with host and port (#508)"
+  assert_eq! \-> proxy_of "system" \-> Ok (crate::ui::Proxy::System)
+  assert_eq! \-> proxy_of " none " \-> Ok (crate::ui::Proxy::NoProxy)
+  assert_eq! \-> proxy_of "socks5://10.0.0.2:1080" \-> Ok (crate::ui::Proxy::Custom (.to_string "socks5://10.0.0.2:1080"))
+  assert_eq! \-> proxy_of "SOCKS5://Proxy.Example:1080/" \-> Ok (crate::ui::Proxy::Custom (.to_string "socks5://proxy.example:1080"))
+  assert_eq! \-> proxy_of "http://proxy.example" \-> Ok (crate::ui::Proxy::Custom (.to_string "http://proxy.example:80"))
+  assert_eq! \-> proxy_of "https://[::1]:3128" \-> Ok (crate::ui::Proxy::Custom (.to_string "https://[::1]:3128"))
+  for bad in ["", "direct", "proxy.example:1080", "ftp://proxy.example:21", "socks5://proxy.example", "socks5://:1080", "socks5://u:p@proxy.example:1080", "http://proxy.example:3128/path", "http://proxy.example:3128?x=1", "socks5h://proxy.example:1080"]
+    assert! \-> proxy_of bad |> .is_err \-> "#{bad} accepted"
+
+test "proxies: `proxy` in a [[containers]] table is read; a bad one makes the settings Invalid, never a direct connection"
+  file = "[[containers]]\nname = \"Tunnel\"\ncolour = \"#0a0\"\nproxy = \"socks5://127.0.0.1:1080\"\n\n[[containers]]\nname = \"Work\"\ncolour = \"#e5484d\"\n"
+  s = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", file)])) |> .unwrap
+  assert_eq! \-> s.containers[0].proxy \-> Some (.to_string "socks5://127.0.0.1:1080")
+  assert_eq! \-> s.containers[1].proxy \-> None
+  bad = "[[containers]]\nname = \"Tunnel\"\ncolour = \"#0a0\"\nproxy = \"socks5://127.0.0.1\"\n"
+  r = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", bad)]))
+  assert! \-> matches!(&r, Err(SettingsError::Invalid { field, detail }) if field == "containers" && detail.contains("no port")) \-> "#{r:?}"
+  assert_eq! \-> containers_of "Tunnel=#0a0 socks5://127.0.0.1:1080, Work=#e5484d" |> .map (\cs -> containers_text (&cs)) \-> Ok (.to_string "Tunnel=#0a0 socks5://127.0.0.1:1080, Work=#e5484d")
+  assert! \-> containers_of "Tunnel=#0a0 socks5://a:1 extra" |> .is_err
 
 test "downloads: a relative directory or a non-boolean ask is Invalid"
   rel = resolve_with (env_with (.to_vec ([("VWEBBROWSER_DOWNLOAD_DIR", "Downloads")]))) (Vec::new ())

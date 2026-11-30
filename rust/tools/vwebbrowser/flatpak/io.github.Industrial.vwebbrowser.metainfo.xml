@@ -53,6 +53,11 @@
   </branding>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.0" date="2026-11-30">
+      <description>
+        <p>Reading and routing: reader view, tab search, PDFs shown inline (with save and open externally), and a proxy per container.</p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-11-30">
       <description>
         <p>Usable by others: a Flatpak, single instance, credential hardening, and the 0.3.0 features listed in the release notes.</p>

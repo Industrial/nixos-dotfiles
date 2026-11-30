@@ -1814,7 +1814,7 @@ test "keymap: the palette shows an action's remapped key"
 
 #[cfg(test)]
 contained : Tabs
-contained = Tabs { saved = id_effect::Ref::new (Some (Settings { containers = .to_vec ([crate::settings::ContainerDef { name = s "Work", colour = s "#e5484d" }]), ...crate::settings::defaults () })), ...crate::tabs::fresh () }
+contained = Tabs { saved = id_effect::Ref::new (Some (Settings { containers = .to_vec ([crate::settings::ContainerDef { name = s "Work", colour = s "#e5484d", proxy = None }]), ...crate::settings::defaults () })), ...crate::tabs::fresh () }
 
 #[cfg(test)]
 containers_of : &Run -> Vec<(u64, String)>
@@ -1823,7 +1823,7 @@ containers_of r = (last_render r).rows |> .iter |> .map (\row -> (row.id.id, row
 test "containers: the window learns them at start; a new tab in one opens there, and its child inherits it"
   r = ran_tabs (scenario (.to_vec ([UiEvent::NewTabInRequested (s "work"), UiEvent::ChildRequested { parent = tab 2, nonce = 7, uri = s "https://child.example/" }, UiEvent::WindowClosed]))) (id_effect_sql::TestSqlClient::new ()) (contained ())
   assert_exit_success (&r.exit) (&())
-  assert! \-> r.sent.contains (&(UiCmd::SetContainers (.to_vec ([crate::ui::Container { key = s "work", name = s "Work", colour = s "#e5484d" }]))))
+  assert! \-> r.sent.contains (&(UiCmd::SetContainers (.to_vec ([crate::ui::Container { key = s "work", name = s "Work", colour = s "#e5484d", proxy = crate::ui::Proxy::System }]))))
   assert! \-> r.sent |> .iter |> .any (\c -> matches!(c, UiCmd::OpenTab { id, container, .. } if id.id == 2 && container == "work"))
   assert! \-> r.sent.contains (&(UiCmd::AdoptChild { nonce = 7, id = tab 3 }))
   assert_eq! \-> containers_of (&r) \-> .to_vec ([(1, String::new ()), (2, s "work"), (3, s "work")])
