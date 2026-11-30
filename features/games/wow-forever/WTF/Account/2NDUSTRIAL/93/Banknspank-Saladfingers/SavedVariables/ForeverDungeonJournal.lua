@@ -10,7 +10,23 @@ ForeverDungeonJournalCharacterDB = {
 },
 ["arrowDone"] = {
 },
-["rpgQuests"] = {
+["lootFilter"] = {
+["enabled"] = false,
+["classOnly"] = false,
+["weaponTypes"] = {
+},
+["schools"] = {
+},
+["matchAll"] = true,
+["resists"] = {
+},
+["recipes"] = false,
+["armorTypes"] = {
+},
+["stats"] = {
+},
+},
+["arrowChains"] = {
 },
 ["rpgKills"] = {
 },
@@ -24,6 +40,6 @@ ForeverDungeonJournalCharacterDB = {
 ["runs"] = {
 },
 },
-["arrowChains"] = {
+["rpgQuests"] = {
 },
 }

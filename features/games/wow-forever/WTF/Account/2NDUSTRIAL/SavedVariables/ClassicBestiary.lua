@@ -7,6 +7,6 @@ ClassicBestiaryCfg = {
 ["debugIDs"] = false,
 ["font"] = "default",
 ["mode"] = "spells",
-["ignoreFriendly"] = false,
 ["reminder"] = true,
+["ignoreFriendly"] = false,
 }

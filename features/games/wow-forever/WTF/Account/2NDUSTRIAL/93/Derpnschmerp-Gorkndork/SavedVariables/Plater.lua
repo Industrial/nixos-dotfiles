@@ -10,12 +10,12 @@ PlaterDBChr = {
 ["Player-6841-00CE85FF"] = true,
 ["Player-6841-0052D92D"] = true,
 },
-["minimap"] = {
-},
-["debuffsBanned"] = {
-},
 ["spellRangeCheckRangeEnemy"] = {
 [9] = 30,
 [3] = 30,
+},
+["debuffsBanned"] = {
+},
+["minimap"] = {
 },
 }

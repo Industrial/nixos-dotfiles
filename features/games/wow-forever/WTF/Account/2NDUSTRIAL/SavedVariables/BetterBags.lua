@@ -21,10 +21,11 @@ BetterBagsDB = {
 ["|cffa5a5ffDastardly Duos|r"] = true,
 },
 ["profileKeys"] = {
+["Skelf Onyourshelf"] = "Default",
 ["Völundr Industrial"] = "Default",
 ["Banknspank Saladfingers"] = "Default",
-["Skelf Onyourshelf"] = "Default",
 ["Derpnschmerp Gorkndork"] = "Default",
+["Derpnschmerp Tanknspank"] = "Default",
 },
 ["global"] = {
 ["changelog"] = {
@@ -102,6 +103,7 @@ true,
 },
 },
 ["searchRuleVersion"] = 2,
+["showBankTabs"] = true,
 ["customCategoryFilters"] = {
 ["Low iLvl"] = {
 ["enabled"] = {
@@ -118,33 +120,36 @@ true,
 ["groupCounter"] = {
 1,
 },
-["itemLevelColor"] = {
-["maxItemLevelByCharacter"] = {
-["Banknspank-"] = 43,
-["Derpnschmerp-CAMWOW EU4 Realm 1 PvE"] = 50,
-["Derpnschmerp-"] = 50,
-["Banknspank-CAMWOW EU4 Realm 1 PvE"] = 55,
-["Skelf-Classic Beta PvE 2"] = 10,
-},
-},
+["showBagButton"] = false,
 ["nextSectionSortSplit"] = true,
 ["positions"] = {
 {
-["y"] = -84.02256774902344,
-["x"] = -556.0156860351562,
+["y"] = 10.71415710449219,
+["x"] = -378.3828125,
 ["point"] = "CENTER",
 ["scale"] = 1,
 },
 [0] = {
-["y"] = -135.3385009765625,
-["x"] = -728.1918334960938,
-["point"] = "TOP",
+["y"] = 95.0640869140625,
+["x"] = -609.5267944335938,
+["point"] = "CENTER",
 ["scale"] = 1,
 },
 },
-["showBagButton"] = false,
 ["__bankDefaultTabsFixed"] = true,
 ["firstTimeMenu"] = false,
+["itemLevelColor"] = {
+["maxItemLevelByCharacter"] = {
+["Banknspank-"] = 43,
+["Derpnschmerp-CAMWOW EU4 Realm 1 PvE"] = 50,
+["Derpnschmerp-"] = 51,
+["Banknspank-CAMWOW EU4 Realm 1 PvE"] = 55,
+["Skelf-Classic Beta PvE 2"] = 10,
+},
+},
+["views"] = {
+4,
+},
 ["__groupsScopedByKind"] = true,
 },
 },

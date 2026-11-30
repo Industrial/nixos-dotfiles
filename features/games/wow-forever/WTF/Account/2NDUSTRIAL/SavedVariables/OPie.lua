@@ -29,42 +29,42 @@ OPie_SavedData = {
 ["RingKeeper"] = {
 ["HunterPet"] = {
 {
+["sliceToken"] = "ABueUoBZOrt",
 [3] = 16,
 ["id"] = 3661,
-["sliceToken"] = "ABueUoBZOrt",
 },
 {
-["id"] = 883,
 ["sliceToken"] = "ABueUoBZOrr",
+["id"] = 883,
 },
 {
-["id"] = 982,
 ["sliceToken"] = "ABueUoBZOru",
+["id"] = 982,
 },
 {
-["id"] = 2641,
 ["sliceToken"] = "ABueUoBZOry",
+["id"] = 2641,
 },
 {
-["id"] = 6991,
 ["sliceToken"] = "ABueUoBZOr1",
+["id"] = 6991,
 },
-["save"] = true,
 ["limit"] = "Derpnschmerp-Gorkndork",
+["save"] = true,
 ["name"] = "Hunter Pet",
 },
 ["terAspects"] = {
 {
-["id"] = 14320,
 ["sliceToken"] = "ABueUoBZOrg",
+["id"] = 14320,
 },
 {
-["id"] = 13163,
 ["sliceToken"] = "ABueUoBZOri",
+["id"] = 13163,
 },
 {
-["id"] = 5118,
 ["sliceToken"] = "ABueUoBZOro",
+["id"] = 5118,
 },
 {
 [3] = 16,
@@ -81,9 +81,9 @@ OPie_SavedData = {
 ["id"] = 20190,
 ["sliceToken"] = "ABueUoBZOrs",
 },
+["limit"] = "Derpnschmerp-Gorkndork",
 ["save"] = true,
 ["name"] = "Hunter Aspects",
-["limit"] = "Derpnschmerp-Gorkndork",
 },
 ["Hunter"] = {
 {
@@ -101,9 +101,12 @@ OPie_SavedData = {
 "terAspects",
 ["sliceToken"] = "ABueUoBZOrf",
 },
-["save"] = true,
 ["name"] = "Hunter",
+["save"] = true,
 ["limit"] = "Derpnschmerp-Gorkndork",
+},
+["OPieFlagStore"] = {
+["StoreVersion"] = 3,
 },
 ["PetControl"] = {
 {
@@ -116,12 +119,9 @@ OPie_SavedData = {
 "pet",
 ["sliceToken"] = "ABueUoBZOrw",
 },
+["name"] = "Pet Control",
 ["save"] = true,
 ["limit"] = "Derpnschmerp-Gorkndork",
-["name"] = "Pet Control",
-},
-["OPieFlagStore"] = {
-["StoreVersion"] = 3,
 },
 },
 },

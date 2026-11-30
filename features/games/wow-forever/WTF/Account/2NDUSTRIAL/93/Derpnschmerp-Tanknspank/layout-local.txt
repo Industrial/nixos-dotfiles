@@ -1,0 +1,15 @@
+Version: 1
+Frame: BetterBagsBagBackpack
+FrameLevel: 500
+Anchor: CENTER
+X: 741
+Y: 2
+W: 200
+H: 200
+Frame: SimpleAddonManager
+FrameLevel: 1
+Anchor: TOP
+X: 80
+Y: -100
+W: 821
+H: 675

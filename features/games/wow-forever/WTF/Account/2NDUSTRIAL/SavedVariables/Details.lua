@@ -35,7 +35,7 @@ _detalhes_global = {
 ["boss_wipe_min_time"] = 20,
 ["plater"] = {
 ["realtime_dps_enabled"] = false,
-["damage_taken_shadow"] = true,
+["realtime_dps_size"] = 12,
 ["realtime_dps_player_shadow"] = true,
 ["damage_taken_enabled"] = false,
 ["realtime_dps_player_size"] = 12,
@@ -51,12 +51,12 @@ _detalhes_global = {
 ["x"] = 0,
 ["side"] = 7,
 },
+["damage_taken_shadow"] = true,
 ["damage_taken_anchor"] = {
 ["y"] = 0,
 ["x"] = 0,
 ["side"] = 7,
 },
-["realtime_dps_size"] = 12,
 ["damage_taken_color"] = {
 1,
 1,
@@ -276,13 +276,7 @@ _detalhes_global = {
 ["switch_post_apoc"] = true,
 ["got_first_run"] = true,
 ["show_totalhitdamage_on_overkill"] = false,
-["data_wipes_exp"] = {
-["9"] = false,
-["14"] = false,
-["13"] = false,
-["12"] = false,
-["11"] = false,
-["10"] = false,
+["item_level_pool"] = {
 },
 ["transcriptor_frame"] = {
 ["scale"] = 1,
@@ -294,7 +288,34 @@ _detalhes_global = {
 ["scale"] = 1,
 ["font_size"] = 10,
 },
-["item_level_pool"] = {
+["switchSaved"] = {
+["slots"] = 6,
+["table"] = {
+{
+["atributo"] = 1,
+["sub_atributo"] = 1,
+},
+{
+["atributo"] = 2,
+["sub_atributo"] = 1,
+},
+{
+["atributo"] = 4,
+["sub_atributo"] = 3,
+},
+{
+["atributo"] = 4,
+["sub_atributo"] = 4,
+},
+{
+["atributo"] = 1,
+["sub_atributo"] = 3,
+},
+{
+["atributo"] = 2,
+["sub_atributo"] = 3,
+},
+},
 },
 ["__profiles"] = {
 ["Skelf-Classic Beta PvE 2"] = {
@@ -981,9 +1002,6 @@ false,
 ["grab_on_top"] = false,
 ["bars_sort_direction"] = 1,
 ["StatusBarSaved"] = {
-["left"] = "DETAILS_STATUSBAR_PLUGIN_PSEGMENT",
-["right"] = "DETAILS_STATUSBAR_PLUGIN_PDPS",
-["center"] = "DETAILS_STATUSBAR_PLUGIN_CLOCK",
 ["options"] = {
 ["DETAILS_STATUSBAR_PLUGIN_PDPS"] = {
 ["textYMod"] = 1,
@@ -1030,6 +1048,9 @@ false,
 },
 },
 },
+["right"] = "DETAILS_STATUSBAR_PLUGIN_PDPS",
+["left"] = "DETAILS_STATUSBAR_PLUGIN_PSEGMENT",
+["center"] = "DETAILS_STATUSBAR_PLUGIN_CLOCK",
 },
 ["skin_custom"] = "",
 ["instance_button_anchor"] = {
@@ -1171,18 +1192,16 @@ false,
 },
 ["overall_clear_pvp"] = true,
 ["deny_score_messages"] = false,
-["realtimedps_always_arena"] = false,
+["overall_clear_logout"] = false,
 ["skin"] = "Minimalistic",
 ["override_spellids"] = true,
-["window_clamp"] = {
--8,
-0,
-21,
--14,
-},
-["overall_clear_logout"] = false,
 ["font_sizes"] = {
 ["menus"] = 10,
+},
+["minimum_combat_time"] = 5,
+["new_window_size"] = {
+["height"] = 158,
+["width"] = 310,
 },
 ["chat_tab_embed"] = {
 ["enabled"] = false,
@@ -1191,18 +1210,22 @@ false,
 ["tab_name"] = "",
 ["single_window"] = false,
 },
-["minimum_combat_time"] = 5,
+["realtimedps_always_arena"] = false,
 ["broadcaster_enabled"] = false,
 ["cloud_capture"] = true,
 ["damage_taken_everything"] = false,
 ["scroll_speed"] = 2,
-["new_window_size"] = {
-["height"] = 158,
-["width"] = 310,
+["window_clamp"] = {
+-8,
+0,
+21,
+-14,
 },
 ["memory_threshold"] = 3,
 ["deadlog_events"] = 32,
-["trash_auto_remove"] = false,
+["hotcorner_topleft"] = {
+["hide"] = false,
+},
 ["close_shields"] = false,
 ["class_coords"] = {
 ["HUNTER"] = {
@@ -1328,9 +1351,7 @@ false,
 },
 ["segments_auto_erase"] = 1,
 ["disable_alldisplays_window"] = false,
-["hotcorner_topleft"] = {
-["hide"] = false,
-},
+["total_abbreviation"] = 2,
 ["segments_boss_wipes_keep_best_performance"] = true,
 ["class_colors"] = {
 ["HUNTER"] = {
@@ -1450,7 +1471,7 @@ false,
 ["damage"] = "red",
 },
 ["clear_graphic"] = true,
-["total_abbreviation"] = 2,
+["trash_auto_remove"] = false,
 ["animation_speed_triggertravel"] = 5,
 ["options_group_edit"] = true,
 ["segments_amount_to_save"] = 15,
@@ -2845,28 +2866,28 @@ false,
 },
 ["report_lines"] = 5,
 ["deny_score_messages"] = false,
-["overall_clear_logout"] = false,
+["minimum_combat_time"] = 5,
 ["skin"] = "Minimalistic",
 ["override_spellids"] = true,
-["font_sizes"] = {
-["menus"] = 10,
-},
-["minimum_combat_time"] = 5,
 ["new_window_size"] = {
 ["height"] = 158,
 ["width"] = 310,
 },
-["memory_threshold"] = 3,
 ["realtimedps_always_arena"] = false,
-["segments_amount_to_save"] = 15,
-["cloud_capture"] = true,
-["damage_taken_everything"] = false,
-["scroll_speed"] = 2,
 ["window_clamp"] = {
 -8,
 0,
 21,
 -14,
+},
+["memory_threshold"] = 3,
+["overall_clear_logout"] = false,
+["segments_amount_to_save"] = 15,
+["cloud_capture"] = true,
+["damage_taken_everything"] = false,
+["scroll_speed"] = 2,
+["font_sizes"] = {
+["menus"] = 10,
 },
 ["chat_tab_embed"] = {
 ["enabled"] = false,
@@ -2876,9 +2897,7 @@ false,
 ["single_window"] = false,
 },
 ["deadlog_events"] = 32,
-["hotcorner_topleft"] = {
-["hide"] = false,
-},
+["total_abbreviation"] = 2,
 ["close_shields"] = false,
 ["class_coords"] = {
 ["HUNTER"] = {
@@ -3004,7 +3023,7 @@ false,
 },
 ["animation_speed_triggertravel"] = 5,
 ["disable_alldisplays_window"] = false,
-["total_abbreviation"] = 2,
+["trash_auto_remove"] = false,
 ["segments_boss_wipes_keep_best_performance"] = true,
 ["class_colors"] = {
 ["HUNTER"] = {
@@ -3017,10 +3036,10 @@ false,
 0.61,
 0.43,
 },
-["ROGUE"] = {
-1,
-0.96,
-0.41,
+["SHAMAN"] = {
+0,
+0.44,
+0.87,
 },
 ["MAGE"] = {
 0.41,
@@ -3052,20 +3071,20 @@ false,
 0.12,
 0.23,
 },
-["PALADIN"] = {
+["ROGUE"] = {
+1,
 0.96,
-0.55,
-0.73,
+0.41,
 },
 ["PET"] = {
 0.3,
 0.4,
 0.5,
 },
-["SHAMAN"] = {
-0,
-0.44,
-0.87,
+["PALADIN"] = {
+0.96,
+0.55,
+0.73,
 },
 ["UNKNOW"] = {
 0.2,
@@ -3124,7 +3143,9 @@ false,
 ["damage"] = "red",
 },
 ["clear_graphic"] = true,
-["trash_auto_remove"] = false,
+["hotcorner_topleft"] = {
+["hide"] = false,
+},
 ["segments_auto_erase"] = 1,
 ["options_group_edit"] = true,
 ["broadcaster_enabled"] = false,
@@ -3345,7 +3366,7 @@ false,
 },
 ["class_time_played"] = {
 [0] = {
-["MAGE"] = 22343.4879999999,
+["MAGE"] = 22943.2209999999,
 ["DRUID"] = 15091.7009999998,
 },
 },
@@ -3357,21 +3378,12 @@ false,
 ["on_leavecombat"] = "\n-- this code runs when the player leave combat",
 ["on_entercombat"] = "\n-- this code runs when the player enters in combat",
 },
-["tutorial"] = {
-["unlock_button"] = 0,
-["main_help_button"] = 60,
-["logons"] = 60,
-["version_announce"] = 0,
-["ctrl_click_close_tutorial"] = false,
-["alert_frames"] = {
-false,
-false,
-false,
-false,
-false,
-false,
+["aura_tracker_frame"] = {
+["scaletable"] = {
+["scale"] = 1,
 },
-["bookmark_tutorial"] = false,
+["position"] = {
+},
 },
 ["latest_npcid_pool_access"] = 1795336462,
 ["debug_options_panel"] = {
@@ -3381,7 +3393,7 @@ false,
 ["scale"] = 1,
 },
 },
-["auto_change_to_standard"] = true,
+["spell_category_latest_save"] = 0,
 ["mythic_plus"] = {
 ["make_overall_boss_only"] = false,
 ["mythicrun_chart_frame"] = {
@@ -3412,7 +3424,7 @@ false,
 },
 ["exit_errors"] = {
 },
-["spell_category_latest_save"] = 0,
+["show_warning_id1"] = true,
 ["realm_sync"] = true,
 ["cleu_debug_panel"] = {
 ["scaletable"] = {
@@ -3421,45 +3433,33 @@ false,
 ["position"] = {
 },
 },
-["switchSaved"] = {
-["slots"] = 6,
-["table"] = {
-{
-["atributo"] = 1,
-["sub_atributo"] = 1,
+["data_wipes_exp"] = {
+["9"] = false,
+["14"] = false,
+["13"] = false,
+["12"] = false,
+["11"] = false,
+["10"] = false,
 },
-{
-["atributo"] = 2,
-["sub_atributo"] = 1,
-},
-{
-["atributo"] = 4,
-["sub_atributo"] = 3,
-},
-{
-["atributo"] = 4,
-["sub_atributo"] = 4,
-},
-{
-["atributo"] = 1,
-["sub_atributo"] = 3,
-},
-{
-["atributo"] = 2,
-["sub_atributo"] = 3,
-},
-},
-},
-["aura_tracker_frame"] = {
-["scaletable"] = {
-["scale"] = 1,
-},
-["position"] = {
-},
-},
-["show_warning_id1"] = true,
-["last_10days_cache_cleanup"] = 1795926413,
 ["slash_me_used"] = false,
+["auto_change_to_standard"] = true,
+["last_10days_cache_cleanup"] = 1795926413,
+["tutorial"] = {
+["unlock_button"] = 0,
+["main_help_button"] = 64,
+["logons"] = 64,
+["version_announce"] = 0,
+["ctrl_click_close_tutorial"] = false,
+["alert_frames"] = {
+false,
+false,
+false,
+false,
+false,
+false,
+},
+["bookmark_tutorial"] = false,
+},
 ["breakdown_general"] = {
 ["font_size"] = 11,
 ["font_color"] = {
@@ -3631,12 +3631,12 @@ false,
 ["deathlog_healingdone_min"] = 1,
 }
 __details_backup = {
+["_instance_backup"] = {
+},
 ["_general_logs"] = {
 },
 ["_exit_error"] = {
 "2026-11-21 16:34:07 | Saving Play Time: Interface/AddOns/Details/core/gears.lua:1395: attempt to call a nil value",
-},
-["_instance_backup"] = {
 },
 }
 __details_debug = {

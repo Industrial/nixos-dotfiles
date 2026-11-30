@@ -3,9 +3,10 @@ RatingBusterDB = {
 ["namespaces"] = {
 },
 ["profileKeys"] = {
-["Banknspank Saladfingers"] = "Mage",
 ["Derpnschmerp Gorkndork"] = "Warlock",
+["Banknspank Saladfingers"] = "Mage",
 ["Völundr Industrial"] = "Warlock",
+["Derpnschmerp Tanknspank"] = "Paladin",
 },
 ["profiles"] = {
 ["Hunter"] = {
@@ -13,6 +14,8 @@ RatingBusterDB = {
 ["Warlock"] = {
 },
 ["Mage"] = {
+},
+["Paladin"] = {
 },
 },
 }

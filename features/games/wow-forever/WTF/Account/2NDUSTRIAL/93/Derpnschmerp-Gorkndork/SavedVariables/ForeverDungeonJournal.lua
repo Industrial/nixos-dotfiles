@@ -2,19 +2,20 @@
 ForeverDungeonJournalCharacterDB = {
 ["flightPointsVersion"] = 2,
 ["hearthSpot"] = {
-["y"] = 0.8136388063430786,
-["mapID"] = 1414,
-["name"] = "Gadgetzan",
-["x"] = 0.5681069493293762,
+["y"] = 0.7735044360160828,
+["mapID"] = 1434,
+["name"] = "Booty Bay",
+["x"] = 0.2707750797271729,
 ["v"] = 2,
 },
 ["rpgMaps"] = {
 },
 ["rpgKills"] = {
 ["Zul'Farrak"] = true,
+["Hall of Thanes"] = true,
 },
 ["runLog"] = {
-["nextID"] = 2,
+["nextID"] = 4,
 ["runs"] = {
 {
 ["deathTimes"] = {
@@ -1971,7 +1972,7 @@ ForeverDungeonJournalCharacterDB = {
 ["created"] = 1795344053,
 ["deaths"] = 2,
 ["firstTrash"] = 1795344053,
-["instanceName"] = "Zul'Farrak",
+["map"] = 209,
 ["money"] = 15280,
 ["firstKill"] = 1795344053,
 ["needs"] = {
@@ -1986,8 +1987,8 @@ ForeverDungeonJournalCharacterDB = {
 },
 ["closed"] = true,
 ["completed"] = true,
-["map"] = 209,
 ["otherXP"] = 0,
+["instanceName"] = "Zul'Farrak",
 ["party"] = {
 ["Derpnschmerp-Gorkndork"] = "HUNTER",
 ["Roid-Gut"] = "SHAMAN",
@@ -2001,6 +2002,334 @@ ForeverDungeonJournalCharacterDB = {
 ["seenN"] = 314,
 ["lastBoss"] = 1795347282,
 },
+{
+["deathTimes"] = {
+},
+["lastSeen"] = 1795538721,
+["finalKill"] = 1795538531,
+["dungeon"] = "Hall of Thanes",
+["kills"] = {
+{
+["a"] = 1,
+["t"] = 1795537621,
+},
+{
+["a"] = 1,
+["t"] = 1795537628,
+},
+{
+["a"] = 1,
+["t"] = 1795537642,
+},
+{
+["a"] = 1,
+["t"] = 1795537658,
+},
+{
+["a"] = 1,
+["t"] = 1795537902,
+},
+{
+["a"] = 1,
+["t"] = 1795537918,
+},
+{
+["a"] = 1,
+["t"] = 1795537926,
+},
+{
+["a"] = 1,
+["t"] = 1795537931,
+},
+{
+["loot"] = {
+{
+["id"] = 271097,
+["w"] = "Fujin Spellweaver",
+["link"] = "|cnIQ3:|Hitem:271097::::::::47:1485::1::1:28:7000:::::|h[Spiritwraith Drape]|h|r",
+},
+},
+["b"] = "Faldrim Anvilmar",
+["m"] = "Faldrim Anvilmar",
+["t"] = 1795537981,
+["ev"] = 1,
+},
+{
+["a"] = 1,
+["t"] = 1795538001,
+},
+{
+["a"] = 1,
+["t"] = 1795538007,
+},
+{
+["a"] = 1,
+["t"] = 1795538015,
+},
+{
+["a"] = 1,
+["t"] = 1795538021,
+},
+{
+["a"] = 1,
+["t"] = 1795538028,
+},
+{
+["a"] = 1,
+["t"] = 1795538044,
+},
+{
+["a"] = 1,
+["t"] = 1795538050,
+},
+{
+["a"] = 1,
+["t"] = 1795538079,
+},
+{
+["a"] = 1,
+["t"] = 1795538082,
+},
+{
+["a"] = 1,
+["t"] = 1795538082,
+},
+{
+["a"] = 1,
+["t"] = 1795538085,
+},
+{
+["a"] = 1,
+["t"] = 1795538109,
+},
+{
+["a"] = 1,
+["t"] = 1795538109,
+},
+{
+["a"] = 1,
+["t"] = 1795538121,
+},
+{
+["a"] = 1,
+["t"] = 1795538152,
+},
+{
+["a"] = 1,
+["t"] = 1795538172,
+},
+{
+["a"] = 1,
+["t"] = 1795538180,
+},
+{
+["a"] = 1,
+["t"] = 1795538217,
+},
+{
+["a"] = 1,
+["t"] = 1795538223,
+},
+{
+["a"] = 1,
+["t"] = 1795538234,
+},
+{
+["a"] = 1,
+["loot"] = {
+{
+["id"] = 271095,
+["w"] = "Fujin Spellweaver",
+["link"] = "|cnIQ3:|Hitem:271095::::::::47:1485::1::1:28:7000:::::|h[Fang of Magmatus]|h|r",
+},
+},
+["b"] = "Magmatus",
+["m"] = "Infurnus",
+["t"] = 1795538253,
+["ev"] = 1,
+},
+{
+["a"] = 1,
+["t"] = 1795538261,
+},
+{
+["a"] = 1,
+["t"] = 1795538280,
+},
+{
+["a"] = 1,
+["t"] = 1795538293,
+},
+{
+["a"] = 1,
+["t"] = 1795538370,
+},
+{
+["a"] = 1,
+["t"] = 1795538372,
+},
+{
+["a"] = 1,
+["t"] = 1795538388,
+},
+{
+["a"] = 1,
+["t"] = 1795538388,
+},
+{
+["a"] = 1,
+["t"] = 1795538398,
+},
+{
+["a"] = 1,
+["t"] = 1795538401,
+},
+{
+["loot"] = {
+{
+["id"] = 270228,
+["w"] = "Fujin Spellweaver",
+["link"] = "|cnIQ3:|Hitem:270228::::::::47:1485::1::1:28:7000:::::|h[Golemheart Stave]|h|r",
+},
+},
+["b"] = "Plunder",
+["m"] = "Plunder",
+["t"] = 1795538426,
+["ev"] = 1,
+},
+{
+["a"] = 1,
+["t"] = 1795538458,
+},
+{
+["a"] = 1,
+["t"] = 1795538496,
+},
+{
+["a"] = 1,
+["t"] = 1795538499,
+},
+{
+["a"] = 1,
+["t"] = 1795538517,
+},
+{
+["a"] = 1,
+["loot"] = {
+{
+["id"] = 274286,
+["w"] = "Fujin Spellweaver",
+["link"] = "|cnIQ1:|Hitem:274286::::::::47:1485:::::::::|h[Durgen Dirgehammer's Head]|h|r",
+},
+{
+["id"] = 270256,
+["w"] = "Fujin Spellweaver",
+["link"] = "|cnIQ3:|Hitem:270256::::::::47:1485::1::1:28:7000:::::|h[Durgen's Crescent Axe]|h|r",
+},
+},
+["b"] = "Durgen Dirgehammer",
+["m"] = "Durgen Dirgehammer",
+["t"] = 1795538531,
+["ev"] = 1,
+["f"] = 1,
+},
+{
+["a"] = 1,
+["t"] = 1795538537,
+},
+{
+["a"] = 1,
+["t"] = 1795538559,
+},
+{
+["a"] = 1,
+["t"] = 1795538670,
+},
+},
+["created"] = 1795537621,
+["deaths"] = 0,
+["lastBoss"] = 1795538531,
+["seenN"] = 44,
+["money"] = 419,
+["firstKill"] = 1795537621,
+["needs"] = {
+},
+["closed"] = true,
+["completed"] = true,
+["id"] = 2,
+["exits"] = {
+},
+["party"] = {
+["Derpnschmerp-Gorkndork"] = "HUNTER",
+["Fujin-Spellweaver"] = "MAGE",
+},
+["instanceName"] = "The Hall of Thanes",
+["otherXP"] = 0,
+["map"] = 3065,
+["firstTrash"] = 1795537621,
+},
+{
+["deathTimes"] = {
+},
+["lastSeen"] = 1795538936,
+["endedAt"] = 1795538936,
+["dungeon"] = "Hall of Thanes",
+["kills"] = {
+{
+["a"] = 1,
+["t"] = 1795538774,
+},
+{
+["a"] = 1,
+["t"] = 1795538783,
+},
+{
+["a"] = 1,
+["t"] = 1795538802,
+},
+{
+["a"] = 1,
+["t"] = 1795538851,
+},
+{
+["loot"] = {
+{
+["id"] = 270227,
+["w"] = "Fujin Spellweaver",
+["link"] = "|cnIQ3:|Hitem:270227::::::::47:1485::1::1:28:7000:::::|h[Ephemeral Choker]|h|r",
+},
+},
+["b"] = "Faldrim Anvilmar",
+["m"] = "Faldrim Anvilmar",
+["t"] = 1795538874,
+["ev"] = 1,
+},
+},
+["created"] = 1795538774,
+["deaths"] = 0,
+["lastBoss"] = 1795538874,
+["id"] = 3,
+["otherXP"] = 0,
+["needs"] = {
+},
+["closed"] = true,
+["firstKill"] = 1795538774,
+["money"] = 28,
+["exits"] = {
+{
+["why"] = "stepped",
+["t"] = 1795538936,
+},
+},
+["party"] = {
+["Derpnschmerp-Gorkndork"] = "HUNTER",
+["Fujin-Spellweaver"] = "MAGE",
+},
+["instanceName"] = "The Hall of Thanes",
+["map"] = 3065,
+["seenN"] = 4,
+["firstTrash"] = 1795538774,
+},
 },
 },
 ["arrowChains"] = {
@@ -2009,9 +2338,86 @@ ForeverDungeonJournalCharacterDB = {
 },
 ["favouriteItems"] = {
 },
+["rpgQuests"] = {
+[2240] = true,
+[704] = true,
+[2768] = true,
+[1475] = true,
+[1101] = true,
+[92753] = true,
+[95789] = true,
+[92458] = true,
+[94982] = true,
+[2770] = true,
+[93604] = true,
+[94998] = true,
+[2865] = true,
+[96770] = true,
+[3527] = true,
+[7070] = true,
+[95798] = true,
+[7065] = true,
+[3528] = true,
+[166] = true,
+[93404] = true,
+[2418] = true,
+[4788] = true,
+[971] = true,
+[92457] = true,
+[7041] = true,
+[1053] = true,
+[2361] = true,
+[7067] = true,
+[98815] = true,
+[95791] = true,
+[1139] = true,
+[95799] = true,
+[94984] = true,
+[709] = true,
+[3042] = true,
+[7028] = true,
+[7044] = true,
+[17] = true,
+[1360] = true,
+[2439] = true,
+[95646] = true,
+[2991] = true,
+[2846] = true,
+[214] = true,
+},
 ["trackerSlots"] = {
 },
+["trackedDungeons"] = {
+},
 ["arrowDone"] = {
+},
+["flightPoints"] = {
+["refuge pointe, arathi"] = true,
+["ironforge, dun morogh"] = true,
+["sentinel hill, westfall"] = true,
+["gadgetzan, tanaris"] = true,
+["talrendis point, azshara"] = true,
+["thalanaar, feralas"] = true,
+["ratchet, the barrens"] = true,
+["stormwind, elwynn"] = true,
+["booty bay, stranglethorn"] = true,
+["feathermoon, feralas"] = true,
+["darkshire, duskwood"] = true,
+["stonetalon peak, stonetalon mountains"] = true,
+["morgan's vigil, burning steppes"] = true,
+["astranaar, ashenvale"] = true,
+["rut'theran village, teldrassil"] = true,
+["farholde keep, riverglades"] = true,
+["menethil harbor, wetlands"] = true,
+["southshore, hillsbrad"] = true,
+["nethergarde keep, blasted lands"] = true,
+["auberdine, darkshore"] = true,
+["nijel's point, desolace"] = true,
+["thelsamar, loch modan"] = true,
+["lakeshire, redridge"] = true,
+["theramore, dustwallow marsh"] = true,
+["aerie peak, the hinterlands"] = true,
+["thorium point, searing gorge"] = true,
 },
 ["rpgBosses"] = {
 ["Zul'Farrak"] = {
@@ -2038,41 +2444,18 @@ ForeverDungeonJournalCharacterDB = {
 [7795] = true,
 ["hydromancer velratha"] = true,
 },
+["Hall of Thanes"] = {
+["faldrim anvilmar"] = true,
+[261306] = true,
+["plunder"] = true,
+[261319] = true,
+["durgen dirgehammer"] = true,
+[261311] = true,
+["magmatus"] = true,
 },
-["flightPoints"] = {
-["refuge pointe, arathi"] = true,
-["ironforge, dun morogh"] = true,
-["sentinel hill, westfall"] = true,
-["gadgetzan, tanaris"] = true,
-["talrendis point, azshara"] = true,
-["thalanaar, feralas"] = true,
-["ratchet, the barrens"] = true,
-["stormwind, elwynn"] = true,
-["booty bay, stranglethorn"] = true,
-["feathermoon, feralas"] = true,
-["darkshire, duskwood"] = true,
-["stonetalon peak, stonetalon mountains"] = true,
-["astranaar, ashenvale"] = true,
-["rut'theran village, teldrassil"] = true,
-["farholde keep, riverglades"] = true,
-["menethil harbor, wetlands"] = true,
-["morgan's vigil, burning steppes"] = true,
-["nethergarde keep, blasted lands"] = true,
-["southshore, hillsbrad"] = true,
-["thelsamar, loch modan"] = true,
-["nijel's point, desolace"] = true,
-["lakeshire, redridge"] = true,
-["theramore, dustwallow marsh"] = true,
-["auberdine, darkshore"] = true,
-["aerie peak, the hinterlands"] = true,
 },
 ["runTracker"] = {
 },
-["trackedDungeons"] = {
-},
-["hiddenDungeons"] = {
-},
-["journalMode"] = "gamer",
 ["rpgTrash"] = {
 ["Zul'Farrak"] = {
 ["seen"] = {
@@ -2086,33 +2469,28 @@ ForeverDungeonJournalCharacterDB = {
 ["n"] = 6,
 },
 },
-["rpgQuests"] = {
-[92753] = true,
-[166] = true,
-[2991] = true,
-[95799] = true,
-[95646] = true,
-[92457] = true,
-[1053] = true,
-[96770] = true,
-[3042] = true,
-[214] = true,
-[94982] = true,
-[94984] = true,
-[3528] = true,
-[4788] = true,
-[95798] = true,
-[2865] = true,
-[94998] = true,
-[3527] = true,
-[92458] = true,
-[98815] = true,
-[1101] = true,
-[2768] = true,
-[1475] = true,
-[2770] = true,
-[95791] = true,
-[95789] = true,
-[2846] = true,
+["hiddenDungeons"] = {
+},
+["journalMode"] = "gamer",
+["rpgOwner"] = {
+["class"] = "HUNTER",
+["race"] = "Human",
+["faction"] = "Alliance",
+},
+["lootFilter"] = {
+["armorTypes"] = {
+},
+["classOnly"] = false,
+["recipes"] = false,
+["schools"] = {
+},
+["matchAll"] = true,
+["resists"] = {
+},
+["weaponTypes"] = {
+},
+["stats"] = {
+},
+["enabled"] = false,
 },
 }

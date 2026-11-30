@@ -1,14 +1,16 @@
 
 TomTomDB = {
 ["profileKeys"] = {
+["Skelf Onyourshelf"] = "Default",
 ["Völundr Industrial"] = "Default",
 ["Banknspank Saladfingers"] = "Default",
-["Skelf Onyourshelf"] = "Default",
 ["Derpnschmerp Gorkndork"] = "Default",
+["Derpnschmerp Tanknspank"] = "Default",
 },
 ["profiles"] = {
 ["Default"] = {
 ["arrow"] = {
+["setclosest"] = false,
 ["position"] = {
 "TOP",
 nil,
@@ -37,19 +39,16 @@ nil,
 }
 TomTomWaypointsM = {
 ["profileKeys"] = {
+["Skelf Onyourshelf"] = "Skelf Onyourshelf",
 ["Völundr Industrial"] = "Skelf Onyourshelf",
 ["Banknspank Saladfingers"] = "Banknspank Saladfingers",
-["Skelf Onyourshelf"] = "Skelf Onyourshelf",
 ["Derpnschmerp Gorkndork"] = "Derpnschmerp Gorkndork",
+["Derpnschmerp Tanknspank"] = "Derpnschmerp Tanknspank",
 },
 ["global"] = {
 ["pinFlagsLive"] = true,
 },
 ["profiles"] = {
-["Skelf Onyourshelf"] = {
-},
-["Banknspank Saladfingers"] = {
-},
 ["Derpnschmerp Gorkndork"] = {
 [1458] = {
 ["1458:716000000:114000000:Ruins of Lordaeron"] = {
@@ -66,10 +65,18 @@ TomTomWaypointsM = {
 ["from"] = "?",
 ["callbacks"] = {
 ["distance"] = {
+[10] = nil --[[ skipped inline function ]],
+[15] = nil --[[ skipped inline function ]],
 },
 ["world"] = {
+["onclick"] = nil --[[ skipped inline function ]],
+["tooltip_update"] = nil --[[ skipped inline function ]],
+["tooltip_show"] = nil --[[ skipped inline function ]],
 },
 ["minimap"] = {
+["onclick"] = nil --[[ skipped inline function ]],
+["tooltip_update"] = nil --[[ skipped inline function ]],
+["tooltip_show"] = nil --[[ skipped inline function ]],
 },
 },
 ["minimap"] = true,
@@ -91,10 +98,51 @@ TomTomWaypointsM = {
 ["from"] = "?",
 ["callbacks"] = {
 ["distance"] = {
+[10] = nil --[[ skipped inline function ]],
+[15] = nil --[[ skipped inline function ]],
 },
 ["world"] = {
+["onclick"] = nil --[[ skipped inline function ]],
+["tooltip_update"] = nil --[[ skipped inline function ]],
+["tooltip_show"] = nil --[[ skipped inline function ]],
 },
 ["minimap"] = {
+["onclick"] = nil --[[ skipped inline function ]],
+["tooltip_update"] = nil --[[ skipped inline function ]],
+["tooltip_show"] = nil --[[ skipped inline function ]],
+},
+},
+["minimap"] = true,
+["world"] = true,
+},
+},
+[1446] = {
+["1446:338400000:495700000:Centipaar Swarmer"] = {
+1446,
+0.3384,
+0.4957,
+["arrivaldistance"] = 15,
+["crazy"] = true,
+["persistent"] = true,
+["desc"] = "Centipaar Swarmer",
+["silent"] = true,
+["cleardistance"] = 10,
+["title"] = "Centipaar Swarmer",
+["from"] = "Questie",
+["callbacks"] = {
+["distance"] = {
+[10] = nil --[[ skipped inline function ]],
+[15] = nil --[[ skipped inline function ]],
+},
+["world"] = {
+["onclick"] = nil --[[ skipped inline function ]],
+["tooltip_update"] = nil --[[ skipped inline function ]],
+["tooltip_show"] = nil --[[ skipped inline function ]],
+},
+["minimap"] = {
+["onclick"] = nil --[[ skipped inline function ]],
+["tooltip_update"] = nil --[[ skipped inline function ]],
+["tooltip_show"] = nil --[[ skipped inline function ]],
 },
 },
 ["minimap"] = true,
@@ -116,10 +164,18 @@ TomTomWaypointsM = {
 ["from"] = "?",
 ["callbacks"] = {
 ["distance"] = {
+[10] = nil --[[ skipped inline function ]],
+[15] = nil --[[ skipped inline function ]],
 },
 ["world"] = {
+["onclick"] = nil --[[ skipped inline function ]],
+["tooltip_update"] = nil --[[ skipped inline function ]],
+["tooltip_show"] = nil --[[ skipped inline function ]],
 },
 ["minimap"] = {
+["onclick"] = nil --[[ skipped inline function ]],
+["tooltip_update"] = nil --[[ skipped inline function ]],
+["tooltip_show"] = nil --[[ skipped inline function ]],
 },
 },
 ["minimap"] = true,
@@ -139,10 +195,18 @@ TomTomWaypointsM = {
 ["from"] = "?",
 ["callbacks"] = {
 ["distance"] = {
+[10] = nil --[[ skipped inline function ]],
+[15] = nil --[[ skipped inline function ]],
 },
 ["world"] = {
+["onclick"] = nil --[[ skipped inline function ]],
+["tooltip_update"] = nil --[[ skipped inline function ]],
+["tooltip_show"] = nil --[[ skipped inline function ]],
 },
 ["minimap"] = {
+["onclick"] = nil --[[ skipped inline function ]],
+["tooltip_update"] = nil --[[ skipped inline function ]],
+["tooltip_show"] = nil --[[ skipped inline function ]],
 },
 },
 ["minimap"] = true,
@@ -162,10 +226,18 @@ TomTomWaypointsM = {
 ["from"] = "?",
 ["callbacks"] = {
 ["distance"] = {
+[10] = nil --[[ skipped inline function ]],
+[15] = nil --[[ skipped inline function ]],
 },
 ["world"] = {
+["onclick"] = nil --[[ skipped inline function ]],
+["tooltip_update"] = nil --[[ skipped inline function ]],
+["tooltip_show"] = nil --[[ skipped inline function ]],
 },
 ["minimap"] = {
+["onclick"] = nil --[[ skipped inline function ]],
+["tooltip_update"] = nil --[[ skipped inline function ]],
+["tooltip_show"] = nil --[[ skipped inline function ]],
 },
 },
 ["minimap"] = true,
@@ -182,6 +254,45 @@ TomTomWaypointsM = {
 ["silent"] = true,
 ["cleardistance"] = 10,
 ["title"] = "Scarlet Monastery - Graveyard",
+["from"] = "?",
+["callbacks"] = {
+["distance"] = {
+[10] = nil --[[ skipped inline function ]],
+[15] = nil --[[ skipped inline function ]],
+},
+["world"] = {
+["onclick"] = nil --[[ skipped inline function ]],
+["tooltip_update"] = nil --[[ skipped inline function ]],
+["tooltip_show"] = nil --[[ skipped inline function ]],
+},
+["minimap"] = {
+["onclick"] = nil --[[ skipped inline function ]],
+["tooltip_update"] = nil --[[ skipped inline function ]],
+["tooltip_show"] = nil --[[ skipped inline function ]],
+},
+},
+["minimap"] = true,
+["world"] = true,
+},
+},
+},
+["Skelf Onyourshelf"] = {
+},
+["Banknspank Saladfingers"] = {
+},
+["Derpnschmerp Tanknspank"] = {
+[1458] = {
+["1458:716000000:114000000:Ruins of Lordaeron"] = {
+1458,
+0.716,
+0.114,
+["arrivaldistance"] = 15,
+["crazy"] = true,
+["persistent"] = true,
+["desc"] = "Ruins of Lordaeron",
+["silent"] = true,
+["cleardistance"] = 10,
+["title"] = "Ruins of Lordaeron",
 ["from"] = "?",
 ["callbacks"] = {
 ["distance"] = {
