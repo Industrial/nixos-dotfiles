@@ -51,6 +51,10 @@
 # bar, zoom, printing, fullscreen and the inspector are not visible in the
 # title; unit tests cover their pure parts.
 #
+# Reader view (src/reader.vlt): bookmark.html is no article (the log says "no
+# reader view for ..."); article.html is, so its button shows, and
+# Ctrl+Alt+R opens vwb:reader?tab=N, titled "Reader: ARTICLE-1".
+#
 # Error pages and sign-in (src/errorpages.vlt): flaky.html drops the
 # connection until the test creates /var/lib/vwb-up, so its first load shows
 # the failure page ("Can't reach site.test") and Retry loads it. untrusted.test
@@ -542,6 +546,26 @@ in
           except Exception:
               client.execute(f"tail -n 20 {vwb_log} >&2; cat /tmp/vwb.log >&2")
               raise
+
+      with subtest("reader view: an article gets the button and opens at vwb:reader; a non-article does not"):
+          # The log keeps only a page's origin, so each launch starts it empty:
+          # the line is then this page's.
+          as_alice_sql("delete from session_tabs")
+          client.succeed(f"truncate -s 0 {vwb_log}")
+          client.succeed(as_alice("${launch} https://${host}/bookmark.html >/dev/null 2>&1 &"))
+          wait_title("BM-1")
+          wait_logged("no reader view for https://${host}")
+          assert "reader view offered" not in client.succeed(f"cat {vwb_log}")
+          close_and_wait("BM-1")
+          as_alice_sql("delete from session_tabs")
+          client.succeed(f"truncate -s 0 {vwb_log}")
+          client.succeed(as_alice("${launch} https://${host}/article.html >/dev/null 2>&1 &"))
+          wait_title("ARTICLE-1")
+          wait_logged("reader view offered for https://${host}")
+          key("ctrl+alt+r")
+          wait_title("Reader: ARTICLE-1")
+          client.screenshot("reader")
+          close_and_wait("Reader:")
 
       def perm_page() -> None:
           as_alice_sql("delete from session_tabs")

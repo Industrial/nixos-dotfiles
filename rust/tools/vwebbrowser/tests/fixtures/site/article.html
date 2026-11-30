@@ -1,0 +1,23 @@
+<!doctype html>
+<!-- Reader view: an article Readability finds (long paragraphs), with page
+     furniture it leaves out. The reader button shows; Ctrl+Alt+R opens
+     vwb:reader?tab=N, titled "Reader: ARTICLE-1". -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>ARTICLE-1</title>
+</head>
+<body>
+<nav><a href="/index.html">Home</a> <a href="/tree.html">Tree</a></nav>
+<article>
+<h1>ARTICLE-1</h1>
+<p class="byline">By A. Writer</p>
+<p>The first paragraph of a long article. It goes on for a while, so that Readability counts it as content and not as page furniture: sentence after sentence about nothing much, a test fixture for the browser's reader view, written to be long enough.</p>
+<p>The second paragraph keeps going in the same way. Readability scores each paragraph by its length and its commas, and a page with enough long paragraphs is readerable; this one has five, each well over the hundred and forty characters it asks for.</p>
+<p>A third paragraph, with a <a href="https://site.test/index.html">link to the index</a> and a <a href="javascript:void(0)">script link</a> that the reader view shows as plain text, never as a link, because the page it builds trusts nothing it is given.</p>
+<p>The fourth paragraph says that the reader view is an internal page, served by the browser itself, with a policy that runs no script at all and loads nothing from the web: the article's own markup is rebuilt from a short allow-list.</p>
+<p>And the fifth and last paragraph ends the article. Everything around it, the navigation above and the footer below, is left out of the reader view, which shows the title, the byline and these paragraphs in the browser's own type.</p>
+</article>
+<footer><p>Footer text that is not part of the article.</p></footer>
+</body>
+</html>
