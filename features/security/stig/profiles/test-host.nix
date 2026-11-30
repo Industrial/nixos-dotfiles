@@ -63,7 +63,7 @@ in {
 
     # Not applied on this host, each with the reason. The first three are the benchmark's
     # procedural controls and are excluded wherever the benchmark is carried. Fourteen are
-    # decisions about this machine, and the ones that wait on the owner say so. The last two
+    # decisions about this machine, each carrying the owner's ruling (2026-11-29, #349). The last two
     # are controls whose module renders a PAM line that does not enforce the requirement: a
     # control that is present and not in effect must not be reported as compliant, and an
     # untested PAM line does not go into the login stacks of a real machine.
@@ -72,15 +72,15 @@ in {
       // {
         # --- radios ---
         "V-268146" = "Not applied (CAT I). The published fix is networking.wireless.enable = false, which removes wpa_supplicant. On this host that option evaluates true because NetworkManager uses wpa_supplicant as its WiFi backend, so the fix turns WiFi off. WiFi is this laptop's only uplink: with it off the host drops off the network and out of reach of its deployer.";
-        "V-268147" = "Not applied, pending the owner's ruling. The fix is hardware.bluetooth.enable = false. Bluetooth is enabled on this host deliberately (hosts/muninn/hardware.nix and features/nixos/bluetooth) for the operator's peripherals, and applying the control removes them.";
+        "V-268147" = "Not applied, by the owner's ruling (2026-11-29, #349). The fix is hardware.bluetooth.enable = false. Bluetooth is enabled on this host deliberately (hosts/muninn/hardware.nix and features/nixos/bluetooth) for the operator's peripherals, and applying the control removes them.";
 
         # --- cryptography and time ---
         "V-268168" = "Not applied (CAT I). NixOS ships no FIPS-validated cryptographic module, so fips=1 on the kernel command line would assert a validation that does not exist, and the requirement would still not be met. In FIPS mode the kernel also rejects non-approved algorithms, which risks a host that cannot unlock its LUKS root (V-268144). To be revisited with VM evidence that a LUKS-rooted NixOS boots with fips=1.";
         "V-268149" = "Not applied. The fix pins tick.usnogps.navy.mil and tock.usnogps.navy.mil as the only time servers; they are DoD servers and this host is not on a DoD network, so the change would replace working time servers with unreachable ones. Time synchronisation itself is on (V-268151) with the poll interval the benchmark requires (V-268150).";
 
         # --- audit off-load ---
-        "V-268108" = "Not applied. The fleet has no remote log collector, so there is no endpoint to off-load audit records to (security.stig.remoteLogging.url has no default by design). Records stay on this host, on its LUKS-encrypted disk, under the storage thresholds and actions of V-268103, V-268104, V-268105 and V-268106.";
-        "V-268109" = "Not applied. There is no remote log server to authenticate, because audit records are not off-loaded (see V-268108). Becomes applicable together with V-268108 once a collector exists.";
+        "V-268108" = "Not applied until a fleet log collector exists; then applied, by the owner's ruling (2026-11-29, #349). The fleet has no remote log collector, so there is no endpoint to off-load audit records to (security.stig.remoteLogging.url has no default by design). Records stay on this host, on its LUKS-encrypted disk, under the storage thresholds and actions of V-268103, V-268104, V-268105 and V-268106.";
+        "V-268109" = "Not applied until a fleet log collector exists, together with V-268108 (owner's ruling 2026-11-29, #349). There is no remote log server to authenticate, because audit records are not off-loaded (see V-268108). Becomes applicable together with V-268108 once a collector exists.";
 
         # --- PKI, directory and multifactor ---
         "V-268124" = "Not applied. The control needs a PKI trust anchor and an SSSD configuration that consumes it (security.stig.pkiCaBundle, security.stig.sssdConfig). The fleet has no directory service and no DoD PKI; the single operator account is local and no certificate authentication is in use.";
@@ -93,9 +93,9 @@ in {
         "V-268170" = "Not applied until the control module is reworked and has a VM test. The module adds pam_pwquality.so to the passwd, chpasswd and sudo password stacks after a 'sufficient' pam_unix.so, so a successful pam_unix ends the stack and pam_pwquality is never reached. The pwquality.conf settings of V-268126, V-268127, V-268128, V-268129, V-268134, V-268145 and V-268169 are written to /etc/security/pwquality.conf on this host, but PAM does not enforce them until this control returns.";
 
         # --- integrity, devices, accounts, network ---
-        "V-268153" = "Not applied. The control mails AIDE integrity reports to designated personnel, and this host has no mail transport and no address to deliver to (security.stig.aideMailTo has no default by design). Unauthorised change to the system closure is prevented by the read-only Nix store with signature checking (V-268154). No scheduled integrity check runs on this host: features/nix/vverify, the fleet's store verifier, is not enabled here.";
-        "V-268139" = "Not applied, waiting for the owner. usbguard blocks every USB device that is not in its policy, and the policy has to be generated on the device with the operator's real peripherals attached (usbguard generate-policy). That is a root action at the laptop; until services.usbguard.rules holds that policy, enabling the service would block those peripherals.";
-        "V-268138" = "Not applied, waiting on secret management (#340, #341). users.mutableUsers = false makes every account's password come from the configuration, and the operator's password hash is not declared in Nix yet. Applying it now would replace the operator's password with the placeholder initial hash in features/nixos/users.";
+        "V-268153" = "Not applied until vfim (#375) and an alert route (#381) exist, by the owner's ruling (2026-11-29, #349). The control mails AIDE integrity reports to designated personnel, and this host has no mail transport and no address to deliver to (security.stig.aideMailTo has no default by design). Unauthorised change to the system closure is prevented by the read-only Nix store with signature checking (V-268154). No scheduled integrity check runs on this host: features/nix/vverify, the fleet's store verifier, is not enabled here.";
+        "V-268139" = "Not applied, by the owner's ruling (2026-11-29, #349). usbguard blocks every USB device that is not in its policy, and the policy has to be generated on the device with the operator's real peripherals attached (usbguard generate-policy). That is a root action at the laptop; until services.usbguard.rules holds that policy, enabling the service would block those peripherals.";
+        "V-268138" = "Not applied until secret management lands (#340, #341); then applied, by the owner's ruling (2026-11-29, #349). users.mutableUsers = false makes every account's password come from the configuration, and the operator's password hash is not declared in Nix yet. Applying it now would replace the operator's password with the placeholder initial hash in features/nixos/users.";
         "V-268158" = "Not applied. The published rule refuses SSH traffic above 1 MB/s from a single source address. The fleet moves Nix store paths over SSH (nix copy on deploy, remote builds; this host runs the remote-builder server), so the limit would refuse the host's own deploy and build traffic.";
       };
   };
