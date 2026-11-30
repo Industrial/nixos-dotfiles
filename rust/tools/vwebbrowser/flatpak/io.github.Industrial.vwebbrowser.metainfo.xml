@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.Industrial.vwebbrowser</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>vwebbrowser</name>
+  <summary>Keyboard-first web browser with a tree of tabs</summary>
+  <developer id="io.github.Industrial">
+    <name>Industrial</name>
+  </developer>
+  <description>
+    <p>
+      A minimal WebKitGTK browser with a tree of tabs, written so that the
+      whole program is one id_effect value (Voltaic). It is keyboard first:
+      every action has a shortcut, a command palette and link hints.
+    </p>
+    <ul>
+      <li>Tree-style tabs in a sidebar, unloading of idle tabs</li>
+      <li>Built-in ad and tracker blocking (EasyList, EasyPrivacy, uBlock Origin scriptlets), with nothing fetched at run time</li>
+      <li>Containers, private windows, HTTPS-only mode and clear on exit</li>
+      <li>Bookmarks, history, address-bar suggestions and import from Firefox and Chrome</li>
+      <li>Per-site permissions, dark mode, user scripts and styles, spell checking</li>
+    </ul>
+    <p>There are no extensions and no saved passwords, by design.</p>
+  </description>
+  <launchable type="desktop-id">io.github.Industrial.vwebbrowser.desktop</launchable>
+  <provides>
+    <binary>vwebbrowser</binary>
+  </provides>
+  <url type="homepage">https://github.com/Industrial/nixos-dotfiles/tree/main/rust/tools/vwebbrowser</url>
+  <url type="bugtracker">https://github.com/Industrial/nixos-dotfiles/issues</url>
+  <url type="vcs-browser">https://github.com/Industrial/nixos-dotfiles</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>A page in a tab of the tree</caption>
+      <image>https://raw.githubusercontent.com/Industrial/nixos-dotfiles/vwebbrowser-v0.3.0/rust/tools/vwebbrowser/flatpak/screenshots/main.png</image>
+    </screenshot>
+  </screenshots>
+  <categories>
+    <category>Network</category>
+    <category>WebBrowser</category>
+  </categories>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+  <branding>
+    <color type="primary" scheme_preference="light">#99c1f1</color>
+    <color type="primary" scheme_preference="dark">#1a5fb4</color>
+  </branding>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.3.0" date="2026-11-30">
+      <description>
+        <p>Usable by others: a Flatpak, single instance, credential hardening, and the 0.3.0 features listed in the release notes.</p>
+      </description>
+    </release>
+  </releases>
+</component>

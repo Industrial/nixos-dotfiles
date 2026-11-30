@@ -1,0 +1,93 @@
+# vwebbrowser as a Flatpak (README "Flatpak"). Every source is pinned and
+# checksummed; flatpak-builder runs the build without network, and nothing is
+# fetched at run time.
+#
+# Build from the crate directory's parent checkout:
+#   flatpak-builder --user --install-deps-from=flathub --force-clean \
+#     build-dir rust/tools/vwebbrowser/flatpak/io.github.Industrial.vwebbrowser.yml
+#
+# This copy builds the checkout it sits in (`type: dir`, placed where the crate
+# sits in the repository). The Flathub copy replaces that one source with the
+# release tag of the whole repository (README, "Submitting to Flathub");
+# everything else is the same file. The other sources land in the build
+# directory's root, hence $FLATPAK_BUILDER_BUILDDIR below.
+id: io.github.Industrial.vwebbrowser
+# GNOME 51 ships WebKitGTK 6.0 2.54 (webkit6 `v2_42` needs 2.42), GTK 4.24
+# (gtk4 `v4_14`), libsoup 3, glib-networking, GStreamer with libav, enchant
+# with hunspell and its dictionaries (spell checking reads them from the
+# runtime's /usr/share/hunspell).
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  # rustc 1.98 on 26.08 (edition 2024).
+  - org.freedesktop.Sdk.Extension.rust-stable
+  # node for scriptlets.mjs at build time only; not in the app.
+  - org.freedesktop.Sdk.Extension.node24
+command: vwebbrowser
+# The sandbox (README "Flatpak"): nothing beyond this list.
+finish-args:
+  # Web pages.
+  - --share=network
+  # Wayland, with X11 only where there is no Wayland; IPC for X11's shared memory.
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  # GPU rendering (VWEBBROWSER_HARDWARE_ACCELERATION).
+  - --device=dri
+  # HTML5 audio.
+  - --socket=pulseaudio
+  # download_dir. The save dialog (download_ask) and Open / Show in folder go
+  # through the FileChooser and OpenURI portals, which need no permission.
+  - --filesystem=xdg-download
+  # The lists built below (the Nix wrapper sets the same default).
+  - --env=VWEBBROWSER_FILTER_DIR=/app/share/vwebbrowser/filters
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/node24/bin
+  env:
+    # cargo-sources.json writes the vendored crates and their config here.
+    CARGO_HOME: /run/build/vwebbrowser/cargo
+    CARGO_NET_OFFLINE: 'true'
+modules:
+  - name: vwebbrowser
+    buildsystem: simple
+    # The crate, inside the repository.
+    subdir: rust/tools/vwebbrowser
+    build-commands:
+      - cargo --offline build --release --locked --bins -j "$FLATPAK_BUILDER_N_JOBS"
+      - install -Dm755 target/release/vwebbrowser -t /app/bin
+      # Ad and tracker blocking (src/blocker.vlt): the lists as WebKit
+      # content-blocker JSON, as default.nix's postInstall does.
+      - target/release/vwebbrowser-filtergen /app/share/vwebbrowser/filters "easylist=$FLATPAK_BUILDER_BUILDDIR/lists/easylist.txt" "easyprivacy=$FLATPAK_BUILDER_BUILDDIR/lists/easyprivacy.txt"
+      # The raw lists and uBlock Origin's scriptlets, for the cosmetic engine
+      # (src/cosmetic.vlt).
+      - install -Dm644 -t /app/share/vwebbrowser/filters/cosmetic "$FLATPAK_BUILDER_BUILDDIR"/lists/easylist.txt "$FLATPAK_BUILDER_BUILDDIR"/lists/easyprivacy.txt
+      - node scriptlets.mjs "$FLATPAK_BUILDER_BUILDDIR/ublock" /app/share/vwebbrowser/filters/cosmetic/scriptlets.json
+      - install -Dm644 -t /app/share/applications flatpak/io.github.Industrial.vwebbrowser.desktop
+      - install -Dm644 -t /app/share/metainfo flatpak/io.github.Industrial.vwebbrowser.metainfo.xml
+      - install -Dm644 -t /app/share/icons/hicolor/scalable/apps flatpak/io.github.Industrial.vwebbrowser.svg
+    sources:
+      - type: dir
+        path: ..
+        dest: rust/tools/vwebbrowser
+        skip:
+          - target
+          - flatpak/build-dir
+          - flatpak/.flatpak-builder
+      # Every crate in Cargo.lock, from crates.io with its sha256
+      # (flatpak-cargo-generator, README "Flatpak").
+      - cargo-sources.json
+      # EasyList and EasyPrivacy at default.nix's listsRev (same hashes).
+      - type: file
+        url: https://raw.githubusercontent.com/easylist/easylist/17264acfa8ccd8161b9653ec529da59db6c7ad81/easylist.txt
+        sha256: 19434a04090df136ed814be8ab2cb2ff0b2b4b29ea96678ebc38738b8a8b4b2e
+        dest: lists
+      - type: file
+        url: https://raw.githubusercontent.com/easylist/easylist/17264acfa8ccd8161b9653ec529da59db6c7ad81/easyprivacy.txt
+        sha256: 068f71eac3424a2b0637ab2d14cda62e41c2c3c0c23d96d7182aba3705a1c4f0
+        dest: lists
+      # uBlock Origin at default.nix's tag (GPL-3.0; README "Licence").
+      - type: archive
+        url: https://github.com/gorhill/uBlock/archive/refs/tags/1.77.4.tar.gz
+        sha256: d5ad1ca3be3c6b62a4d21672825ba13b44a2c6c6e66ff6d211b0a4b2026bc200
+        dest: ublock
