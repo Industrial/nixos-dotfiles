@@ -136,6 +136,7 @@ work.
 | Alt+D | Permission bar: Deny |
 | Alt+R | Permission bar: Remember for this site |
 | Ctrl+Shift+P | Command palette: every shortcut's action, the open tabs, bookmarks and history, fuzzy-filtered |
+| Ctrl+Shift+A | Tab search: the palette over the open tabs of every window, by title or address |
 | F | Link hints: type a link's label to follow it (Escape cancels) |
 | Shift+F | Link hints: the link opens as a background child tab |
 
@@ -177,7 +178,7 @@ The actions, in the table's order: `new_tab`, `close_tab`,
 `select_tab_8`, `select_last`, `history`, `bookmark`, `bookmarks`,
 `downloads`, `find`, `find_next`, `find_prev`, `zoom_in`, `zoom_out`,
 `zoom_reset`, `print`, `source`, `reader`, `site_panel`, `fullscreen`, `inspector`,
-`escape`, `allow`, `deny`, `remember`, `palette`, `hints`, `hints_child`.
+`escape`, `allow`, `deny`, `remember`, `palette`, `tab_search`, `hints`, `hints_child`.
 The table above lists the defaults. Link hints (`hints`, `hints_child`) take
 every key while their labels show, whatever the hint keys are.
 
@@ -540,6 +541,16 @@ it fuzzily (the letters in order, anywhere in a row's name or address; word
 starts and runs rank first). Up and Down pick a row, Enter or a click runs
 it: an action as its shortcut would, a tab is switched to, a page loads in
 the selected tab. Escape closes the palette.
+
+Ctrl+Shift+A opens the same palette over the open tabs alone (every
+window's, but a private window's tabs only in private windows): typing
+filters them by title or address, Enter switches to the match and brings
+its window up.
+
+The filter field under the sidebar's tab tree narrows it as you type: a row
+whose title or address holds the text (any case) stays as it is, so do its
+ancestors (the tree's context), and every other row is dimmed. Enter selects
+the first match; Escape clears the field and restores every row.
 
 F shows link hints on the page: each visible link gets a label (home-row
 letters). Typing a label follows its link; Shift+F opens it as a background

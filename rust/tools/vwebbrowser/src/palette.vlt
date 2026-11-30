@@ -67,6 +67,57 @@ rust """
       scored.truncate(MAX_ITEMS);
       scored.into_iter().map(|(_, _, item)| item).collect()
   }
+
+  /// How the sidebar shows a row under its filter field (#506).
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  pub enum Shown {
+      /// Its title or address holds the filter (or there is no filter).
+      Match,
+      /// An ancestor of a match, kept as the tree's context.
+      Context,
+      /// Neither: dimmed.
+      Dimmed,
+  }
+
+  /// Whether a sidebar row's title or address holds `q` (any case).
+  pub fn row_matches(row: &crate::ui::TabRow, q: &str) -> bool {
+      let q = q.trim().to_lowercase();
+      row.title.to_lowercase().contains(&q) || row.uri.to_lowercase().contains(&q)
+  }
+
+  /// The sidebar's depth-first rows under the filter `q`: the matches,
+  /// their ancestors as context, the rest dimmed. A blank filter dims
+  /// nothing.
+  pub fn filtered(rows: &[crate::ui::TabRow], q: &str) -> Vec<Shown> {
+      if q.trim().is_empty() {
+          return vec![Shown::Match; rows.len()];
+      }
+      let mut out = vec![Shown::Dimmed; rows.len()];
+      // The open ancestors of the row at hand, as in sidebar::parents.
+      let mut path: Vec<usize> = Vec::new();
+      for (i, row) in rows.iter().enumerate() {
+          path.truncate(row.depth);
+          if row_matches(row, q) {
+              out[i] = Shown::Match;
+              for &a in &path {
+                  if out[a] == Shown::Dimmed {
+                      out[a] = Shown::Context;
+                  }
+              }
+          }
+          path.push(i);
+      }
+      out
+  }
+
+  /// The first row the filter `q` matches (Enter in the filter field);
+  /// none for a blank filter.
+  pub fn first_match(rows: &[crate::ui::TabRow], q: &str) -> Option<crate::ui::TabId> {
+      if q.trim().is_empty() {
+          return None;
+      }
+      rows.iter().find(|r| row_matches(r, q)).map(|r| r.id)
+  }
 """
 
 -- A binding's row title: its README words without the code marks; the
@@ -88,6 +139,10 @@ actions bs = bs |> .iter |> .map (\b -> PaletteItem { title = title_of b, detail
 -- The open tabs (id, title, address) but `current`, each a switch.
 export tabs_of : &[(TabId, String, String)] -> TabId -> Vec<PaletteItem>
 tabs_of open current = open |> .iter |> .filter (\t -> t.0 != current) |> .map (\t -> PaletteItem { title = named (&t.1) (&t.2), detail = "Switch to tab · #{t.2}", pick = Pick::SwitchTo t.0 }) |> .collect
+
+-- Tab search (Ctrl+Shift+A, #506): the other open tabs alone, ranked.
+export tab_items : &[(TabId, String, String)] -> TabId -> &str -> Vec<PaletteItem>
+tab_items open current q = ranked (tabs_of open current) q
 
 named : &str -> &str -> String
 named title url =
@@ -193,6 +248,37 @@ test "typing ranks the best match first and drops the rest"
   assert_eq! \-> rows[0].pick \-> Pick::Run Action::ReopenClosed
   pages = items (&crate::keymap::bindings ()) (&Vec::new ()) (tab 1) (&found) "exdom"
   assert_eq! \-> picks (&pages) \-> .to_vec ([Pick::Load (.to_string "https://example.org/")])
+
+test "tab search: only the other tabs, by title or address"
+  open = .to_vec ([(tab 1, .to_string "Here", .to_string "https://here.test/"), (tab 2, .to_string "Rust book", .to_string "https://doc.test/"), (tab 3, .to_string "", .to_string "https://news.test/")])
+  assert_eq! \-> picks (&(tab_items (&open) (tab 1) "")) \-> .to_vec ([Pick::SwitchTo (tab 2), Pick::SwitchTo (tab 3)])
+  assert_eq! \-> picks (&(tab_items (&open) (tab 1) "rust")) \-> .to_vec ([Pick::SwitchTo (tab 2)])
+  assert_eq! \-> picks (&(tab_items (&open) (tab 1) "news")) \-> .to_vec ([Pick::SwitchTo (tab 3)])
+  assert! \-> (tab_items (&open) (tab 1) "here").is_empty ()
+
+#[cfg(test)]
+row_at : u64 -> usize -> &str -> &str -> crate::ui::TabRow
+row_at id depth title uri = crate::ui::TabRow { id = tab id, depth, title = .to_string title, uri = .to_string uri, loading = false, progress = None, crashed = false, has_children = false, collapsed = false, unloaded = false, container = String::new () }
+
+#[cfg(test)]
+tree_rows : Vec<crate::ui::TabRow>
+tree_rows = .to_vec ([row_at 1 0 "Root" "https://root.test/", row_at 2 1 "Middle" "https://middle.test/", row_at 3 2 "Leaf" "https://WANTED.test/", row_at 4 1 "Sibling" "https://sib.test/", row_at 5 0 "Other" "https://other.test/"])
+
+test "sidebar filter: matches by title or address, ancestors kept as context, the rest dimmed"
+  rows = tree_rows
+  assert_eq! \-> filtered (&rows) "wanted" \-> .to_vec ([Shown::Context, Shown::Context, Shown::Match, Shown::Dimmed, Shown::Dimmed])
+  assert_eq! \-> filtered (&rows) "SIBLING" \-> .to_vec ([Shown::Context, Shown::Dimmed, Shown::Dimmed, Shown::Match, Shown::Dimmed])
+  assert_eq! \-> filtered (&rows) "root" \-> .to_vec ([Shown::Match, Shown::Dimmed, Shown::Dimmed, Shown::Dimmed, Shown::Dimmed])
+  assert_eq! \-> filtered (&rows) "nothing" \-> .to_vec ([Shown::Dimmed, Shown::Dimmed, Shown::Dimmed, Shown::Dimmed, Shown::Dimmed])
+
+test "sidebar filter: clearing it restores every row; Enter picks the first match"
+  rows = tree_rows
+  assert! \-> filtered (&rows) "" |> .iter |> .all (\s -> *s == Shown::Match)
+  assert! \-> filtered (&rows) "   " |> .iter |> .all (\s -> *s == Shown::Match)
+  assert_eq! \-> first_match (&rows) "test" \-> Some (tab 1)
+  assert_eq! \-> first_match (&rows) "wanted" \-> Some (tab 3)
+  assert_eq! \-> first_match (&rows) "" \-> None
+  assert_eq! \-> first_match (&rows) "nothing" \-> None
 
 test "an address found twice is listed once"
   out = joined (.to_vec ([cand "https://a.test/" "A" false])) (.to_vec ([cand "https://a.test/" "A" false, cand "https://b.test/" "B" false]))

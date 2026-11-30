@@ -1,4 +1,5 @@
-//! The command palette (Ctrl+Shift+P). The rows are the program's
+//! The command palette (Ctrl+Shift+P; Ctrl+Shift+A is tab search, the
+//! same palette over the open tabs alone). The rows are the program's
 //! (palette.vlt): the edge numbers every edit of its search field, reports
 //! it as PaletteTyping (opening it is the empty text), and shows a
 //! ShowPalette only for its newest edit while open.
@@ -18,6 +19,8 @@ use webkit6::prelude::*;
 use super::Shared;
 use crate::ui::{PaletteItem, Pick, UiEvent};
 
+const PLACEHOLDER: &str = "Type a command, a tab, a bookmark or a page";
+
 pub(super) struct Palette {
     popover: gtk::Popover,
     entry: gtk::SearchEntry,
@@ -27,13 +30,15 @@ pub(super) struct Palette {
     seq: Cell<u64>,
     /// Set while the edge itself clears the field.
     muted: Cell<bool>,
+    /// Opened as tab search (Ctrl+Shift+A, #506): the open tabs alone.
+    tabs_only: Cell<bool>,
 }
 
 impl Palette {
     /// A hidden palette under `anchor` (the address bar).
     pub(super) fn new(anchor: &gtk::Entry) -> Self {
         let entry = gtk::SearchEntry::builder()
-            .placeholder_text("Type a command, a tab, a bookmark or a page")
+            .placeholder_text(PLACEHOLDER)
             .build();
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::Single);
@@ -60,6 +65,7 @@ impl Palette {
             items: RefCell::new(Vec::new()),
             seq: Cell::new(0),
             muted: Cell::new(false),
+            tabs_only: Cell::new(false),
         }
     }
 
@@ -69,11 +75,18 @@ impl Palette {
         n
     }
 
-    /// Ctrl+Shift+P: opened empty, every row listed.
-    pub(super) fn open(&self, s: &Shared) -> bool {
+    /// Ctrl+Shift+P (or, `tabs_only`, Ctrl+Shift+A): opened empty, every
+    /// row listed.
+    pub(super) fn open(&self, s: &Shared, tabs_only: bool) -> bool {
         if s.selected.get().is_none() {
             return false;
         }
+        self.tabs_only.set(tabs_only);
+        self.entry.set_placeholder_text(Some(if tabs_only {
+            "Type a tab's title or address"
+        } else {
+            PLACEHOLDER
+        }));
         self.muted.set(true);
         self.entry.set_text("");
         self.muted.set(false);
@@ -91,7 +104,13 @@ impl Palette {
     fn typed(&self, s: &Shared) {
         let seq = self.edited();
         let text = self.entry.text().to_string();
-        s.emit_for_selected(move |tab| UiEvent::PaletteTyping { tab, seq, text });
+        let tabs_only = self.tabs_only.get();
+        s.emit_for_selected(move |tab| UiEvent::PaletteTyping {
+            tab,
+            seq,
+            text,
+            tabs_only,
+        });
     }
 
     /// The program's rows for the edit `seq`.

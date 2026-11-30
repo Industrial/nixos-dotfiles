@@ -1683,7 +1683,7 @@ test "the palette lists every action, the other tabs and the history; typing fil
   sql.script_query crate::suggest::VISITS_SQL (.to_vec ([visit_row "https://example.org/" "Example Domain"]))
   t = tab 1
   child = UiEvent::ChildRequested { parent = t, nonce = 1, uri = s "https://child.test/" }
-  events = .to_vec ([child, UiEvent::PaletteTyping { tab = t, seq = 1, text = s "" }, UiEvent::PaletteTyping { tab = t, seq = 2, text = s "exdom" }, UiEvent::WindowClosed])
+  events = .to_vec ([child, UiEvent::PaletteTyping { tab = t, seq = 1, text = s "", tabs_only = false }, UiEvent::PaletteTyping { tab = t, seq = 2, text = s "exdom", tabs_only = false }, UiEvent::WindowClosed])
   r = ran_on (with_vars (homepage_vars ()) (scenario events)) sql
   assert_exit_success (&r.exit) (&())
   answers = r.sent |> .iter |> .filter_map palette_of |> .collect : Vec<(u64, Vec<crate::ui::PaletteItem>)>
@@ -1755,8 +1755,22 @@ test "Shift+F on a javascript: link clicks it; no links ends the hints at once"
   assert! \-> r.sent.contains (&(UiCmd::EndHints { tab = t, click = Some 1 }))
   assert! \-> r.sent.contains (&(UiCmd::EndHints { tab = t, click = None }))
 
+test "tab search: the palette over the other tabs alone, filtered by title or address (#506)"
+  t = tab 1
+  child = UiEvent::ChildRequested { parent = t, nonce = 1, uri = s "https://child.test/" }
+  events = .to_vec ([child, UiEvent::PaletteTyping { tab = t, seq = 1, text = s "", tabs_only = true }, UiEvent::PaletteTyping { tab = t, seq = 2, text = s "chld", tabs_only = true }, UiEvent::PaletteTyping { tab = t, seq = 3, text = s "nowhere", tabs_only = true }, UiEvent::WindowClosed])
+  r = ran_on (with_vars (homepage_vars ()) (scenario events)) (id_effect_sql::TestSqlClient::new ())
+  assert_exit_success (&r.exit) (&())
+  answers = r.sent |> .iter |> .filter_map palette_of |> .collect : Vec<(u64, Vec<crate::ui::PaletteItem>)>
+  assert_eq! \-> answers.len () \-> 3
+  first = answers[0].1 |> .iter |> .map (\i -> i.pick.clone ()) |> .collect : Vec<crate::ui::Pick>
+  assert_eq! \-> first \-> .to_vec ([crate::ui::Pick::SwitchTo (tab 2)])
+  narrowed = answers[1].1 |> .iter |> .map (\i -> i.pick.clone ()) |> .collect : Vec<crate::ui::Pick>
+  assert_eq! \-> narrowed \-> .to_vec ([crate::ui::Pick::SwitchTo (tab 2)])
+  assert! \-> answers[2].1.is_empty ()
+
 test "keymap: the palette shows an action's remapped key"
-  events = .to_vec ([UiEvent::PaletteTyping { tab = tab 1, seq = 1, text = s "" }, UiEvent::WindowClosed])
+  events = .to_vec ([UiEvent::PaletteTyping { tab = tab 1, seq = 1, text = s "", tabs_only = false }, UiEvent::WindowClosed])
   r = ran_tabs (scenario events) (id_effect_sql::TestSqlClient::new ()) (keyed (.to_vec ([("new_tab", "Ctrl+Y")])))
   assert_exit_success (&r.exit) (&())
   answers = r.sent |> .iter |> .filter_map palette_of |> .collect : Vec<(u64, Vec<crate::ui::PaletteItem>)>

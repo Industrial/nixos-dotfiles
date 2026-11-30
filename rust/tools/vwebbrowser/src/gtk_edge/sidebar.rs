@@ -238,9 +238,50 @@ pub(super) struct Rows {
     favicons: RefCell<HashMap<TabId, gdk::Texture>>,
     /// Each configured container's colour and name, by key (SetContainers).
     colours: RefCell<HashMap<String, (gdk::RGBA, String)>>,
+    /// The filter field's text and the rows last rendered (#506).
+    filter: RefCell<String>,
+    latest: RefCell<Vec<TabRow>>,
+    /// The rows the filter dims.
+    dimmed: RefCell<HashSet<TabId>>,
 }
 
 impl Rows {
+    /// The rows about to be rendered: the filter's dimming worked out for
+    /// them (before rows bind). True when the dimming changed.
+    fn rendered(&self, rows: &[TabRow]) -> bool {
+        *self.latest.borrow_mut() = rows.to_vec();
+        self.refiltered()
+    }
+
+    fn refiltered(&self) -> bool {
+        let latest = self.latest.borrow();
+        let dimmed: HashSet<TabId> = latest
+            .iter()
+            .zip(crate::palette::filtered(&latest, &self.filter.borrow()))
+            .filter(|(_, shown)| *shown == crate::palette::Shown::Dimmed)
+            .map(|(row, _)| row.id)
+            .collect();
+        let changed = *self.dimmed.borrow() != dimmed;
+        *self.dimmed.borrow_mut() = dimmed;
+        changed
+    }
+
+    /// The filter field edited: every row shown again under `q`.
+    fn set_filter(&self, q: &str) {
+        *self.filter.borrow_mut() = q.to_string();
+        if self.refiltered() {
+            let rows = self.latest.borrow().clone();
+            for row in &rows {
+                self.refresh(row);
+            }
+        }
+    }
+
+    /// Enter in the filter field: the first row it matches.
+    fn first_match(&self) -> Option<TabId> {
+        crate::palette::first_match(&self.latest.borrow(), &self.filter.borrow())
+    }
+
     /// The containers' colours from now on, and every row shown again.
     pub(super) fn set_colours(&self, containers: &[Container], rows: &[TabRow]) {
         *self.colours.borrow_mut() = containers
@@ -279,6 +320,10 @@ impl Rows {
             }
         }
         w.expander.set_hide_expander(!row.has_children);
+        // A row the filter does not match (nor any row under it) is dimmed.
+        let dim = self.dimmed.borrow().contains(&row.id);
+        w.expander
+            .set_opacity(if dim { DIMMED_OPACITY } else { 1.0 });
         self.show_container(w, row);
         self.show_icon(w, row.id);
     }
@@ -333,8 +378,36 @@ impl Tree {
     }
 }
 
-/// The sidebar widget and its selection model.
-pub(super) fn build(shared: &Rc<Shared>) -> (gtk::ScrolledWindow, gtk::SingleSelection) {
+/// How opaque a row the filter dims is.
+const DIMMED_OPACITY: f64 = 0.35;
+
+/// The filter field under the tree (#506): typing dims the rows whose title
+/// and address do not hold the text (their matching descendants' ancestors
+/// stay), Enter selects the first match, Escape clears it.
+fn filter_field(shared: &Rc<Shared>) -> gtk::SearchEntry {
+    let field = gtk::SearchEntry::builder()
+        .placeholder_text("Filter tabs")
+        .margin_start(6)
+        .margin_end(6)
+        .margin_bottom(6)
+        .build();
+    let s = Rc::clone(shared);
+    field.connect_search_changed(move |f| s.rows.set_filter(f.text().as_str()));
+    let s = Rc::clone(shared);
+    field.connect_activate(move |_| {
+        if let Some(id) = s.rows.first_match()
+            && Some(id) != s.selected.get()
+        {
+            s.outbox.emit(UiEvent::SelectRequested(id));
+        }
+    });
+    field.connect_stop_search(|f| f.set_text(""));
+    field
+}
+
+/// The sidebar widget (the tree over its filter field) and its selection
+/// model.
+pub(super) fn build(shared: &Rc<Shared>) -> (gtk::Box, gtk::SingleSelection) {
     let selection = gtk::SingleSelection::builder()
         .autoselect(false)
         .can_unselect(true)
@@ -434,9 +507,15 @@ pub(super) fn build(shared: &Rc<Shared>) -> (gtk::ScrolledWindow, gtk::SingleSel
     }));
     let scrolled = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
         .child(&list)
         .build();
-    (scrolled, selection)
+    // The field goes under the tree: as the window's first focusable widget
+    // it would take the initial focus and eat the page-first keys (Ctrl+U).
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    column.append(&scrolled);
+    column.append(&filter_field(shared));
+    (column, selection)
 }
 
 fn tree_model(selection: &gtk::SingleSelection) -> Option<gtk::TreeListModel> {
@@ -527,9 +606,10 @@ pub(super) fn render(
     shared: &Shared,
 ) {
     shared.syncing.set(true);
+    let redimmed = shared.rows.rendered(&snap.rows);
     if same_shape(&tree.rows, &snap.rows) && tree_model(selection).is_some() {
         for (old, new) in tree.rows.iter().zip(&snap.rows) {
-            if old != new {
+            if old != new || redimmed {
                 if let Some(cell) = tree
                     .items
                     .get(&new.id)

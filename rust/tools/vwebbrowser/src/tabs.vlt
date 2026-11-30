@@ -1456,6 +1456,23 @@ palette_typed tab seq text =
     ~cmd(UiCmd::ShowPalette { seq, items });
     Flow::Continue
 
+palette_or_tabs : TabId -> u64 -> String -> bool -> Effect<Flow, TabsError, TabsEnv>
+palette_or_tabs tab seq text tabs_only =
+  if tabs_only
+    tabs_typed tab seq text
+  else
+    palette_typed tab seq text
+
+-- Tab search (Ctrl+Shift+A, #506): the open tabs alone, of every window
+-- (as open_tabs: a private window's only in private windows); choosing
+-- one in another window brings that window up (the edge's SwitchTo).
+tabs_typed : TabId -> u64 -> String -> Effect<Flow, TabsError, TabsEnv>
+tabs_typed tab seq text =
+  effect!
+    let st = ~now();
+    ~cmd(UiCmd::ShowPalette { seq, items: crate::palette::tab_items(&open_tabs(&st), tab, &text) });
+    Flow::Continue
+
 palette_outcome : String -> Effect<Result<Vec<crate::suggest::Candidate>, TabsError>, TabsError, StateEnv>
 palette_outcome q = (crate::palette::found q).map (\c -> Ok c) |> .catch (\e -> succeed (Err e))
 
@@ -2811,7 +2828,7 @@ handle event = case event of
   UiEvent::BookmarkRemoved id -> bookmark_removed id
   UiEvent::BookmarksRequested -> show_page crate::bookmarks::PAGE
   UiEvent::AddressTyping { tab, seq, text } -> typed tab seq text
-  UiEvent::PaletteTyping { tab, seq, text } -> palette_typed tab seq text
+  UiEvent::PaletteTyping { tab, seq, text, tabs_only } -> palette_or_tabs tab seq text tabs_only
   UiEvent::HintsRequested { tab, child } -> hints_requested tab child
   UiEvent::HintsFound { tab, links } -> hints_found tab links
   UiEvent::HintKey { tab, key } -> hints_key tab key

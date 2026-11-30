@@ -497,6 +497,7 @@ export data UiCmd
 --
 -- PaletteTyping: the command palette (Ctrl+Shift+P) opened (`text` empty)
 -- or edited, over the tab `tab`; `seq` rises with every edit (edge-local).
+-- `tabs_only`: tab search (Ctrl+Shift+A, #506), the open tabs alone.
 --
 -- Link hints (hints.vlt): HintsRequested is F (`child` false) or Shift+F
 -- for the tab; HintsFound answers FindHints with the links' addresses, in
@@ -599,7 +600,7 @@ export data UiEvent
   | IdleTick
   | UserContentPoll
   | CosmeticWanted String
-  | PaletteTyping { tab TabId, seq u64, text String }
+  | PaletteTyping { tab TabId, seq u64, text String, tabs_only bool }
   | HintsRequested { tab TabId, child bool }
   | HintsFound { tab TabId, links Vec<String> }
   | HintKey { tab TabId, key String }

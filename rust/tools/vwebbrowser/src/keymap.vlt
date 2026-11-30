@@ -67,6 +67,7 @@ export data Action
   | Remember
   | Escape
   | Palette
+  | TabSearch
   | Hints
   | HintsChild
   deriving (Debug, Clone, Copy, PartialEq, Eq)
@@ -150,6 +151,7 @@ bindings =
   out.push (reserved Action::Deny (.to_vec ([with_alt "d"])) "Permission bar: Deny")
   out.push (reserved Action::Remember (.to_vec ([with_alt "r"])) "Permission bar: Remember for this site")
   out.push (reserved Action::Palette (.to_vec ([with_ctrl_shift "p"])) "Command palette: every shortcut's action, the open tabs, bookmarks and history, fuzzy-filtered")
+  out.push (reserved Action::TabSearch (.to_vec ([with_ctrl_shift "a"])) "Tab search: the palette over the open tabs of every window, by title or address")
   out.push (page_first Action::Hints (.to_vec ([bare "f"])) "Link hints: type a link's label to follow it (Escape cancels)")
   out.push (page_first Action::HintsChild (.to_vec ([with_shift "f"])) "Link hints: the link opens as a background child tab")
   out
@@ -471,6 +473,7 @@ test "the palette is ours before the page's; f / Shift+F go to the page first, s
   bs = bindings ()
   keys_of = \a -> bs |> .iter |> .find (\b -> b.action == a) |> .map (\b -> (b.keys |> .iter |> .map (\c -> label c) |> .collect : Vec<String>, b.phase))
   assert_eq! \-> keys_of Action::Palette \-> Some ((.to_vec ([.to_string "Ctrl+Shift+P"]), Phase::Capture))
+  assert_eq! \-> keys_of Action::TabSearch \-> Some ((.to_vec ([.to_string "Ctrl+Shift+A"]), Phase::Capture))
   assert_eq! \-> keys_of Action::Hints \-> Some ((.to_vec ([.to_string "F"]), Phase::Bubble))
   assert_eq! \-> keys_of Action::HintsChild \-> Some ((.to_vec ([.to_string "Shift+F"]), Phase::Bubble))
 
