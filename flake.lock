@@ -1376,11 +1376,11 @@
     "vwebbrowser-uassets": {
       "flake": false,
       "locked": {
-        "lastModified": 1796048069,
-        "narHash": "sha256-Bf9ETrP2WnU3t2mQ2WT/5CJzsbOZIuohoYSesbH1f70=",
+        "lastModified": 1796055800,
+        "narHash": "sha256-/PsklLxRAWZV8l9NWZTjANKFEKKEIgaVGRA60uomASE=",
         "owner": "uBlockOrigin",
         "repo": "uAssets",
-        "rev": "449aecb37a99766e09b51455bf7b03e720de07d4",
+        "rev": "e9ddb2a1efd9b03c565b674c7b99850440a14eb7",
         "type": "github"
       },
       "original": {
