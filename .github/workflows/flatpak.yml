@@ -1,0 +1,48 @@
+name: vwebbrowser Flatpak
+# Builds vwebbrowser's Flatpak (rust/tools/vwebbrowser/flatpak/) on its release
+# tags only, lints the manifest and the build with Flathub's linter, and keeps
+# the bundle as an artifact. It publishes nothing: Flathub builds its own copy
+# from the flathub/io.github.Industrial.vwebbrowser repository.
+on:
+  push:
+    tags:
+      - 'vwebbrowser-v*'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  flatpak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      MANIFEST: rust/tools/vwebbrowser/flatpak/io.github.Industrial.vwebbrowser.yml
+      APP_ID: io.github.Industrial.vwebbrowser
+      # Two known, documented lint errors (the file says why).
+      LINT_EXCEPTIONS: rust/tools/vwebbrowser/flatpak/lint-exceptions.json
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install flatpak-builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder
+          flatpak --user remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak --user install -y --noninteractive flathub org.flatpak.Builder
+      - name: Lint the manifest
+        run: flatpak run --command=flatpak-builder-lint org.flatpak.Builder --exceptions --user-exceptions "$LINT_EXCEPTIONS" manifest "$MANIFEST"
+      - name: Build
+        run: |
+          flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse --force-clean \
+            --repo=repo build-dir "$MANIFEST"
+      - name: Lint the build
+        run: flatpak run --command=flatpak-builder-lint org.flatpak.Builder --exceptions --user-exceptions "$LINT_EXCEPTIONS" repo repo
+      - name: Bundle
+        run: flatpak build-bundle repo vwebbrowser.flatpak "$APP_ID"
+      - name: Upload the bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vwebbrowser-flatpak
+          path: vwebbrowser.flatpak
+          retention-days: 30
