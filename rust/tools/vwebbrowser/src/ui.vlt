@@ -109,6 +109,19 @@ export data Pick
 export data PaletteItem { export title String, export detail String, export pick Pick }
   deriving (Debug, Clone, PartialEq, Eq)
 
+-- Reader view (reader.vlt): the article Readability extracted from a page.
+-- Its content is the page's own markup as a tree, UNTRUSTED: reader.vlt
+-- keeps only allow-listed tags and attributes and rebuilds the rest as text.
+export data Article { export title String, export byline String, export site String, export content ArticleNode }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- One node of an article: a text, or an element with its attributes (name,
+-- value) and children.
+export data ArticleNode
+  = Text String
+  | Element { tag String, attrs Vec<(String, String)>, kids Vec<ArticleNode> }
+  deriving (Debug, Clone, PartialEq, Eq)
+
 -- A zoom shortcut: Ctrl+plus, Ctrl+minus, Ctrl+0 (pagetools.vlt).
 export data ZoomStep
   = In
@@ -250,6 +263,11 @@ export data DropPlace
 --   SetZoom        the tab's page zoom (1.0 is 100%)
 --   FetchSource    read the tab's main resource and answer SourceFetched
 --                  for the internal-page `request` (vwb:source)
+--   SetReaderable  whether the tab's page has an article: the reader button
+--                  shows while that tab is selected (the edge clears it as a
+--                  new page commits)
+--   FetchArticle   run Readability on the tab's page and answer
+--                  ArticleFetched for the internal-page `request` (vwb:reader)
 --   ShowErrorPage  the tab shows `html` (an error page, errorpages.vlt) in
 --                  place of `uri`, which failed; that page is trusted for
 --                  the error page's own actions only
@@ -343,6 +361,8 @@ export data UiCmd
   | ShowSuggestions { tab TabId, seq u64, items Vec<Suggestion> }
   | SetZoom { tab TabId, level f64 }
   | FetchSource { tab TabId, request u64 }
+  | SetReaderable { tab TabId, on bool }
+  | FetchArticle { tab TabId, request u64 }
   | ShowErrorPage { tab TabId, uri String, html String }
   | AllowCertificate TabId
   | AskCredentials { key u64, title String, message String }
@@ -425,6 +445,11 @@ export data UiCmd
 -- tab's address and its main resource as text (None: no such tab, or the
 -- resource could not be read). The find bar, printing, fullscreen and the
 -- inspector stay in the edge.
+--
+-- Reader view (reader.vlt): Readerable is Readability's isProbablyReaderable
+-- for the http(s) page `uri` the tab finished loading; ReaderRequested is the
+-- reader button or its shortcut; ArticleFetched answers FetchArticle with the
+-- tab's address and its article (None: no such tab, or no article).
 --
 -- Permissions (permissions.vlt): PermissionRequested is WebKit's
 -- `permission-request` for the page at `uri`, held by the edge under the
@@ -548,6 +573,9 @@ export data UiEvent
   | ZoomRequested TabId ZoomStep
   | SourceRequested TabId
   | SourceFetched { request u64, uri String, source Option<String> }
+  | Readerable { tab TabId, uri String, on bool }
+  | ReaderRequested TabId
+  | ArticleFetched { request u64, uri String, article Option<Article> }
   | PermissionRequested { tab TabId, nonce u64, uri String, kinds Vec<PermissionKind> }
   | PermissionAnswered { tab TabId, nonce u64, allow bool, remember bool }
   | SitePanelRequested TabId

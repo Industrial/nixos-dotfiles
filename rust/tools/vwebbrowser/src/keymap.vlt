@@ -58,6 +58,7 @@ export data Action
   | FindPrev
   | Print
   | Source
+  | Reader
   | Fullscreen
   | Inspector
   | SitePanel
@@ -140,6 +141,7 @@ bindings =
   out.push (bind Action::ZoomReset (.to_vec ([with_ctrl "0"])) (.to_vec ([with_ctrl "KP_0"])) Phase::Capture "Zoom back to 100%")
   out.push (page_first Action::Print (.to_vec ([with_ctrl "p"])) "Print")
   out.push (page_first Action::Source (.to_vec ([with_ctrl "u"])) "View the page's source (`vwb:source?tab=N`, a child tab)")
+  out.push (page_first Action::Reader (.to_vec ([chord true false true "r"])) "The page's article alone, in reader view (`vwb:reader?tab=N`, a child tab), when the reader button shows")
   out.push (page_first Action::SitePanel (.to_vec ([with_ctrl "i"])) "The site panel (the button left of the address bar does the same)")
   out.push (reserved Action::Fullscreen (.to_vec ([bare "F11"])) "Fullscreen (Escape or F11 leaves; a page's own fullscreen hides the toolbar and sidebar too)")
   out.push (reserved Action::Inspector (.to_vec ([bare "F12"])) "Open or close the inspector (developer extras are turned on for it)")

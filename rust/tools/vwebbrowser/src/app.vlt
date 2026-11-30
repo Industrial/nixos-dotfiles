@@ -1299,6 +1299,47 @@ test "view source: Ctrl+U opens vwb:source?tab=N under the tab, selected; its pa
   assert! \-> answers[0].1.contains "<title>Source: https://site.test/</title>"
   assert! \-> answers[0].1.contains "&lt;p&gt;hi&lt;/p&gt;"
 
+test "reader view: Readability's verdict sets the button for the page the tab still shows; a stale one is dropped"
+  t = tab 1
+  uri = s "https://site.test/article"
+  on = UiEvent::Readerable { tab = t, uri = uri.clone (), on = true }
+  stale = UiEvent::Readerable { tab = t, uri = s "https://site.test/left", on = true }
+  r = ran (scenario (.to_vec ([UiEvent::UriChanged t (uri.clone ()), stale, on, UiEvent::Readerable { tab = t, uri, on = false }, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  set = r.sent |> .iter |> .filter (\c -> matches! (c, UiCmd::SetReaderable { .. })) |> .cloned |> .collect : Vec<UiCmd>
+  assert_eq! \-> set \-> .to_vec ([UiCmd::SetReaderable { tab = t, on = true }, UiCmd::SetReaderable { tab = t, on = false }])
+
+test "reader view: the button opens vwb:reader?tab=N under the tab, selected; its page is the edge's article, sanitised"
+  origin = tab 1
+  page = s "vwb:reader?tab=1"
+  asked = UiEvent::InternalPageRequested { tab = tab 2, request = 5, uri = page.clone () }
+  script = crate::ui::ArticleNode::Element { tag = s "script", attrs = Vec::new (), kids = .to_vec ([crate::ui::ArticleNode::Text (s "alert(1)")]) }
+  para = crate::ui::ArticleNode::Element { tag = s "p", attrs = .to_vec ([(s "onclick", s "x")]), kids = .to_vec ([crate::ui::ArticleNode::Text (s "Body <text>")]) }
+  content = crate::ui::ArticleNode::Element { tag = s "div", attrs = Vec::new (), kids = .to_vec ([script, para]) }
+  article = crate::ui::Article { title = s "Headline", byline = s "Ann", site = String::new (), content }
+  fetched = UiEvent::ArticleFetched { request = 5, uri = s "https://site.test/article", article = Some article }
+  r = ran (scenario (.to_vec ([UiEvent::ReaderRequested origin, asked, fetched, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = page, load = true, container = String::new () }))
+  assert_eq! \-> selects (&r) |> .last |> .copied \-> Some (tab 2)
+  assert! \-> r.sent.contains (&(UiCmd::FetchArticle { tab = origin, request = 5 }))
+  answers = r.sent |> .iter |> .filter_map response_of |> .collect : Vec<(u64, String)>
+  assert_eq! \-> answers.len () \-> 1
+  assert! \-> answers[0].1.contains "<title>Reader: Headline</title>"
+  assert! \-> answers[0].1.contains "<p>Body &lt;text&gt;</p>"
+  assert! \-> !answers[0].1.contains "alert(1)"
+  assert! \-> !answers[0].1.contains "onclick"
+
+test "reader view: an address with no tab, or no article, gets the no-article page"
+  bad = UiEvent::InternalPageRequested { tab = tab 1, request = 6, uri = s "vwb:reader" }
+  none = UiEvent::ArticleFetched { request = 7, uri = s "https://site.test/", article = None }
+  r = ran (scenario (.to_vec ([bad, none, UiEvent::WindowClosed])))
+  answers = r.sent |> .iter |> .filter_map response_of |> .collect : Vec<(u64, String)>
+  assert_eq! \-> answers.len () \-> 2
+  assert! \-> answers[0].1.contains "<title>Reader: not available</title>"
+  assert! \-> answers[1].1.contains "<title>Reader: https://site.test/</title>"
+  assert! \-> !(r.sent |> .iter |> .any (\c -> matches! (c, UiCmd::FetchArticle { .. })))
+
 -- Permissions (permissions.vlt) against the fake window and store.
 
 #[cfg(test)]

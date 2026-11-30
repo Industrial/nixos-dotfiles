@@ -658,9 +658,16 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
             }
             LoadEvent::Redirected => t.emit(&s, move |id| UiEvent::LoadRedirected(id, uri)),
             LoadEvent::Committed if !t.gate(|g| g.committed(&uri)) => {
+                // A new page: no reader button until Readability has seen it.
+                if let Some(id) = t.id() {
+                    super::reader::set(&s, id, false);
+                }
                 t.emit(&s, UiEvent::LoadCommitted)
             }
-            LoadEvent::Finished if !t.gate(|g| g.finished()) => t.emit(&s, UiEvent::LoadFinished),
+            LoadEvent::Finished if !t.gate(|g| g.finished()) => {
+                t.emit(&s, UiEvent::LoadFinished);
+                super::reader::check(&t, &s, view, &uri);
+            }
             _ => {}
         }
     });

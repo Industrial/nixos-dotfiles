@@ -1,0 +1,288 @@
+-- Reader view: a page's article, alone, in the browser's own typography.
+--
+--   button  The toolbar's reader button shows while the selected tab's page
+--           is readerable: when its http(s) load finishes, the edge runs
+--           Readability's isProbablyReaderable on it (UiEvent::Readerable);
+--           the program answers UiCmd::SetReaderable for the page the tab
+--           still shows. Ctrl+Alt+R does what the button does, and only
+--           while it shows.
+--   page    vwb:reader?tab=N opens as a child of the tab N, selected. Its
+--           article is Readability's on N's page as it is then
+--           (UiCmd::FetchArticle, answered by UiEvent::ArticleFetched).
+--           Nothing is stored or fetched: Readability.js is bundled
+--           (src/readability/, pinned and checksummed) and runs in its own
+--           script world, one call at a time (gtk_edge/reader.rs).
+--
+-- The article is the page's markup, so it is UNTRUSTED. It crosses as a
+-- tree (ui::ArticleNode), never as HTML, and is rebuilt here with the
+-- pages.vlt helpers: only allow-listed tags, only a few checked attributes
+-- (http/https links, data: images, table spans), every text escaped. Scripts,
+-- styles, frames, forms and event handlers go; an unknown element keeps only
+-- its text. The page is sent with pages::CSP (no script at all).
+
+import crate::pages::{Html, document, el, empty, join, link, text, void, web_href}
+import crate::ui::{Article, ArticleNode, TabId}
+
+-- The internal page that shows a tab's article.
+export const READER_PAGE : &str = "reader"
+
+rust """
+  /// Elements kept as they are (with the attributes `kept_attrs` allows).
+  const KEPT: [&str; 44] = [
+      "p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "code", "em", "strong", "b",
+      "i", "u", "s", "sub", "sup", "small", "mark", "q", "cite", "abbr", "br", "hr", "ul", "ol",
+      "li", "dl", "dt", "dd", "table", "thead", "tbody", "tfoot", "tr", "th", "td", "caption",
+      "figure", "figcaption", "del", "ins", "kbd",
+  ];
+
+  /// Elements dropped with everything in them.
+  const DROPPED: [&str; 26] = [
+      "script", "style", "noscript", "template", "iframe", "frame", "frameset", "object",
+      "embed", "applet", "svg", "math", "canvas", "video", "audio", "source", "track", "form",
+      "input", "button", "select", "textarea", "link", "meta", "base", "head",
+  ];
+
+  /// The allow-listed name for `tag` (any case), if it is kept.
+  pub fn kept_tag(tag: &str) -> Option<&'static str> {
+      KEPT.iter().copied().find(|t| t.eq_ignore_ascii_case(tag))
+  }
+
+  /// Whether `tag` goes with its content.
+  pub fn dropped_tag(tag: &str) -> bool {
+      DROPPED.iter().any(|t| t.eq_ignore_ascii_case(tag))
+  }
+
+  /// Elements with no end tag.
+  pub fn is_void(tag: &str) -> bool {
+      tag == "br" || tag == "hr"
+  }
+
+  /// The attributes a kept element keeps: table spans and a list's start
+  /// (small numbers only) and an abbreviation's title. Nothing else: no
+  /// event handlers, styles, classes or ids.
+  pub fn kept_attrs(tag: &'static str, attrs: &[(String, String)]) -> Vec<(&'static str, String)> {
+      let numeric: &[&'static str] = match tag {
+          "td" | "th" => &["colspan", "rowspan"],
+          "ol" => &["start"],
+          _ => &[],
+      };
+      let mut out = Vec::new();
+      for (name, value) in attrs {
+          let name = name.to_ascii_lowercase();
+          if let Some(n) = numeric.iter().copied().find(|n| *n == name) {
+              if !value.is_empty() && value.len() <= 4 && value.bytes().all(|b| b.is_ascii_digit()) {
+                  out.push((n, value.clone()));
+              }
+          } else if tag == "abbr" && name == "title" {
+              out.push(("title", value.clone()));
+          }
+      }
+      out
+  }
+
+  /// The value of the attribute `name` (any case).
+  pub fn attr_of<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+      attrs.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+  }
+
+  /// Whether `src` is an inline raster image (the page's CSP allows only
+  /// data: images; a remote image would be a request the page cannot make).
+  pub fn inline_image(src: &str) -> bool {
+      ["data:image/png;", "data:image/jpeg;", "data:image/gif;", "data:image/webp;"]
+          .iter()
+          .any(|p| src.as_bytes().get(..p.len()).is_some_and(|head| head.eq_ignore_ascii_case(p.as_bytes())))
+  }
+"""
+
+-- Addresses
+
+-- The address of the reader page for the tab `tab`.
+export reader_href : TabId -> String
+reader_href tab = "#{crate::pages::SCHEME}:#{READER_PAGE}?tab=#{tab.id}"
+
+-- The tab a reader page's address names.
+export reader_tab : &str -> Option<TabId>
+reader_tab uri = crate::pages::query_arg uri "tab" |> .and_then (\v -> v.parse () |> .ok) |> .map (\n -> TabId { id = n })
+
+-- The reader page's title (the window shows it): the article's, else the
+-- page's address.
+export reader_title : &str -> &str -> String
+reader_title title uri =
+  if title.trim () |> .is_empty
+    "Reader: #{uri}"
+  else
+    "Reader: #{title.trim ()}"
+
+-- The log's line for Readability's verdict on the page `uri`.
+export offer_note : &str -> bool -> String
+offer_note uri on =
+  if on
+    "reader view offered for #{uri}"
+  else
+    "no reader view for #{uri}"
+
+-- Sanitising
+
+-- An article node as markup: kept elements rebuilt, dropped ones gone, any
+-- other element replaced by its content.
+export shown : &ArticleNode -> Html
+shown node = case node of
+  ArticleNode::Text t -> text t
+  ArticleNode::Element { tag, attrs, kids } -> element tag attrs kids
+
+element : &str -> &[(String, String)] -> &[ArticleNode] -> Html
+element tag attrs kids =
+  if dropped_tag tag
+    empty ()
+  else if tag.eq_ignore_ascii_case "img"
+    image attrs
+  else if tag.eq_ignore_ascii_case "a"
+    anchor attrs (inner kids)
+  else
+    kept_element tag attrs kids
+
+kept_element : &str -> &[(String, String)] -> &[ArticleNode] -> Html
+kept_element tag attrs kids = case kept_tag tag of
+  Some t -> rebuilt t attrs kids
+  None -> inner kids
+
+rebuilt : &'static str -> &[(String, String)] -> &[ArticleNode] -> Html
+rebuilt tag attrs kids =
+  if is_void tag
+    void tag (kept_attrs tag attrs)
+  else
+    el tag (kept_attrs tag attrs) (.to_vec ([inner kids]))
+
+inner : &[ArticleNode] -> Html
+inner kids = join (kids |> .iter |> .map shown |> .collect)
+
+-- A link: kept for an http(s) address, else only its text.
+anchor : &[(String, String)] -> Html -> Html
+anchor attrs label = case attr_of attrs "href" |> .and_then web_href of
+  Some href -> link label href
+  None -> label
+
+-- An image: kept when inline (data:), else its alt text, if any.
+image : &[(String, String)] -> Html
+image attrs =
+  src = attr_of attrs "src" |> .unwrap_or ""
+  alt = attr_of attrs "alt" |> .unwrap_or "" |> .trim |> .to_string
+  if inline_image src
+    void "img" (.to_vec ([("src", .to_string src), ("alt", alt)]))
+  else if alt.is_empty ()
+    empty ()
+  else
+    el "span" (.to_vec ([("class", .to_string "alt")])) (.to_vec ([text (&alt)]))
+
+-- The page
+
+-- The reader page for the tab whose address is `uri`: its article, or a
+-- page that says there is none.
+export reader_page : &str -> Option<Article> -> String
+reader_page uri article = case article of
+  Some a -> article_page uri (&a)
+  None -> no_article uri
+
+article_page : &str -> &Article -> String
+article_page uri a =
+  title = reader_title (&a.title) uri
+  shown_title = if a.title.trim () |> .is_empty
+    .to_string uri
+  else
+    a.title.trim () |> .to_string
+  heading = el "h1" (Vec::new ()) (.to_vec ([text (&shown_title)]))
+  by = .to_vec ([a.byline.trim (), a.site.trim ()]) |> .into_iter |> .filter (\s -> !s.is_empty ()) |> .collect : Vec<&str>
+  meta = if by.is_empty ()
+    empty ()
+  else
+    el "p" (.to_vec ([("class", .to_string "meta")])) (.to_vec ([text (&by.join " · ")]))
+  original = case web_href uri of
+    Some href -> el "p" (.to_vec ([("class", .to_string "meta")])) (.to_vec ([link (text "The original page") href]))
+    None -> empty ()
+  body = el "article" (.to_vec ([("class", .to_string "reader")])) (.to_vec ([heading, meta, shown (&a.content), original]))
+  document (&title) body None
+
+no_article : &str -> String
+no_article uri =
+  title = if uri.is_empty ()
+    .to_string "Reader: not available"
+  else
+    reader_title "" uri
+  heading = el "h1" (Vec::new ()) (.to_vec ([text (&title)]))
+  why = el "p" (.to_vec ([("class", .to_string "empty")])) (.to_vec ([text "The tab is closed, or its page has no article."]))
+  document (&title) (join (.to_vec ([heading, why]))) None
+
+-- Tests
+
+#[cfg(test)]
+t : &str -> ArticleNode
+t s = ArticleNode::Text (.to_string s)
+
+#[cfg(test)]
+e : &str -> Vec<(&str, &str)> -> Vec<ArticleNode> -> ArticleNode
+e tag attrs kids = ArticleNode::Element { tag = .to_string tag, attrs = attrs |> .into_iter |> .map (\kv -> (.to_string kv.0, .to_string kv.1)) |> .collect, kids }
+
+#[cfg(test)]
+markup_of : ArticleNode -> String
+markup_of node = crate::pages::markup (&shown (&node)) |> .to_string
+
+#[cfg(test)]
+sample : Article
+sample = Article { title = .to_string "A <b>day</b>", byline = .to_string "Ann", site = .to_string "Site", content = e "div" (Vec::new ()) (.to_vec ([e "p" (Vec::new ()) (.to_vec ([t "Hello"]))])) }
+
+test "reader addresses: built for a tab, read back"
+  href = reader_href (TabId { id = 7 })
+  assert_eq! \-> href \-> "vwb:reader?tab=7"
+  assert_eq! \-> crate::pages::page_of (&href) \-> Some (.to_string READER_PAGE)
+  assert_eq! \-> reader_tab (&href) \-> Some (TabId { id = 7 })
+  assert_eq! \-> reader_tab "vwb:reader?tab=x" \-> None
+  assert_eq! \-> reader_tab "vwb:reader" \-> None
+
+test "kept elements are rebuilt; text and titles are escaped"
+  assert_eq! \-> markup_of (e "p" (Vec::new ()) (.to_vec ([t "a < b & \"c\""]))) \-> "<p>a &lt; b &amp; &quot;c&quot;</p>"
+  assert_eq! \-> markup_of (e "H2" (Vec::new ()) (.to_vec ([t "x"]))) \-> "<h2>x</h2>"
+  assert_eq! \-> markup_of (e "p" (Vec::new ()) (.to_vec ([t "a", e "br" (Vec::new ()) (Vec::new ()), t "b"]))) \-> "<p>a<br>b</p>"
+
+test "scripts, styles, frames and forms go with their content"
+  for tag in .to_vec (["script", "SCRIPT", "style", "iframe", "object", "svg", "form", "noscript", "template"])
+    assert_eq! \-> markup_of (e tag (Vec::new ()) (.to_vec ([t "alert(1)"]))) \-> ""
+  nested = e "p" (Vec::new ()) (.to_vec ([t "ok", e "script" (.to_vec ([("src", "https://evil.test/x.js")])) (Vec::new ())]))
+  assert_eq! \-> markup_of nested \-> "<p>ok</p>"
+
+test "event handlers, styles, classes and ids are dropped; only checked attributes stay"
+  got = markup_of (e "p" (.to_vec ([("onclick", "alert(1)"), ("style", "x"), ("class", "c"), ("id", "i"), ("ONMOUSEOVER", "y")])) (.to_vec ([t "x"])))
+  assert_eq! \-> got \-> "<p>x</p>"
+  cell = markup_of (e "td" (.to_vec ([("colspan", "2"), ("rowspan", "2\" onclick=\"x"), ("onclick", "z")])) (.to_vec ([t "c"])))
+  assert_eq! \-> cell \-> "<td colspan=\"2\">c</td>"
+  assert_eq! \-> markup_of (e "abbr" (.to_vec ([("title", "a\"><script>")])) (.to_vec ([t "A"]))) \-> "<abbr title=\"a&quot;&gt;&lt;script&gt;\">A</abbr>"
+
+test "links keep only http(s) addresses; javascript:, data: and internal ones become text"
+  assert_eq! \-> markup_of (e "a" (.to_vec ([("href", "https://site.test/a?b=1&c=\"2\"")])) (.to_vec ([t "go"]))) \-> "<a href=\"https://site.test/a?b=1&amp;c=&quot;2&quot;\">go</a>"
+  for bad in .to_vec (["javascript:alert(1)", " JavaScript:alert(1)", "java\tscript:alert(1)", "data:text/html,x", "vwb:settings", "vwb-action:settings/save?x=1", "file:///etc/passwd", "//evil.test/", "relative"])
+    assert_eq! \-> markup_of (e "a" (.to_vec ([("href", bad)])) (.to_vec ([t "go"]))) \-> "go"
+  assert_eq! \-> markup_of (e "a" (.to_vec ([("onclick", "x")])) (.to_vec ([t "go"]))) \-> "go"
+
+test "images: inline ones stay, remote ones leave their alt text"
+  assert_eq! \-> markup_of (e "img" (.to_vec ([("src", "data:image/png;base64,AAAA"), ("alt", "A"), ("onerror", "x")])) (Vec::new ())) \-> "<img src=\"data:image/png;base64,AAAA\" alt=\"A\">"
+  assert_eq! \-> markup_of (e "img" (.to_vec ([("src", "https://site.test/i.png"), ("alt", "<b>cat</b>")])) (Vec::new ())) \-> "<span class=\"alt\">&lt;b&gt;cat&lt;/b&gt;</span>"
+  assert_eq! \-> markup_of (e "img" (.to_vec ([("src", "data:image/svg+xml,<svg onload=x>")])) (Vec::new ())) \-> ""
+
+test "an unknown element keeps only its text, nested as deep as it is"
+  got = markup_of (e "div" (.to_vec ([("onclick", "x")])) (.to_vec ([e "custom-el" (Vec::new ()) (.to_vec ([e "span" (Vec::new ()) (.to_vec ([t "deep"]))]))])))
+  assert_eq! \-> got \-> "deep"
+
+test "the reader page: our typography, the article's title, byline and a link back; no script"
+  page = reader_page "https://site.test/a" (Some sample)
+  assert! \-> page.contains "<title>Reader: A &lt;b&gt;day&lt;/b&gt;</title>"
+  assert! \-> page.contains "<article class=\"reader\"><h1>A &lt;b&gt;day&lt;/b&gt;</h1>"
+  assert! \-> page.contains "<p class=\"meta\">Ann · Site</p>"
+  assert! \-> page.contains "<p>Hello</p>"
+  assert! \-> page.contains "<a href=\"https://site.test/a\">The original page</a>"
+  assert! \-> page.contains "article.reader"
+  assert! \-> !page.contains "<script"
+
+test "a reader page with no article says so"
+  assert! \-> reader_page "" None |> .contains "<title>Reader: not available</title>"
+  assert! \-> reader_page "https://site.test/" None |> .contains "<title>Reader: https://site.test/</title>"
+  untitled = Article { title = .to_string " ", byline = String::new (), site = String::new (), content = t "x" }
+  assert! \-> reader_page "https://site.test/u" (Some untitled) |> .contains "<title>Reader: https://site.test/u</title>"

@@ -62,6 +62,20 @@
   scriptletResources = runCommand "vwebbrowser-scriptlets-${ublock.tag}" {nativeBuildInputs = [nodejs];} ''
     node ${./scriptlets.mjs} ${ublock} $out
   '';
+
+  # Reader view (src/reader.vlt): Mozilla Readability.js (Apache-2.0),
+  # vendored byte for byte in src/readability/ and embedded with include_str!:
+  # nothing is fetched at run time. Pinned to an upstream tag; default.assay.nix
+  # checks the files against these hashes. To update: copy Readability.js and
+  # Readability-readerable.js from a newer tag of github.com/mozilla/readability,
+  # then the version and the hashes here.
+  readability = {
+    version = "0.6.0";
+    sha256 = {
+      "Readability.js" = "34dcab3d0832d0019f02990eed6b6124e029e8c32b9f0c6f2550544ff8dff174";
+      "Readability-readerable.js" = "a98d28805804c1986ceed470678a3f409f150ee7f1d227f8c8239c005d21de65";
+    };
+  };
 in
   rustPlatform.buildRustPackage {
     pname = "vwebbrowser";
@@ -130,12 +144,13 @@ in
       gappsWrapperArgs+=(--suffix XDG_DATA_DIRS : ${lib.makeSearchPath "share" spellDictionaries})
     '';
 
-    passthru = {inherit filterLists ublock scriptletResources spellDictionaries;};
+    passthru = {inherit filterLists ublock scriptletResources spellDictionaries readability;};
 
     meta = {
       description = "A minimal WebKitGTK browser on Voltaic + id_effect";
-      # GPL-3.0-or-later (LICENSE), with uBlock Origin's GPL-3.0 scriptlets bundled.
-      license = lib.licenses.gpl3Plus;
+      # GPL-3.0-or-later (LICENSE), with uBlock Origin's GPL-3.0 scriptlets and
+      # Mozilla Readability.js (Apache-2.0, src/readability/LICENSE.md) bundled.
+      license = [lib.licenses.gpl3Plus lib.licenses.asl20];
       mainProgram = "vwebbrowser";
       platforms = lib.platforms.linux;
     };

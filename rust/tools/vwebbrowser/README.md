@@ -127,6 +127,7 @@ work.
 | Ctrl+0 | Zoom back to 100% |
 | Ctrl+P | Print |
 | Ctrl+U | View the page's source (`vwb:source?tab=N`, a child tab) |
+| Ctrl+Alt+R | The page's article alone, in reader view (`vwb:reader?tab=N`, a child tab), when the reader button shows |
 | Ctrl+I | The site panel (the button left of the address bar does the same) |
 | F11 | Fullscreen (Escape or F11 leaves; a page's own fullscreen hides the toolbar and sidebar too) |
 | F12 | Open or close the inspector (developer extras are turned on for it) |
@@ -175,7 +176,7 @@ The actions, in the table's order: `new_tab`, `close_tab`,
 `select_tab_4`, `select_tab_5`, `select_tab_6`, `select_tab_7`,
 `select_tab_8`, `select_last`, `history`, `bookmark`, `bookmarks`,
 `downloads`, `find`, `find_next`, `find_prev`, `zoom_in`, `zoom_out`,
-`zoom_reset`, `print`, `source`, `site_panel`, `fullscreen`, `inspector`,
+`zoom_reset`, `print`, `source`, `reader`, `site_panel`, `fullscreen`, `inspector`,
 `escape`, `allow`, `deny`, `remember`, `palette`, `hints`, `hints_child`.
 The table above lists the defaults. Link hints (`hints`, `hints_child`) take
 every key while their labels show, whatever the hint keys are.
@@ -189,6 +190,30 @@ shows the tab's main resource as WebKit has it, escaped, one numbered line per
 row (at most 2 MB). The find bar, printing, fullscreen and the inspector stay
 in the window (`src/gtk_edge/pagetools.rs`); zoom and view source go through
 the program (`src/pagetools.vlt`).
+
+## Reader view
+
+When an http(s) page finishes loading, Mozilla's Readability.js
+(`isProbablyReaderable`) decides whether it has an article. If it does, the
+reader button shows next to the star. The button, or Ctrl+Alt+R while it
+shows, opens `vwb:reader?tab=N` as a child tab: the article's title, byline
+and text in the browser's own type, with a link back to the page.
+Readability runs on a copy of the page in its own script world
+(`vwebbrowser-reader`), which the page's scripts cannot see. Each run is a
+single call, so nothing is kept between calls (`src/gtk_edge/reader.rs`).
+
+The article is the page's markup, so it is not trusted. It reaches the
+program as a tree of plain data, never as HTML, and `src/reader.vlt` builds
+it again from an allow-list of text elements. Links are kept only for http(s)
+addresses, and images only when inline (`data:`); a remote image shows its
+alt text. Scripts, styles, frames, forms, event handlers and every other
+attribute are dropped. The page is sent with the internal pages' CSP, which
+allows no script at all.
+
+Readability.js 0.6.0 is vendored in `src/readability/` (Apache-2.0, its
+`LICENSE.md` beside it) and embedded in the binary, so it is never fetched.
+`default.nix` pins its version and the files' SHA-256, and
+`default.assay.nix` checks them.
 
 ## Permissions
 
@@ -813,5 +838,8 @@ vwebbrowser is licensed under the GNU General Public License, version 3 or
 (at your option) any later version (GPL-3.0-or-later; see `LICENSE`). Only
 this crate is relicensed; the rest of the repository keeps its own licence.
 The package bundles uBlock Origin's scriptlet resources (GPL-3.0), which Nix
-fetches at build time from a pinned release (`default.nix`). Nothing is
-fetched at run time.
+fetches at build time from a pinned release (`default.nix`). It also bundles
+Mozilla's Readability.js (Apache-2.0, vendored in `src/readability/` with its
+`LICENSE.md`) for the reader view. Apache-2.0 code may be combined with
+GPL-3.0 code, and the combined work is distributed under GPL-3.0-or-later.
+Nothing is fetched at run time.

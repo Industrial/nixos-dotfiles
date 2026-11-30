@@ -65,7 +65,18 @@ in
 
     # Relicensed GPL-3.0-or-later (owner, 2026-11-29) to ship the GPL-3.0
     # uBlock Origin scriptlets; the manifest says the same.
-    licensedGpl3Plus = assay.eq [pkg.meta.license.spdxId manifest.package.license] ["GPL-3.0-or-later" "GPL-3.0-or-later"];
+    # Reader view (#505): Mozilla Readability.js is bundled too (Apache-2.0,
+    # compatible with GPL-3.0-or-later), and the package says so.
+    licensedGpl3Plus =
+      assay.eq [(map (l: l.spdxId) pkg.meta.license) manifest.package.license] [["GPL-3.0-or-later" "Apache-2.0"] "GPL-3.0-or-later"];
+
+    # Readability.js is vendored, pinned to a tag and checked byte for byte
+    # (no run-time fetch; include_str! puts it in the binary), with its licence.
+    readabilityPinned = assay.eq pkg.passthru.readability.version "0.6.0";
+    readabilityMatchesThePin =
+      assay.eq (lib.mapAttrs (file: _: builtins.hashFile "sha256" (./src/readability + "/${file}")) pkg.passthru.readability.sha256) pkg.passthru.readability.sha256;
+    readabilityInTheSource =
+      assay.eq (map (f: builtins.pathExists "${pkg.src}/src/readability/${f}") ["Readability.js" "Readability-readerable.js" "LICENSE.md"]) [true true true];
 
     linuxOnly =
       assay.eq [(builtins.all (lib.hasSuffix "-linux") pkg.meta.platforms) (builtins.elem "x86_64-linux" pkg.meta.platforms)] [true true];

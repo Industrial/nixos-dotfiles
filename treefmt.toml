@@ -151,6 +151,8 @@ excludes = [
   "features/ai/openhands/.openhands/**/*.json",
   "features/games/wow-classic/Interface/AddOns/**",
   "features/games/wow-classic/WTF/**",
+  # Vendored upstream (Mozilla Readability.js), checksummed byte for byte.
+  "rust/tools/vwebbrowser/src/readability/**",
 ]
 priority = 4
 

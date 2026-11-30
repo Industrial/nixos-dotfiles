@@ -635,6 +635,7 @@ rust """
           | E::BookmarkRequested(t)
           | E::ZoomRequested(t, _)
           | E::SourceRequested(t)
+          | E::ReaderRequested(t)
           | E::SitePanelRequested(t)
           | E::JavascriptToggled(t, _)
           | E::KeepLoggedInToggled(t, _)
@@ -653,6 +654,7 @@ rust """
           | E::AuthRequested { tab, .. }
           | E::ReopenInRequested { tab, .. }
           | E::InternalPageRequested { tab, .. }
+          | E::Readerable { tab, .. }
           | E::InternalAction { tab, .. }
           | E::InternalRefused { tab, .. }
           | E::AddressTyping { tab, .. }
@@ -2011,6 +2013,49 @@ source_wanted request uri = case crate::pagetools::source_tab (&uri) of
   Some origin -> sent (UiCmd::FetchSource { tab = origin, request })
   None -> sent (UiCmd::InternalPageResponse { request, html = crate::pagetools::source_page "" None })
 
+-- Reader view (reader.vlt).
+
+-- The reader button or Ctrl+Alt+R: the tab's article in a new child tab,
+-- selected (vwb:reader?tab=N).
+view_reader : TabId -> Effect<Flow, TabsError, TabsEnv>
+view_reader origin =
+  effect!
+    let st = ~now();
+    info_of(&st, origin)?;
+    let url = crate::reader::reader_href(origin);
+    let id = ~open(Some(origin), url.clone(), true);
+    ~view_cmd(id, url, true);
+    ~cmd(UiCmd::Select(id));
+    let next = ~now();
+    ~render(next);
+    Flow::Continue
+
+-- vwb:reader?tab=N: the edge runs Readability on N's page and answers
+-- ArticleFetched; an address with no tab gets the no-article page at once.
+reader_wanted : u64 -> String -> Effect<Flow, TabsError, TabsEnv>
+reader_wanted request uri = case crate::reader::reader_tab (&uri) of
+  Some origin -> sent (UiCmd::FetchArticle { tab = origin, request })
+  None -> sent (UiCmd::InternalPageResponse { request, html = crate::reader::reader_page "" None })
+
+-- Readability's verdict on the page `uri` the tab finished loading: the
+-- reader button follows it while the tab still shows that page (a verdict
+-- for a page the tab has left is dropped).
+readerable : TabId -> String -> bool -> Effect<Flow, TabsError, TabsEnv>
+readerable tab uri on =
+  effect!
+    let st = ~now();
+    let shown = st.tabs.get(&tab).is_some_and(|i| i.uri == uri);
+    ~reader_offered(shown, tab, uri, on)
+
+reader_offered : bool -> TabId -> String -> bool -> Effect<Flow, TabsError, TabsEnv>
+reader_offered shown tab uri on =
+  if shown
+    effect!
+      ~cmd(UiCmd::SetReaderable { tab, on });
+      ~info_on(crate::reader::offer_note(&uri, on))
+  else
+    succeed Flow::Continue
+
 -- Permissions (permissions.vlt).
 
 -- ResolvePermission denials for waiting requests.
@@ -2208,6 +2253,8 @@ internal_page : TabId -> u64 -> String -> Effect<Flow, TabsError, TabsEnv>
 internal_page tab request uri =
   if crate::pages::page_of (&uri) == Some (.to_string crate::pagetools::SOURCE_PAGE)
     source_wanted request uri
+  else if crate::pages::page_of (&uri) == Some (.to_string crate::reader::READER_PAGE)
+    reader_wanted request uri
   else
     internal_served tab request uri
 
@@ -2771,6 +2818,9 @@ handle event = case event of
   UiEvent::ZoomRequested id step -> zoom id step
   UiEvent::SourceRequested id -> view_source id
   UiEvent::SourceFetched { request, uri, source } -> sent (UiCmd::InternalPageResponse { request, html = crate::pagetools::source_page (&uri) source })
+  UiEvent::Readerable { tab, uri, on } -> readerable tab uri on
+  UiEvent::ReaderRequested id -> view_reader id
+  UiEvent::ArticleFetched { request, uri, article } -> sent (UiCmd::InternalPageResponse { request, html = crate::reader::reader_page (&uri) article })
   UiEvent::PermissionRequested { tab, nonce, uri, kinds } -> permission_requested tab nonce uri kinds
   UiEvent::PermissionAnswered { tab, nonce, allow, remember } -> permission_answered tab nonce allow remember
   UiEvent::SitePanelRequested id -> site_panel id
