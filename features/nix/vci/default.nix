@@ -31,6 +31,12 @@
 # provisioned here: the user places the key (docs/runbooks/updates.md §7). The statuses
 # are not required checks.
 #
+# `scan.enable` (#345, ADR-0011, off by default) adds a CVE scan of each deployed host vci
+# built (`scan.hosts`: common/fleet.nix role `vdeploy`): sbomnix and vulnxscan on the
+# toplevel, joined with CISA's KEV feed and common/ci/cve-allowlist.json, into
+# /var/lib/vci/scan/<sha>/<host>/{sbom.cdx.json,vulns.csv,summary.json}. The scanners' data
+# (grype's 3.5 GB database, vulnix's NVD cache) lives in /var/lib/vci/.cache.
+#
 # Runs as its own static user `vci`: allowed to use the Nix daemon (never trusted-users),
 # niced to idle CPU and I/O, memory-capped for the evaluations (`memoryMax`), file system
 # read-only except its state and the textfile directory. Builds run in the daemon's
@@ -66,6 +72,13 @@
   state = voltaic.fragments.vci.users.vci.home;
   restricted = lib.attrByPath ["features" "nixos" "users" "enable"] false config || cfg.restrictedNixUsers;
   minted = cfg.statusApp.privateKeyFile != null;
+  scan = cfg.scan.enable && cfg.scan.hosts != [];
+  # The scan's arguments (#345): every scanned host, the scanners by absolute path, the
+  # KEV feed; osv.dev only when asked for (ADR-0011).
+  scanArgs =
+    lib.concatMap (h: ["--scan-host" h]) cfg.scan.hosts
+    ++ ["--sbomnix" cfg.scan.sbomnix "--vulnxscan" cfg.scan.vulnxscan "--kev-url" cfg.scan.kevUrl]
+    ++ lib.optional cfg.scan.osv "--scan-osv";
   tokenDir = "/run/vci-token";
   mintedToken = "${tokenDir}/token";
   minter = [
@@ -119,7 +132,8 @@
     ++ lib.optional (!cfg.pulls) "--no-pulls"
     ++ lib.optionals (cfg.pullsUrl != null) ["--pulls-url" cfg.pullsUrl]
     ++ lib.optionals (cfg.statusTokenFile != null) ["--status-token-file" "%d/status-token"]
-    ++ lib.optionals minted ["--status-token-file" mintedToken];
+    ++ lib.optionals minted ["--status-token-file" mintedToken]
+    ++ lib.optionals scan scanArgs;
 in {
   imports = [../../monitoring/textfile-collector.nix];
 
@@ -226,6 +240,49 @@ in {
         description = "How often a new token is minted (GitHub's installation tokens last an hour).";
       };
     };
+    scan = {
+      enable = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Off by default (#345, ADR-0011). On, every commit vci builds also gets a CVE scan
+          of each host in `scan.hosts` that built: sbomnix (a CycloneDX SBOM) and vulnxscan
+          (grype and vulnix) on the toplevel, CISA's KEV feed, and the allowlist
+          common/ci/cve-allowlist.json at that commit. The files are in
+          /var/lib/vci/scan/<sha>/<host>/ (sbom.cdx.json, vulns.csv, summary.json). The scan
+          runs after every host is built, so it never delays a deploy. This is the one rollback:
+          `features.nix.vci.scan.enable = lib.mkForce false;`.
+        '';
+      };
+      hosts = mkOption {
+        type = types.listOf types.str;
+        default = builtins.filter (h: builtins.elem h cfg.hosts) (fleet.withRole "vdeploy");
+        defaultText = lib.literalExpression ''builtins.filter (h: builtins.elem h cfg.hosts) (fleet.withRole "vdeploy")'';
+        description = "The hosts whose toplevel is scanned: the deployed ones (common/fleet.nix role `vdeploy`) that vci builds.";
+      };
+      osv = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Also ask osv.dev (sends every package name and version off the host; false positives per its docs). Off (ADR-0011).";
+      };
+      kevUrl = mkOption {
+        type = types.str;
+        default = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
+        description = "CISA's Known Exploited Vulnerabilities feed (tests: a file:// URL).";
+      };
+      sbomnix = mkOption {
+        type = types.str;
+        default = "${pkgs.sbomnix}/bin/sbomnix";
+        defaultText = lib.literalExpression ''"''${pkgs.sbomnix}/bin/sbomnix"'';
+        description = "The SBOM generator (the VM test stubs it).";
+      };
+      vulnxscan = mkOption {
+        type = types.str;
+        default = "${pkgs.sbomnix}/bin/vulnxscan";
+        defaultText = lib.literalExpression ''"''${pkgs.sbomnix}/bin/vulnxscan"'';
+        description = "The scanner (the VM test stubs it). It runs vulnix and grype from the unit's PATH.";
+      };
+    };
     restrictedNixUsers = mkOption {
       type = types.bool;
       default = false;
@@ -296,7 +353,8 @@ in {
       wants = ["network-online.target"] ++ lib.optional minted "vci-token.service";
       after = ["network-online.target" "nix-daemon.socket" "systemd-tmpfiles-setup.service"] ++ lib.optional minted "vci-token.service";
       # `nix eval` of a git+file flake runs git itself, from PATH.
-      path = [pkgs.git];
+      # With the scan: vulnxscan runs vulnix and grype by name, and sbomnix runs nix.
+      path = [pkgs.git] ++ lib.optionals scan [config.nix.package pkgs.vulnix pkgs.grype];
       environment = {
         HOME = state;
         XDG_CACHE_HOME = "${state}/.cache";

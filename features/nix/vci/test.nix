@@ -64,6 +64,43 @@
     }
   '';
 
+  # Stub scanners (#345): sbomnix writes a CycloneDX document naming the out path;
+  # vulnxscan copies /srv/vulns.csv (the findings the test script wants) to its `-o`, or
+  # fails while /srv/scanner-broken exists. Both leave a mark in $TMPDIR, which vci points
+  # at its own state, never the host's /tmp.
+  stubSbomnix = pkgs.writeShellScript "sbomnix" ''
+    out=$1
+    shift
+    while [ $# -gt 0 ]; do
+      case $1 in
+      --cdx)
+        printf '{"bomFormat":"CycloneDX","specVersion":"1.5","metadata":{"component":{"name":"%s"}}}' "$out" >"$2"
+        shift 2
+        ;;
+      *) shift ;;
+      esac
+    done
+    touch "$TMPDIR/sbomnix-ran"
+  '';
+  stubVulnxscan = pkgs.writeShellScript "vulnxscan" ''
+    dest=
+    while [ $# -gt 0 ]; do
+      case $1 in
+      -o)
+        dest=$2
+        shift 2
+        ;;
+      *) shift ;;
+      esac
+    done
+    touch "$TMPDIR/vulnxscan-ran"
+    if [ -e /srv/scanner-broken ]; then
+      echo "stub: the scanner is broken" >&2
+      exit 1
+    fi
+    cp /srv/vulns.csv "$dest"
+  '';
+
   noNetworkCaches = {
     nix.settings = {
       substituters = lib.mkForce [];
@@ -90,6 +127,11 @@ in
           type = lib.types.bool;
           default = false;
         };
+        # The CVE scan (#345), switched in by the `vci-scan` specialisation.
+        options.vmtest.scan = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+        };
 
         config = {
           _module.args.settings = settingsFor "drakkar";
@@ -113,11 +155,25 @@ in
             # 10 GiB free) would keep it waiting. The switch check is kept, and tested.
             maxLoad = 100;
             minFreeMemory = "64M";
+            # The scan with stub scanners (no network, no grype database): alpha only, so
+            # an unscanned host is covered too.
+            scan = {
+              enable = config.vmtest.scan;
+              hosts = ["alpha"];
+              sbomnix = "${stubSbomnix}";
+              vulnxscan = "${stubVulnxscan}";
+              kevUrl = "file:///srv/kev.json";
+            };
           };
-          # The boot generation has no vci; the `vci` specialisation switches it in.
+          # The boot generation has no vci; the `vci` specialisation switches it in, and
+          # `vci-scan` switches in vci with the CVE scan (#345).
           systemd.services.vci.enable = config.vmtest.vci;
           specialisation = lib.mkIf (!config.vmtest.vci) {
             vci.configuration.vmtest.vci = true;
+            vci-scan.configuration.vmtest = {
+              vci = true;
+              scan = true;
+            };
           };
 
           # The test repository is root's; vci (another user) reads it.
@@ -144,6 +200,7 @@ in
 
     testScript = ''
       import json
+      import shlex
 
       prom = "/var/lib/prometheus-node-exporter-text/vci.prom"
 
@@ -324,5 +381,97 @@ in
           r = built(main3)
           t.assertEqual(sorted(x["result"] for x in r.values()), ["built", "built"])
           cache.succeed(as_vci("nix-store --store daemon -q --hash /run/current-system"))
+          # Without the scan, nothing is scanned.
+          cache.fail(f"test -e /var/lib/vci/scan/{main3}")
+
+      def put(path, text):
+          cache.succeed(f"printf %s {shlex.quote(text)} > {path}.new && mv {path}.new {path}")
+
+      def findings(rows):
+          head = '"vuln_id","url","package","version_local","severity","grype","vulnix"\n'
+          return head + "".join(f'"{i}","https://nvd.nist.gov/vuln/detail/{i}","{p}","1.0","{s}","1","0"\n' for (i, p, s) in rows)
+
+      def scanned(sha, host="alpha"):
+          built(sha)
+          return json.loads(cache.succeed(f"cat /var/lib/vci/scan/{sha}/{host}/summary.json"))
+
+      def allowlist(entries):
+          cache.succeed("mkdir -p /srv/work/common/ci")
+          put("/srv/work/common/ci/cve-allowlist.json", json.dumps({"schema": 1, "entries": entries}))
+
+      def pr_commit(msg):
+          cache.succeed(f"echo {shlex.quote(msg)} >> /srv/work/pr-log.txt")
+          sha = commit(msg)
+          git(f"push -q -f /srv/repo.git {sha}:refs/pull/3/head")
+          pulls([(3, sha, "Industrial/nixos-dotfiles")])
+          return sha
+
+      existing = ("CVE-2099-0002", "glibc", "5.0")
+      critical = ("CVE-2099-0003", "zlib", "9.8")
+
+      with subtest("the CVE scan, switched in live: main gets an SBOM and a report, never 'pass' without a baseline"):
+          put("/srv/kev.json", json.dumps({"vulnerabilities": [{"cveID": "CVE-2099-0001"}]}))
+          put("/srv/vulns.csv", findings([existing]))
+          cache.succeed(f"{base}/specialisation/vci-scan/bin/switch-to-configuration test")
+          cache.wait_for_unit("vci.service")
+          cache.wait_until_succeeds("systemctl show -p ExecStart --value vci | grep -q -- '--scan-host alpha'", timeout=60)
+          cache.succeed("echo scan > /srv/work/scan.txt")
+          main4 = commit("main 4: scanned")
+          git("push -q /srv/repo.git main")
+          s = scanned(main4)
+          t.assertEqual((s["schema"], s["ref"], s["host"], s["result"], s["kevFeed"], s["baseline"]), (1, "main", "alpha", "incomplete", True, None), s)
+          t.assertEqual(s["counts"], {"critical": 0, "high": 0, "medium": 1, "low": 0, "unknown": 0}, s)
+          out = cache.succeed("readlink -f /var/lib/vci/roots/main-alpha").strip()
+          t.assertEqual(s["out"], out)
+          t.assertIn(out, cache.succeed(f"cat /var/lib/vci/scan/{main4}/alpha/sbom.cdx.json"))
+          # Every file is readable by others (the operator, vposture), as the service user wrote it.
+          for f in ["sbom.cdx.json", "vulns.csv", "summary.json"]:
+              t.assertEqual(cache.succeed(f"stat -c %U /var/lib/vci/scan/{main4}/alpha/{f}").strip(), "vci")
+              cache.succeed(f"setpriv --reuid nobody --regid nogroup --clear-groups -- test -r /var/lib/vci/scan/{main4}/alpha/{f}")
+          # beta is built, not scanned; the scratch went to vci's state, not /tmp.
+          cache.fail(f"test -e /var/lib/vci/scan/{main4}/beta")
+          cache.succeed("test -e /var/lib/vci/tmp/sbomnix-ran && test -e /var/lib/vci/tmp/vulnxscan-ran")
+          cache.succeed("test -e /var/lib/vci/scan/main-alpha.json")
+          cache.succeed("journalctl -u vci -o cat | grep -q 'vci: scan main .* alpha: incomplete'")
+
+      with subtest("a PR that adds a critical CVE fails; allowlisted it passes; expired it fails again"):
+          git("checkout -q -b cve main")
+          put("/srv/vulns.csv", findings([existing, critical]))
+          cache.succeed("echo cve > /srv/work/cve.txt")
+          s = scanned(pr_commit("pr: adds a critical"))
+          t.assertEqual((s["ref"], s["result"], s["baseline"], s["new"]), ("pull/3", "fail", main4, 1), s)
+          t.assertEqual([(b["id"], b["package"]) for b in s["blocking"]], [("CVE-2099-0003", "zlib")], s)
+          allowlist([{"id": "CVE-2099-0003", "package": "zlib", "reason": "vm test", "expires": "2999-12-31"}])
+          s = scanned(pr_commit("pr: allowlisted"))
+          t.assertEqual((s["result"], s["allowlisted"], s["blocking"]), ("pass", 1, []), s)
+          allowlist([{"id": "CVE-2099-0003", "package": "zlib", "reason": "vm test", "expires": "2000-01-01"}])
+          s = scanned(pr_commit("pr: allowlist expired"))
+          t.assertEqual((s["result"], s["allowlisted"]), ("fail", 0), s)
+
+      with subtest("a feed or a scanner that is down is never clean"):
+          put("/srv/vulns.csv", findings([existing]))
+          cache.succeed("mv /srv/kev.json /srv/kev.json.off")
+          s = scanned(pr_commit("pr: the KEV feed is down"))
+          t.assertEqual((s["result"], s["kevFeed"]), ("incomplete", False), s)
+          cache.succeed("mv /srv/kev.json.off /srv/kev.json && touch /srv/scanner-broken")
+          s = scanned(pr_commit("pr: the scanner is broken"))
+          t.assertEqual(s["result"], "scan-failed", s)
+          t.assertIn("the scanner is broken", s["error"])
+          cache.succeed("rm /srv/scanner-broken")
+          git("checkout -q main")
+          pulls([])
+
+      with subtest("switched out of the scan live: vci goes on building, and scans nothing"):
+          cache.succeed(f"{base}/specialisation/vci/bin/switch-to-configuration test")
+          cache.wait_until_succeeds("! systemctl show -p ExecStart --value vci | grep -q -- '--scan-host'", timeout=60)
+          cache.wait_for_unit("vci.service")
+          cache.succeed("echo after > /srv/work/after.txt")
+          main5 = commit("main 5: not scanned")
+          git("push -q /srv/repo.git main")
+          r = built(main5)
+          t.assertEqual(r["alpha"]["result"], "built")
+          cache.fail(f"test -e /var/lib/vci/scan/{main5}")
+          # What the scan wrote stays.
+          cache.succeed(f"test -e /var/lib/vci/scan/{main4}/alpha/summary.json")
     '';
   }

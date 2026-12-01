@@ -31,12 +31,14 @@ import vdeploy::report::write_atomic
 import vdiff::closure::{both, resolve}
 import vdiff::report::diff
 import crate::common::VciError
-import crate::common::VciError::{Forge, Ledger}
+import crate::common::VciError::{Feed, Forge, Ledger}
 import crate::common::lifted
 import crate::refs::{Target, main_of, pulls_of, refspecs}
 import crate::report::{Built, Summary, metrics, record_json, record_of}
 import crate::gate::{Limits, available_of, busy_of, load_of}
 import nix_store_core::veval::{Key, Record, file_name, key_of, lock_spec, render, tree_spec}
+import std::collections::BTreeSet
+import crate::scan::{ALLOWLIST_PATH, Allow, Baseline, Finding, Scanned, allowlist_of, baseline_of, findings_of, kev_of, summary_json}
 
 export class Forge_
   main : &self -> Effect<Option<Target>, VciError, HNil>
@@ -61,6 +63,18 @@ export class Ledger_
 
 export class Status
   post : &self -> String -> String -> String -> String -> Effect<(), Never, HNil>
+
+-- The CVE scan (#345, scan.vlt): sbomnix and vulnxscan on a built out path,
+-- timed (the files land in `<state>/scan/<sha>/<host>/`); CISA's KEV feed;
+-- the allowlist at a commit; main's latest scan of a host (the baseline);
+-- writing a scan's summary.json; dropping old scans.
+export class Scan
+  run : &self -> String -> String -> String -> Effect<(Vec<Finding>, u64), (String, u64), HNil>
+  kev : &self -> Effect<BTreeSet<String>, VciError, HNil>
+  allowlist : &self -> String -> Effect<Result<Vec<Allow>, String>, Never, HNil>
+  baseline : &self -> String -> Effect<Option<Baseline>, Never, HNil>
+  save : &self -> Scanned -> Effect<(), Never, HNil>
+  prune : &self -> Effect<(), Never, HNil>
 
 
 -- Whether the host is too busy for a step now (gate.vlt), and why.
@@ -92,8 +106,14 @@ instance Clone StatusTool
 instance Clone GateTool
   clone : &self -> Self
   clone self = GateTool (Arc::clone (&self.0))
+
+export newtype ScanTool = ScanTool (export Arc<dyn Scan + Send + Sync>)
+
+instance Clone ScanTool
+  clone : &self -> Self
+  clone self = ScanTool (Arc::clone (&self.0))
 -- Everything vci needs, wired once at the edge.
-export data Caps { export forge ForgeTool, export nix NixTool, export store StoreTool, export ledger LedgerTool, export status StatusTool, export gate GateTool, export evals EvalsTool }
+export data Caps { export forge ForgeTool, export nix NixTool, export store StoreTool, export ledger LedgerTool, export status StatusTool, export gate GateTool, export evals EvalsTool, export scan ScanTool }
   deriving (Clone)
 
 -- ---------------------------------------------------------------- live
@@ -454,6 +474,157 @@ pruned_now dir =
     eprintln! \-> "vci: veval: dropped #{n} record(s) older than #{RETAIN_SECS / 86400} days"
   succeed (())
 
+-- ---------------------------------------------------------------- scan
+
+-- Live Scan (#345, ADR-0011): sbomnix and vulnxscan (vulnxscan runs vulnix
+-- and grype by name, from the unit's PATH), the KEV feed through curl, the
+-- allowlist with git from vci's clone, the files under `<state>/scan`. The
+-- scanners' scratch, and grype's database download, go under `<state>/tmp`:
+-- the host's /tmp is a 2 GiB tmpfs, and the database is 3.5 GB.
+export data LiveScan { export sbomnix String, export vulnxscan String, export curl String, export git String, export repo String, export state String, export kev_url String, export osv bool }
+  deriving (Debug, Clone)
+
+-- How long a commit's scan directory is kept (the baselines, main-<host>.json,
+-- are kept until main's next scan replaces them).
+export const SCAN_RETAIN_SECS : u64 = 604800
+
+export scan_root : &str -> String
+scan_root state = Path::new state |> .join "scan" |> .to_string_lossy () |> .to_string
+
+-- `<state>/scan/<sha>/<host>`: sbom.cdx.json, vulns.csv, summary.json.
+export scan_dir : &str -> &str -> &str -> String
+scan_dir state sha host = Path::new (&scan_root state) |> .join sha |> .join host |> .to_string_lossy () |> .to_string
+
+scratch_of : &str -> String
+scratch_of state = Path::new state |> .join "tmp" |> .to_string_lossy () |> .to_string
+
+-- sbomnix (the CycloneDX SBOM into `dir`, its CSV and SPDX into the scratch
+-- `work`), then vulnxscan on the store path (with an SBOM it would drop vulnix
+-- and the nixpkgs patch detection), osv.dev skipped unless asked for.
+export scan_cmds : &LiveScan -> &str -> &str -> &str -> (Cmd, Cmd)
+scan_cmds s out dir work =
+  env = .to_vec ([(.to_string "TMPDIR", scratch_of (&s.state))]) : Vec<(String, String)>
+  cdx = "#{dir}/sbom.cdx.json"
+  csv = "#{work}/sbom.csv"
+  spdx = "#{work}/sbom.spdx.json"
+  vulns = "#{dir}/vulns.csv"
+  sbom = Cmd { program = s.sbomnix.clone (), args = strs (&[out, "--cdx", cdx.as_str (), "--csv", csv.as_str (), "--spdx", spdx.as_str ()]), cwd = Some (work.to_string ()), env = env.clone () }
+  mut args = strs (&[out, "-o", vulns.as_str ()])
+  if !s.osv
+    args.push (.to_string "--skip-osv")
+  scan = Cmd { program = s.vulnxscan.clone (), args, cwd = Some (work.to_string ()), env }
+  (sbom, scan)
+
+prepared : &str -> &str -> &str -> Result<(), String>
+prepared dir work scratch =
+  fs::remove_dir_all work |> .ok
+  fs::remove_file (Path::new dir |> .join "vulns.csv") |> .ok
+  (fs::create_dir_all dir |> .map_err (\e -> "creating #{dir}: #{e}"))?
+  (fs::create_dir_all work |> .map_err (\e -> "creating #{work}: #{e}"))?
+  fs::create_dir_all scratch |> .map_err (\e -> "creating #{scratch}: #{e}")
+
+scan_started : LiveScan -> String -> String -> String -> Instant -> Effect<(Vec<Finding>, u64), (String, u64), HNil>
+scan_started s sha host out start =
+  dir = scan_dir (&s.state) (&sha) (&host)
+  work = Path::new (&dir) |> .join ".work" |> .to_string_lossy () |> .to_string
+  case prepared (&dir) (&work) (&scratch_of (&s.state)) of
+    Err e -> fail ((e, secs_since start))
+    Ok _ ->
+      (sbom, scan) = scan_cmds (&s) (&out) (&dir) (&work)
+      exec sbom |> .flat_map (move \_ -> exec scan) |> .map_err (move \e -> (e, secs_since start)) |> .flat_map (move \_ -> read_scan dir work start)
+
+read_scan : String -> String -> Instant -> Effect<(Vec<Finding>, u64), (String, u64), HNil>
+read_scan dir work start =
+  fs::remove_dir_all (&work) |> .ok
+  file = Path::new (&dir) |> .join "vulns.csv"
+  case fs::read_to_string (&file) |> .map_err (\e -> "reading #{file.display ()}: #{e}") |> .and_then (\t -> findings_of (&t)) of
+    Ok found -> succeed ((found, secs_since start))
+    Err e -> fail ((e, secs_since start))
+
+fetched_kev : LiveScan -> Effect<BTreeSet<String>, VciError, HNil>
+fetched_kev s =
+  c = cmd (&s.curl) (strs (&["--silent", "--show-error", "--fail", "--location", "--max-time", "120", "--header", "User-Agent: vci", s.kev_url.as_str ()]))
+  exec c |> .map_err (\e -> Feed (e)) |> .flat_map (\r -> lifted (kev_of (&r.stdout) |> .map_err (\e -> Feed (e))))
+
+-- The allowlist at `sha`, from vci's clone. A commit without the file has
+-- an empty list.
+allow_at : &LiveScan -> &str -> Result<Vec<Allow>, String>
+allow_at s sha =
+  spec = "#{sha}:#{ALLOWLIST_PATH}"
+  listed = (run (&cmd (&s.git) (strs (&["-C", s.repo.as_str (), "ls-tree", "--name-only", sha, "--", ALLOWLIST_PATH]))))?
+  if listed.stdout.trim ().is_empty ()
+    Ok (Vec::new ())
+  else
+    shown = (run (&cmd (&s.git) (strs (&["-C", s.repo.as_str (), "show", spec.as_str ()]))))?
+    allowlist_of (&shown.stdout)
+
+-- main's latest scan of a host, the baseline a scan is compared with.
+export baseline_file : &str -> &str -> std::path::PathBuf
+baseline_file state host = Path::new (&scan_root state) |> .join ("main-#{host}.json")
+
+-- summary.json into the commit's directory and, for a main scan that ran,
+-- the host's baseline. Never fails the step: a write that failed is logged.
+saved : LiveScan -> Scanned -> Effect<(), Never, HNil>
+saved s r =
+  dir = scan_dir (&s.state) (&r.sha) (&r.host)
+  file = Path::new (&dir) |> .join "summary.json"
+  text = summary_json (&r)
+  wrote_summary = fs::create_dir_all (&dir) |> .and_then (\_ -> write_atomic (&file) (&text))
+  if wrote_summary is Err e
+    eprintln! \-> "vci: scan: writing #{file.display ()}: #{e}"
+  if r.target == "main" && r.result != "scan-failed"
+    base = baseline_file (&s.state) (&r.host)
+    if write_atomic (&base) (&text) is Err e
+      eprintln! \-> "vci: scan: writing #{base.display ()}: #{e}"
+  succeed (())
+
+older_than : &fs::DirEntry -> u64 -> u64 -> bool
+older_than entry now keep =
+  modified = entry.metadata () |> .ok |> .and_then (\m -> m.modified () |> .ok) |> .and_then (\t -> t.duration_since std::time::UNIX_EPOCH |> .ok) |> .map (\d -> d.as_secs ()) |> .unwrap_or now
+  now.saturating_sub modified > keep
+
+-- The commit directories under `root` older than SCAN_RETAIN_SECS, removed.
+export pruned_scans : &str -> u64 -> usize
+pruned_scans root now =
+  case fs::read_dir root of
+    Err _ -> 0
+    Ok entries ->
+      old = entries |> .filter_map (\e -> e.ok ()) |> .filter (\e -> crate::refs::is_sha (&e.file_name ().to_string_lossy ()) && older_than e now SCAN_RETAIN_SECS) |> .collect : Vec<fs::DirEntry>
+      old |> .iter |> .filter (\e -> fs::remove_dir_all (e.path ()) |> .is_ok) |> .count
+
+scans_pruned : String -> Effect<(), Never, HNil>
+scans_pruned state =
+  n = pruned_scans (&scan_root (&state)) (now_secs ())
+  if n > 0
+    eprintln! \-> "vci: scan: dropped #{n} commit scan(s) older than #{SCAN_RETAIN_SECS / 86400} days"
+  succeed (())
+
+instance Scan LiveScan
+  run : &self -> String -> String -> String -> Effect<(Vec<Finding>, u64), (String, u64), HNil>
+  run self sha host out =
+    s = self.clone ()
+    suspend (move \-> scan_started s sha host out (Instant::now ()))
+  kev : &self -> Effect<BTreeSet<String>, VciError, HNil>
+  kev self =
+    s = self.clone ()
+    suspend (move \-> fetched_kev s)
+  allowlist : &self -> String -> Effect<Result<Vec<Allow>, String>, Never, HNil>
+  allowlist self sha =
+    s = self.clone ()
+    suspend (move \-> succeed (allow_at (&s) (&sha)))
+  baseline : &self -> String -> Effect<Option<Baseline>, Never, HNil>
+  baseline self host =
+    file = baseline_file (&self.state) (&host)
+    suspend (move \-> succeed (fs::read_to_string (&file) |> .ok |> .and_then (\t -> baseline_of (&t))))
+  save : &self -> Scanned -> Effect<(), Never, HNil>
+  save self r =
+    s = self.clone ()
+    suspend (move \-> saved s r)
+  prune : &self -> Effect<(), Never, HNil>
+  prune self =
+    state = self.state.clone ()
+    suspend (move \-> scans_pruned state)
+
 -- The live capabilities.
 export data Wiring
   { export git String
@@ -471,6 +642,7 @@ export data Wiring
   , export token_file Option<String>
   , export systemctl String
   , export limits Limits
+  , export scan LiveScan
   }
   deriving (Debug, Clone)
 
@@ -490,7 +662,8 @@ live w =
   status = StatusTool (Arc::new (LiveStatus { curl = w.curl.clone (), api = w.api.clone (), repo_slug = w.repo_slug.clone (), token_file = w.token_file.clone () }))
   gate = GateTool (Arc::new (LiveGate { systemctl = w.systemctl.clone (), limits = w.limits.clone () }))
   evals = EvalsTool (Arc::new (LiveEvals { git = w.git.clone (), nix = w.nix.clone (), repo = w.repo.clone (), dir = veval_dir (&w.state) }))
-  Caps { forge, nix, store, ledger, status, gate, evals }
+  scan = ScanTool (Arc::new (w.scan.clone ()))
+  Caps { forge, nix, store, ledger, status, gate, evals, scan }
 
 -- ---------------------------------------------------------------- scripted
 
@@ -512,6 +685,13 @@ export data Scripted
   , export log Arc<Mutex<Vec<String>>>
   , export evals Arc<Mutex<Vec<Record>>>
   , export no_key bool
+  , export findings Vec<Finding>
+  , export scan_broken Vec<String>
+  , export kev_down bool
+  , export kev Vec<String>
+  , export allow Vec<Allow>
+  , export allow_broken bool
+  , export scans Arc<Mutex<Vec<Scanned>>>
   }
   deriving (Clone, Default)
 
@@ -632,10 +812,53 @@ instance Status Scripted
     noted (&self.log) ("status #{crate::refs::short (&sha)} #{host} #{state}: #{description}")
     succeed (())
 
+-- A scripted scan: every host has `findings`, except a host in
+-- `scan_broken`, whose scanner fails; the KEV feed is `kev` (`kev_down`:
+-- it fails); the allowlist is `allow` (`allow_broken`: it does not parse);
+-- main's baseline is the latest main scan saved.
+instance Scan Scripted
+  run : &self -> String -> String -> String -> Effect<(Vec<Finding>, u64), (String, u64), HNil>
+  run self sha host out =
+    noted (&self.log) ("scan #{crate::refs::short (&sha)} #{host} #{out}")
+    if self.scan_broken.contains (&host)
+      fail ((.to_string "error: scripted scanner failure", 4))
+    else
+      succeed ((self.findings.clone (), 11))
+  kev : &self -> Effect<BTreeSet<String>, VciError, HNil>
+  kev self =
+    noted (&self.log) (.to_string "kev")
+    if self.kev_down
+      fail (Feed (.to_string "scripted: the KEV feed is down"))
+    else
+      succeed (self.kev.iter () |> .cloned |> .collect)
+  allowlist : &self -> String -> Effect<Result<Vec<Allow>, String>, Never, HNil>
+  allowlist self sha =
+    noted (&self.log) ("allowlist #{crate::refs::short (&sha)}")
+    if self.allow_broken
+      succeed (Err (.to_string "scripted: the allowlist is not JSON"))
+    else
+      succeed (Ok (self.allow.clone ()))
+  baseline : &self -> String -> Effect<Option<Baseline>, Never, HNil>
+  baseline self host =
+    latest = snapshot (&self.scans) |> .into_iter |> .rfind (\s -> s.target == "main" && s.host == host && s.result != "scan-failed")
+    succeed (latest |> .map (\s -> Baseline { sha = s.sha.clone (), keys = scripted_keys (&s) }))
+  save : &self -> Scanned -> Effect<(), Never, HNil>
+  save self r =
+    noted (&self.log) ("scanned #{crate::refs::short (&r.sha)} #{r.host} #{r.result}")
+    if self.scans.lock () is Ok held
+      mut v = held
+      v.push r
+    succeed (())
+  prune : &self -> Effect<(), Never, HNil>
+  prune self = succeed (())
+
+scripted_keys : &Scanned -> BTreeSet<(String, String)>
+scripted_keys s = s.marks.iter () |> .map (\m -> crate::scan::key_of (&m.finding)) |> .collect
+
 export scripted_caps : Scripted -> Caps
 scripted_caps w =
   a = Arc::new w
-  Caps { forge = ForgeTool (a.clone ()), nix = NixTool (a.clone ()), store = StoreTool (a.clone ()), ledger = LedgerTool (a.clone ()), status = StatusTool (a.clone ()), gate = GateTool (a.clone ()), evals = EvalsTool a }
+  Caps { forge = ForgeTool (a.clone ()), nix = NixTool (a.clone ()), store = StoreTool (a.clone ()), ledger = LedgerTool (a.clone ()), status = StatusTool (a.clone ()), gate = GateTool (a.clone ()), evals = EvalsTool (a.clone ()), scan = ScanTool a }
 
 test "a status body is GitHub's, and posting without a token file does nothing"
   body = status_body "success" "built in 3s" "vci/drakkar"
@@ -684,4 +907,41 @@ test "veval records: written world-readable under their key id, parsed back, and
   assert_eq! \-> pruned_records (&d) (now_secs ()) \-> 0
   assert_eq! \-> pruned_records (&d) (now_secs () + RETAIN_SECS + 60) \-> 1
   assert! \-> !(file.exists ())
+  fs::remove_dir_all (&dir) |> .ok
+
+test "scan commands: SBOM into the commit's directory, scratch elsewhere, osv.dev skipped by default"
+  s = LiveScan { sbomnix = .to_string "/s/sbomnix", vulnxscan = .to_string "/s/vulnxscan", curl = .to_string "curl", git = .to_string "git", repo = .to_string "/r", state = .to_string "/var/lib/vci", kev_url = crate::scan::KEV_URL.to_string (), osv = false }
+  (sbom, scan) = scan_cmds (&s) "/nix/store/x-host" "/var/lib/vci/scan/a/h" "/var/lib/vci/scan/a/h/.work"
+  assert_eq! \-> sbom.args \-> strs (&["/nix/store/x-host", "--cdx", "/var/lib/vci/scan/a/h/sbom.cdx.json", "--csv", "/var/lib/vci/scan/a/h/.work/sbom.csv", "--spdx", "/var/lib/vci/scan/a/h/.work/sbom.spdx.json"])
+  assert_eq! \-> scan.args \-> strs (&["/nix/store/x-host", "-o", "/var/lib/vci/scan/a/h/vulns.csv", "--skip-osv"])
+  assert_eq! \-> (sbom.env.clone (), scan.cwd.clone ()) \-> (.to_vec ([(.to_string "TMPDIR", .to_string "/var/lib/vci/tmp")]), Some (.to_string "/var/lib/vci/scan/a/h/.work"))
+  (_, with_osv) = scan_cmds (&LiveScan { osv = true, ...s.clone () }) "/o" "/d" "/w"
+  assert! \-> !(with_osv.args.contains (&.to_string "--skip-osv"))
+  assert_eq! \-> scan_dir "/var/lib/vci" "abc" "mimir" \-> .to_string "/var/lib/vci/scan/abc/mimir"
+
+test "scan files: summary.json per commit, main's baseline, old commits pruned"
+  dir = std::env::temp_dir () |> .join ("vci-scan-#{std::process::id ()}")
+  fs::remove_dir_all (&dir) |> .ok
+  state = dir.to_string_lossy () |> .to_string
+  s = LiveScan { sbomnix = .to_string "sbomnix", vulnxscan = .to_string "vulnxscan", curl = .to_string "curl", git = .to_string "git", repo = .to_string "/r", state = state.clone (), kev_url = .to_string "file:///k", osv = false }
+  f = Finding { id = .to_string "CVE-1", package = .to_string "zlib", version = .to_string "1", severity = Some 98 }
+  m = crate::scan::Marked { finding = f, kev = false, allowlisted = false, new = false }
+  r = Scanned { sha = "a".repeat 40, target = .to_string "main", host = .to_string "mimir", out = .to_string "/nix/store/x", result = .to_string "incomplete", error = String::new (), scan_secs = 3, kev_known = true, baseline = None, allow_error = None, marks = .to_vec ([m]), at = 1 }
+  id_effect::testing::run_test (saved (s.clone ()) (r.clone ())) |> .into_result |> .ok
+  summary = Path::new (&scan_dir (&state) (&r.sha) "mimir") |> .join "summary.json"
+  assert! \-> summary.exists ()
+  base = fs::read_to_string (baseline_file (&state) "mimir") |> .ok |> .and_then (\t -> baseline_of (&t))
+  assert_eq! \-> base |> .map (\b -> (b.sha, b.keys.len ())) \-> Some (("a".repeat 40, 1))
+  -- A PR's scan, or a main scan that failed, never becomes the baseline.
+  pr = Scanned { sha = "b".repeat 40, target = .to_string "pull/3", ...r.clone () }
+  id_effect::testing::run_test (saved (s.clone ()) pr) |> .into_result |> .ok
+  bad = Scanned { sha = "c".repeat 40, result = .to_string "scan-failed", ...r.clone () }
+  id_effect::testing::run_test (saved (s.clone ()) bad) |> .into_result |> .ok
+  again = fs::read_to_string (baseline_file (&state) "mimir") |> .ok |> .and_then (\t -> baseline_of (&t)) |> .map (\b -> b.sha)
+  assert_eq! \-> again \-> Some ("a".repeat 40)
+  -- Fresh: kept. A week and a minute on: the three commit directories go, the baseline stays.
+  root = scan_root (&state)
+  assert_eq! \-> pruned_scans (&root) (now_secs ()) \-> 0
+  assert_eq! \-> pruned_scans (&root) (now_secs () + SCAN_RETAIN_SECS + 60) \-> 3
+  assert! \-> baseline_file (&state) "mimir" |> .exists
   fs::remove_dir_all (&dir) |> .ok

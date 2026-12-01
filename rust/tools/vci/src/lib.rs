@@ -11,7 +11,7 @@
 //! error), `refs` (the pure core: which commit next, which roots go),
 //! `report` (the ledger, the metrics, the status text), `caps` (the
 //! capabilities, live and scripted), `agent` (one step and the daemon),
-//! `cli` and `app`.
+//! `scan` (the CVE scan's pure core, #345), `cli` and `app`.
 
 // Lints on the *shape* of Voltaic's emitted Rust, not on decisions in the
 // source (the same set as rust/tools/vdeploy).
@@ -40,6 +40,7 @@ macro_rules! voltaic {
 
 voltaic!(common);
 voltaic!(gate);
+voltaic!(scan);
 voltaic!(refs);
 voltaic!(report);
 voltaic!(caps);

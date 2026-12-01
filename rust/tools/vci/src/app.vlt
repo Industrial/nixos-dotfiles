@@ -6,18 +6,18 @@
 
 import id_effect::{Effect, HNil, effect, fail}
 import crate::agent::{Settings, daemon, own_first, step}
-import crate::caps::{Caps, Wiring, live}
+import crate::caps::{Caps, LiveScan, Wiring, live}
 import crate::cli::{Options, USAGE, parse_args}
 import crate::common::VciError
 import crate::common::VciError::Usage
 import crate::gate::Limits
 
 export wiring_of : &Options -> Wiring
-wiring_of o = Wiring { git = o.git.clone (), curl = o.curl.clone (), nix = o.nix.clone (), repo = o.repo.clone (), url = o.url.clone (), branch = o.branch.clone (), pulls_url = o.pulls_url.clone (), repo_slug = o.repo_slug.clone (), state = o.state_dir.clone (), textfile_dir = o.textfile_dir.clone (), db = o.db.clone (), api = o.api.clone (), token_file = o.token_file.clone (), systemctl = o.systemctl.clone (), limits = Limits { max_load = o.max_load, min_free = o.min_free } }
+wiring_of o = Wiring { git = o.git.clone (), curl = o.curl.clone (), nix = o.nix.clone (), repo = o.repo.clone (), url = o.url.clone (), branch = o.branch.clone (), pulls_url = o.pulls_url.clone (), repo_slug = o.repo_slug.clone (), state = o.state_dir.clone (), textfile_dir = o.textfile_dir.clone (), db = o.db.clone (), api = o.api.clone (), token_file = o.token_file.clone (), systemctl = o.systemctl.clone (), limits = Limits { max_load = o.max_load, min_free = o.min_free }, scan = LiveScan { sbomnix = o.sbomnix.clone (), vulnxscan = o.vulnxscan.clone (), curl = o.curl.clone (), git = o.git.clone (), repo = o.repo.clone (), state = o.state_dir.clone (), kev_url = o.kev_url.clone (), osv = o.scan_osv } }
 
 -- The hosts in build order: `--own-host` first (GH-287).
 export settings_of : &Options -> Settings
-settings_of o = Settings { hosts = own_first (&o.hosts) (o.own_host.as_deref ()), interval = o.interval }
+settings_of o = Settings { hosts = own_first (&o.hosts) (o.own_host.as_deref ()), interval = o.interval, scan_hosts = o.scan_hosts.clone () }
 
 -- The program for parsed options (or the usage error).
 export program : Result<Options, String> -> Effect<(), VciError, HNil>
@@ -59,7 +59,7 @@ test "the options become the live wiring and the settings"
   o = parse_args (&[.to_string "--host", .to_string "a", .to_string "--host", .to_string "b", .to_string "--state-dir", .to_string "/s", .to_string "--interval", .to_string "30"]) |> .expect "options"
   w = wiring_of (&o)
   assert_eq! \-> (w.state.as_str (), w.token_file.clone (), crate::caps::roots_dir (&w.state)) \-> ("/s", None, .to_string "/s/roots")
-  assert_eq! \-> settings_of (&o) \-> Settings { hosts = .to_vec ([.to_string "a", .to_string "b"]), interval = 30 }
+  assert_eq! \-> settings_of (&o) \-> Settings { hosts = .to_vec ([.to_string "a", .to_string "b"]), interval = 30, scan_hosts = Vec::new () }
   -- The host vci runs on is built first (GH-287).
   own = Options { own_host = Some (.to_string "b"), ...o.clone () }
-  assert_eq! \-> settings_of (&own) \-> Settings { hosts = .to_vec ([.to_string "b", .to_string "a"]), interval = 30 }
+  assert_eq! \-> settings_of (&own) \-> Settings { hosts = .to_vec ([.to_string "b", .to_string "a"]), interval = 30, scan_hosts = Vec::new () }

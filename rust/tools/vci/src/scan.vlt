@@ -1,0 +1,509 @@
+-- The CVE scan of a built host (#345, ADR-0011): the pure core. Nothing here
+-- runs anything; caps.vlt runs sbomnix and vulnxscan and fetches the feeds,
+-- agent.vlt decides when.
+--
+-- A scan of (commit, host) is vulnxscan's findings, one per (CVE id,
+-- package), each marked:
+--
+--   kev          the CVE is in CISA's Known Exploited Vulnerabilities feed;
+--   allowlisted  common/ci/cve-allowlist.json (read from the commit being
+--                built) names the exact (CVE id, package), and the entry's
+--                `expires` date is today or later;
+--   new          main's latest scan of the same host does not have it.
+--
+-- The verdict: `fail` when a new finding that is not allowlisted is in KEV or
+-- has CVSS 9.0 or more; otherwise `incomplete` when something needed was
+-- missing (the KEV feed, main's baseline, a readable allowlist), never `pass`;
+-- otherwise `pass`. A scanner that failed is `scan-failed`. Existing findings
+-- are reported, never blocking.
+
+import std::collections::{BTreeMap, BTreeSet}
+import serde_json::{Map, Value}
+import crate::refs::short
+import crate::report::took
+
+-- One finding: a CVE in a package (vulnxscan's `vuln_id`, `package`,
+-- `version_local` and `severity` columns). CVSS in tenths (9.8 is 98), so
+-- the record stays Eq.
+export data Finding { export id String, export package String, export version String, export severity Option<u32> }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- One allowlist entry: an accepted (CVE id, package), why, and until when
+-- (YYYY-MM-DD, inclusive).
+export data Allow { export id String, export package String, export reason String, export expires String }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- A finding with what vci knows about it.
+export data Marked { export finding Finding, export kev bool, export allowlisted bool, export new bool }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- main's latest scan of a host: its commit and every finding's (CVE id,
+-- package), allowlisted or not.
+export data Baseline { export sha String, export keys BTreeSet<(String, String)> }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- One host's scan at one commit.
+export data Scanned
+  { export sha String
+  , export target String
+  , export host String
+  , export out String
+  , export result String
+  , export error String
+  , export scan_secs u64
+  , export kev_known bool
+  , export baseline Option<String>
+  , export allow_error Option<String>
+  , export marks Vec<Marked>
+  , export at u64
+  }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export const SCAN_SCHEMA : u64 = 1
+
+-- CVSS 9.0 and up is critical.
+export const CRITICAL : u32 = 90
+
+-- The severity bands, in a fixed order (summary.json, the metric labels).
+export const BANDS : [&str; 5] = ["critical", "high", "medium", "low", "unknown"]
+
+-- The verdicts, in a fixed order.
+export const VERDICTS : [&str; 4] = ["pass", "fail", "incomplete", "scan-failed"]
+
+-- CISA's KEV feed.
+export const KEV_URL : &str = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+
+-- Where the allowlist lives in the repository.
+export const ALLOWLIST_PATH : &str = "common/ci/cve-allowlist.json"
+
+-- ---------------------------------------------------------------- parsing
+
+-- CSV (RFC 4180: quoted fields, doubled quotes, CRLF or LF) as rows of
+-- fields. vulnxscan quotes every field; descriptions and URLs hold commas.
+export rows_of : &str -> Vec<Vec<String>>
+rows_of text =
+  mut rows = Vec::new () : Vec<Vec<String>>
+  mut row = Vec::new () : Vec<String>
+  mut field = String::new ()
+  mut quoted = false
+  mut chars = text.chars () |> .peekable
+  while chars.next () is Some c
+    if quoted
+      if c == '"'
+        if chars.peek () == Some (&'"')
+          field.push '"'
+          chars.next ()
+        else
+          quoted := false
+      else
+        field.push c
+    else if c == '"'
+      quoted := true
+    else if c == ','
+      row.push (field.clone ())
+      field.clear ()
+    else if c == '\n'
+      row.push (field.clone ())
+      field.clear ()
+      rows.push (row.clone ())
+      row.clear ()
+    else if c != '\r'
+      field.push c
+  if !field.is_empty () || !row.is_empty ()
+    row.push field
+    rows.push row
+  rows
+
+-- A CVSS score in tenths: "9.8" is 98, "7" is 70. Not a score: None.
+export tenths_of : &str -> Option<u32>
+tenths_of s =
+  t = s.trim ()
+  whole = t.split '.' |> .next |> .unwrap_or ""
+  frac = t.split '.' |> .nth 1 |> .unwrap_or ""
+  whole_digits = whole.chars () |> .all (\c -> c.is_ascii_digit ())
+  frac_digits = frac.chars () |> .all (\c -> c.is_ascii_digit ())
+  parts = t.split '.' |> .count
+  digits = !whole.is_empty () && whole_digits && frac_digits && parts <= 2
+  w = (whole.parse () : Result<u32, std::num::ParseIntError>) |> .ok |> .filter (\_ -> digits)
+  d = frac.chars () |> .next |> .and_then (\c -> c.to_digit 10) |> .unwrap_or 0
+  w |> .map (\n -> n * 10 + d)
+
+-- A score's band.
+export band_of : Option<u32> -> &'static str
+band_of s =
+  case s of
+    Some n ->
+      if n >= CRITICAL
+        "critical"
+      else if n >= 70
+        "high"
+      else if n >= 40
+        "medium"
+      else if n >= 1
+        "low"
+      else
+        "unknown"
+    None -> "unknown"
+
+column : &[String] -> &str -> Result<usize, String>
+column head name =
+  head.iter () |> .position (\h -> h == name) |> .ok_or ("vulns.csv has no #{name} column")
+
+cell : &[String] -> Option<usize> -> String
+cell row i =
+  case i of
+    Some n -> row.get n |> .cloned |> .unwrap_or_default
+    None -> String::new ()
+
+-- vulnxscan's vulns.csv as findings, one per (CVE id, package): a package in
+-- two versions, or found by two scanners, is one finding with the higher
+-- score. The order is by CVE id, then package.
+export findings_of : &str -> Result<Vec<Finding>, String>
+findings_of text =
+  rows = rows_of text
+  case rows.split_first () of
+    None -> Err (.to_string "vulns.csv is empty: not even a header")
+    Some (head, body) ->
+      id_at = (column head "vuln_id")?
+      package_at = (column head "package")?
+      version_at = column head "version_local" |> .or_else (\_ -> column head "version") |> .ok
+      severity_at = column head "severity" |> .ok
+      mut by = BTreeMap::new () : BTreeMap<(String, String), Finding>
+      for r in body
+        id = cell r (Some id_at)
+        if !id.is_empty ()
+          f = Finding { id, package = cell r (Some package_at), version = cell r version_at, severity = tenths_of (&cell r severity_at) }
+          key = (f.id.clone (), f.package.clone ())
+          higher = by.get (&key) |> .map (\old -> f.severity > old.severity) |> .unwrap_or true
+          if higher
+            by.insert key f
+      Ok (by.into_values () |> .collect)
+
+text_of : &Value -> &str -> Result<String, String>
+text_of v key =
+  v.get key |> .and_then (\x -> x.as_str ()) |> .map (\s -> s.trim () |> .to_string) |> .filter (\s -> !s.is_empty ()) |> .ok_or ("an allowlist entry has no #{key}")
+
+date_char : (usize, char) -> bool
+date_char p =
+  if p.0 == 4 || p.0 == 7
+    p.1 == '-'
+  else
+    p.1.is_ascii_digit ()
+
+-- A YYYY-MM-DD date.
+export is_date : &str -> bool
+is_date s = s.len () == 10 && (s.chars () |> .enumerate |> .all (\p -> date_char p))
+
+allow_of : &Value -> Result<Allow, String>
+allow_of e =
+  id = (text_of e "id")?
+  package = (text_of e "package")?
+  reason = (text_of e "reason")?
+  expires = (text_of e "expires")?
+  if is_date (&expires)
+    Ok (Allow { id, package, reason, expires })
+  else
+    Err "the allowlist entry for #{id} expires on #{expires}: not a YYYY-MM-DD date"
+
+-- The allowlist (`{"schema": 1, "entries": [...]}`). Every entry needs an
+-- id, a package, a reason and an expiry; one that has not is an error for
+-- the whole file, so a typo never silently suppresses (or fails to).
+export allowlist_of : &str -> Result<Vec<Allow>, String>
+allowlist_of text =
+  v = (serde_json::from_str text |> .map_err (\e -> "the allowlist is not JSON: #{e}"))? : Value
+  schema = v.get "schema" |> .and_then (\s -> s.as_u64 ())
+  if schema != Some 1
+    Err (.to_string "the allowlist is not schema 1")
+  else
+    case v.get "entries" |> .and_then (\e -> e.as_array ()) of
+      None -> Err (.to_string "the allowlist has no entries array")
+      Some entries ->
+        mut out = Vec::new () : Vec<Allow>
+        for e in entries
+          out.push ((allow_of e)?)
+        Ok out
+
+-- The entries still in force on `today` (YYYY-MM-DD): an entry suppresses
+-- through its `expires` day, and not after it.
+export active : &[Allow] -> &str -> Vec<Allow>
+active entries today =
+  entries.iter () |> .filter (\a -> a.expires.as_str () >= today) |> .cloned |> .collect
+
+-- The CVE ids in CISA's KEV feed (`vulnerabilities[].cveID`). A feed that
+-- lists nothing is broken, not reassuring.
+export kev_of : &str -> Result<BTreeSet<String>, String>
+kev_of text =
+  v = (serde_json::from_str text |> .map_err (\e -> "the KEV feed is not JSON: #{e}"))? : Value
+  case v.get "vulnerabilities" |> .and_then (\x -> x.as_array ()) of
+    None -> Err (.to_string "the KEV feed has no vulnerabilities array")
+    Some xs ->
+      ids = xs.iter () |> .filter_map (\x -> x.get "cveID" |> .and_then (\c -> c.as_str ()) |> .map (\c -> c.to_string ())) |> .collect : BTreeSet<String>
+      if ids.is_empty ()
+        Err (.to_string "the KEV feed lists no CVE")
+      else
+        Ok ids
+
+pad2 : u64 -> String
+pad2 n =
+  if n < 10
+    "0#{n}"
+  else
+    "#{n}"
+
+-- The UTC date (YYYY-MM-DD) of a Unix time (days to civil, H. Hinnant).
+export date_of : u64 -> String
+date_of secs =
+  z = secs / 86400 + 719468
+  era = z / 146097
+  doe = z - era * 146097
+  yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  mp = (5 * doy + 2) / 153
+  d = doy - (153 * mp + 2) / 5 + 1
+  m = if mp < 10
+    mp + 3
+  else
+    mp - 9
+  y = if m <= 2
+    yoe + era * 400 + 1
+  else
+    yoe + era * 400
+  "#{y}-#{pad2 m}-#{pad2 d}"
+
+-- ---------------------------------------------------------------- judging
+
+-- The (CVE id, package) of a finding: what "new against main" compares.
+export key_of : &Finding -> (String, String)
+key_of f = (f.id.clone (), f.package.clone ())
+
+marked : Finding -> &Option<BTreeSet<String>> -> &[Allow] -> &Option<BTreeSet<(String, String)>> -> Marked
+marked f kev allow baseline =
+  in_kev = kev |> .as_ref |> .map (\k -> k.contains (&f.id)) |> .unwrap_or false
+  allowed = allow.iter () |> .any (\a -> a.id == f.id && a.package == f.package)
+  key = key_of (&f)
+  new = baseline |> .as_ref |> .map (\b -> !(b.contains (&key))) |> .unwrap_or false
+  Marked { finding = f, kev = in_kev, allowlisted = allowed, new }
+
+-- The findings marked: KEV (when the feed was read), allowlisted (by the
+-- entries in force), new (when main has a baseline).
+export judged : Vec<Finding> -> &Option<BTreeSet<String>> -> &[Allow] -> &Option<BTreeSet<(String, String)>> -> Vec<Marked>
+judged findings kev allow baseline =
+  findings |> .into_iter |> .map (\f -> marked f kev allow baseline) |> .collect
+
+-- A finding that fails the check: new, not allowlisted, and known exploited
+-- or critical.
+export blocking : &Marked -> bool
+blocking m = m.new && !m.allowlisted && (m.kev || (m.finding.severity |> .map (\s -> s >= CRITICAL) |> .unwrap_or false))
+
+-- The verdict for the marked findings.
+export verdict_of : &[Marked] -> bool -> bool -> bool -> &'static str
+verdict_of marks kev_known baseline_known allow_ok =
+  if marks.iter () |> .any (\m -> blocking m)
+    "fail"
+  else if !kev_known || !baseline_known || !allow_ok
+    "incomplete"
+  else
+    "pass"
+
+-- The findings in force (not allowlisted) per band, in BANDS order.
+export counts_of : &[Marked] -> Vec<(&'static str, u64)>
+counts_of marks =
+  BANDS.iter () |> .map (\b -> (*b, count (marks.iter () |> .filter (\m -> !m.allowlisted && band_of m.finding.severity == *b)))) |> .collect
+
+count : given <I: Iterator> I -> u64
+count it = u64::try_from (it.count ()) |> .unwrap_or u64::MAX
+
+-- ---------------------------------------------------------------- summary.json
+
+object : Vec<(&str, Value)> -> Value
+object fields =
+  mut m = Map::new ()
+  for f in fields
+    (k, v) = f
+    m.insert (k.to_string ()) v
+  Value::Object m
+
+severity_json : Option<u32> -> Value
+severity_json s =
+  case s of
+    Some n -> Value::from (f64::from n / 10.0)
+    None -> Value::Null
+
+finding_json : &Marked -> Value
+finding_json m = object (.to_vec ([("id", Value::from (m.finding.id.clone ())), ("package", Value::from (m.finding.package.clone ())), ("version", Value::from (m.finding.version.clone ())), ("severity", severity_json m.finding.severity), ("band", Value::from (band_of m.finding.severity)), ("kev", Value::from m.kev), ("allowlisted", Value::from m.allowlisted), ("new", Value::from m.new)]))
+
+opt_text : &Option<String> -> Value
+opt_text v =
+  case v of
+    Some s -> Value::from (s.clone ())
+    None -> Value::Null
+
+-- summary.json (schema 1; documented in the README): the verdict, the counts
+-- per band of the findings in force, the KEV, allowlisted and new counts,
+-- the blocking findings, and every finding marked.
+export summary_json : &Scanned -> String
+summary_json s =
+  counts = counts_of (&s.marks) |> .into_iter |> .map (\c -> (c.0, Value::from c.1)) |> .collect : Vec<(&str, Value)>
+  in_force = s.marks.iter () |> .filter (\m -> !m.allowlisted) |> .collect : Vec<&Marked>
+  blocked = s.marks.iter () |> .filter (\m -> blocking m) |> .map (\m -> finding_json m) |> .collect : Vec<Value>
+  all = s.marks.iter () |> .map (\m -> finding_json m) |> .collect : Vec<Value>
+  v = object (.to_vec ([("schema", Value::from SCAN_SCHEMA), ("sha", Value::from (s.sha.clone ())), ("ref", Value::from (s.target.clone ())), ("host", Value::from (s.host.clone ())), ("out", Value::from (s.out.clone ())), ("result", Value::from (s.result.clone ())), ("error", Value::from (s.error.clone ())), ("scanSeconds", Value::from s.scan_secs), ("at", Value::from s.at), ("kevFeed", Value::from s.kev_known), ("baseline", opt_text (&s.baseline)), ("allowlistError", opt_text (&s.allow_error)), ("counts", object counts), ("kev", Value::from (count (in_force.iter () |> .filter (\m -> m.kev)))), ("allowlisted", Value::from (count (s.marks.iter () |> .filter (\m -> m.allowlisted)))), ("new", Value::from (count (in_force.iter () |> .filter (\m -> m.new)))), ("blocking", Value::Array blocked), ("findings", Value::Array all)]))
+  v.to_string ()
+
+-- A summary read back: its commit and every finding's (CVE id, package),
+-- allowlisted or not (main's baseline). Not a schema-1 scan, or a scan that
+-- failed: None.
+export baseline_of : &str -> Option<Baseline>
+baseline_of text =
+  v = serde_json::from_str text |> .ok : Option<Value>
+  v |> .as_ref |> .and_then (\v -> baseline_in v)
+
+baseline_in : &Value -> Option<Baseline>
+baseline_in v =
+  schema = v.get "schema" |> .and_then (\s -> s.as_u64 ())
+  result = v.get "result" |> .and_then (\r -> r.as_str ()) |> .unwrap_or ""
+  sha = v.get "sha" |> .and_then (\s -> s.as_str ()) |> .map (\s -> s.to_string ())
+  findings = v.get "findings" |> .and_then (\f -> f.as_array ())
+  if schema != Some SCAN_SCHEMA || result == "scan-failed"
+    None
+  else
+    sha |> .zip findings |> .map (\p -> Baseline { sha = p.0, keys = p.1.iter () |> .filter_map (\f -> pair_of f) |> .collect })
+
+pair_of : &Value -> Option<(String, String)>
+pair_of f =
+  id = f.get "id" |> .and_then (\x -> x.as_str ())
+  package = f.get "package" |> .and_then (\x -> x.as_str ())
+  id |> .zip package |> .map (\p -> (p.0.to_string (), p.1.to_string ()))
+
+-- The journal line for a scan.
+export scan_line : &Scanned -> String
+scan_line s =
+  crit = s.marks.iter () |> .filter (\m -> !m.allowlisted && band_of m.finding.severity == "critical") |> .count
+  kev = s.marks.iter () |> .filter (\m -> !m.allowlisted && m.kev) |> .count
+  new = s.marks.iter () |> .filter (\m -> !m.allowlisted && m.new) |> .count
+  blocked = s.marks.iter () |> .filter (\m -> blocking m) |> .map (\m -> "#{m.finding.id} (#{m.finding.package})") |> .collect : Vec<String>
+  head = "vci: scan #{s.target} #{short (&s.sha)} #{s.host}: #{s.result} (#{s.marks.len ()} findings, #{crit} critical, #{kev} KEV, #{new} new; scan #{took s.scan_secs})"
+  if !blocked.is_empty ()
+    "#{head}: blocking #{blocked.join ", "}"
+  else if !s.error.is_empty ()
+    "#{head}: #{s.error.lines () |> .last |> .unwrap_or ""}"
+  else
+    head
+
+-- ---------------------------------------------------------------- tests
+
+#[cfg(test)]
+finding : &str -> &str -> Option<u32> -> Finding
+finding id package severity = Finding { id = id.to_string (), package = package.to_string (), version = .to_string "1.0", severity }
+
+#[cfg(test)]
+allow : &str -> &str -> &str -> Allow
+allow id package expires = Allow { id = id.to_string (), package = package.to_string (), reason = .to_string "accepted", expires = expires.to_string () }
+
+#[cfg(test)]
+keys : &[(&str, &str)] -> Option<BTreeSet<(String, String)>>
+keys xs = Some (xs.iter () |> .map (\p -> (p.0.to_string (), p.1.to_string ())) |> .collect)
+
+#[cfg(test)]
+kev_set : &[&str] -> Option<BTreeSet<String>>
+kev_set xs = Some (xs.iter () |> .map (\s -> s.to_string ()) |> .collect)
+
+test "CSV: quoted fields, doubled quotes, commas and CRLF"
+  rows = rows_of "a,\"b,c\",\"say \"\"hi\"\"\"\r\nx,,z\n"
+  want = .to_vec ([.to_vec ([.to_string "a", .to_string "b,c", .to_string "say \"hi\""]), .to_vec ([.to_string "x", String::new (), .to_string "z"])]) : Vec<Vec<String>>
+  assert_eq! \-> rows \-> want
+  assert_eq! \-> rows_of "last,line" \-> .to_vec ([.to_vec ([.to_string "last", .to_string "line"])])
+
+test "scores in tenths, and their bands"
+  assert_eq! \-> (tenths_of "9.8", tenths_of "7", tenths_of " 4.0 ", tenths_of "", tenths_of "n/a", tenths_of "1.2.3") \-> (Some 98, Some 70, Some 40, None, None, None)
+  assert_eq! \-> (band_of (Some 90), band_of (Some 89), band_of (Some 40), band_of (Some 1), band_of (Some 0), band_of None) \-> ("critical", "high", "medium", "low", "unknown", "unknown")
+
+test "vulns.csv: one finding per (CVE, package), the higher score kept"
+  csv = "\"vuln_id\",\"url\",\"package\",\"version_local\",\"severity\",\"grype\"\n\"CVE-1\",\"https://x/a,b\",\"zlib\",\"1.3\",\"5.3\",\"1\"\n\"CVE-1\",\"u\",\"zlib\",\"1.2\",\"9.8\",\"1\"\n\"CVE-2\",\"u\",\"glibc\",\"2.42\",\"\",\"1\"\n"
+  fs = findings_of csv |> .expect "findings"
+  assert_eq! \-> fs \-> .to_vec ([Finding { id = .to_string "CVE-1", package = .to_string "zlib", version = .to_string "1.2", severity = Some 98 }, Finding { id = .to_string "CVE-2", package = .to_string "glibc", version = .to_string "2.42", severity = None }])
+  assert! \-> findings_of "\"package\"\n\"zlib\"\n" |> .err |> .map (\e -> e.contains "vuln_id") |> .unwrap_or false
+  assert! \-> findings_of "" |> .is_err
+  assert_eq! \-> findings_of "\"vuln_id\",\"package\"\n" \-> Ok (Vec::new ())
+
+test "the allowlist: every field required, expiry a date, expired entries out of force"
+  ok = "{\"schema\":1,\"entries\":[{\"id\":\"CVE-1\",\"package\":\"zlib\",\"reason\":\"not reachable\",\"expires\":\"2026-12-31\"}]}"
+  assert_eq! \-> allowlist_of ok \-> Ok (.to_vec ([Allow { id = .to_string "CVE-1", package = .to_string "zlib", reason = .to_string "not reachable", expires = .to_string "2026-12-31" }]))
+  assert! \-> allowlist_of "{\"schema\":1,\"entries\":[{\"id\":\"CVE-1\",\"package\":\"zlib\",\"expires\":\"2026-12-31\"}]}" |> .err |> .map (\e -> e.contains "reason") |> .unwrap_or false
+  assert! \-> allowlist_of "{\"schema\":1,\"entries\":[{\"id\":\"CVE-1\",\"package\":\"zlib\",\"reason\":\"r\",\"expires\":\"soon\"}]}" |> .is_err
+  assert! \-> allowlist_of "{\"schema\":2,\"entries\":[]}" |> .is_err
+  assert_eq! \-> allowlist_of "{\"schema\":1,\"entries\":[]}" \-> Ok (Vec::new ())
+  es = .to_vec ([allow "CVE-1" "zlib" "2026-12-01", allow "CVE-2" "zlib" "2026-11-30"]) : Vec<Allow>
+  assert_eq! \-> active (&es) "2026-12-01" \-> .to_vec ([allow "CVE-1" "zlib" "2026-12-01"])
+  assert! \-> active (&es) "2026-12-02" |> .is_empty
+
+test "dates: Unix time to UTC YYYY-MM-DD"
+  assert_eq! \-> (date_of 0, date_of 951782400, date_of 1796083200, date_of 1798761599) \-> (.to_string "1970-01-01", .to_string "2000-02-29", .to_string "2026-12-01", .to_string "2026-12-31")
+  assert! \-> is_date "2026-12-01" && !(is_date "2026-1-01") && !(is_date "2026/12/01")
+
+test "KEV: the feed's CVE ids; an empty or broken feed is an error"
+  assert_eq! \-> kev_of "{\"vulnerabilities\":[{\"cveID\":\"CVE-1\"},{\"cveID\":\"CVE-2\"}]}" \-> Ok (.to_vec ([.to_string "CVE-1", .to_string "CVE-2"]) |> .into_iter |> .collect)
+  assert! \-> kev_of "{\"vulnerabilities\":[]}" |> .is_err
+  assert! \-> kev_of "<html>" |> .is_err
+
+test "verdict: a new critical fails; an existing one is reported, never blocking"
+  base = keys (&[("CVE-OLD", "glibc")])
+  ms = judged (.to_vec ([finding "CVE-OLD" "glibc" (Some 98), finding "CVE-NEW" "zlib" (Some 98)])) (&kev_set (&[])) (&[]) (&base)
+  assert_eq! \-> verdict_of (&ms) true true true \-> "fail"
+  blocked = ms.iter () |> .filter (\m -> blocking m) |> .map (\m -> m.finding.id.clone ()) |> .collect : Vec<String>
+  assert_eq! \-> blocked \-> .to_vec ([.to_string "CVE-NEW"])
+  existing = judged (.to_vec ([finding "CVE-OLD" "glibc" (Some 98)])) (&kev_set (&[])) (&[]) (&base)
+  assert_eq! \-> verdict_of (&existing) true true true \-> "pass"
+  -- A new high (8.9) is reported, not blocking.
+  high = judged (.to_vec ([finding "CVE-NEW" "zlib" (Some 89)])) (&kev_set (&[])) (&[]) (&base)
+  assert_eq! \-> verdict_of (&high) true true true \-> "pass"
+
+test "verdict: KEV blocks at any score; the key is (CVE, package)"
+  base = keys (&[("CVE-K", "openssl")])
+  ms = judged (.to_vec ([finding "CVE-K" "zlib" (Some 40)])) (&kev_set (&["CVE-K"])) (&[]) (&base)
+  assert! \-> ms[0].kev && ms[0].new
+  assert_eq! \-> verdict_of (&ms) true true true \-> "fail"
+
+test "verdict: allowlisted passes, an expired entry no longer suppresses"
+  base = keys (&[])
+  fs = .to_vec ([finding "CVE-NEW" "zlib" (Some 98)]) : Vec<Finding>
+  entries = .to_vec ([allow "CVE-NEW" "zlib" "2026-12-31"]) : Vec<Allow>
+  in_force = judged (fs.clone ()) (&kev_set (&[])) (&active (&entries) "2026-12-01") (&base)
+  assert! \-> in_force[0].allowlisted
+  assert_eq! \-> verdict_of (&in_force) true true true \-> "pass"
+  expired = judged (fs.clone ()) (&kev_set (&[])) (&active (&entries) "2027-01-01") (&base)
+  assert_eq! \-> verdict_of (&expired) true true true \-> "fail"
+  -- Another package with the same CVE is not covered.
+  other = judged (.to_vec ([finding "CVE-NEW" "curl" (Some 98)])) (&kev_set (&[])) (&entries) (&base)
+  assert_eq! \-> verdict_of (&other) true true true \-> "fail"
+
+test "verdict: a feed, a baseline or an allowlist missing is incomplete, never pass"
+  fs = .to_vec ([finding "CVE-1" "zlib" (Some 50)]) : Vec<Finding>
+  no_kev = judged (fs.clone ()) (&None) (&[]) (&keys (&[]))
+  assert_eq! \-> verdict_of (&no_kev) false true true \-> "incomplete"
+  no_base = judged (fs.clone ()) (&kev_set (&[])) (&[]) (&None)
+  assert! \-> !no_base[0].new
+  assert_eq! \-> verdict_of (&no_base) true false true \-> "incomplete"
+  assert_eq! \-> verdict_of (&no_base) true true false \-> "incomplete"
+  -- Without the feed a new critical still fails.
+  crit = judged (.to_vec ([finding "CVE-1" "zlib" (Some 91)])) (&None) (&[]) (&keys (&[]))
+  assert_eq! \-> verdict_of (&crit) false true true \-> "fail"
+
+test "summary.json: counts of findings in force, the blocking ones, and a baseline read back"
+  ms = judged (.to_vec ([finding "CVE-A" "zlib" (Some 98), finding "CVE-B" "glibc" (Some 75), finding "CVE-C" "curl" None])) (&kev_set (&["CVE-B"])) (&[allow "CVE-C" "curl" "2099-01-01"]) (&keys (&[("CVE-B", "glibc")]))
+  s = Scanned { sha = "a".repeat 40, target = .to_string "pull/7", host = .to_string "mimir", out = .to_string "/nix/store/x", result = verdict_of (&ms) true true true |> .to_string, error = String::new (), scan_secs = 65, kev_known = true, baseline = Some ("b".repeat 40), allow_error = None, marks = ms, at = 1 }
+  text = summary_json (&s)
+  v = serde_json::from_str (&text) |> .expect "json" : Value
+  assert_eq! \-> v.get "result" |> .and_then (\r -> r.as_str ()) \-> Some "fail"
+  counts = v.get "counts" |> .cloned |> .unwrap_or_default
+  assert_eq! \-> (counts.get "critical" |> .and_then (\c -> c.as_u64 ()), counts.get "high" |> .and_then (\c -> c.as_u64 ()), counts.get "unknown" |> .and_then (\c -> c.as_u64 ())) \-> (Some 1, Some 1, Some 0)
+  assert_eq! \-> (v.get "kev" |> .and_then (\c -> c.as_u64 ()), v.get "allowlisted" |> .and_then (\c -> c.as_u64 ()), v.get "new" |> .and_then (\c -> c.as_u64 ())) \-> (Some 1, Some 1, Some 1)
+  blocked = v.get "blocking" |> .and_then (\b -> b.as_array ()) |> .map (\b -> b.len ())
+  assert_eq! \-> blocked \-> Some 1
+  assert_eq! \-> v.get "findings" |> .and_then (\f -> f.as_array ()) |> .and_then (\f -> f.first ()) |> .and_then (\f -> f.get "severity") |> .and_then (\x -> x.as_f64 ()) \-> Some 9.8
+  back = baseline_of (&text) |> .expect "baseline"
+  assert_eq! \-> back.sha \-> "a".repeat 40
+  assert_eq! \-> back.keys.len () \-> 3
+  failed = Scanned { result = .to_string "scan-failed", marks = Vec::new (), ...s.clone () }
+  assert_eq! \-> baseline_of (&summary_json (&failed)) \-> None
+  assert! \-> scan_line (&s) |> .contains "blocking CVE-A (zlib)"
