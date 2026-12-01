@@ -28,6 +28,10 @@
   # (deployDebounce in common/fleet.nix), and fast-forwards ~/.dotfiles. Rollback:
   # `fleet deploy mimir --legacy` (deploy-rs).
   features.nix.vdeploy.enable = true;
+  # sops-nix canary (#340): secrets/hosts/mimir.json decrypted at activation (setupSecrets)
+  # with the ed25519 host key to /run/secrets/canary (tom, 0400). Read by nothing, restarts
+  # nothing: no unit is added and none restarted. Rollback: delete this line.
+  features.security.sops.canary.enable = true;
   # vhealth (GH-180): the probes vdeploy decides on (nix-daemon as the vhealth user, sshd,
   # node_exporter, and whatever mimir's features declare).
   features.nix.vhealth.enable = true;

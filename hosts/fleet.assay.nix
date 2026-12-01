@@ -97,6 +97,7 @@ in
       // {
         muninn = ["canary"];
         drakkar = ["canary"];
+        mimir = ["canary"];
       });
     # Every secret lands under /run/secrets, never in the store.
     sopsSecretsOutsideStore =
