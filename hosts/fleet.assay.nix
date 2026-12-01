@@ -133,13 +133,14 @@ in
       // {
         muninn = ["canary" "grafana-admin-password" "grafana-secret-key" "nix-store-signing-key" "operator-password-hash"];
         drakkar = ["canary" "nix-store-signing-key" "operator-password-hash"];
-        mimir = ["canary" "grafana-admin-password" "grafana-secret-key" "operator-password-hash"];
+        mimir = ["canary" "grafana-admin-password" "grafana-secret-key" "nix-store-signing-key" "operator-password-hash"];
       });
     # Store signing (#342) is turned on host by host: muninn, then drakkar, then mimir.
     storeSigningPinned = assay.eq (forAll (c: c.features.hardening.storeSigning.enable)) (onAll false
       // {
         muninn = true;
         drakkar = true;
+        mimir = true;
       });
     # The operator's password from sops (#341) is turned on host by host, once the owner has
     # written `operator-password-hash` (bin/set-operator-password); pinned here.
