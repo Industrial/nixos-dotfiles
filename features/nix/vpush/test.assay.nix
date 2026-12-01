@@ -12,6 +12,10 @@ let
 
   test = import ./test.nix {inherit pkgs;};
   inherit (test.nodes) builder cache client;
+  untrusted = import ./test.nix {
+    inherit pkgs;
+    untrusted = true;
+  };
 in
   assay.suite "vpush-vm-test" {
     named = assay.eq test.name "vm-test-run-vpush-vm";
@@ -29,4 +33,12 @@ in
 
     # The fresh store substitutes from vcache only: nothing configured to fall back to.
     clientHasNoSubstituters = assay.eq client.nix.settings.substituters [];
+
+    # vpush-vm-untrusted (#342): the cache trusts only root and the builder's key; the
+    # builder hands vpush a signing key.
+    untrustedNamed = assay.eq untrusted.name "vm-test-run-vpush-vm-untrusted";
+    untrustedCacheTrustsOnlyRoot = assay.eq (builtins.filter (u: u != "root") untrusted.nodes.cache.nix.settings.trusted-users) [];
+    untrustedCacheTrustsTheBuilderKey =
+      assay.eq (builtins.any (k: builtins.substring 0 13 k == "vm-builder-1:") untrusted.nodes.cache.nix.settings.extra-trusted-public-keys) true;
+    untrustedBuilderSigns = assay.eq untrusted.nodes.builder.features.nix.vpush.signKeyFile "/etc/vpush/sign-key";
   }
