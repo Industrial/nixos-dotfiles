@@ -1155,6 +1155,33 @@ in
           assert as_alice_sql("select count(*) from session_tabs") == "2", as_alice_sql("select url from session_tabs")
           client.succeed(f"rm -f {user_cfg}")
 
+      with subtest("a middle-clicked link opens a background child tab; a middle-click on a sidebar row closes its tab (#632)"):
+          page("middle.html", "MIDDLE-READY")
+          # middle.html is one page-wide link to home.html (HOME-OK).
+          client.succeed(as_alice(
+              "sh -c 'eval $(xdotool getactivewindow getwindowgeometry --shell);"
+              " xdotool mousemove --window $WINDOW $((WIDTH * 3 / 4)) $((HEIGHT * 2 / 3)) click 2'"
+          ))
+          wait_logged("tab 1: link opened in background child 2")
+          # The opener stays selected; Ctrl+Tab reaches the child, and back.
+          client.sleep(2)
+          assert title() == "MIDDLE-READY", title()
+          key("ctrl+Tab")
+          wait_title("HOME-OK")
+          key("ctrl+Tab")
+          wait_title("MIDDLE-READY")
+          client.screenshot("middle-click-child")
+          # A middle-click on the opener's row (the first) closes it: its
+          # child takes its place and the selection.
+          client.succeed(as_alice(
+              "sh -c 'eval $(xdotool getactivewindow getwindowgeometry --shell);"
+              " xdotool mousemove --window $WINDOW 100 22 click 2'"
+          ))
+          wait_title("HOME-OK")
+          client.screenshot("middle-click-row")
+          close_and_wait("HOME-OK")
+          assert as_alice_sql("select count(*) from session_tabs") == "1", as_alice_sql("select url from session_tabs")
+
       def hint_lines() -> int:
           return int(client.succeed(f"grep -c 'link hints: 2 links' {vwb_log} || true").strip() or "0")
 
