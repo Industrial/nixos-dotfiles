@@ -221,7 +221,7 @@ these controls are already satisfied in substance there through `features/nixos/
 |--------|--------|---------|
 | `features.hardening.secureBoot.enable` | `features/nixos/boot` (lanzaboote) | off |
 | `features.hardening.tpm2Unlock.enable` | `features/nixos/boot` (systemd-cryptenroll token on `cryptroot`) | off |
-| `features.hardening.storeSigning.enable` | `features/nixos/users` | off |
+| `features.hardening.storeSigning.enable` | `features/nixos/users` | off; on per host since #342 (keys from sops, not physical) |
 | data-disk encryption | runbook only (see below) | n/a |
 
 All four hosts already have a LUKS root (`hosts/<name>/disko.assay.nix`). What lacks LUKS is
@@ -254,16 +254,39 @@ In order of preference:
 
 ## Runbook: store-path signing (removes operator trust)
 
-1. On every host: `sudo mkdir -p /var/lib/nix-signing && sudo nix key generate-secret --key-name <host>-1 | sudo tee /var/lib/nix-signing/secret-key >/dev/null && sudo chmod 0400 /var/lib/nix-signing/secret-key`,
-   then `sudo nix key convert-secret-to-public < /var/lib/nix-signing/secret-key`.
-2. Commit all four public keys. Set `features.hardening.storeSigning = { enable = true; publicKeys = [ … ]; }`
-   fleet-wide, and deploy with the operator still trusted.
-3. Sign what is already in each store: `sudo nix store sign --all --key-file /var/lib/nix-signing/secret-key`.
-4. Set `checkSigs = true` on the deploy-rs profile (`flake.nix`), and move the remote builder
-   clients from `sshUser = tom` to a forced-command `nix.sshServe` user (`features/fleet`).
-5. Only then set `features.hardening.operatorTrusted = false`, and deploy to **one** host
-   first. Check that a deploy *to* it and a remote build *on* it both still work before
-   rolling out.
+The keys are sops secrets (#342). No step needs a root shell on a host: every change lands
+through a merge and vdeploy.
+
+1. **Keys.** Each sops host has `nix-store-signing-key` in `secrets/hosts/<host>.json`
+   (`nix key generate-secret --key-name <host>-store-1`, piped straight into
+   `sops set --value-stdin`, never on disk in plaintext) and the public half as its
+   `storeKey` in `common/fleet.nix`. `common/fleet.assay.nix` checks both exist. To rotate,
+   generate `<host>-store-2` the same way, replace the secret and the fact, and deploy.
+2. **Signing on, per host, operator still trusted**: `features.hardening.storeSigning.enable =
+   true;` in `hosts/<host>/configuration.nix`. sops-nix decrypts the key (root, 0400); nix.conf
+   `!include`s `/run/nix-signing/nix.conf`, which `nix-signing-conf.service` writes before every
+   nix-daemon start, and only while the key exists. A key that did not arrive leaves builds
+   unsigned and logs a warning, instead of failing every build. An assertion refuses signing
+   on a host whose secrets file has no key. **The switch restarts nix-daemon.** Verify as the
+   operator: a fresh local build's `nix path-info --sigs` shows `<host>-store-1`.
+3. **Old unsigned paths** need no `nix store sign --all`: vpush in Signed mode re-signs every
+   path it uploads, and vbuild sends a host's own builds, signed once step 2 is live. A path
+   built before step 2 and never substituted is refused by an untrusted peer until it is
+   rebuilt.
+4. **Remote builds** go through vbuild (`features.fleet.vbuild`), which builds on a builder
+   that does not trust the connecting user (`checks.vbuild-vm-untrusted`); Nix's own
+   `build-remote` cannot. **The legacy rollback** (`fleet deploy --legacy`) has
+   `checkSigs = true`.
+5. Only then set `features.hardening.operatorTrusted = false`, one host at a time (muninn,
+   drakkar, mimir). Check a vdeploy deploy, a vpush from muninn and a remote build from mimir
+   before the next host.
+
+**Rollback** of step 5 is one option on the host: `features.hardening.operatorTrusted =
+lib.mkForce true;`. Of step 2: delete the `storeSigning.enable` line (needs the operator to be
+trusted again first; an assertion enforces it).
+
+Gates: `checks.store-signing-vm-{perl,userborn}`, `checks.vpush-vm-untrusted`,
+`checks.vbuild-vm-untrusted`.
 
 ## Runbook: Secure Boot (lanzaboote)
 
