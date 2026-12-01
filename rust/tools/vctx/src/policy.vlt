@@ -1,0 +1,343 @@
+-- The policy: which paths vctx may serve. Pure, apart from resolving symlinks.
+--
+-- A path is refused when it matches a deny glob, spelled as given (after `~`,
+-- `.`, `..` and `//` are resolved) OR as it really is on disk (symlinks
+-- followed). It is served only inside the allowed roots. The built-in deny
+-- list covers credentials and keys; a policy file can add globs and set the
+-- roots, but can never remove a built-in glob.
+
+import std::path::{Component, Path, PathBuf}
+import globset::{GlobBuilder, GlobSet, GlobSetBuilder}
+import serde_json::Value
+
+-- The built-in deny globs. `~/` is the home directory. A glob ending in `/**`
+-- also denies the directory itself. Kept in step with the native deny rules of
+-- Industrial/claude-setup#5, whose list this extends.
+export builtin_deny : Vec<String>
+builtin_deny =
+  .to_vec ([
+    "~/.ssh/**",
+    "~/.gnupg/**",
+    "~/.config/gh/**",
+    "~/.config/sops/**",
+    "~/.config/sops-nix/**",
+    "~/.lean-ctx/**",
+    "~/.local/state/vctx/**",
+    "~/.claude/.credentials.json",
+    "~/.claude.json",
+    "~/.netrc",
+    "~/.git-credentials",
+    "~/.aws/**",
+    "~/.docker/config.json",
+    "~/.kube/config",
+    "~/.password-store/**",
+    "~/.local/share/keyrings/**",
+    "**/.credentials.json",
+    "**/id_rsa*",
+    "**/id_ed25519*",
+    "**/id_ecdsa*",
+    "**/id_dsa*",
+    "**/*.pem",
+    "**/*.key",
+    "**/*.p12",
+    "**/*.pfx",
+    "**/*.age",
+    "**/.env",
+    "**/.env.*",
+    "**/.hermes/auth.json",
+    "/run/secrets/**",
+    "/run/agenix/**",
+    "/var/lib/sops-nix/**",
+    "/etc/shadow",
+    "/etc/gshadow",
+    "/etc/ssh/ssh_host_*_key"
+  ]) |> .iter |> .map (\s -> s.to_string ()) |> .collect
+
+-- The allowed roots when no policy file sets them. The working directory of
+-- the session is always added.
+export builtin_roots : Vec<String>
+builtin_roots = .to_vec (["~", "/nix/store", "/etc", "/run/current-system", "/tmp", "/usr", "/var/log"]) |> .iter |> .map (\s -> s.to_string ()) |> .collect
+
+-- `~` and `~/x` against the home directory; anything else as it is.
+export expand : &str -> &str -> String
+expand home p =
+  if p == "~"
+    home.to_string ()
+  else
+    case p.strip_prefix "~/" of
+      Some rest -> "#{home}/#{rest}"
+      None -> p.to_string ()
+
+-- The policy in force.
+export data Policy
+  { export home String
+  , export roots Vec<String>
+  , export deny Vec<String>
+  , globs GlobSet
+  }
+  deriving (Debug, Clone)
+
+-- The globs one deny entry stands for: itself, and for `dir/**` the directory too.
+spelled : String -> Vec<String>
+spelled p =
+  mut out = .to_vec ([p.clone ()]) : Vec<String>
+  if p.strip_suffix "/**" is Some dir
+    if !(dir.is_empty ())
+      out.push (dir.to_string ())
+  out
+
+compiled : &[String] -> Result<GlobSet, String>
+compiled pats =
+  mut b = GlobSetBuilder::new ()
+  for p in pats
+    g = (GlobBuilder::new p |> .literal_separator true |> .build |> .map_err (\e -> "deny glob #{p}: #{e}"))?
+    b.add g
+  b.build () |> .map_err (\e -> "deny globs: #{e}")
+
+-- The policy for `home`: the built-in deny globs plus `extra`, and `roots`
+-- (resolved like any path, so a symlinked root is compared as it really is).
+export build : &str -> &[String] -> &[String] -> Result<Policy, String>
+build home roots extra =
+  mut deny = Vec::new () : Vec<String>
+  for p in builtin_deny ()
+    deny.extend (spelled (expand home (&p)))
+  for p in extra
+    deny.extend (spelled (expand home p))
+  globs = (compiled (&deny))?
+  rs = roots.iter () |> .map (\r -> real (&lexical home "/" r)) |> .collect : Vec<String>
+  Ok (Policy { home = home.to_string (), roots = rs, deny, globs })
+
+-- The same policy with one more allowed root (the session's working directory).
+export with_root : Policy -> &str -> Policy
+with_root p root =
+  mut out = p
+  r = real (&lexical (&out.home) "/" root)
+  if !(out.roots.contains (&r))
+    out.roots.push r
+  out
+
+-- A policy file (JSON): `{"deny": [globs added to the built-in ones], "roots": [replaces the default roots]}`.
+-- Unknown keys are refused, so a typo is not a silently ignored rule.
+export from_json : &str -> &str -> Result<Policy, String>
+from_json home text =
+  v = (serde_json::from_str text |> .map_err (\e -> "policy file: #{e}"))? : Value
+  obj = (v.as_object () |> .ok_or (.to_string "policy file: not a JSON object"))?
+  unknown = obj.keys () |> .filter (\k -> k.as_str () != "deny" && k.as_str () != "roots") |> .cloned |> .collect : Vec<String>
+  (if unknown.is_empty ()
+    Ok ()
+  else
+    Err "policy file: unknown keys #{unknown.join ", "} (only deny and roots)")?
+  extra = (strings_of (obj.get "deny"))?
+  roots = case obj.get "roots" of
+    None -> builtin_roots ()
+    Some r -> (strings_of (Some r))?
+  build home (&roots) (&extra)
+
+strings_of : Option<&Value> -> Result<Vec<String>, String>
+strings_of v =
+  case v of
+    None -> Ok (Vec::new ())
+    Some x -> case x.as_array () of
+      None -> Err (.to_string "policy file: deny and roots are arrays of strings")
+      Some items ->
+        mut out = Vec::new () : Vec<String>
+        for i in items
+          case i.as_str () of
+            Some s -> out.push (s.to_string ())
+            None -> ()
+        if out.len () == items.len ()
+          Ok out
+        else
+          Err (.to_string "policy file: deny and roots are arrays of strings")
+
+-- The path as spelled, made absolute and normal: `~` is the home directory, a
+-- relative path is taken from `cwd`, and `.`, `..` and repeated slashes go.
+-- No file system access.
+export lexical : &str -> &str -> &str -> String
+lexical home cwd input =
+  base = if input == "~"
+    PathBuf::from home
+  else
+    case input.strip_prefix "~/" of
+      Some rest -> Path::new home |> .join (rest.trim_start_matches '/')
+      None -> Path::new cwd |> .join input
+  mut parts = Vec::new () : Vec<String>
+  for c in base.components ()
+    case c of
+      Component::Normal s -> parts.push (s.to_string_lossy () |> .to_string)
+      Component::ParentDir ->
+        parts.pop ()
+        ()
+      _ -> ()
+  "/#{parts.join "/"}"
+
+-- The path as it really is: symlinks resolved for the longest prefix that
+-- exists, the rest appended as spelled.
+export real : &str -> String
+real lex =
+  p = Path::new lex
+  case std::fs::canonicalize p of
+    Ok c -> c.to_string_lossy () |> .to_string
+    Err _ -> case p.parent () of
+      None -> lex.to_string ()
+      Some parent ->
+        name = p.file_name () |> .map (\n -> n.to_string_lossy () |> .to_string) |> .unwrap_or_default
+        up = real (&parent.to_string_lossy ())
+        if up == "/"
+          "/#{name}"
+        else
+          "#{up}/#{name}"
+
+-- The deny glob a path matches, if any.
+export denied_by : &Policy -> &str -> Option<String>
+denied_by p path =
+  hits = p.globs.matches path
+  hits.first () |> .and_then (\i -> p.deny.get (*i)) |> .cloned
+
+-- Inside an allowed root (no roots: everywhere).
+export within_roots : &Policy -> &str -> bool
+within_roots p path =
+  p.roots.is_empty () || (p.roots.iter () |> .any (\r -> r == "/" || path == r.as_str () || path.starts_with (&"#{r}/")))
+
+-- What the policy says about one path.
+export data Verdict = Allowed String | Denied String String | Outside String
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- The decision for `input`, given as an agent spelled it, from `cwd`. Served
+-- paths come back resolved (symlinks followed): that is the path to open.
+export verdict : &Policy -> &str -> &str -> Verdict
+verdict p cwd input =
+  lex = lexical (&p.home) cwd input
+  case denied_by p (&lex) of
+    Some rule -> Verdict::Denied rule lex
+    None ->
+      canon = real (&lex)
+      case denied_by p (&canon) of
+        Some rule -> Verdict::Denied rule canon
+        None -> if within_roots p (&canon)
+          Verdict::Allowed canon
+        else
+          Verdict::Outside canon
+
+-- The refusal an agent reads.
+export refusal : &Verdict -> String
+refusal v =
+  case v of
+    Verdict::Allowed _ -> String::new ()
+    Verdict::Denied rule path -> "refused by vctx policy: #{path} matches deny rule #{rule}. Credentials are not readable through any agent tool."
+    Verdict::Outside path -> "refused by vctx policy: #{path} is outside the allowed roots"
+
+#[cfg(test)]
+import std::fs
+
+-- A scratch home with a credential, a project inside it, and a symlink from
+-- the project to the credential's directory.
+#[cfg(test)]
+scratch : &str -> (String, String)
+scratch tag =
+  dir = std::env::temp_dir () |> .join ("vctx-policy-#{tag}-#{std::process::id ()}")
+  fs::remove_dir_all (&dir) |> .ok
+  home = dir.join "home"
+  fs::create_dir_all (home.join ".ssh") |> .ok
+  fs::create_dir_all (home.join "proj/src") |> .ok
+  fs::write (home.join ".ssh/id_ed25519") "secret" |> .ok
+  fs::write (home.join "proj/src/main.rs") "fn main() {}" |> .ok
+  std::os::unix::fs::symlink (home.join ".ssh") (home.join "proj/keys") |> .ok
+  std::os::unix::fs::symlink (home.join ".ssh/id_ed25519") (home.join "proj/src/innocent.txt") |> .ok
+  h = home.to_string_lossy () |> .to_string
+  (h.clone (), "#{h}/proj")
+
+#[cfg(test)]
+is_denied : &Verdict -> bool
+is_denied v =
+  case v of
+    Verdict::Denied _ _ -> true
+    _ -> false
+
+-- The ways to spell one component sequence: each position may carry a `.`,
+-- a detour through `x/..`, or a doubled slash.
+#[cfg(test)]
+detoured : &[String] -> usize -> usize -> Vec<String>
+detoured parts at how =
+  mut out = Vec::new () : Vec<String>
+  for ic in parts.iter () |> .enumerate
+    (i, c) = ic
+    if i == at
+      if how == 1
+        out.push (.to_string ".")
+      if how == 2
+        out.push (.to_string "nowhere")
+        out.push (.to_string "..")
+      if how == 3
+        out.push (String::new ())
+    out.push (c.clone ())
+  out
+
+test "the built-in globs compile, and a policy file can add but not remove them"
+  p = build "/home/u" (&builtin_roots ()) (&Vec::new ()) |> .expect "policy"
+  assert! \-> p.deny.contains (&.to_string "/home/u/.ssh") && p.deny.contains (&.to_string "/home/u/.ssh/**")
+  q = from_json "/home/u" "{\"deny\": [\"~/notes/**\"], \"roots\": [\"/srv\"]}" |> .expect "file"
+  assert! \-> q.deny.contains (&.to_string "/home/u/notes/**") && q.deny.contains (&.to_string "/home/u/.ssh/**")
+  assert_eq! \-> q.roots \-> .to_vec ([.to_string "/srv"])
+  assert! \-> from_json "/home/u" "{\"allow\": []}" |> .is_err
+  assert! \-> from_json "/home/u" "{\"deny\": [1]}" |> .is_err
+  assert! \-> from_json "/home/u" "[]" |> .is_err
+
+test "lexical: tilde, relative, dot, dot-dot and doubled slashes"
+  assert_eq! \-> lexical "/h" "/h/p" "~/.ssh//id" \-> "/h/.ssh/id"
+  assert_eq! \-> lexical "/h" "/h/p" "../.ssh/./id" \-> "/h/.ssh/id"
+  assert_eq! \-> lexical "/h" "/h/p" "/a/b/../../../h/x" \-> "/h/x"
+  assert_eq! \-> lexical "/h" "/h/p" "." \-> "/h/p"
+  assert_eq! \-> lexical "/h" "/h/p" "~" \-> "/h"
+  -- `~//x` is the shell's `/h//x`, not `/x`.
+  assert_eq! \-> lexical "/h" "/h/p" "~//.ssh" \-> "/h/.ssh"
+  assert_eq! \-> lexical "/h" "/h/p" "~//.ssh" \-> "/h/.ssh"
+
+test "the usual credentials are denied wherever they are"
+  p = build "/home/u" (&Vec::new ()) (&Vec::new ()) |> .expect "policy"
+  for path in ["/home/u/.ssh/id_ed25519", "/home/u/.ssh", "/home/u/.config/gh/hosts.yml", "/home/u/proj/.env", "/home/u/proj/.env.local", "/srv/x/server.pem", "/home/u/.claude/.credentials.json", "/home/u/.lean-ctx/archives/a.txt", "/home/u/.local/state/vctx/audit.jsonl", "/run/secrets/token", "/etc/ssh/ssh_host_ed25519_key", "/home/u/backup/id_rsa.pub"]
+    assert! \-> denied_by (&p) path |> .is_some
+  for path in ["/home/u/proj/src/main.rs", "/home/u/.ssh-notes.md", "/home/u/proj/env.nix", "/home/u/.config/ghostty/config", "/etc/ssh/ssh_config"]
+    assert! \-> denied_by (&p) path |> .is_none
+
+test "roots: inside is served, outside is refused"
+  p = build "/home/u" (&.to_vec ([.to_string "~"])) (&Vec::new ()) |> .expect "policy"
+  assert! \-> within_roots (&p) "/home/u/x" && within_roots (&p) "/home/u"
+  assert! \-> !(within_roots (&p) "/home/uv") && !(within_roots (&p) "/etc/passwd")
+  assert! \-> within_roots (&with_root p "/srv/work") "/srv/work/a"
+
+test "property: a denied path stays denied under every spelling (absolute, ~, relative, through a symlink; with ., x/.. and // anywhere)"
+  (home, cwd) = scratch "spell"
+  p = build (&home) (&.to_vec ([.to_string "~"])) (&Vec::new ()) |> .expect "policy"
+  -- The ways in: absolute, from ~, relative to the project, and through the
+  -- project's symlinks to the key's directory and to the key itself.
+  absolute = home.trim_start_matches '/' |> .split '/' |> .map (\s -> s.to_string ()) |> .chain (.to_vec ([.to_string ".ssh", .to_string "id_ed25519"])) |> .collect : Vec<String>
+  starts = .to_vec ([("/", absolute), ("~/", .to_vec ([.to_string ".ssh", .to_string "id_ed25519"])), ("", .to_vec ([.to_string "..", .to_string ".ssh", .to_string "id_ed25519"])), ("", .to_vec ([.to_string "keys", .to_string "id_ed25519"])), ("", .to_vec ([.to_string "src", .to_string "innocent.txt"])), ("", .to_vec ([.to_string ".", .to_string "keys"]))]) : Vec<(&str, Vec<String>)>
+  mut checked = 0 : usize
+  for start in &starts
+    (prefix, parts) = start
+    for at in 0 .. parts.len ()
+      for how in 0 .. 4
+        for at2 in 0 .. parts.len ()
+          for how2 in 0 .. 4
+            once = detoured parts at how
+            twice = detoured (&once) at2 how2
+            spelling = "#{prefix}#{twice.join "/"}"
+            -- A leading empty component on a relative spelling makes it
+            -- absolute: a different path, not another spelling of this one.
+            if !(prefix.is_empty () && spelling.starts_with '/')
+              v = verdict (&p) (&cwd) (&spelling)
+              assert! \-> is_denied (&v) \-> "not denied: #{spelling} -> #{v:?}"
+              checked := checked + 1
+  assert! \-> checked > 500
+
+test "a served path comes back resolved, so the file opened is the file checked"
+  (home, cwd) = scratch "served"
+  p = build (&home) (&.to_vec ([.to_string "~"])) (&Vec::new ()) |> .expect "policy"
+  v = verdict (&p) (&cwd) "src/./main.rs"
+  assert_eq! \-> v \-> Verdict::Allowed "#{cwd}/src/main.rs"
+  outside = verdict (&p) (&cwd) "/etc/hostname"
+  assert! \-> case outside of
+    Verdict::Outside _ -> true
+    _ -> false
+  assert! \-> refusal (&verdict (&p) (&cwd) "keys") |> .contains "deny rule"

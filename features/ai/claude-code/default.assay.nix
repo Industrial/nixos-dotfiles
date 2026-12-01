@@ -44,6 +44,7 @@ in
     importsMaestro = assay.eq (nixos.hasPackage cfg "maestro") true;
     importsMcpSearxng = assay.eq (nixos.hasPackage cfg "mcp-searxng") true;
     importsRoamCode = assay.eq (nixos.hasPackage cfg "roam-code") true;
+    importsVctx = assay.eq (nixos.hasPackage cfg "vctx") true;
     # Imported features bring their whole config, not just a package.
     importsLeanCtxHookPin = assay.eq (cfg.systemd.user.services ? lean-ctx-hook-binary) true;
   }

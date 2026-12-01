@@ -1,0 +1,293 @@
+-- Walking a tree: `search` (lines matching a pattern), `tree` (the layout)
+-- and `glob` (paths matching a glob). Each walks the way ripgrep does
+-- (.gitignore respected, hidden entries skipped unless asked for) and asks the
+-- policy about every entry: a denied directory is not entered, a denied file
+-- is not opened, and a symlink is judged by where it points. What was held
+-- back is returned beside the answer, for the audit line.
+
+import std::sync::{Arc, Mutex}
+import globset::{GlobBuilder, GlobMatcher}
+import ignore::{DirEntry, WalkBuilder}
+import regex::RegexBuilder
+import crate::policy::{Policy, denied_by, real}
+
+-- Files larger than this are not searched.
+export const MAX_FILE_BYTES : u64 = 4194304
+-- Characters of a matching line shown.
+export const MAX_LINE_CHARS : usize = 240
+-- Lines a tree or glob answer lists at most.
+export const MAX_LISTED : usize = 600
+
+-- A path as the agent sees it: relative to the working directory when inside it.
+export shown_as : &str -> &str -> String
+shown_as cwd path =
+  if path == cwd
+    .to_string "."
+  else
+    case path.strip_prefix (&"#{cwd}/") of
+      Some rel -> rel.to_string ()
+      None -> path.to_string ()
+
+-- Whether an entry passes the policy: its own path, and a symlink's target too.
+-- The path to open, or the refused path.
+export admitted : &Policy -> &str -> bool -> Result<String, String>
+admitted p path link =
+  if denied_by p path |> .is_some
+    Err (path.to_string ())
+  else if link
+    target = real path
+    if denied_by p (&target) |> .is_some
+      Err (path.to_string ())
+    else
+      Ok target
+  else
+    Ok (path.to_string ())
+
+held : &Arc<Mutex<Vec<String>>> -> String -> ()
+held log path =
+  if log.lock () is Ok locked
+    mut v = locked
+    if v.len () < 200
+      v.push path
+  ()
+
+-- The walk under `root`, pruning denied directories and recording them in `log`.
+walker : &Policy -> &str -> bool -> Option<usize> -> Arc<Mutex<Vec<String>>> -> ignore::Walk
+walker p root hidden depth log =
+  pol = p.clone ()
+  WalkBuilder::new root |> .hidden (!hidden) |> .require_git false |> .max_depth depth |> .sort_by_file_name (\a b -> a.cmp b) |> .filter_entry (move \e -> keep (&pol) (&log) e) |> .build
+
+keep : &Policy -> &Arc<Mutex<Vec<String>>> -> &DirEntry -> bool
+keep p log e =
+  path = e.path () |> .to_string_lossy |> .to_string
+  if e.file_name () == ".git"
+    false
+  else
+    case admitted p (&path) (e.path_is_symlink ()) of
+      Ok _ -> true
+      Err refused ->
+        held log refused
+        false
+
+taken : &Arc<Mutex<Vec<String>>> -> Vec<String>
+taken log = log.lock () |> .map (\v -> v.clone ()) |> .unwrap_or_default
+
+-- What `search` was asked.
+export data Search
+  { export pattern String
+  , export include Option<String>
+  , export max_results usize
+  , export ignore_case bool
+  , export fixed bool
+  , export hidden bool
+  }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+matcher_of : &str -> Result<GlobMatcher, String>
+matcher_of g = GlobBuilder::new g |> .literal_separator true |> .build |> .map (\x -> x.compile_matcher ()) |> .map_err (\e -> "glob #{g}: #{e}")
+
+-- A glob without a slash matches the file name; with one, the path under the root.
+glob_hit : &GlobMatcher -> &str -> &str -> bool
+glob_hit m pattern rel =
+  if pattern.contains '/'
+    m.is_match rel
+  else
+    name = rel.rsplit '/' |> .next |> .unwrap_or rel
+    m.is_match name
+
+clip : &str -> String
+clip line =
+  if (line.chars () |> .count) > MAX_LINE_CHARS
+    cut = line.chars () |> .take MAX_LINE_CHARS |> .collect : String
+    "#{cut}…"
+  else
+    line.to_string ()
+
+-- The file's text, if it is one we search: a regular file, small enough, not binary.
+searchable : &str -> Option<String>
+searchable path =
+  case std::fs::metadata path of
+    Ok m -> if m.is_file () && m.len () <= MAX_FILE_BYTES
+      case std::fs::read path of
+        Ok bytes -> if crate::view::binary (&bytes)
+          None
+        else
+          Some (String::from_utf8_lossy (&bytes) |> .to_string)
+        Err _ -> None
+    else
+      None
+    Err _ -> None
+
+-- Lines under `root` that match, as `path:line:text`, at most `max_results`.
+export search : &Policy -> &str -> &str -> &Search -> Result<(String, Vec<String>), String>
+search p cwd root s =
+  pat = if s.fixed
+    regex::escape (&s.pattern)
+  else
+    s.pattern.clone ()
+  re = (RegexBuilder::new (&pat) |> .case_insensitive s.ignore_case |> .size_limit 10485760 |> .build |> .map_err (\e -> "pattern: #{e}"))?
+  inc = case &s.include of
+    Some g -> Some ((matcher_of g)?)
+    None -> None
+  log = Arc::new (Mutex::new (Vec::new ()))
+  mut out = String::new ()
+  mut hits = 0 : usize
+  mut files = 0 : usize
+  mut full = false
+  for r in walker p root s.hidden None (log.clone ())
+    if r is Ok e
+      path = e.path () |> .to_string_lossy |> .to_string
+      rel = shown_as cwd (&path)
+      wanted = case &inc of
+        Some m -> glob_hit m (s.include.as_deref () |> .unwrap_or "") (&rel)
+        None -> true
+      if wanted && !full && !(e.file_type () |> .map (\t -> t.is_dir ()) |> .unwrap_or true)
+        if admitted p (&path) (e.path_is_symlink ()) is Ok open
+          if searchable (&open) is Some text
+            mut matched = false
+            for il in text.lines () |> .enumerate
+              (i, line) = il
+              if !full && re.is_match line
+                out.push_str (&"#{rel}:#{i + 1}:#{clip line}\n")
+                hits := hits + 1
+                matched := true
+                if hits >= s.max_results
+                  full := true
+            if matched
+              files := files + 1
+  skipped = taken (&log)
+  summary = if full
+    "[#{hits} matches shown, the limit; there may be more: narrow the pattern or path, or raise max_results]\n"
+  else if hits == 0
+    .to_string "no matches\n"
+  else
+    "[#{hits} matches in #{files} files]\n"
+  note = if skipped.is_empty ()
+    String::new ()
+  else
+    "[#{skipped.len ()} paths held back by the vctx policy]\n"
+  Ok (("#{out}#{summary}#{note}", skipped))
+
+-- The layout under `root`, `depth` levels deep, directories marked with `/`.
+export tree : &Policy -> &str -> &str -> usize -> bool -> (String, Vec<String>)
+tree p cwd root depth hidden =
+  log = Arc::new (Mutex::new (Vec::new ()))
+  mut out = "#{shown_as cwd root}/\n"
+  mut listed = 0 : usize
+  mut more = 0 : usize
+  for r in walker p root hidden (Some depth) (log.clone ())
+    if r is Ok e
+      if e.depth () > 0
+        if listed < MAX_LISTED
+          name = e.file_name () |> .to_string_lossy |> .to_string
+          dir = e.file_type () |> .map (\t -> t.is_dir ()) |> .unwrap_or false
+          mark = if dir
+            "/"
+          else if e.path_is_symlink ()
+            "@"
+          else
+            ""
+          indent = "  ".repeat (e.depth ())
+          out.push_str (&"#{indent}#{name}#{mark}\n")
+          listed := listed + 1
+        else
+          more := more + 1
+  if more > 0
+    out.push_str (&"[#{more} more entries not listed: ask for a subdirectory or a smaller depth]\n")
+  skipped = taken (&log)
+  if !(skipped.is_empty ())
+    out.push_str (&"[#{skipped.len ()} paths held back by the vctx policy]\n")
+  (out, skipped)
+
+-- Paths under `root` that match `pattern`.
+export glob : &Policy -> &str -> &str -> &str -> bool -> Result<(String, Vec<String>), String>
+glob p cwd root pattern hidden =
+  m = (matcher_of pattern)?
+  log = Arc::new (Mutex::new (Vec::new ()))
+  mut out = String::new ()
+  mut listed = 0 : usize
+  mut more = 0 : usize
+  for r in walker p root hidden None (log.clone ())
+    if r is Ok e
+      if e.depth () > 0
+        path = e.path () |> .to_string_lossy |> .to_string
+        under = path.strip_prefix (&"#{root}/") |> .unwrap_or (&path) |> .to_string
+        if glob_hit (&m) pattern (&under)
+          if listed < MAX_LISTED
+            out.push_str (&"#{shown_as cwd (&path)}\n")
+            listed := listed + 1
+          else
+            more := more + 1
+  if listed == 0
+    out.push_str "no paths match\n"
+  if more > 0
+    out.push_str (&"[#{more} more paths not listed]\n")
+  skipped = taken (&log)
+  if !(skipped.is_empty ())
+    out.push_str (&"[#{skipped.len ()} paths held back by the vctx policy]\n")
+  Ok ((out, skipped))
+
+#[cfg(test)]
+import std::fs
+
+-- A project with code, a key, a .env, and a symlink to the key.
+#[cfg(test)]
+project : &str -> (Policy, String)
+project tag =
+  dir = std::env::temp_dir () |> .join ("vctx-walk-#{tag}-#{std::process::id ()}")
+  fs::remove_dir_all (&dir) |> .ok
+  root = dir.join "proj"
+  fs::create_dir_all (root.join "src/deep") |> .ok
+  fs::create_dir_all (root.join "secrets") |> .ok
+  fs::write (root.join "src/main.rs") "fn main() {\n    let token = 1;\n}\n" |> .ok
+  fs::write (root.join "src/deep/lib.rs") "pub fn token() {}\n" |> .ok
+  fs::write (root.join ".env") "token=hunter2\n" |> .ok
+  fs::write (root.join "secrets/server.pem") "token PEM\n" |> .ok
+  std::os::unix::fs::symlink (root.join ".env") (root.join "src/config.txt") |> .ok
+  r = root.to_string_lossy () |> .to_string
+  p = crate::policy::build (&dir.to_string_lossy ()) (&Vec::new ()) (&Vec::new ()) |> .expect "policy"
+  (p, r)
+
+#[cfg(test)]
+asked : &str -> Search
+asked pattern = Search { pattern = pattern.to_string (), include = None, max_results = 100, ignore_case = false, fixed = false, hidden = true }
+
+test "search finds code, never a denied file, and not through a symlink to one"
+  (p, root) = project "search"
+  (out, skipped) = search (&p) (&root) (&root) (&asked "token") |> .expect "search"
+  assert! \-> out.contains "src/main.rs:2:    let token = 1;" && out.contains "src/deep/lib.rs:1:pub fn token() {}"
+  assert! \-> !(out.contains "hunter2") && !(out.contains "PEM")
+  assert! \-> skipped.iter () |> .any (\s -> s.ends_with "/.env")
+  assert! \-> skipped.iter () |> .any (\s -> s.ends_with "/src/config.txt")
+  assert! \-> out.contains "held back by the vctx policy"
+
+test "search: include, fixed strings, case and the result cap"
+  (p, root) = project "opts"
+  only = Search { include = Some (.to_string "lib.rs"), ...asked "token" }
+  (o1, _) = search (&p) (&root) (&root) (&only) |> .expect "search"
+  assert! \-> o1.contains "lib.rs" && !(o1.contains "main.rs")
+  (o2, _) = search (&p) (&root) (&root) (&Search { fixed = true, ...asked "token()" }) |> .expect "search"
+  assert! \-> o2.contains "lib.rs:1:"
+  (o3, _) = search (&p) (&root) (&root) (&Search { ignore_case = true, ...asked "TOKEN" }) |> .expect "search"
+  assert! \-> o3.contains "main.rs"
+  (o4, _) = search (&p) (&root) (&root) (&Search { max_results = 1, ...asked "token" }) |> .expect "search"
+  assert! \-> o4.contains "the limit"
+  assert! \-> search (&p) (&root) (&root) (&asked "(") |> .is_err
+
+test "tree lists the layout without denied entries"
+  (p, root) = project "tree"
+  (out, skipped) = tree (&p) (&root) (&root) 3 true
+  assert! \-> out.contains "  src/\n" && out.contains "    main.rs\n" && out.contains "      lib.rs\n"
+  assert! \-> !(out.contains ".env") && !(out.contains "server.pem") && !(out.contains "config.txt")
+  assert! \-> skipped.len () >= 3
+  (shallow, _) = tree (&p) (&root) (&root) 1 true
+  assert! \-> !(shallow.contains "main.rs")
+
+test "glob matches names, or paths when the glob has a slash, and never denied ones"
+  (p, root) = project "glob"
+  (out, _) = glob (&p) (&root) (&root) "*.rs" true |> .expect "glob"
+  assert! \-> out.contains "src/main.rs\n" && out.contains "src/deep/lib.rs\n"
+  (deep, _) = glob (&p) (&root) (&root) "src/*.rs" true |> .expect "glob"
+  assert! \-> deep.contains "src/main.rs" && !(deep.contains "lib.rs")
+  (pems, skipped) = glob (&p) (&root) (&root) "**/*.pem" true |> .expect "glob"
+  assert! \-> pems.contains "no paths match" && !(skipped.is_empty ())

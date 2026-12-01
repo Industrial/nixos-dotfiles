@@ -1,0 +1,156 @@
+-- The process.
+--
+--   vctx [mcp]          the MCP server on stdio (what an agent harness starts)
+--   vctx check PATH…    the policy's decision on each path (exit 1 if any is refused)
+--   vctx policy         the deny globs and roots in force, one per line
+--
+-- The policy is the built-in one, or VCTX_POLICY / $XDG_CONFIG_HOME/vctx/policy.json
+-- / ~/.config/vctx/policy.json when that exists (it adds deny globs and sets
+-- the roots; a broken file stops vctx rather than loosening anything). The
+-- session's working directory is always an allowed root. The audit log is
+-- VCTX_AUDIT, else $XDG_STATE_HOME/vctx/audit.jsonl, else
+-- ~/.local/state/vctx/audit.jsonl, and is always denied.
+--
+-- The server is one id_effect program: a step that reads one line, answers
+-- it and says whether to go on, repeated on `Schedule::forever` while it does.
+
+import std::io::{BufRead, Write}
+import std::sync::Arc
+import id_effect::{Effect, HNil, Never, Schedule, sync}
+import crate::policy::{Policy, Verdict, build, builtin_roots, from_json, refusal, verdict, with_root}
+import crate::tools::{Server, server_of}
+import crate::mcp::respond
+
+export const USAGE : &str = "usage: vctx [mcp]          the MCP server on stdio\n       vctx check PATH...  the policy's decision on each path\n       vctx policy         the deny globs and roots in force"
+
+env_of : &str -> Option<String>
+env_of key = std::env::var key |> .ok |> .filter (\v -> !(v.is_empty ()))
+
+policy_file : &str -> String
+policy_file home =
+  case env_of "VCTX_POLICY" of
+    Some p -> p
+    None -> case env_of "XDG_CONFIG_HOME" of
+      Some c -> "#{c}/vctx/policy.json"
+      None -> "#{home}/.config/vctx/policy.json"
+
+-- The policy in force for a session in `cwd`, with the audit log denied too.
+export loaded : &str -> &str -> &str -> Result<Policy, String>
+loaded home cwd audit =
+  file = policy_file home
+  base = if std::path::Path::new (&file) |> .exists
+    text = (std::fs::read_to_string (&file) |> .map_err (\e -> "#{file}: #{e}"))?
+    (from_json home (&text))?
+  else
+    (build home (&builtin_roots ()) (&Vec::new ()))?
+  extra = base.deny.clone () |> .into_iter |> .chain (.to_vec ([audit.to_string ()])) |> .filter (\d -> !(d.is_empty ())) |> .collect : Vec<String>
+  -- Rebuilt with the audit log added: built-ins plus the file's globs plus the log.
+  again = (build home (&base.roots) (&extra))?
+  Ok (with_root again cwd)
+
+-- One step of the server: read a line, answer it, go on unless stdin ended.
+step : Arc<Server> -> Effect<bool, Never, HNil>
+step srv = sync (move \-> one_line (&srv))
+
+one_line : &Server -> bool
+one_line srv =
+  mut line = String::new ()
+  stdin = std::io::stdin ()
+  case stdin.lock ().read_line (&mut line) of
+    Err _ -> false
+    Ok n -> if n == 0
+      false
+    else
+      if respond srv (&line) is Some out
+        mut text = out
+        text.push '\n'
+        stdout = std::io::stdout ()
+        mut handle = stdout.lock ()
+        handle.write_all (text.as_bytes ()) |> .ok
+        handle.flush () |> .ok
+      true
+
+-- The server: `step`, repeated while stdin is open.
+export serve : Server -> Effect<u64, Never, HNil>
+serve srv =
+  shared = Arc::new srv
+  Effect::repeat (move \-> step (shared.clone ())) (Schedule::forever () |> .while_input (\more -> *more))
+
+home_and_cwd : Result<(String, String), String>
+home_and_cwd =
+  home = (env_of "HOME" |> .ok_or (.to_string "HOME is not set"))?
+  cwd = (std::env::current_dir () |> .map_err (\e -> "the working directory: #{e}"))?
+  Ok ((home, cwd.to_string_lossy () |> .to_string))
+
+audit_of : &str -> String
+audit_of home = crate::audit::default_path home (env_of "VCTX_AUDIT") (env_of "XDG_STATE_HOME")
+
+-- `vctx check`: one line per path, exit 1 if any is refused.
+checked : &Policy -> &str -> &[String] -> u8
+checked p cwd paths =
+  mut code = 0 : u8
+  for input in paths
+    v = verdict p cwd input
+    case &v of
+      Verdict::Allowed path -> println! \-> "served  #{path}"
+      _ ->
+        println! \-> "refused #{input}: #{refusal (&v)}"
+        code := 1
+  code
+
+listed : &Policy -> ()
+listed p =
+  for d in &p.deny
+    println! \-> "deny #{d}"
+  for r in &p.roots
+    println! \-> "root #{r}"
+  ()
+
+export main_code : std::process::ExitCode
+main_code =
+  args = std::env::args () |> .skip 1 |> .collect : Vec<String>
+  first = args.first () |> .cloned |> .unwrap_or (.to_string "mcp")
+  if first == "--help" || first == "-h" || first == "help"
+    println! \-> "#{USAGE}"
+    std::process::ExitCode::SUCCESS
+  else if first == "--version"
+    println! \-> "vctx #{env! \-> "CARGO_PKG_VERSION"}"
+    std::process::ExitCode::SUCCESS
+  else
+    case home_and_cwd () of
+      Err why ->
+        eprintln! \-> "vctx: #{why}"
+        std::process::ExitCode::from 2
+      Ok hc ->
+        (home, cwd) = hc
+        audit = audit_of (&home)
+        case loaded (&home) (&cwd) (&audit) of
+          Err why ->
+            eprintln! \-> "vctx: policy: #{why}"
+            std::process::ExitCode::from 2
+          Ok policy -> run (&first) (&args) policy cwd audit
+
+run : &str -> &[String] -> Policy -> String -> String -> std::process::ExitCode
+run first args policy cwd audit =
+  if first == "mcp"
+    -- The edge: the server on the process-wide runtime until stdin closes.
+    (serve (server_of policy cwd audit)).block_on () |> .into_result |> .ok
+    std::process::ExitCode::SUCCESS
+  else if first == "check"
+    rest = args.iter () |> .skip 1 |> .cloned |> .collect : Vec<String>
+    std::process::ExitCode::from (checked (&policy) (&cwd) (&rest))
+  else if first == "policy"
+    listed (&policy)
+    std::process::ExitCode::SUCCESS
+  else
+    eprintln! \-> "vctx: unknown command #{first}\n#{USAGE}"
+    std::process::ExitCode::from 1
+
+test "the loaded policy denies the audit log wherever it is, and adds the working directory"
+  dir = std::env::temp_dir () |> .join ("vctx-app-#{std::process::id ()}")
+  std::fs::create_dir_all (&dir) |> .ok
+  home = dir.to_string_lossy () |> .to_string
+  p = loaded (&home) "/srv/work" "/var/tmp/vctx-audit.jsonl" |> .expect "policy"
+  assert! \-> crate::policy::denied_by (&p) "/var/tmp/vctx-audit.jsonl" |> .is_some
+  assert! \-> crate::policy::within_roots (&p) "/srv/work/x"
+  assert! \-> crate::policy::denied_by (&p) (&"#{home}/.ssh/id_ed25519") |> .is_some

@@ -1,0 +1,191 @@
+-- What `read` shows of a file's text: all of it (`full`), a range
+-- (`lines:N-M`), or its outline (`signatures`). Pure: text in, text out.
+--
+-- Output is capped (MAX_LINES lines, MAX_BYTES bytes): a longer file comes back
+-- cut, with a note naming the range to ask for next.
+
+import regex::Regex
+
+export const MAX_LINES : usize = 2000
+export const MAX_BYTES : usize = 98304
+
+export data Mode = Full | Lines usize usize | Signatures
+  deriving (Debug, Clone, Copy, PartialEq, Eq)
+
+num : &str -> Option<usize>
+num s = s.trim () |> .parse |> .ok
+
+-- `full` (also `auto`, `raw` or nothing), `lines:N-M`, `lines:N` (one line),
+-- `lines:N-` (to the end), `signatures` (also `map`). Lines count from 1.
+export parse_mode : &str -> Result<Mode, String>
+parse_mode m =
+  t = m.trim ()
+  if t.is_empty () || t == "full" || t == "auto" || t == "raw"
+    Ok Mode::Full
+  else if t == "signatures" || t == "map" || t == "outline"
+    Ok Mode::Signatures
+  else
+    case t.strip_prefix "lines:" of
+      None -> Err "unknown mode #{t}: use full, lines:N-M or signatures"
+      Some range -> case range.split_once '-' of
+        None -> case num range of
+          Some a -> if a == 0
+            Err (.to_string "lines count from 1")
+          else
+            Ok (Mode::Lines a a)
+          None -> Err "bad range #{range}: use lines:N-M"
+        Some (a, b) -> case num a of
+          None -> Err "bad range #{range}: use lines:N-M"
+          Some x -> if x == 0
+            Err (.to_string "lines count from 1")
+          else if b.trim ().is_empty ()
+            Ok (Mode::Lines x usize::MAX)
+          else
+            case num b of
+              Some y -> if y < x
+                Err "bad range #{range}: the end comes before the start"
+              else
+                Ok (Mode::Lines x y)
+              None -> Err "bad range #{range}: use lines:N-M"
+
+-- Lines `from..=to` (1-based) of `text`, capped. `numbered` prefixes each with
+-- its number and a tab. The note says where the cut fell, if one did.
+shown : &str -> usize -> usize -> bool -> (String, usize, Option<usize>)
+shown text from to numbered =
+  mut out = String::new ()
+  mut count = 0 : usize
+  mut cut = None : Option<usize>
+  for il in text.lines () |> .enumerate
+    (i, line) = il
+    n = i + 1
+    if n >= from && n <= to && cut.is_none ()
+      if count >= MAX_LINES || out.len () + line.len () + 12 > MAX_BYTES
+        cut := Some n
+      else
+        if numbered
+          out.push_str (&"#{n}\t")
+        out.push_str line
+        out.push '\n'
+        count := count + 1
+  (out, count, cut)
+
+export total_lines : &str -> usize
+total_lines text = text.lines () |> .count
+
+-- The file whole, with a one-line header.
+export full_of : &str -> &str -> String
+full_of label text =
+  total = total_lines text
+  (body, _, cut) = shown text 1 usize::MAX false
+  case cut of
+    None -> "#{label} (#{total} lines)\n#{body}"
+    Some n -> "#{label} (#{total} lines; cut at line #{n})\n#{body}[cut: the rest is lines:#{n}-#{total}]\n"
+
+-- A range, numbered.
+export lines_of : &str -> &str -> usize -> usize -> String
+lines_of label text from to =
+  total = total_lines text
+  if from > total
+    "#{label} (#{total} lines): nothing at line #{from}\n"
+  else
+    last = if to > total
+      total
+    else
+      to
+    (body, _, cut) = shown text from last true
+    case cut of
+      None -> "#{label} lines #{from}-#{last} of #{total}\n#{body}"
+      Some n -> "#{label} lines #{from}-#{n - 1} of #{total} (cut)\n#{body}[cut: the rest is lines:#{n}-#{last}]\n"
+
+-- The outline rule for a file name, by extension (or name), if there is one.
+export rule_for : &str -> Option<&'static str>
+rule_for name =
+  ext = name.rsplit_once '.' |> .map (\p -> p.1) |> .unwrap_or ""
+  case ext of
+    "rs" -> Some "^\\s*(pub(\\([^)]*\\))?\\s+)?((async|const|unsafe|default|extern(\\s+\"[^\"]*\")?)\\s+)*(fn|struct|enum|trait|impl|mod|type|union|static|const|macro_rules!)\\b"
+    "py" -> Some "^\\s*(async\\s+)?(def|class)\\s"
+    "vlt" -> Some "^\\s*(export\\s+)?((data|newtype|class|instance|const|type)\\b|[a-z_][A-Za-z0-9_']*\\s+:\\s)|^test\\s+\""
+    "nix" -> Some "^\\s{0,4}(inherit\\b|[A-Za-z_\"][A-Za-z0-9_'.\"-]*\\s*=)"
+    "js" -> Some "^\\s{0,2}(export\\s+)?(default\\s+)?(async\\s+)?(function|class|interface|type|enum|const|let)\\b"
+    "mjs" -> Some "^\\s{0,2}(export\\s+)?(default\\s+)?(async\\s+)?(function|class|const|let)\\b"
+    "ts" -> Some "^\\s{0,2}(export\\s+)?(default\\s+)?(declare\\s+)?(async\\s+)?(function|class|interface|type|enum|const|let|namespace)\\b"
+    "tsx" -> Some "^\\s{0,2}(export\\s+)?(default\\s+)?(async\\s+)?(function|class|interface|type|enum|const)\\b"
+    "jsx" -> Some "^\\s{0,2}(export\\s+)?(default\\s+)?(async\\s+)?(function|class|const)\\b"
+    "go" -> Some "^(func|type)\\s"
+    "lua" -> Some "^\\s*(local\\s+)?function\\b|^local\\s+[A-Za-z_][A-Za-z0-9_]*\\s*=\\s*\\{"
+    "sh" -> Some "^\\s*(function\\s+[A-Za-z_][A-Za-z0-9_-]*|[A-Za-z_][A-Za-z0-9_-]*\\s*\\(\\))"
+    "bash" -> Some "^\\s*(function\\s+[A-Za-z_][A-Za-z0-9_-]*|[A-Za-z_][A-Za-z0-9_-]*\\s*\\(\\))"
+    "nu" -> Some "^\\s*(export\\s+)?(def|module|alias)\\b"
+    "ex" -> Some "^\\s*(defmodule|def|defp|defmacro|defstruct|defprotocol|defimpl)\\b"
+    "exs" -> Some "^\\s*(defmodule|def|defp|defmacro|test|describe)\\b"
+    "gleam" -> Some "^\\s*(pub\\s+)?(fn|type|const)\\b"
+    "md" -> Some "^#+\\s"
+    "toml" -> Some "^\\s*\\[\\[?[^\\]]+\\]\\]?"
+    "yml" -> Some "^[A-Za-z_][^:#]*:"
+    "yaml" -> Some "^[A-Za-z_][^:#]*:"
+    _ -> None
+
+-- The outline: each line the rule matches, numbered, so a `lines:N-M` read
+-- can follow.
+export signatures_of : &str -> &str -> Result<String, String>
+signatures_of label text =
+  name = label.rsplit '/' |> .next |> .unwrap_or label
+  case rule_for name of
+    None -> Err "no outline rule for #{name}: use full or lines:N-M"
+    Some pattern ->
+      re = (Regex::new pattern |> .map_err (\e -> "outline rule: #{e}"))?
+      total = total_lines text
+      mut out = "#{label} outline (#{total} lines)\n"
+      mut kept = 0 : usize
+      for il in text.lines () |> .enumerate
+        (i, line) = il
+        if re.is_match line && out.len () + line.len () < MAX_BYTES
+          out.push_str (&"#{i + 1}\t#{line.trim_end ()}\n")
+          kept := kept + 1
+      if kept == 0
+        out.push_str "(no declarations found; use full or lines:N-M)\n"
+      Ok out
+
+-- Text that is not text: a NUL byte in the first 8 KiB.
+export binary : &[u8] -> bool
+binary bytes =
+  bytes.iter () |> .take 8192 |> .any (\b -> *b == 0)
+
+test "modes"
+  assert_eq! \-> parse_mode "" \-> Ok Mode::Full
+  assert_eq! \-> parse_mode "auto" \-> Ok Mode::Full
+  assert_eq! \-> parse_mode "signatures" \-> Ok Mode::Signatures
+  assert_eq! \-> parse_mode "lines:3-9" \-> Ok (Mode::Lines 3 9)
+  assert_eq! \-> parse_mode "lines:4" \-> Ok (Mode::Lines 4 4)
+  assert_eq! \-> parse_mode "lines:4-" \-> Ok (Mode::Lines 4 usize::MAX)
+  for bad in ["lines:0-3", "lines:9-3", "lines:x", "anchored", "lines:"]
+    assert! \-> parse_mode bad |> .is_err
+
+test "full: a header, then the text as it is"
+  assert_eq! \-> full_of "a.txt" "one\ntwo\n" \-> "a.txt (2 lines)\none\ntwo\n"
+
+test "full is cut at the line cap, and says where to go on"
+  big = (1 .. 2501) |> .map (\i -> "line #{i}") |> .collect : Vec<String>
+  out = full_of "big" (&big.join "\n")
+  assert! \-> out.starts_with "big (2500 lines; cut at line 2001)"
+  assert! \-> out.ends_with "[cut: the rest is lines:2001-2500]\n"
+  assert! \-> out.contains "line 2000\n" && !(out.contains "line 2001\n")
+
+test "lines: numbered, clamped to the file"
+  assert_eq! \-> lines_of "f" "a\nb\nc\n" 2 9 \-> "f lines 2-3 of 3\n2\tb\n3\tc\n"
+  assert_eq! \-> lines_of "f" "a\n" 5 9 \-> "f (1 lines): nothing at line 5\n"
+
+test "signatures: the declarations, numbered"
+  src = "use x;\n\npub fn a() {}\nfn b() {}\nstruct S;\nimpl S {\n    pub async fn c(&self) {}\n}\n"
+  out = signatures_of "src/lib.rs" src |> .expect "outline"
+  assert! \-> out.contains "3\tpub fn a() {}" && out.contains "4\tfn b() {}" && out.contains "5\tstruct S;" && out.contains "6\timpl S {" && out.contains "7\t    pub async fn c(&self) {}"
+  assert! \-> !(out.contains "use x")
+  vlt = "-- c\nexport lookup : A -> B\nlookup a = a\ndata X = Y\n"
+  o2 = signatures_of "a.vlt" vlt |> .expect "outline"
+  assert! \-> o2.contains "2\texport lookup : A -> B" && o2.contains "4\tdata X = Y" && !(o2.contains "lookup a = a")
+  assert! \-> signatures_of "blob.bin" "x" |> .is_err
+
+test "binary: a NUL byte early on"
+  assert! \-> binary (&.to_vec ([104, 0, 105]))
+  plain = "plain text"
+  assert! \-> !(binary (plain.as_bytes ()))

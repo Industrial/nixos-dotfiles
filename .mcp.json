@@ -1,5 +1,11 @@
 {
   "mcpServers": {
+    "vctx": {
+      "type": "stdio",
+      "command": "vctx",
+      "args": ["mcp"],
+      "description": "vctx (rust/tools/vctx, #355): policy-enforcing read, search, tree and glob from the system profile (features/ai/vctx); the default for those operations, in place of lean-ctx ctx_read/ctx_search/ctx_tree/ctx_glob"
+    },
     "mcp-debugger": {
       "type": "stdio",
       "command": "npx",

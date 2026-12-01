@@ -1,0 +1,139 @@
+-- The MCP wire over stdio: JSON-RPC 2.0, one message per line. Pure: one
+-- incoming line in, the line to answer with (if any) out. vctx answers
+-- `initialize`, `ping`, `tools/list` and `tools/call`; notifications get no
+-- answer, anything else is "method not found".
+--
+-- Tool results are plain text content (not JSON-encoded), so an agent reads
+-- a file exactly as it is on disk and can quote it in an edit.
+
+import serde_json::{Map, Value}
+import crate::tools::{Server, call, definitions}
+
+-- The protocol version answered when the client does not name one.
+export const PROTOCOL : &str = "2025-06-18"
+-- A request line longer than this is refused unread.
+export const MAX_MESSAGE_BYTES : usize = 4194304
+
+export const INSTRUCTIONS : &str = "vctx is the default for reading, searching and listing files: read (modes full, lines:N-M, signatures), search (regex over contents), tree (layout) and glob (paths). Every path goes through the vctx policy: credentials and keys are refused, refusals and reads are audited, and nothing here runs commands or opens connections. lean-ctx's ctx_read, ctx_search, ctx_tree and ctx_glob are retired in favour of these four."
+
+pair : &str -> Value -> (String, Value)
+pair k v = (k.to_string (), v)
+
+object_of : Vec<(String, Value)> -> Value
+object_of pairs = Value::Object (pairs.into_iter () |> .collect : Map<String, Value>)
+
+reply : Value -> Value -> String
+reply id result = object_of (.to_vec ([pair "jsonrpc" (Value::from "2.0"), pair "id" id, pair "result" result])) |> .to_string
+
+failure : Value -> i64 -> String -> String
+failure id code message =
+  err = object_of (.to_vec ([pair "code" (Value::from code), pair "message" (Value::from message)]))
+  object_of (.to_vec ([pair "jsonrpc" (Value::from "2.0"), pair "id" id, pair "error" err])) |> .to_string
+
+-- The answer to `initialize`: the client's protocol version echoed, the tools capability.
+initialized : &Value -> Value
+initialized params =
+  version = params.get "protocolVersion" |> .and_then (\v -> v.as_str ()) |> .unwrap_or PROTOCOL |> .to_string
+  info = object_of (.to_vec ([pair "name" (Value::from "vctx"), pair "version" (Value::from (env! \-> "CARGO_PKG_VERSION"))]))
+  tools = object_of (.to_vec ([pair "listChanged" (Value::Bool false)]))
+  caps = object_of (.to_vec ([pair "tools" tools]))
+  object_of (.to_vec ([pair "protocolVersion" (Value::from version), pair "capabilities" caps, pair "serverInfo" info, pair "instructions" (Value::from INSTRUCTIONS)]))
+
+-- `tools/call`: the tool's answer as text content.
+called : &Server -> &Value -> Result<Value, String>
+called srv params =
+  name = (params.get "name" |> .and_then (\v -> v.as_str ()) |> .ok_or (.to_string "tools/call needs a name"))?
+  empty = Value::Object (Map::new ())
+  args = params.get "arguments" |> .unwrap_or (&empty)
+  answer = call srv name args
+  text = object_of (.to_vec ([pair "type" (Value::from "text"), pair "text" (Value::from answer.text)]))
+  Ok (object_of (.to_vec ([pair "content" (Value::Array (.to_vec ([text]))), pair "isError" (Value::Bool answer.error)])))
+
+answer : &Server -> Value -> &str -> &Value -> String
+answer srv id method params =
+  case method of
+    "initialize" -> reply id (initialized params)
+    "ping" -> reply id (Value::Object (Map::new ()))
+    "tools/list" -> reply id (object_of (.to_vec ([pair "tools" (Value::Array (definitions ()))])))
+    "tools/call" -> case called srv params of
+      Ok result -> reply id result
+      Err why -> failure id (-32602) why
+    _ -> failure id (-32601) "method not found: #{method}"
+
+-- One incoming line to the line to send back, if any.
+export respond : &Server -> &str -> Option<String>
+respond srv line =
+  text = line.trim ()
+  if text.is_empty ()
+    None
+  else if text.len () > MAX_MESSAGE_BYTES
+    Some (failure Value::Null (-32600) (.to_string "message too large"))
+  else
+    parsed = serde_json::from_str text : Result<Value, serde_json::Error>
+    case parsed of
+      Err e -> Some (failure Value::Null (-32700) "parse error: #{e}")
+      Ok msg ->
+        method = msg.get "method" |> .and_then (\m -> m.as_str ()) |> .unwrap_or "" |> .to_string
+        null = Value::Null
+        params = msg.get "params" |> .unwrap_or (&null)
+        case msg.get "id" of
+          None -> None
+          Some id -> if method.is_empty ()
+            -- A response to a request vctx never sent: nothing to say.
+            None
+          else
+            Some (answer srv (id.clone ()) (&method) params)
+
+#[cfg(test)]
+scratch : &str -> Server
+scratch tag =
+  dir = std::env::temp_dir () |> .join ("vctx-mcp-#{tag}-#{std::process::id ()}")
+  std::fs::remove_dir_all (&dir) |> .ok
+  std::fs::create_dir_all (dir.join "proj") |> .ok
+  std::fs::write (dir.join "proj/a.txt") "alpha\n" |> .ok
+  std::fs::write (dir.join "proj/.env") "SECRET=1\n" |> .ok
+  home = dir.to_string_lossy () |> .to_string
+  policy = crate::policy::build (&home) (&.to_vec ([.to_string "~"])) (&Vec::new ()) |> .expect "policy"
+  crate::tools::server_of policy "#{home}/proj" "#{home}/.local/state/vctx/audit.jsonl"
+
+#[cfg(test)]
+parsed : Option<String> -> Value
+parsed out = serde_json::from_str (&out.expect "an answer") |> .expect "json"
+
+test "initialize echoes the protocol and offers tools; notifications get no answer"
+  srv = scratch "init"
+  v = parsed (respond (&srv) "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"0\"}}}")
+  assert_eq! \-> v["id"] \-> 1
+  assert_eq! \-> v["result"]["protocolVersion"] \-> "2025-03-26"
+  assert_eq! \-> v["result"]["serverInfo"]["name"] \-> "vctx"
+  assert! \-> v["result"]["capabilities"]["tools"].is_object ()
+  assert_eq! \-> respond (&srv) "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}" \-> None
+  assert_eq! \-> respond (&srv) "  " \-> None
+
+test "tools/list names the four tools with schemas"
+  srv = scratch "list"
+  v = parsed (respond (&srv) "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"tools/list\"}")
+  tools = v["result"]["tools"].as_array () |> .expect "tools" |> .clone
+  assert_eq! \-> tools.len () \-> 4
+  assert! \-> tools.iter () |> .all (\t -> t["inputSchema"]["type"] == "object")
+
+test "tools/call answers plain text; a refusal is an error result, not a protocol error"
+  srv = scratch "call"
+  ok = parsed (respond (&srv) "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"read\",\"arguments\":{\"path\":\"a.txt\"}}}")
+  expected = "a.txt (1 lines)\nalpha\n"
+  assert_eq! \-> ok["result"]["content"][0]["text"] \-> expected
+  assert_eq! \-> ok["result"]["isError"] \-> false
+  no = parsed (respond (&srv) "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"read\",\"arguments\":{\"path\":\".env\"}}}")
+  assert_eq! \-> no["result"]["isError"] \-> true
+  assert! \-> no["result"]["content"][0]["text"].as_str () |> .unwrap_or "" |> .contains "refused by vctx policy"
+
+test "bad input: a parse error, an unknown method, a call without a name"
+  srv = scratch "bad"
+  e1 = parsed (respond (&srv) "{nope")
+  assert_eq! \-> e1["error"]["code"] \-> -32700
+  e2 = parsed (respond (&srv) "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"resources/list\"}")
+  assert_eq! \-> e2["error"]["code"] \-> -32601
+  e3 = parsed (respond (&srv) "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{}}")
+  assert_eq! \-> e3["error"]["code"] \-> -32602
+  pong = parsed (respond (&srv) "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"ping\"}")
+  assert_eq! \-> pong["result"] \-> Value::Object (Map::new ())

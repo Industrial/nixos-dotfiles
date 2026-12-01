@@ -4,7 +4,7 @@
 
 The devenv modules this repo uses are vendored in `nix/devenv-modules/`
 (formerly the `.cursor` submodule, Industrial/cursor-setup) and enabled with
-`local.features.*` in root `devenv.nix`. Agent tooling (lean-ctx, roam-code,
+`local.features.*` in root `devenv.nix`. Agent tooling (vctx, lean-ctx, roam-code,
 maestro, claude-code, context7) is **not** in the devenv: it comes from the
 host, `features/ai/*`.
 
