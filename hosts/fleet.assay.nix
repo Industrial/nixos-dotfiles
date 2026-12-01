@@ -89,4 +89,14 @@ in
     cominTracksOwnHost = assay.eq (forAll (c: c.services.comin.hostname)) (lib.genAttrs hosts (h: h));
 
     hostnamesMatch = assay.eq (forAll (c: c.networking.hostName)) (lib.genAttrs hosts (h: h));
+
+    # sops-nix (#340): on all four hosts, and the secrets each declares are pinned here,
+    # so a new secret on a host is a deliberate edit. huginn never gets one.
+    sopsEverywhere = assay.eq (forAll (c: c.features.security.sops.enable)) (onAll true);
+    sopsSecretsArePinned = assay.eq (forAll (c: lib.attrNames c.sops.secrets)) (onAll []);
+    # Every secret lands under /run/secrets, never in the store.
+    sopsSecretsOutsideStore =
+      assay.eq
+      (forAll (c: lib.filter (s: lib.hasPrefix "/nix/store" s.path) (lib.attrValues c.sops.secrets)))
+      (onAll []);
   }

@@ -58,6 +58,8 @@ in
     # The STIG option surface must be on every host (flake.nix builds stigReport for all
     # four), but the base-safe control set is mimir's alone — ADR-0004.
     enablesStigSurface = assay.eq (has "security.stig") true;
+    # sops-nix on every host (#340); inert until a host declares a secret.
+    enablesSops = assay.eq (has "security.sops") true;
     enablesExternalEvidence = assay.eq (has "security.stig.profiles.external-evidence") true;
     leavesBaseSafeOff = assay.eq (has "security.stig.profiles.base-safe") false;
 

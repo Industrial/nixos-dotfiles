@@ -167,6 +167,14 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    # Secrets (#340): sops-nix decrypts the files under secrets/ at activation with each
+    # host's ed25519 ssh host key (features/security/sops). Adopted upstream, used as it
+    # is. Its only input is nixpkgs, which follows ours.
+    sops-nix = {
+      url = "github:Mic92/sops-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     # Pull-based convergence; not packaged in nixpkgs. See ADR-0002.
     comin = {
       url = "github:nlewo/comin";
