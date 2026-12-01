@@ -39,7 +39,7 @@ export data Marked { export finding Finding, export kev bool, export allowlisted
 
 -- main's latest scan of a host: its commit and every finding's (CVE id,
 -- package), allowlisted or not.
-export data Baseline { export sha String, export keys BTreeSet<(String, String)> }
+export data Baseline { export sha String, export out String, export keys BTreeSet<(String, String)> }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- One host's scan at one commit.
@@ -367,7 +367,7 @@ baseline_in v =
   if schema != Some SCAN_SCHEMA || result == "scan-failed"
     None
   else
-    sha |> .zip findings |> .map (\p -> Baseline { sha = p.0, keys = p.1.iter () |> .filter_map (\f -> pair_of f) |> .collect })
+    sha |> .zip findings |> .map (\p -> Baseline { sha = p.0, out = txt v "out", keys = p.1.iter () |> .filter_map (\f -> pair_of f) |> .collect })
 
 pair_of : &Value -> Option<(String, String)>
 pair_of f =
@@ -498,6 +498,76 @@ cve_status_of s =
     "incomplete" -> "incomplete: #{why_incomplete s} · #{t.new} new, #{crit} critical, #{t.kev} KEV"
     _ -> "the scan failed after #{took s.scan_secs}"
   (cve_state_of (&s.result), text.chars () |> .take 140 |> .collect)
+
+-- ---------------------------------------------------------------- the nightly re-scan
+
+-- How often main's roots are re-scanned with refreshed databases: a CVE
+-- published after a merge still surfaces within a day.
+export const NIGHTLY_SECS : u64 = 86400
+
+-- Whether the nightly re-scan is due, given when it last ran (0: never).
+export nightly_due : u64 -> u64 -> bool
+nightly_due last now = now.saturating_sub last >= NIGHTLY_SECS
+
+-- The one issue per host the nightly re-scan opens, then comments on.
+export issue_title : &str -> String
+issue_title host = "vci: new CVE findings on #{host}"
+
+export const ISSUE_LABEL : &str = "security"
+
+-- At most this many findings are listed in one note; the rest are counted.
+export const NOTE_ROWS : usize = 50
+
+rank : &&Marked -> (bool, Option<u32>)
+rank m = (m.kev, m.finding.severity)
+
+cvss_text : Option<u32> -> String
+cvss_text s =
+  case s of
+    Some n -> "#{n / 10}.#{n % 10}"
+    None -> .to_string "–"
+
+row_of : &Marked -> String
+row_of m =
+  kev = if m.kev
+    "yes"
+  else
+    ""
+  "| [#{m.finding.id}](https://nvd.nist.gov/vuln/detail/#{m.finding.id}) | #{m.finding.package} | #{m.finding.version} | #{cvss_text m.finding.severity} | #{kev} |"
+
+-- The note a nightly re-scan leaves on its host's issue: the findings in
+-- force that the previous scan of main did not have, KEV first, then by
+-- score. Nothing new, no note.
+export nightly_note : &Scanned -> Option<String>
+nightly_note s =
+  mut new = s.marks.iter () |> .filter (\m -> m.new && !m.allowlisted) |> .collect : Vec<&Marked>
+  if new.is_empty ()
+    None
+  else
+    new.sort_by_key (\m -> std::cmp::Reverse (rank m))
+    t = tally_of s
+    rows = new.iter () |> .take NOTE_ROWS |> .map (\m -> row_of m) |> .collect : Vec<String>
+    more = if new.len () > NOTE_ROWS
+      "\n… and #{new.len () - NOTE_ROWS} more (summary.json lists them all).\n"
+    else
+      String::new ()
+    bands = BANDS.iter () |> .zip (t.counts.iter ()) |> .map (\p -> "#{p.1} #{p.0}") |> .collect : Vec<String>
+    head = "Nightly re-scan of main (`#{short (&s.sha)}`) on **#{s.host}**, #{date_of s.at}: #{new.len ()} new finding(s) since the previous scan of main."
+    table = "| CVE | package | version | CVSS | KEV |\n|---|---|---|---|---|\n#{rows.join "\n"}\n"
+    tail = "In force on #{s.host} now: #{bands.join ", "}; #{t.kev} in CISA KEV.\n\nAccepting one: an entry in `common/ci/cve-allowlist.json` (exact CVE and package, a reason, an expiry). The files: `/var/lib/vci/scan/#{s.sha}/#{s.host}/` on the cache host."
+    Some ("#{head}\n\n#{table}#{more}\n#{tail}\n")
+
+-- The open issue with `title`, from `GET /repos/<slug>/issues?state=open&labels=…`
+-- (pull requests excluded).
+export issue_number_of : &str -> &str -> Result<Option<u64>, String>
+issue_number_of body title =
+  v = (serde_json::from_str body |> .map_err (\e -> "the issue list is not JSON: #{e}"))? : Value
+  case v.as_array () of
+    None -> Err (.to_string "the issue list is not a JSON array")
+    Some xs -> Ok (xs.iter () |> .filter (\x -> x.get "pull_request" |> .is_none) |> .find (\x -> titled x title) |> .and_then (\x -> x.get "number" |> .and_then (\n -> n.as_u64 ())))
+
+titled : &Value -> &str -> bool
+titled x title = x.get "title" |> .and_then (\t -> t.as_str ()) |> .map (\t -> t == title) |> .unwrap_or false
 
 -- ---------------------------------------------------------------- tests
 
@@ -653,3 +723,42 @@ test "the vci/cve status: failure names the blocking CVEs, error is never succes
   long = cve_status_of (&scanned_as "pull/3" "fail" (judged many (&kev_set (&[])) (&[]) (&keys (&[]))))
   shown = long.1.chars () |> .count
   assert! \-> shown <= 140
+
+test "the nightly: due after a day; a note lists only new findings in force, KEV first"
+  assert! \-> nightly_due 0 1796083200 && !(nightly_due 1796083200 (1796083200 + 3600)) && nightly_due 1796083200 (1796083200 + NIGHTLY_SECS)
+  ms = judged (.to_vec ([finding "CVE-OLD" "glibc" (Some 98), finding "CVE-HI" "zlib" (Some 98), finding "CVE-K" "brotli" (Some 40), finding "CVE-OK" "curl" (Some 99)])) (&kev_set (&["CVE-K"])) (&[allow "CVE-OK" "curl" "2999-01-01"]) (&keys (&[("CVE-OLD", "glibc")]))
+  s = Scanned { at = 1796083200, ...scanned_as "main" "fail" ms }
+  note = nightly_note (&s) |> .expect "a note"
+  assert! \-> note.contains "2 new finding(s)" && note.contains "on **mimir**, 2026-12-01"
+  assert! \-> !(note.contains "CVE-OLD") && !(note.contains "CVE-OK")
+  k = note.find "CVE-K" |> .unwrap_or usize::MAX
+  h = note.find "CVE-HI" |> .unwrap_or 0
+  assert! \-> k < h
+  assert! \-> note.contains "| brotli | 1.0 | 4.0 | yes |"
+  quiet = judged (.to_vec ([finding "CVE-OLD" "glibc" (Some 98)])) (&kev_set (&[])) (&[]) (&keys (&[("CVE-OLD", "glibc")]))
+  assert_eq! \-> nightly_note (&scanned_as "main" "pass" quiet) \-> None
+
+test "the host's open issue is found by title, never a pull request"
+  title = issue_title "mimir"
+  body = "[{\"number\":4,\"title\":\"vci: new CVE findings on mimir\",\"pull_request\":{}},{\"number\":9,\"title\":\"vci: new CVE findings on mimir\"},{\"number\":10,\"title\":\"other\"}]"
+  assert_eq! \-> issue_number_of body (&title) \-> Ok (Some 9)
+  assert_eq! \-> issue_number_of "[]" (&title) \-> Ok (None)
+  assert! \-> issue_number_of "{}" (&title) |> .is_err
+
+test "a baseline carries main's out path, for the nightly re-scan"
+  ms = judged (.to_vec ([finding "CVE-A" "zlib" (Some 98)])) (&kev_set (&[])) (&[]) (&keys (&[]))
+  b = baseline_of (&summary_json (&scanned_as "main" "pass" ms)) |> .expect "baseline"
+  assert_eq! \-> (b.out, b.keys.len ()) \-> (.to_string "/nix/store/x", 1)
+
+-- The text a host's issue gets: notes that could not be filed before (kept
+-- in `unfiled-<host>.md`), then this one.
+export queued : &str -> &str -> String
+queued earlier note =
+  if earlier.trim ().is_empty ()
+    note.to_string ()
+  else
+    "#{earlier.trim_end ()}\n\n---\n\n#{note}"
+
+test "notes a down forge kept go out with the next one"
+  assert_eq! \-> queued "" "b" \-> .to_string "b"
+  assert_eq! \-> queued "a\n" "b" \-> .to_string "a\n\n---\n\nb"

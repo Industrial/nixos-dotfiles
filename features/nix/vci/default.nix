@@ -36,6 +36,8 @@
 # toplevel, joined with CISA's KEV feed and common/ci/cve-allowlist.json, into
 # /var/lib/vci/scan/<sha>/<host>/{sbom.cdx.json,vulns.csv,summary.json}. The scanners' data
 # (grype's 3.5 GB database, vulnix's NVD cache) lives in /var/lib/vci/.cache.
+# Once a day it re-scans main's roots with refreshed databases; `scan.issues` (off by default,
+# needs the status token with "issues: write") files the new findings as one issue per host.
 #
 # Runs as its own static user `vci`: allowed to use the Nix daemon (never trusted-users),
 # niced to idle CPU and I/O, memory-capped for the evaluations (`memoryMax`), file system
@@ -78,26 +80,29 @@
   scanArgs =
     lib.concatMap (h: ["--scan-host" h]) cfg.scan.hosts
     ++ ["--sbomnix" cfg.scan.sbomnix "--vulnxscan" cfg.scan.vulnxscan "--kev-url" cfg.scan.kevUrl]
-    ++ lib.optional cfg.scan.osv "--scan-osv";
+    ++ lib.optional cfg.scan.osv "--scan-osv"
+    ++ lib.optional cfg.scan.issues "--scan-issues";
   tokenDir = "/run/vci-token";
   mintedToken = "${tokenDir}/token";
-  minter = [
-    "${vci}/bin/vci-token"
-    "--app-id"
-    cfg.statusApp.appId
-    "--key-file"
-    "%d/app-key"
-    "--out"
-    mintedToken
-    "--repo-slug"
-    cfg.repoSlug
-    "--every"
-    cfg.statusApp.every
-    "--curl"
-    "${pkgs.curl}/bin/curl"
-    "--openssl"
-    (lib.getExe' pkgs.openssl "openssl")
-  ];
+  minter =
+    [
+      "${vci}/bin/vci-token"
+      "--app-id"
+      cfg.statusApp.appId
+      "--key-file"
+      "%d/app-key"
+      "--out"
+      mintedToken
+      "--repo-slug"
+      cfg.repoSlug
+      "--every"
+      cfg.statusApp.every
+      "--curl"
+      "${pkgs.curl}/bin/curl"
+      "--openssl"
+      (lib.getExe' pkgs.openssl "openssl")
+    ]
+    ++ lib.optional (cfg.scan.enable && cfg.scan.issues) "--issues";
   args =
     ["${vci}/bin/vci"]
     ++ lib.concatMap (h: ["--host" h]) cfg.hosts
@@ -260,6 +265,16 @@ in {
         defaultText = lib.literalExpression ''builtins.filter (h: builtins.elem h cfg.hosts) (fleet.withRole "vdeploy")'';
         description = "The hosts whose toplevel is scanned: the deployed ones (common/fleet.nix role `vdeploy`) that vci builds.";
       };
+      issues = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Off by default (#345). On, the nightly re-scan of main files its new findings as one
+          open issue per host (label `security`), opened once and commented on after that.
+          It uses the status token: with `statusApp`, vci-token then also asks for
+          "issues: write", which the GitHub App must have been granted. Needs a token source.
+        '';
+      };
       osv = mkOption {
         type = types.bool;
         default = false;
@@ -295,6 +310,10 @@ in {
       {
         assertion = !(minted && cfg.statusTokenFile != null);
         message = "features.nix.vci: set statusTokenFile or statusApp.privateKeyFile, not both.";
+      }
+      {
+        assertion = !cfg.scan.issues || minted || cfg.statusTokenFile != null;
+        message = "features.nix.vci: scan.issues files issues with the status token: set statusApp.privateKeyFile (or statusTokenFile).";
       }
     ];
 

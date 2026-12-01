@@ -14,6 +14,7 @@ vci --host NAME [--host NAME...] [--once] [--url URL] [--branch NAME]
     [--status-token-file FILE] [--api URL] [--git PROG] [--curl PROG] [--nix PROG] [--db FILE]
     [--systemctl PROG] [--max-load N] [--min-free-memory SIZE] [--own-host NAME]
     [--scan-host NAME...] [--sbomnix PROG] [--vulnxscan PROG] [--kev-url URL] [--scan-osv]
+    [--scan-issues]
 ```
 
 ## One step
@@ -145,6 +146,35 @@ Files, world-readable, per commit:
 
 The per-host counts for vposture (#347) are `counts` and `kev`.
 
+### The nightly re-scan
+
+With scan hosts, the daemon runs a second id_effect Schedule beside the step: hourly, it
+checks whether a day (`NIGHTLY_SECS`) has passed since the last re-scan. The time of the
+last re-scan is kept in `scan/nightly.at`, so a restart never re-scans early.
+
+When one is due and the host is not busy, it does the following:
+- fetches KEV once;
+- re-scans main's root of each scanned host, at the commit of its last scan, with
+  refreshed databases. A root that has moved past its last scan is left to the next scan
+  of main.
+
+The re-scan is an ordinary scan of `main`: summary.json, the baseline, the metrics and
+the status are all updated. The step and the re-scan share one permit, so a re-scan
+never runs beside an evaluation or a build.
+
+Findings that the previous scan of main did not have become a note: a CVE published
+since, or a database that learned more. The note is a table, KEV first, then by CVSS,
+at most 50 rows. With `--scan-issues` (the feature's `scan.issues`, off by default) it
+goes to **one open issue per host**:
+- the title is `vci: new CVE findings on <host>`, the label `security`;
+- the issue is opened once and commented on after that;
+- the issue goes out with the status token, which then needs `issues: write`
+  (vci-token `--issues`);
+- a note that could not be filed (GitHub down, no token yet) is kept in
+  `scan/unfiled-<host>.md` and goes out with the next one.
+
+Without `--scan-issues` the new findings stay in summary.json and the journal.
+
 ## Metrics
 
 | metric | |
@@ -186,13 +216,14 @@ The crate's second binary mints that token:
 
 ```
 vci-token --app-id ID --key-file FILE --out FILE [--repo-slug OWNER/REPO]
-          [--every DURATION] [--once] [--api URL] [--curl PROG] [--openssl PROG]
+          [--every DURATION] [--once] [--api URL] [--curl PROG] [--openssl PROG] [--issues]
 ```
 
 Each refresh signs a JWT for the app (RS256, `openssl dgst -sha256 -sign` with the
 app's private key, valid nine minutes), looks up the app's installation on the
 repository, and asks for an installation token narrowed to that repository and to
-`statuses: write`. The token is written atomically to `--out`. The JWT goes to curl on
+`statuses: write` (and `issues: write` with `--issues`, for the nightly CVE issues, #345).
+The token is written atomically to `--out`. The JWT goes to curl on
 stdin, never argv; the key is only ever a path. Refreshes repeat on a spaced id_effect
 Schedule (`--every`, default 30m; tokens last an hour) and a failed mint is retried on
 vci's bounded `transient` Schedule. The NixOS feature runs it as the `vci-token` unit
@@ -218,7 +249,9 @@ from a root-only file through `LoadCredential`, and the token lands in
   - the CVE scan (`scan.vlt`, #345): vulns.csv parsed, the allowlist with its expiry, KEV,
     the verdict (a new critical or KEV fails, allowlisted passes, expired fails, a feed,
     baseline or allowlist missing is incomplete), summary.json, the scan metrics' bounded
-    labels, the `vci/cve/<host>` status in 140 characters, and whole steps: scanned
+    labels, the `vci/cve/<host>` status in 140 characters, the nightly's note and the
+    host's issue (due once a day, busy waits, a forge that is down keeps the note for the
+    next one), and whole steps: scanned
     after every build, a scanner or feed that is down never clean, an unbuilt host never
     scanned.
 - `features/nix/vci/test.nix` (`nix build .#checks.x86_64-linux.vci-vm`): a cache node
