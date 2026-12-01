@@ -1,4 +1,4 @@
-# Secrets with sops-nix (#340, ADR-0010).
+# Secrets with sops-nix (#340, ADR-0011).
 #
 # sops-nix is adopted upstream and used as it is; this feature only imports its module
 # and fixes the fleet's choices:
@@ -20,6 +20,7 @@
   config,
   inputs,
   lib,
+  options,
   settings,
   ...
 }: let
@@ -41,7 +42,8 @@ in {
 
     assertions = [
       {
-        assertion = !cfg.canary.enable || hasHostFile;
+        # Keyed on the option, not the file: a VM test points defaultSopsFile at a fixture.
+        assertion = !cfg.canary.enable || options.sops.defaultSopsFile.isDefined;
         message = "features.security.sops.canary needs secrets/hosts/${config.networking.hostName}.json.";
       }
     ];
