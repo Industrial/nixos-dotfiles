@@ -32,6 +32,10 @@
   # with the ed25519 host key to /run/secrets/canary (tom, 0400). Read by nothing, restarts
   # nothing: no unit is added and none restarted. Rollback: delete this line.
   features.security.sops.canary.enable = true;
+  # The operator's password from sops (#341, ADR-0013): operator-password-hash (shared.json)
+  # becomes tom's hashedPasswordFile. mimir uses the perl user manager, so it applies when the
+  # account is created; the current /etc/shadow hash stays. Rollback: delete this line.
+  features.security.sops.operatorPassword.enable = true;
   # vhealth (GH-180): the probes vdeploy decides on (nix-daemon as the vhealth user, sshd,
   # node_exporter, and whatever mimir's features declare).
   features.nix.vhealth.enable = true;
