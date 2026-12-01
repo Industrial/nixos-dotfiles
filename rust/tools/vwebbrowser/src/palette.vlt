@@ -195,6 +195,8 @@ test "typing ranks the best match first and drops the rest"
   found = .to_vec ([cand "https://example.org/" "Example Domain" false])
   rows = items (&crate::keymap::bindings ()) (&Vec::new ()) (tab 1) (&found) "reopen"
   assert_eq! \-> rows[0].pick \-> Pick::Run Action::ReopenClosed
+  muting = items (&crate::keymap::bindings ()) (&Vec::new ()) (tab 1) (&found) "mute"
+  assert_eq! \-> muting[0].pick \-> Pick::Run Action::Mute
   pages = items (&crate::keymap::bindings ()) (&Vec::new ()) (tab 1) (&found) "exdom"
   assert_eq! \-> picks (&pages) \-> .to_vec ([Pick::Load (.to_string "https://example.org/")])
 

@@ -296,7 +296,7 @@ argv xs = xs |> .into_iter |> .map (\x -> x.to_string ()) |> .collect
 
 #[cfg(test)]
 blank_row : u64 -> usize -> &str -> bool -> TabRow
-blank_row id depth uri has_children = TabRow { id = tab id, depth, title = String::new (), uri = .to_string uri, loading = false, progress = None, crashed = false, has_children, collapsed = false, unloaded = false, container = String::new () }
+blank_row id depth uri has_children = TabRow { id = tab id, depth, title = String::new (), uri = .to_string uri, loading = false, progress = None, crashed = false, has_children, collapsed = false, unloaded = false, container = String::new (), audio = false, muted = false }
 
 #[cfg(test)]
 homepage_vars : Vec<(String, String)>
@@ -1644,6 +1644,48 @@ test "unloading: a page that declines (form input) is asked again a period later
   assert_exit_success (&raced.exit) (&())
   assert! \-> raced.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = home.clone (), load = false, container = String::new () }))
   assert! \-> raced.sent.contains (&(UiCmd::Navigate (tab 2) home))
+
+#[cfg(test)]
+row_shows : &TreeSnapshot -> TabId -> bool -> bool -> bool
+row_shows snap id audio muted = snap.rows |> .iter |> .any (\row -> row.id == id && row.audio == audio && row.muted == muted)
+
+test "muting: AudioChanged shows the speaker; MuteToggled mutes the view and the row; a reload keeps it muted (#631)"
+  at = s "https://a.example/"
+  r = ran (behind (.to_vec ([UiEvent::AudioChanged (tab 1) true, UiEvent::MuteToggled (tab 1), UiEvent::ReloadRequested (tab 1), UiEvent::LoadStarted (tab 1) (at.clone ()), UiEvent::LoadCommitted (tab 1), UiEvent::LoadFinished (tab 1), UiEvent::AudioChanged (tab 1) false, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  snaps = renders (&r)
+  -- Playing: the speaker, then muted: the muted speaker.
+  assert! \-> snaps |> .iter |> .any (\snap -> row_shows snap (tab 1) true false)
+  assert! \-> snaps |> .iter |> .any (\snap -> row_shows snap (tab 1) true true)
+  -- The view is muted once, and never unmuted by the reload.
+  assert_eq! \-> count_of (&r) (&(UiCmd::SetMuted { tab = tab 1, muted = true })) \-> 1
+  assert_eq! \-> count_of (&r) (&(UiCmd::SetMuted { tab = tab 1, muted = false })) \-> 0
+  muted = first_at (&r) (&(UiCmd::SetMuted { tab = tab 1, muted = true })) |> .expect "a SetMuted"
+  reload = first_at (&r) (&(UiCmd::Reload (tab 1))) |> .expect "the reload"
+  assert! \-> muted < reload
+  -- Reloaded and quiet, the tab is still muted (the muted speaker shows).
+  assert! \-> row_shows (&last_render (&r)) (tab 1) false true
+  assert! \-> logged (&r) "tab #1: muted"
+  -- The other tab was never touched.
+  assert! \-> row_shows (&last_render (&r)) (tab 2) false false
+
+test "muting: a second MuteToggled unmutes; an unloaded muted tab's new view is muted again (#631)"
+  twice = ran (behind (.to_vec ([UiEvent::MuteToggled (tab 1), UiEvent::MuteToggled (tab 1), UiEvent::WindowClosed])))
+  assert_exit_success (&twice.exit) (&())
+  on = first_at (&twice) (&(UiCmd::SetMuted { tab = tab 1, muted = true })) |> .expect "muted"
+  off = first_at (&twice) (&(UiCmd::SetMuted { tab = tab 1, muted = false })) |> .expect "unmuted"
+  assert! \-> on < off
+  assert! \-> row_shows (&last_render (&twice)) (tab 1) false false
+  assert! \-> logged (&twice) "tab #1: unmuted"
+  at = s "https://a.example/"
+  woke = ran (behind (.to_vec ([UiEvent::MuteToggled (tab 1), UiEvent::Unloaded (tab 1), UiEvent::SelectRequested (tab 1), UiEvent::WindowClosed])))
+  assert_exit_success (&woke.exit) (&())
+  view = first_at (&woke) (&(UiCmd::OpenTab { id = tab 1, url = at, load = false, container = String::new () })) |> .expect "a new view"
+  again = all_at (&woke) (&(UiCmd::SetMuted { tab = tab 1, muted = true }))
+  assert_eq! \-> again.len () \-> 2
+  assert! \-> again[1] > view
+  assert! \-> row_shows (&last_render (&woke)) (tab 1) false true
+
 #[cfg(test)]
 scripts_dir : &str -> String
 scripts_dir tag =
@@ -1978,3 +2020,42 @@ test "--new-window from a remote open: a new normal window with the homepage whe
   assert! \-> r.sent.contains (&(UiCmd::OpenWindow { window = win 2, private = false }))
   assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = s "https://home.example/", load = true, container = String::new () }))
   assert! \-> r.sent.contains (&(UiCmd::PresentWindow (win 2)))
+
+-- Links from a page (#632): middle-click and the link context menu.
+
+#[cfg(test)]
+link : u64 -> &str -> crate::ui::LinkTarget -> UiEvent
+link t uri target = UiEvent::OpenLinkRequested { tab = tab t, uri = s uri, target }
+
+test "a middle-clicked link (LinkTarget::Child) opens as a background child of its tab; the opener stays selected"
+  r = ran (scenario (.to_vec ([link 1 "https://site.test/a" crate::ui::LinkTarget::Child, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = s "https://site.test/a", load = true, container = String::new () }))
+  assert! \-> !(r.sent.contains (&(UiCmd::Select (tab 2))))
+  assert_eq! \-> shape (&(last_render (&r))) \-> .to_vec ([(1, 0), (2, 1)])
+  assert_eq! \-> (last_render (&r)).selected \-> Some (tab 1)
+  assert! \-> logged (&r) "tab 1: link opened in background child 2"
+
+test "a link opened in a container (LinkTarget::Container) is a new top-level tab there, selected"
+  r = ran_tabs (scenario (.to_vec ([link 1 "https://site.test/a" (crate::ui::LinkTarget::Container (s "work")), UiEvent::WindowClosed]))) (id_effect_sql::TestSqlClient::new ()) (contained ())
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent |> .iter |> .any (\c -> matches!(c, UiCmd::OpenTab { id, url, container, .. } if id.id == 2 && url == "https://site.test/a" && container == "work"))
+  assert! \-> r.sent.contains (&(UiCmd::Select (tab 2)))
+  assert_eq! \-> shape (&(last_render (&r))) \-> .to_vec ([(1, 0), (2, 0)])
+  assert_eq! \-> containers_of (&r) \-> .to_vec ([(1, String::new ()), (2, s "work")])
+
+test "a link opened in a private window (LinkTarget::Private) opens one the first time and reuses it after"
+  r = ran (scenario (.to_vec ([link 1 "https://site.test/a" crate::ui::LinkTarget::Private, link 1 "https://site.test/b" crate::ui::LinkTarget::Private, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  opened = r.sent |> .iter |> .filter (\c -> matches!(c, UiCmd::OpenWindow { .. })) |> .count
+  assert_eq! \-> opened \-> 1
+  assert! \-> r.sent.contains (&(UiCmd::OpenWindow { window = win 2, private = true }))
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 2, url = s "https://site.test/a", load = true, container = s crate::ui::PRIVATE }))
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = tab 3, url = s "https://site.test/b", load = true, container = s crate::ui::PRIVATE }))
+  -- the second link: back to window 1 for its event, then into window 2
+  entered = r.sent |> .iter |> .rposition (\c -> *c == UiCmd::InWindow (win 2)) |> .expect "window 2 became current again"
+  third = r.sent |> .iter |> .position (\c -> matches!(c, UiCmd::OpenTab { id, .. } if id.id == 3)) |> .expect "tab 3 was opened"
+  assert! \-> entered < third
+  presented = r.sent |> .iter |> .filter (\c -> **c == UiCmd::PresentWindow (win 2)) |> .count
+  assert_eq! \-> presented \-> 2
+  assert! \-> logged (&r) "link opened in private window 2"

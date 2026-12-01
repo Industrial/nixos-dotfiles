@@ -42,18 +42,34 @@ in
 
     nfsClientsHaveAddress = assay.eq (lib.all (name: fleet.hosts.${name} ? tailscaleIp) fleet.nfsClients) true;
 
-    # Builders advertised to clients are exactly the online builder-role hosts.
-    buildersAreBuilderRole = assay.eq (lib.sort lib.lessThan (map (b: b.name) fleet.builders)) (lib.sort lib.lessThan (lib.filter fleet.isOnline (fleet.withRole "builder")));
+    # Builders advertised to clients are exactly the builder-role hosts that serve clients.
+    buildersAreBuilderRole = assay.eq (lib.sort lib.lessThan (map (b: b.name) fleet.builders)) (lib.sort lib.lessThan (lib.filter fleet.servesClients (fleet.withRole "builder")));
 
-    # huginn and muninn are out of reach (GH-252): clients neither build on them nor ask
-    # them for paths, drakkar stays, and the hosts keep their roles (their own configs
-    # still evaluate and run the builder server). Hosts without the field are online.
-    offlineHosts = assay.eq (lib.filter (n: !(fleet.isOnline n)) fleet.order) ["huginn" "muninn"];
+    # huginn is out of reach (GH-252): clients neither build on it nor ask it for paths,
+    # and it keeps its roles (its own config still evaluates and runs the builder server).
+    # Hosts without the field are online.
+    offlineHosts = assay.eq (lib.filter (n: !(fleet.isOnline n)) fleet.order) ["huginn"];
     offlineHostsAreNotBuilders = assay.eq (lib.filter (b: !(fleet.isOnline b.name)) fleet.builders) [];
     offlineHostsServeNoCache = assay.eq (lib.filter (c: !(fleet.isOnline c.name)) fleet.binaryCaches) [];
     drakkarIsABuilder = assay.eq (builtins.elem "drakkar" (map (b: b.name) fleet.builders)) true;
-    offlineHostsKeepTheirRoles = assay.eq (map (fleet.hasRole "builder") ["huginn" "muninn"]) [true true];
     onlineByDefault = assay.eq (map fleet.isOnline ["drakkar" "mimir"]) [true true];
+
+    # The split (GH-356): `online` is "in reach", `intermittent` is "in reach but not always
+    # on". muninn, the STIG test host, is intermittent: a deploy target with a tailnet
+    # address that keeps its roles, yet never a builder or cache for clients, because a
+    # client that picks a powered-off builder waits out a TCP timeout per derivation.
+    intermittentHosts = assay.eq (lib.filter fleet.isIntermittent fleet.order) ["muninn"];
+    intermittentHostsAreOnline = assay.eq (lib.filter (n: !(fleet.isOnline n)) (lib.filter fleet.isIntermittent fleet.order)) [];
+    intermittentHostsAreNotBuilders = assay.eq (lib.filter (b: fleet.isIntermittent b.name) fleet.builders) [];
+    intermittentHostsServeNoCache = assay.eq (lib.filter (c: fleet.isIntermittent c.name) fleet.binaryCaches) [];
+    intermittentHostsHaveAddress = assay.eq (lib.all (n: fleet.hosts.${n} ? tailscaleIp) (lib.filter fleet.isIntermittent fleet.order)) true;
+    alwaysOnByDefault = assay.eq (map fleet.isIntermittent ["drakkar" "mimir"]) [false false];
+    servesClientsIsTheConjunction = assay.eq (lib.filter fleet.servesClients fleet.order) ["mimir" "drakkar"];
+    clientBuildersAreDrakkarOnly = assay.eq (map (b: b.name) fleet.builders) ["drakkar"];
+    clientCachesAreDrakkarOnly = assay.eq (map (c: c.name) fleet.binaryCaches) ["drakkar"];
+    # Deploy targets: vdeploy deploys every online vdeploy-role host, muninn included.
+    deployTargetsIncludeTheTestHost = assay.eq (lib.filter fleet.isOnline (fleet.withRole "vdeploy")) ["mimir" "drakkar" "muninn"];
+    unreachableAndTestHostsKeepTheirRoles = assay.eq (map (fleet.hasRole "builder") ["huginn" "muninn"]) [true true];
 
     # drakkar and mimir get their builders only from nix-remote-builder-client (whose
     # list is fleet.builders, its own suite): mimir runs it, drakkar does not, so
@@ -103,4 +119,15 @@ in
       noKeys = builtins.mapAttrs (_: h: removeAttrs h ["cacheKey"]) fleet.hosts;
     in
       assay.eq (lib.filter (fleet.pushesToCacheIn noKeys) fleet.order) [];
+
+    # Store signing keys (#342): every sops host has one, named <host>-store-N, and its
+    # secret half is in that host's own secrets file (the key name is plaintext in sops JSON).
+    storeKeysOnTheSopsHosts = assay.eq (lib.sort lib.lessThan (lib.filter (n: fleet.hosts.${n} ? storeKey) fleet.names)) fleet.sopsHosts;
+    storeKeysNamedAfterTheirHost =
+      assay.eq (lib.all (n: lib.hasPrefix "${n}-store-" fleet.hosts.${n}.storeKey) fleet.sopsHosts) true;
+    storeKeysInFleetOrder = assay.eq fleet.storeKeys (map (n: fleet.hosts.${n}.storeKey) (lib.filter (n: fleet.hosts.${n} ? storeKey) fleet.order));
+    storeKeySecretsInTheHostFiles =
+      assay.eq (lib.all (n: (lib.importJSON (../secrets/hosts + "/${n}.json")) ? nix-store-signing-key) fleet.sopsHosts) true;
+    storeKeysAreNotCacheKeys =
+      assay.eq (lib.filter (k: builtins.elem k (map (n: fleet.hosts.${n}.cacheKey or null) fleet.names)) fleet.storeKeys) [];
   }

@@ -1027,6 +1027,21 @@ in
           assert requests_for("/home.html") == homes + 1, "the unloaded tab did not load again"
           close_and_wait("HOME-OK")
 
+      # The client has no sound card, and WebKit plays nothing without a sink:
+      # audio.html never fires `playing`, so is-playing-audio stays off (the
+      # speaker while playing is the app tests'). A muted tab shows the muted
+      # speaker whether it plays or not: that state is real here.
+      with subtest("muting: Ctrl+M mutes the tab (the muted speaker shows in its row), again unmutes (#631)"):
+          page("audio.html", "AUDIO-PAGE")
+          key("ctrl+m")
+          client.wait_until_succeeds(f"grep -q 'tab #1: muted' {vwb_log}", timeout=30)
+          client.sleep(1)
+          client.screenshot("audio-muted")
+          key("ctrl+m")
+          client.wait_until_succeeds(f"grep -q 'tab #1: unmuted' {vwb_log}", timeout=30)
+          client.execute(f"grep -h 'tab #1: playing audio' {vwb_log} >&2")
+          close_and_wait("AUDIO-PAGE")
+
       with subtest("user scripts and styles: a script and a site style apply; Disable on vwb:scripts stops the script; a style changed on disk applies without a restart"):
           cfg = "/home/alice/.config/vwebbrowser"
           client.succeed(as_alice(f"mkdir -p {cfg}/scripts {cfg}/styles"))
@@ -1139,6 +1154,33 @@ in
           # Exactly one tab was opened: the session holds two.
           assert as_alice_sql("select count(*) from session_tabs") == "2", as_alice_sql("select url from session_tabs")
           client.succeed(f"rm -f {user_cfg}")
+
+      with subtest("a middle-clicked link opens a background child tab; a middle-click on a sidebar row closes its tab (#632)"):
+          page("middle.html", "MIDDLE-READY")
+          # middle.html is one page-wide link to home.html (HOME-OK).
+          client.succeed(as_alice(
+              "sh -c 'eval $(xdotool getactivewindow getwindowgeometry --shell);"
+              " xdotool mousemove --window $WINDOW $((WIDTH * 3 / 4)) $((HEIGHT * 2 / 3)) click 2'"
+          ))
+          wait_logged("tab 1: link opened in background child 2")
+          # The opener stays selected; Ctrl+Tab reaches the child, and back.
+          client.sleep(2)
+          assert title() == "MIDDLE-READY", title()
+          key("ctrl+Tab")
+          wait_title("HOME-OK")
+          key("ctrl+Tab")
+          wait_title("MIDDLE-READY")
+          client.screenshot("middle-click-child")
+          # A middle-click on the opener's row (the first) closes it: its
+          # child takes its place and the selection.
+          client.succeed(as_alice(
+              "sh -c 'eval $(xdotool getactivewindow getwindowgeometry --shell);"
+              " xdotool mousemove --window $WINDOW 100 22 click 2'"
+          ))
+          wait_title("HOME-OK")
+          client.screenshot("middle-click-row")
+          close_and_wait("HOME-OK")
+          assert as_alice_sql("select count(*) from session_tabs") == "1", as_alice_sql("select url from session_tabs")
 
       def hint_lines() -> int:
           return int(client.succeed(f"grep -c 'link hints: 2 links' {vwb_log} || true").strip() or "0")

@@ -35,6 +35,7 @@ mod failures;
 mod hints;
 mod injection;
 mod internal;
+mod linkmenu;
 mod pagetools;
 mod palette;
 mod permissions;
@@ -427,6 +428,7 @@ fn tab_of(cmd: &UiCmd) -> Option<TabId> {
         | UiCmd::EditBookmark { tab, .. }
         | UiCmd::ShowSuggestions { tab, .. }
         | UiCmd::SetZoom { tab, .. }
+        | UiCmd::SetMuted { tab, .. }
         | UiCmd::FetchSource { tab, .. }
         | UiCmd::SetReaderable { tab, .. }
         | UiCmd::FetchArticle { tab, .. }
@@ -603,6 +605,9 @@ fn command_in(reg: &mut Registry, at: WindowId, cmd: UiCmd) {
                 view::load(&shared, &view, &url);
             }
         }
+        UiCmd::SetMuted { tab, muted } => view_of(reg, tab)
+            .iter()
+            .for_each(|v| v.set_is_muted(muted)),
         UiCmd::Reload(tab) => view_of(reg, tab).iter().for_each(|v| v.reload()),
         UiCmd::Stop(tab) => view_of(reg, tab).iter().for_each(|v| v.stop_loading()),
         UiCmd::GoBack(tab) => view_of(reg, tab).iter().for_each(|v| v.go_back()),
@@ -1111,6 +1116,7 @@ fn act(s: &Shared, action: Action) -> bool {
         Action::PrevTab => s.outbox.emit(UiEvent::PrevTabRequested),
         Action::SelectTab(n) => s.outbox.emit(UiEvent::SelectNthRequested(n)),
         Action::SelectLast => s.outbox.emit(UiEvent::SelectLastRequested),
+        Action::Mute => s.emit_for_selected(UiEvent::MuteToggled),
         Action::History => s.outbox.emit(UiEvent::HistoryRequested),
         Action::Shortcuts => s.outbox.emit(UiEvent::ShortcutsRequested),
         Action::Downloads => s.outbox.emit(UiEvent::DownloadsRequested),

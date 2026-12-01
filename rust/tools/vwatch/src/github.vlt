@@ -1,0 +1,148 @@
+-- The tracked upstreams' pure core (#348), from GitHub's REST API:
+--
+--   release   `repos/<r>/releases/latest`: a newer tag than the one we have
+--             is a finding, one per release (lanzaboote, sbomnix);
+--   tag       `repos/<r>/tags`: the same for repositories that tag without
+--             publishing releases (microvm.nix);
+--   activity  `repos/<r>/commits?per_page=1`: new commits on the default
+--             branch since the head last reported, one rolling issue per
+--             repository, updated in place (anduril/jetpack-nixos, nixel).
+--
+-- "What we have" is the pin when there is one (flake.lock's ref, the
+-- nixpkgs version), otherwise the last head or tag recorded in the state
+-- directory (watch.vlt).
+
+import serde_json::Value
+import crate::finding::Finding
+
+export data Release { export tag String, export url String, export date String }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export data Head { export sha String, export date String, export subject String, export url String }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+parsed : &str -> &str -> Result<Value, String>
+parsed what text = serde_json::from_str text |> .map_err (\e -> "#{what} is not JSON: #{e}")
+
+text_at : &Value -> &str -> String
+text_at v pointer = v.pointer pointer |> .and_then (\x -> x.as_str ()) |> .unwrap_or "" |> .to_string
+
+-- "v1.2.0" and "1.2.0" -> [1, 2, 0]; None when any part is not a number.
+export semver_key : &str -> Option<Vec<u64>>
+semver_key tag =
+  bare = tag.trim_start_matches 'v'
+  mut parts = Vec::new () : Vec<u64>
+  for x in bare.split '.'
+    parts.push ((x.parse () |> .ok)?)
+  Some parts
+
+-- Whether `theirs` is newer than `ours`: by numbers when both are versions,
+-- otherwise any difference.
+export newer : &str -> &str -> bool
+newer ours theirs =
+  case (semver_key ours, semver_key theirs) of
+    (Some a, Some b) -> b > a
+    _ -> ours.trim_start_matches 'v' != theirs.trim_start_matches 'v'
+
+export release_of : &str -> Result<Release, String>
+release_of text =
+  v = (parsed "the latest release" text)?
+  tag = text_at (&v) "/tag_name"
+  if tag.is_empty ()
+    return Err (.to_string "the latest release has no tag_name")
+  Ok (Release { tag, url = text_at (&v) "/html_url", date = text_at (&v) "/published_at" })
+
+-- The highest version among the tags; a tag that is not a version is
+-- skipped. No tag at all is an error.
+export newest_tag_of : &str -> Result<String, String>
+newest_tag_of text =
+  v = (parsed "the tag list" text)?
+  xs = (v.as_array () |> .ok_or "the tag list is not a JSON array")?
+  names = xs.iter () |> .filter_map (\x -> x.get "name" |> .and_then (\n -> n.as_str ()) |> .map (\n -> n.to_string ())) |> .collect : Vec<String>
+  best = names.iter () |> .filter (\n -> semver_key n |> .is_some) |> .max_by_key (\n -> semver_key n) |> .cloned
+  best |> .ok_or (.to_string "no tag is a version")
+
+export head_of : &str -> Result<Head, String>
+head_of text =
+  v = (parsed "the commit list" text)?
+  first = (v.as_array () |> .and_then (\xs -> xs.first ()) |> .ok_or "the commit list is empty or not an array")?
+  sha = text_at first "/sha"
+  if sha.len () < 7
+    return Err (.to_string "the newest commit has no sha")
+  message = text_at first "/commit/message"
+  subject = message.lines () |> .next |> .unwrap_or "" |> .to_string
+  Ok (Head { sha, date = text_at first "/commit/committer/date", subject, url = text_at first "/html_url" })
+
+short : &str -> String
+short sha = sha.chars () |> .take 12 |> .collect
+
+-- A new release (or tag) of `repo`. `have` is what we have, `basis` says
+-- where it comes from ("pinned", "last reported").
+export release_finding : &str -> &str -> &str -> &Release -> Option<Finding>
+release_finding repo have basis r =
+  if !(newer have (&r.tag))
+    return None
+  mut body = "#{repo} #{r.tag} is out; we have #{have} (#{basis}).\n\n"
+  if !r.url.is_empty ()
+    body.push_str (&"- Release: #{r.url}\n")
+  if !r.date.is_empty ()
+    body.push_str (&"- Published: #{r.date}\n")
+  body.push_str "\nNothing is applied automatically: read the notes for security fixes, then bump the input (vbump) or the package.\n"
+  Some (Finding { source = .to_string "github", key = "#{repo}@#{r.tag}", title = "vwatch: #{repo} #{r.tag} released (#{have} #{basis})", body })
+
+-- New commits on `repo`'s default branch since `seen`: the rolling finding
+-- of the repository (key: the repository, so its issue is updated in place).
+export activity_finding : &str -> &str -> &str -> &Head -> Option<Finding>
+activity_finding web repo seen h =
+  if seen == h.sha
+    return None
+  base = web.trim_end_matches '/'
+  mut body = "New commits on #{repo}'s default branch since #{short seen}.\n\n"
+  body.push_str (&"- Newest: [#{short (&h.sha)}](#{h.url}) #{h.date}: #{h.subject}\n")
+  body.push_str (&"- Compare: #{base}/#{repo}/compare/#{seen}...#{h.sha}\n")
+  body.push_str "\nNothing is applied automatically. This issue is updated in place as the branch moves.\n"
+  Some (Finding { source = .to_string "github", key = repo.to_string (), title = "vwatch: activity on #{repo}", body })
+
+#[cfg(test)]
+import std::path::Path
+
+#[cfg(test)]
+fixture : &str -> String
+fixture name =
+  file = Path::new (env!("CARGO_MANIFEST_DIR")) |> .join "tests/fixtures" |> .join name
+  std::fs::read_to_string (&file) |> .expect "a fixture file"
+
+test "versions: numbers, a leading v, anything else differs"
+  assert! \-> newer "v1.2.0" "v1.10.0" && !(newer "v1.10.0" "v1.2.0") && !(newer "1.10.0" "v1.10.0")
+  assert! \-> newer "abc" "abd" && !(newer "abc" "abc")
+
+test "release: the recorded old and new answers"
+  old = release_of (&fixture "release-old.json") |> .expect "a release"
+  assert_eq! \-> release_finding "nix-community/lanzaboote" "v1.2.0" "pinned" (&old) \-> None
+  new = release_of (&fixture "release-new.json") |> .expect "a release"
+  f = release_finding "nix-community/lanzaboote" "v1.2.0" "pinned" (&new) |> .expect "a finding"
+  got = crate::finding::issue_body (&f)
+  want = crate::finding::golden "release.expected.md" (&got)
+  assert_eq! \-> got \-> want
+  assert! \-> release_of "{\"message\":\"Not Found\"}" |> .is_err
+
+test "tags: the highest version, non-versions skipped"
+  assert_eq! \-> newest_tag_of (&fixture "tags-old.json") \-> Ok (.to_string "v0.5.0")
+  assert_eq! \-> newest_tag_of (&fixture "tags-new.json") \-> Ok (.to_string "v0.6.0")
+  assert! \-> newest_tag_of "[{\"name\":\"assets\"}]" |> .is_err
+  r = Release { tag = .to_string "v0.6.0", url = .to_string "https://github.com/microvm-nix/microvm.nix/tree/v0.6.0", date = String::new () }
+  f = release_finding "microvm-nix/microvm.nix" "v0.5.0" "last reported" (&r) |> .expect "a finding"
+  got = crate::finding::issue_body (&f)
+  want = crate::finding::golden "tag.expected.md" (&got)
+  assert_eq! \-> got \-> want
+
+test "activity: the recorded old and new heads"
+  old = head_of (&fixture "commits-old.json") |> .expect "a head"
+  assert_eq! \-> activity_finding "https://github.com" "anduril/jetpack-nixos" (&old.sha) (&old) \-> None
+  new = head_of (&fixture "commits-new.json") |> .expect "a head"
+  f = activity_finding "https://github.com" "anduril/jetpack-nixos" (&old.sha) (&new) |> .expect "a finding"
+  got = crate::finding::issue_body (&f)
+  want = crate::finding::golden "activity.expected.md" (&got)
+  assert_eq! \-> got \-> want
+  assert_eq! \-> f.key \-> .to_string "anduril/jetpack-nixos"
+  assert! \-> head_of "[]" |> .is_err

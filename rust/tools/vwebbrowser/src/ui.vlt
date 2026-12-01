@@ -185,7 +185,10 @@ export data SitePanel { export host Option<String>, export connection String, ex
 -- `unloaded`: its page is not loaded (restored and not yet selected, or
 -- unloaded while idle); the sidebar dims it. `container`: the key of the
 -- tab's container ("" for Default; the sidebar shows the others' colour).
-export data TabRow { export id TabId, export depth usize, export title String, export uri String, export loading bool, export progress Option<f64>, export crashed bool, export has_children bool, export collapsed bool, export unloaded bool, export container String }
+-- `audio`: its page is playing audio; `muted`: the user muted the tab. The
+-- row's speaker shows when either is set (muted: the muted speaker), and a
+-- click on it is MuteToggled.
+export data TabRow { export id TabId, export depth usize, export title String, export uri String, export loading bool, export progress Option<f64>, export crashed bool, export has_children bool, export collapsed bool, export unloaded bool, export container String, export audio bool, export muted bool }
   deriving (Debug, Clone, PartialEq)
 
 -- A container as the window knows it (settings.vlt `[[containers]]`):
@@ -223,6 +226,16 @@ export data DropPlace
   | After
   deriving (Debug, Clone, Copy, PartialEq, Eq)
 
+-- Where a link from a page opens (#632): a background child of its tab, as
+-- a target=_blank link does (a middle-click); a new top-level tab in the
+-- container with this key ("" = Default); or a private window, the one
+-- open or a new one.
+export data LinkTarget
+  = Child
+  | Container String
+  | Private
+  deriving (Debug, Clone, PartialEq, Eq)
+
 -- What the program asks of the window.
 --
 --   OpenTab        a new web view for `id`, loading `url` when `load` (a
@@ -242,6 +255,8 @@ export data DropPlace
 --                  process) unless its page holds form input, or the tab
 --                  is selected meanwhile: answered by Unloaded (the view
 --                  is gone; an OpenTab makes the next one) or UnloadDeclined
+--   SetMuted       the tab's web view muted or not (WebKit's is-muted); a
+--                  new view for a muted tab gets it again after its OpenTab
 --   Navigate, Reload, Stop, GoBack, GoForward: the tab's web view
 --   SetHistory     whether the tab can go back / forward: the Back and
 --                  Forward buttons follow it while the tab is selected
@@ -348,6 +363,7 @@ export data UiCmd
   | TryClose TabId
   | CloseTab TabId
   | UnloadTab TabId
+  | SetMuted { tab TabId, muted bool }
   | Navigate TabId String
   | Reload TabId
   | Stop TabId
@@ -507,6 +523,8 @@ export data UiCmd
 -- Unloading: AudioChanged is whether the tab's page is playing audio now.
 -- Unloaded and UnloadDeclined answer UnloadTab. IdleTick is the Tabs
 -- service's own: its schedule sends one every tabs::IDLE_TICK_SECS.
+-- MuteToggled: Ctrl+M (the selected tab) or the speaker in a sidebar row
+-- (#631): the tab muted, or unmuted.
 --
 -- CosmeticWanted: a page of this host (http/https) is about to load for the
 -- first time this session. Its navigation is held until CosmeticDone (or
@@ -537,6 +555,9 @@ export data UiCmd
 -- homepage) in new tabs, in a new window with `new_window`. Only the edge's
 -- GApplication command-line handler sends it, never a page. Private windows
 -- never receive it.
+--
+-- OpenLinkRequested: a link on the tab's page, middle-clicked (Child) or
+-- picked from its context menu, to open per `target` (#632).
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -616,6 +637,7 @@ export data UiEvent
   | CloseOverdue TabId
   | RetryDue TabId String
   | AudioChanged TabId bool
+  | MuteToggled TabId
   | Unloaded TabId
   | UnloadDeclined TabId
   | IdleTick
@@ -630,6 +652,7 @@ export data UiEvent
   | NewWindowRequested bool
   | MoveToWindowRequested { tab TabId, window Option<WindowId> }
   | RemoteOpen { urls Vec<String>, new_window bool }
+  | OpenLinkRequested { tab TabId, uri String, target LinkTarget }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all

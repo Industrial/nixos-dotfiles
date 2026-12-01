@@ -1,0 +1,12 @@
+[
+  {
+    "commit": {
+      "committer": {
+        "date": "2026-11-30T16:49:56Z"
+      },
+      "message": "Merge pull request #608 from rlfishback/rlfishback/fix-firmware-cross-splicing\n\ncallPackages in the firmware scope draws its automatic arguments from an unspliced package set, so when cross compiling, nativeBuildInputs such as python3 and nukeReferences resolve to aarch64 packages. In the r39 UEFI build, nuke-refs then fails to run its aarch64 perl and truncates UEFI_NS.Fv and uefi_jetson.bin to 0 bytes without failing the build, and the stamping step fails to run python3.\n\nBefore 3e0ec08 (\"feat: support a shared, read-only nixpkgs (ro-nixpkgs)\"), uefi-firmware was built with final.callPackages, which is spliced. Use __splicedPackages in both copies of callPackages. Native builds are unchanged."
+    },
+    "html_url": "https://github.com/anduril/jetpack-nixos/commit/7161afaf10b1ae27184a15b0ec4950f970cde8c5",
+    "sha": "7161afaf10b1ae27184a15b0ec4950f970cde8c5"
+  }
+]

@@ -71,6 +71,13 @@ vci_token _ out =
   define out (&USERS) NORMAL (named "vci-token" (system_user "vci" "vci-token, the GitHub App token vci posts statuses with"))
   Ok ()
 
+-- features/security/vwatch: the upstream security-baseline watcher (#348).
+vwatch : &View -> &mut Out -> Result<(), EvalError>
+vwatch _ out =
+  define out (&USERS) NORMAL (named "vwatch" (system_user "vwatch" "vwatch, the upstream security-baseline watcher"))
+  define out (&GROUPS) NORMAL (named "vwatch" (Group::default ()))
+  Ok ()
+
 -- features/nix/vhealth
 vhealth : &View -> &mut Out -> Result<(), EvalError>
 vhealth _ out =
@@ -153,5 +160,6 @@ fragments =
     fragment("vci-token", "features/nix/vci", vec![USERS.path], vci_token),
     fragment("vexporter", "features/monitoring/vexporter", both.clone(), vexporter),
     fragment("vhealth", "features/nix/vhealth", both.clone(), vhealth),
-    fragment("vpush", "features/nix/vpush", both, vpush),
+    fragment("vpush", "features/nix/vpush", both.clone(), vpush),
+    fragment("vwatch", "features/security/vwatch", both, vwatch),
   ]

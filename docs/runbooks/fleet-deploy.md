@@ -2,9 +2,9 @@
 
 Operator push-deploy for Drakkar, Huginn, Mimir, and Muninn using **deploy-rs** on the **root flake**.
 
-> **Push before you deploy.** comin converges every host to `origin/main` every
-> 300s (ADR-0002), so activating an uncommitted or unpushed tree gets reverted
-> within five minutes. Commit and push first, or push to `testing-<hostname>`.
+> **Push before you deploy.** vdeploy (comin on huginn, ADR-0002) converges every
+> host to `origin/main` (see "Who deploys which host" below), so activating an
+> uncommitted or unpushed tree gets reverted within minutes. Commit and push first.
 
 ## Prerequisites
 
@@ -79,10 +79,24 @@ sudo nixos-rebuild switch --flake ".#$(hostname)"
 
 **Default:** Tailscale mesh (`services.tailscale.enable = true`). Public firewall stays closed.
 
+## Who deploys which host
+
+| Host | Reachability (`common/fleet.nix`) | Deployed by |
+|---|---|---|
+| drakkar | always on | vdeploy (`vdeploy` role, GH-160) |
+| mimir | always on | vdeploy |
+| muninn | `intermittent`: tailnet over WiFi, a laptop that is not always on | vdeploy since 2026-11-29 (#437/#470): polls main, switches with `test`, runs vhealth, keeps or rolls back. Rollback deployer: `bin/fleet deploy muninn --legacy` |
+| huginn | `online = false`: out of reach, untouched | comin (below) |
+
+muninn is the STIG test host (ADR-0008). Every merge to main that changes its toplevel
+reaches it within minutes while it is up, and a powered-off muninn catches up when it
+next boots. It is never a remote builder or cache for clients
+([nix-remote-build](nix-remote-build.md)).
+
 ## Comin (pull convergence)
 
-comin is **enabled on all four hosts** (`features/fleet/comin.nix`, ADR-0002).
-It polls `origin/main` every 300s and runs `switch`, so an offline host
+comin now runs only where vdeploy does not, which is huginn (`features/fleet/comin.nix`,
+ADR-0002). It polls `origin/main` every 300s and runs `switch`, so an offline host
 self-heals on next boot without an operator.
 
 ```bash

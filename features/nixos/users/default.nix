@@ -24,6 +24,26 @@
   cfg = config.features.hardening;
   user = settings.username;
   voltaic = import ./voltaic.nix;
+  fleet = import ../../../common/fleet.nix;
+
+  # Where `secret-key-files` is set when signing is on (#342). nix.conf `!include`s it, and
+  # `!include` skips a missing file, so the setting exists only while the key does: a key
+  # that failed to arrive (sops did not decrypt) leaves builds unsigned instead of failing
+  # every local build, vdeploy's own toplevel included (the daemon reads the key when it
+  # signs, with no fallback). Not secret: it names the key's path, nothing more.
+  signingConf = "/run/nix-signing/nix.conf";
+  writeSigningConf = ''
+    key=${lib.escapeShellArg cfg.storeSigning.secretKeyFile}
+    if [ -s "$key" ]; then
+      mkdir -p /run/nix-signing
+      printf 'secret-key-files = %s\n' "$key" > ${signingConf}.tmp
+      chmod 0644 ${signingConf}.tmp
+      mv ${signingConf}.tmp ${signingConf}
+    else
+      rm -f ${signingConf}
+      echo "nix-signing-conf: WARNING: $key is missing or empty; local builds stay unsigned until it exists and nix-daemon restarts" >&2
+    fi
+  '';
 
   # Locks root, once, and only while the operator still has a password to sudo with. Shared
   # by the activation snippet (perl user management) and the unit that follows userborn.
@@ -98,17 +118,20 @@ in {
 
       secretKeyFile = lib.mkOption {
         type = lib.types.str;
-        default = "/var/lib/nix-signing/secret-key";
+        default = "/run/secrets/nix-store-signing-key";
         description = ''
           Path to this host's Nix signing key (`nix key generate-secret`). A string, not a
-          path, so the key never gets copied into the world-readable store.
+          path, so the key never gets copied into the world-readable store. The default is
+          where sops-nix decrypts `nix-store-signing-key` from secrets/hosts/<host>.json
+          (features/security/sops, #342).
         '';
       };
 
       publicKeys = lib.mkOption {
         type = lib.types.listOf lib.types.str;
-        default = [];
-        example = ["drakkar-1:AAAA…="];
+        default = fleet.storeKeys;
+        defaultText = lib.literalExpression "(import common/fleet.nix).storeKeys";
+        example = ["drakkar-store-1:AAAA…="];
         description = ''
           Public halves of every fleet host's signing key. They get added to
           `nix.settings.trusted-public-keys`, so a path signed by any fleet host is accepted
@@ -144,9 +167,32 @@ in {
           trusted-users = ["root"] ++ lib.optional cfg.operatorTrusted user;
         }
         // lib.optionalAttrs cfg.storeSigning.enable {
-          secret-key-files = [cfg.storeSigning.secretKeyFile];
           trusted-public-keys = cfg.storeSigning.publicKeys;
         };
+      # secret-key-files, only while the key exists (signingConf above).
+      extraOptions = lib.mkIf cfg.storeSigning.enable ''
+        !include ${signingConf}
+      '';
+    };
+
+    # Written each time nix-daemon starts, just before it: on boot, and on every switch that
+    # restarts the daemon. After sops-install-secrets.service, which exists where sops-nix
+    # decrypts with systemd activation (userborn hosts); elsewhere sops' activation script
+    # has run before any unit starts. Never fails, so it never keeps the daemon down. Not
+    # RemainAfterExit: each daemon start runs it again.
+    systemd.services.nix-signing-conf = lib.mkIf cfg.storeSigning.enable {
+      description = "Point nix-daemon at the store signing key, if it exists (#342)";
+      after = ["sops-install-secrets.service"];
+      before = ["nix-daemon.service"];
+      unitConfig.DefaultDependencies = false;
+      serviceConfig.Type = "oneshot";
+      script = writeSigningConf;
+    };
+    systemd.services.nix-daemon = lib.mkIf cfg.storeSigning.enable {
+      wants = ["nix-signing-conf.service"];
+      after = ["nix-signing-conf.service"];
+      # The daemon reads secret-key-files when it starts; a different key path restarts it.
+      restartTriggers = [cfg.storeSigning.secretKeyFile];
     };
 
     # The records are Voltaic's (#457, rust/tools/nixos-users): the data and games gids,

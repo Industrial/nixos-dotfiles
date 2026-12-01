@@ -87,7 +87,13 @@ in a tab of its own. The address bar takes a URL (`https`,
 host such as `example.org` or `localhost:8080` gets `https://`) or a search.
 
 Links that open a new window (`target=_blank`, `window.open`) open a **child
-tab** of the page that opened them, in the background. The sidebar shows the
+tab** of the page that opened them, in the background, and so does a
+middle-click on any web link. A link's right-click menu adds **Open Link in
+Child Tab**, **Open Link in Container** (one item per container, Default
+first, when containers are configured and the window is not private) and
+**Open Link in Private Window** (the private window that is open, else a new
+one) above WebKit's own items, which stay (Copy Link Address among them). A
+middle-click on a sidebar row closes that tab. The sidebar shows the
 tree. Drag a tab onto another to make it that tab's last child (with its own
 children), or between two to reorder; dropping below the rows makes it the
 last top-level tab, and a tab cannot go under its own descendants. Branches
@@ -137,6 +143,7 @@ work.
 | Ctrl+Shift+Tab, Ctrl+PgUp | Previous tab (the first wraps to the last) |
 | Ctrl+1, Ctrl+2, Ctrl+3, Ctrl+4, Ctrl+5, Ctrl+6, Ctrl+7, Ctrl+8 | The 1st to 8th tab in tree order |
 | Ctrl+9 | The last tab |
+| Ctrl+M | Mute or unmute the selected tab (the speaker in its sidebar row does the same) |
 | Ctrl+H | History (`vwb:history`) |
 | Ctrl+D | Bookmark the page, or edit its bookmark (the star does the same) |
 | Ctrl+Shift+O | Bookmarks (`vwb:bookmarks`) |
@@ -201,7 +208,7 @@ The actions, in the table's order: `new_tab`, `close_tab`,
 `reopen_closed`, `new_window`, `new_private_window`, `focus_address`, `reload`, `back`, `forward`, `home`,
 `next_tab`, `prev_tab`, `select_tab_1`, `select_tab_2`, `select_tab_3`,
 `select_tab_4`, `select_tab_5`, `select_tab_6`, `select_tab_7`,
-`select_tab_8`, `select_last`, `history`, `bookmark`, `bookmarks`,
+`select_tab_8`, `select_last`, `mute`, `history`, `bookmark`, `bookmarks`,
 `downloads`, `find`, `find_next`, `find_prev`, `zoom_in`, `zoom_out`,
 `zoom_reset`, `print`, `source`, `reader`, `download_page`,
 `open_externally`, `site_panel`, `fullscreen`, `inspector`,
@@ -605,6 +612,16 @@ time); `vwb:` pages, `about:` and `data:` are not. Ctrl+H opens
 (`vwb:history?q=…`) lists the visits whose title or address contains the
 text, ignoring ASCII case. Each entry can be opened or deleted. History is
 kept until deleted, and clearing data on exit will not touch it.
+
+### Muting tabs
+
+A tab whose page plays audio shows a speaker in its sidebar row, before
+the close button. Clicking the speaker, or Ctrl+M for the selected tab (also
+in the command palette), mutes the tab; the row then shows the muted
+speaker, even after the page goes quiet, and the same click or key unmutes
+it. A muted tab stays muted across reloads and navigations, and when an
+unloaded tab loads again. Muting is not saved: after a restart every tab
+plays again.
 
 ## Bookmarks
 

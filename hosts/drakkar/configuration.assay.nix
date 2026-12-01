@@ -60,8 +60,35 @@ in
       on = f: builtins.elem f (features.enabledFeatures off);
     in
       assay.eq [(on "nix.vdeploy") (on "fleet.comin")] [false false];
+    # vwatch (#348) on drakkar, its issues off until #608; one option turns it off.
+    watchesUpstreams = assay.eq (has "security.vwatch") true;
+    vwatchRollsBack = let
+      off = features.evalSelection {
+        modules = [
+          ./configuration.nix
+          {disabledModules = [./disko.nix ./filesystems.nix ./hardware.nix];}
+          {features.security.vwatch.enable = nixos.lib.mkForce false;}
+        ];
+      };
+    in
+      assay.eq (builtins.elem "security.vwatch" (features.enabledFeatures off)) false;
     # /etc on the overlay, mutable, state carried across (GH-185).
     etcOnTheOverlay = assay.eq (has "nixos.etc-overlay") true;
+    # Agent microVMs (ADR-0009, #353), capped for the cache and builder: 2 slots of 4 GiB, 4 vCPU.
+    enablesAgentVm = let
+      a = cfg.features.ai.agent-vm;
+    in
+      assay.eq [(has "ai.agent-vm") a.operators a.slots a.memory a.vcpu] [true ["tom"] 2 4096 4];
+    agentVmRollsBack = let
+      off = features.evalSelection {
+        modules = [
+          ./configuration.nix
+          {disabledModules = [./disko.nix ./filesystems.nix ./hardware.nix];}
+          {features.ai.agent-vm.enable = nixos.lib.mkForce false;}
+        ];
+      };
+    in
+      assay.eq (builtins.elem "ai.agent-vm" (features.enabledFeatures off)) false;
     # Rollback: lib.mkForce false turns it off; that generation carries the state back out
     # (features/nixos/etc-overlay/default.assay.nix rollbackCarriesOut, and the VM gate).
     etcOverlayRollsBack = let

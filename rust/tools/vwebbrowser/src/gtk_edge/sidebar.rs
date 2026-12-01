@@ -67,6 +67,12 @@ pub(super) fn click_event(presses: i32, on_item: bool) -> Option<UiEvent> {
     (presses == 2 && !on_item).then_some(UiEvent::NewTabRequested)
 }
 
+/// What a middle-click on the row showing `id` asks: its tab closed, as the
+/// row's close button does (#632).
+pub(super) fn middle_clicked(id: Option<TabId>) -> Option<UiEvent> {
+    id.map(UiEvent::CloseRequested)
+}
+
 /// Whether the point (`x`, `y`) of `area` is on a row or a scrollbar: the
 /// picked widget or one of its ancestors up to `area` is one.
 fn on_item(area: &gtk::Widget, x: f64, y: f64) -> bool {
@@ -158,6 +164,24 @@ pub(super) fn label_of(row: &TabRow) -> &str {
     }
 }
 
+/// The row's speaker: its icon and tooltip, or None (hidden) for a silent,
+/// unmuted tab. Muted wins: a muted tab shows the muted speaker, playing or
+/// not, so it can be unmuted (#631).
+pub(super) fn speaker(row: &TabRow) -> Option<(&'static str, &'static str)> {
+    if row.muted {
+        Some(("audio-volume-muted-symbolic", "Unmute tab (Ctrl+M)"))
+    } else if row.audio {
+        Some(("audio-volume-high-symbolic", "Mute tab (Ctrl+M)"))
+    } else {
+        None
+    }
+}
+
+/// What a click on a row's speaker asks: the tab muted or unmuted.
+pub(super) fn speaker_clicked(tab: Option<TabId>) -> Option<UiEvent> {
+    tab.map(UiEvent::MuteToggled)
+}
+
 /// One tab in the model: its row, and its children's store if it has any.
 struct RowCell {
     row: RefCell<TabRow>,
@@ -185,7 +209,9 @@ pub(super) struct RowWidgets {
     title: gtk::Label,
     spinner: gtk::Spinner,
     crashed: gtk::Image,
-    /// The tab the item shows (the close button's target).
+    /// The speaker (playing or muted; a click mutes or unmutes).
+    sound: gtk::Button,
+    /// The tab the item shows (the close and speaker buttons' target).
     id: Rc<Cell<Option<TabId>>>,
     /// The bound row and its `notify::expanded` handler (the user folding
     /// or unfolding the branch).
@@ -204,6 +230,9 @@ impl RowWidgets {
         let spinner = gtk::Spinner::new();
         let crashed = gtk::Image::from_icon_name("dialog-warning-symbolic");
         crashed.set_tooltip_text(Some("The page crashed: reload it"));
+        let sound = gtk::Button::from_icon_name("audio-volume-high-symbolic");
+        sound.add_css_class("flat");
+        sound.set_visible(false);
         let close = gtk::Button::from_icon_name("window-close-symbolic");
         close.add_css_class("flat");
         close.set_tooltip_text(Some("Close tab"));
@@ -232,6 +261,7 @@ impl RowWidgets {
         line.append(&title);
         line.append(&spinner);
         line.append(&crashed);
+        line.append(&sound);
         line.append(&close);
         let expander = gtk::TreeExpander::new();
         expander.set_child(Some(&line));
@@ -257,6 +287,27 @@ impl RowWidgets {
                 s.outbox.emit(UiEvent::CloseRequested(id));
             }
         });
+        let (target, s) = (Rc::clone(&id), Rc::clone(shared));
+        sound.connect_clicked(move |_| {
+            if let Some(event) = speaker_clicked(target.get()) {
+                s.outbox.emit(event);
+            }
+        });
+        // A middle-click on the row closes its tab too (#632). Claimed, so
+        // the row neither selects nor drags (both are the primary button's).
+        let middle = gtk::GestureClick::builder()
+            .button(gdk::BUTTON_MIDDLE)
+            .build();
+        middle.connect_pressed(|click, _, _, _| {
+            click.set_state(gtk::EventSequenceState::Claimed);
+        });
+        let (target, s) = (Rc::clone(&id), Rc::clone(shared));
+        middle.connect_released(move |_, _, _, _| {
+            if let Some(e) = middle_clicked(target.get()) {
+                s.outbox.emit(e);
+            }
+        });
+        expander.add_controller(middle);
         RowWidgets {
             expander,
             stripe,
@@ -265,6 +316,7 @@ impl RowWidgets {
             title,
             spinner,
             crashed,
+            sound,
             id,
             expanded: Rc::default(),
         }
@@ -312,6 +364,12 @@ impl Rows {
         w.spinner.set_visible(row.loading);
         w.spinner.set_spinning(row.loading);
         w.crashed.set_visible(row.crashed);
+        let shown = speaker(row);
+        w.sound.set_visible(shown.is_some());
+        if let Some((icon, tip)) = shown {
+            w.sound.set_icon_name(icon);
+            w.sound.set_tooltip_text(Some(tip));
+        }
         // An unloaded tab (nothing loaded until it is selected) is dimmed.
         for part in [w.icon.upcast_ref::<gtk::Widget>(), w.title.upcast_ref()] {
             if row.unloaded {
@@ -614,7 +672,32 @@ mod tests {
             collapsed: false,
             unloaded: false,
             container: String::new(),
+            audio: false,
+            muted: false,
         }
+    }
+
+    #[test]
+    fn the_speaker_shows_while_playing_or_muted_and_its_click_toggles_mute() {
+        let mut r = row(1, 0, false);
+        assert_eq!(speaker(&r), None);
+        r.audio = true;
+        assert_eq!(speaker(&r).map(|s| s.0), Some("audio-volume-high-symbolic"));
+        r.muted = true;
+        assert_eq!(
+            speaker(&r).map(|s| s.0),
+            Some("audio-volume-muted-symbolic")
+        );
+        r.audio = false;
+        assert_eq!(
+            speaker(&r).map(|s| s.0),
+            Some("audio-volume-muted-symbolic")
+        );
+        assert_eq!(
+            speaker_clicked(Some(TabId { id: 1 })),
+            Some(UiEvent::MuteToggled(TabId { id: 1 }))
+        );
+        assert_eq!(speaker_clicked(None), None);
     }
 
     #[test]
@@ -697,6 +780,15 @@ mod tests {
         // A single or a triple click: nothing.
         assert_eq!(click_event(1, false), None);
         assert_eq!(click_event(3, false), None);
+    }
+
+    #[test]
+    fn a_middle_click_on_a_row_closes_its_tab() {
+        assert_eq!(
+            middle_clicked(Some(TabId { id: 4 })),
+            Some(UiEvent::CloseRequested(TabId { id: 4 }))
+        );
+        assert_eq!(middle_clicked(None), None);
     }
 
     #[test]

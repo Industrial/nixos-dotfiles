@@ -18,8 +18,12 @@ and security docs. The development environment is covered in
 | --- | --- | --- |
 | [**drakkar**](hosts/drakkar/) | Desktop workstation and gaming station (Gigabyte X870E, AMD) | Remote builder for the fleet; wired-only (WiFi driver blacklisted) |
 | [**huginn**](hosts/huginn/) | Tablet ([StarLite 5](https://us.starlabs.systems/products/starlite), Intel N200) | Hibernation swapfile; Intel graphics |
-| [**mimir**](hosts/mimir/) | Headless file server | `/data` btrfs RAID5 over NFS; Prometheus + Grafana; RustDesk relay; the only host with the STIG baseline |
-| [**muninn**](hosts/muninn/) | Intel portable machine | Monitoring standby for mimir (Prometheus + Grafana) |
+| [**mimir**](hosts/mimir/) | Headless file server | `/data` btrfs RAID5 over NFS; Prometheus + Grafana; RustDesk relay; STIG baseline |
+| [**muninn**](hosts/muninn/) | Work laptop (Intel Core i7-10750H) | The STIG test host ([ADR-0008](docs/adr/0008-stig-full-set-on-muninn-test-host.md)); monitoring standby for mimir. On the tailnet over WiFi, deployed by vdeploy, but not always on (`intermittent` in `common/fleet.nix`) |
+
+Reachability lives in `common/fleet.nix`: drakkar and mimir are always on; muninn is
+`intermittent` (a deploy target, never a remote builder or cache for clients); huginn is
+`online = false` (out of reach, left untouched).
 
 Every host has the same per-host docs: `INSTALL.md` (disk layout and reinstall) and
 `DATA.md` (storage layout and where data belongs).
@@ -31,8 +35,9 @@ What every host shares, as of today:
 - **Fleet features** `features/fleet/comin.nix` (pull convergence, [ADR-0002](docs/adr/0002-comin-pull-convergence.md))
   and `features/fleet/remote-access.nix` (Tailscale, SSH, operator keys, RustDesk client).
 - **Remote builds**: mimir is the only build client
-  (`features/fleet/nix-remote-builder-client.nix`); drakkar, huginn and muninn are builders
-  (`features/fleet/nix-remote-builder-server.nix`). See
+  (`features/fleet/nix-remote-builder-client.nix`) and builds on drakkar only. huginn and
+  muninn run the builder server too (`features/fleet/nix-remote-builder-server.nix`), but
+  clients leave them out because they are not always reachable. See
   [`docs/runbooks/nix-remote-build.md`](docs/runbooks/nix-remote-build.md).
 
 The source of truth for all of this is `hosts/<host>/configuration.nix`; if this table and
@@ -142,8 +147,8 @@ most of them a thin wrapper around a `bin/ci/*` script you can run locally.
 | `cargo-clippy`, `cargo-test`, `cargo-nix-drift` | inline | the Rust tools under `rust/` |
 | `check (<host>)` | `.github/actions/check` | `nix flake check`, then `nix build --dry-run` of the host's toplevel |
 
-`check` covers drakkar, huginn and mimir. **muninn is not in the matrix**, so nothing in
-CI evaluates it.
+`check` covers every `nixosConfigurations` attribute: its matrix is read from the flake
+(the `hosts` job), so muninn and the installer get a leg like the other hosts.
 
 ## Day-to-day
 
