@@ -96,4 +96,8 @@
   # ... and the default browser for html and http(s) links (#492). Rollback: remove this
   # line; librewolf stays installed and is the default again on the next deploy.
   features.network.vwebbrowser.default = true;
+  # lanzaboote replaces the Python systemd-boot installer (GH-184). Needs the keys in
+  # /var/lib/sbctl first; ADR-0007 "Runbook: Secure Boot". Secure Boot stays off in
+  # firmware until the keys are enrolled at the machine.
+  features.hardening.secureBoot.enable = true;
 }
