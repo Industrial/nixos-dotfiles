@@ -1042,6 +1042,24 @@ in
           client.execute(f"grep -h 'tab #1: playing audio' {vwb_log} >&2")
           close_and_wait("AUDIO-PAGE")
 
+      def mouse_click(button: int) -> None:
+          client.succeed(as_alice(
+              "sh -c 'eval $(xdotool getactivewindow getwindowgeometry --shell);"
+              f" xdotool mousemove --window $WINDOW $((WIDTH * 3 / 4)) $((HEIGHT * 2 / 3)) click {button}'"
+          ))
+
+      with subtest("mouse side buttons: 8 goes back, 9 forward; a left click on the page still follows its link (#633)"):
+          # back.html is one page-wide link to home.html (HOME-OK).
+          page("back.html", "BACK-READY")
+          mouse_click(1)
+          wait_title("HOME-OK")
+          mouse_click(8)
+          wait_title("BACK-READY")
+          mouse_click(9)
+          wait_title("HOME-OK")
+          client.screenshot("mouse-forward")
+          close_and_wait("HOME-OK")
+
       with subtest("user scripts and styles: a script and a site style apply; Disable on vwb:scripts stops the script; a style changed on disk applies without a restart"):
           cfg = "/home/alice/.config/vwebbrowser"
           client.succeed(as_alice(f"mkdir -p {cfg}/scripts {cfg}/styles"))

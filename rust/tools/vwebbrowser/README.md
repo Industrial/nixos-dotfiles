@@ -226,6 +226,19 @@ row (at most 2 MB). The find bar, printing, fullscreen and the inspector stay
 in the window (`src/gtk_edge/pagetools.rs`); zoom and view source go through
 the program (`src/pagetools.vlt`).
 
+## Mouse and touchpad
+
+- The mouse's side buttons go back (button 8) and forward (button 9) in the
+  selected tab, anywhere in the window. They never reach the page; every
+  other button does as before.
+- A two-finger horizontal swipe on a touchpad goes back or forward: WebKit's
+  own gesture (`enable-back-forward-navigation-gestures`, on for every view),
+  with the previous page sliding in under the finger.
+- Pinch zooms the page visually, as WebKit does by itself: the page is
+  magnified like a picture and its layout stays. It is not the per-site
+  zoom (Ctrl+plus): pinching stores nothing, and the next load starts at the
+  site's stored zoom again.
+
 ## Reader view
 
 When an http(s) page finishes loading, Mozilla's Readability.js
