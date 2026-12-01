@@ -1027,6 +1027,21 @@ in
           assert requests_for("/home.html") == homes + 1, "the unloaded tab did not load again"
           close_and_wait("HOME-OK")
 
+      # The client has no sound card, and WebKit plays nothing without a sink:
+      # audio.html never fires `playing`, so is-playing-audio stays off (the
+      # speaker while playing is the app tests'). A muted tab shows the muted
+      # speaker whether it plays or not: that state is real here.
+      with subtest("muting: Ctrl+M mutes the tab (the muted speaker shows in its row), again unmutes (#631)"):
+          page("audio.html", "AUDIO-PAGE")
+          key("ctrl+m")
+          client.wait_until_succeeds(f"grep -q 'tab #1: muted' {vwb_log}", timeout=30)
+          client.sleep(1)
+          client.screenshot("audio-muted")
+          key("ctrl+m")
+          client.wait_until_succeeds(f"grep -q 'tab #1: unmuted' {vwb_log}", timeout=30)
+          client.execute(f"grep -h 'tab #1: playing audio' {vwb_log} >&2")
+          close_and_wait("AUDIO-PAGE")
+
       with subtest("user scripts and styles: a script and a site style apply; Disable on vwb:scripts stops the script; a style changed on disk applies without a restart"):
           cfg = "/home/alice/.config/vwebbrowser"
           client.succeed(as_alice(f"mkdir -p {cfg}/scripts {cfg}/styles"))

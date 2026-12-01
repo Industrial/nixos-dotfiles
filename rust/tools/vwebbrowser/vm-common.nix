@@ -41,7 +41,7 @@
 
   # The checked-in pages plus the binary fixtures, made here so nothing in the
   # test touches the network: a woff2 web font (DejaVu Sans Mono) and 1 s,
-  # 64x64 videos, VP9 in WebM and H.264 in MP4, and a one-page PDF.
+  # 64x64 videos, VP9 in WebM and H.264 in MP4, a 10 s tone and a one-page PDF.
   site = pkgs.runCommand "vwebbrowser-test-site" {nativeBuildInputs = [pkgs.ffmpeg-headless pkgs.woff2 pkgs.python3];} ''
     mkdir $out
     cp ${./tests/fixtures/site}/*.html $out/
@@ -52,6 +52,8 @@
     ffmpeg -nostdin -loglevel error $src -c:v libvpx-vp9 -b:v 100k $out/test.webm
     ffmpeg -nostdin -loglevel error $src -c:v libx264 -pix_fmt yuv420p -movflags +faststart $out/test.mp4
     ffmpeg -nostdin -loglevel error -f lavfi -i color=c=red:s=1x1 -frames:v 1 $out/pixel.gif
+    # The audio fixture (#631): 10 s of a 440 Hz sine, 8 kHz mono PCM.
+    ffmpeg -nostdin -loglevel error -f lavfi -i sine=frequency=440:sample_rate=8000:duration=10 -c:a pcm_s16le $out/tone.wav
     python3 -I ${./tests/fixtures/make-pdf.py} $out/doc.pdf
     # The download: ~340 KB of deterministic bytes, served as an attachment.
     seq 1 60000 > $out/file.bin
