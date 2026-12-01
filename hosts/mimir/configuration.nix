@@ -40,6 +40,10 @@
   # node_exporter, and whatever mimir's features declare).
   features.nix.vhealth.enable = true;
   features.fleet.nix-remote-builder-client.enable = true;
+  # vbuild (Voltaic) as the build hook (#342): it builds on drakkar as tom whether or not
+  # drakkar trusts tom (checks.vbuild-vm-untrusted); Nix's build-remote needs the trust.
+  # Rollback: delete this line; Nix's default build hook comes back.
+  features.fleet.vbuild.enable = true;
   features.fleet.remote-access.enable = true;
   # Post-quantum-only ssh: hybrid ML-KEM/sntrup kex, no RSA host key, ed25519 user keys (#350).
   features.network.ssh.modernOnly = true;

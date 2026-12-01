@@ -26,6 +26,8 @@ in
 
     # mimir offloads builds rather than serving them.
     buildClientNotServer = assay.eq [(has "fleet.nix-remote-builder-client") (has "fleet.nix-remote-builder-server")] [true false];
+    # Through vbuild, which works against a builder that does not trust tom (#342).
+    vbuildIsTheBuildHook = assay.eq (has "fleet.vbuild") true;
 
     noGaming = assay.eq cfg.profiles.gaming.enable false;
 
