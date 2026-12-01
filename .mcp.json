@@ -12,11 +12,7 @@
         "--log-file",
         ".tmp/debug-mcp-server.log"
       ],
-      "autoApprove": [
-        "create_debug_session",
-        "set_breakpoint",
-        "get_variables"
-      ]
+      "autoApprove": ["create_debug_session", "set_breakpoint", "get_variables"]
     },
     "lean-ctx": {
       "type": "stdio",
@@ -27,9 +23,7 @@
     "roam-code": {
       "type": "stdio",
       "command": "roam",
-      "args": [
-        "mcp"
-      ],
+      "args": ["mcp"],
       "description": "roam-code MCP from the system profile (features/ai/roam-code), not devenv, so it starts under paseo and any other non-login launcher"
     },
     "fetch": {
