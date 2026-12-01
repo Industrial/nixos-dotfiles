@@ -19,8 +19,9 @@ let
   env = service.environment;
 
   failedAssertions = c: map (a: a.message) (lib.filter (a: !a.assertion) c.assertions);
-  # A builder without a tailnet address (muninn), and a non-builder (mimir).
-  noAddress = lib.findFirst (n: !(fleet.hosts.${n} ? tailscaleIp)) null (fleet.withRole "builder");
+  # A host without a tailnet address, and a non-builder (mimir). Every fleet builder has an
+  # address since muninn got its own (#356), so the first is a name outside the inventory.
+  noAddress = "not-in-the-fleet";
   notBuilder = lib.findFirst (n: !(fleet.hasRole "builder" n)) null fleet.order;
   assertionsAs = hostname:
     failedAssertions (nixos.eval {
@@ -85,7 +86,7 @@ in
 
     # Serving hosts are builders with a tailnet address; anything else fails evaluation.
     servingHostPassesAssertions = assay.eq (failedAssertions cfg) [];
-    builderWithoutAddressRefused = assay.eq (builtins.length (assertionsAs noAddress)) 1;
+    hostWithoutAddressRefused = assay.eq (builtins.length (lib.filter (lib.hasInfix "has no tailscaleIp") (assertionsAs noAddress))) 1;
     nonBuilderRefused = assay.eq (builtins.length (assertionsAs notBuilder) >= 1) true;
 
     # GH-248: the request counters go straight to node_exporter's textfile directory, as

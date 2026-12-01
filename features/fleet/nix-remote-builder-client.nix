@@ -1,5 +1,6 @@
 # Offload nix builds to fleet machines. The builder list and each machine's capacity
-# live in common/fleet.nix; hosts marked `online = false` there are left out.
+# live in common/fleet.nix; hosts marked `online = false` or `intermittent = true`
+# there are left out (fleet.builders).
 #
 # Nix's build hook does not skip an unreachable builder quickly: it can pick one and
 # wait out the TCP connect timeout (minutes) for a derivation. Measured on mimir,
