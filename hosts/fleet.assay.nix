@@ -93,7 +93,7 @@ in
     # sops-nix (#340): on all four hosts, and the secrets each declares are pinned here,
     # so a new secret on a host is a deliberate edit. huginn never gets one.
     sopsEverywhere = assay.eq (forAll (c: c.features.security.sops.enable)) (onAll true);
-    sopsSecretsArePinned = assay.eq (forAll (c: lib.attrNames c.sops.secrets)) (onAll []);
+    sopsSecretsArePinned = assay.eq (forAll (c: lib.attrNames c.sops.secrets)) (onAll [] // {muninn = ["canary"];});
     # Every secret lands under /run/secrets, never in the store.
     sopsSecretsOutsideStore =
       assay.eq

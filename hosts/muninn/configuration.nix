@@ -48,6 +48,10 @@
   # user, sshd, node_exporter, ...), checked every minute into node_exporter; `vhealth
   # check`. vdeploy's deploy mode decides keep or roll back with it. Rollback: delete this line.
   features.nix.vhealth.enable = true;
+  # sops-nix canary (#340): secrets/hosts/muninn.json decrypted at activation with the ed25519
+  # host key to /run/secrets/canary (tom, 0400). Read by nothing, restarts nothing; muninn is
+  # first, then drakkar, then mimir. Rollback: delete this line.
+  features.security.sops.canary.enable = true;
   features.monitoring.prometheus.enable = true;
   features.nixos.graphics.amd.enable = true;
 
