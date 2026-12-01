@@ -210,7 +210,10 @@ in {
       modules =
         [
           {
-            freeformType = lib.types.lazyAttrsOf lib.types.raw;
+            # selectionValue, not raw: two undeclared feature options from one host (a
+            # dependency feature's, which has no stub: features.network.ssh.modernOnly next to
+            # features.hardening.secureBoot.createKeys) are two definitions of `features`.
+            freeformType = lib.types.lazyAttrsOf selectionValue;
             config._module.args.pkgs = throw "lib/features.nix evalSelection: no pkgs in a selection-only evaluation";
           }
         ]
