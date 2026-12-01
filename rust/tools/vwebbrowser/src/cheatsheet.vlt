@@ -51,6 +51,7 @@ rust """
           | Action::SelectTab(_)
           | Action::SelectLast
           | Action::Mute
+          | Action::Pin
           | Action::TabSearch => Group::Tabs,
           Action::FocusAddress
           | Action::Reload

@@ -47,6 +47,7 @@ export data Action
   | SelectTab usize
   | SelectLast
   | Mute
+  | Pin
   | History
   | Downloads
   | Bookmark
@@ -135,6 +136,7 @@ bindings =
     out.push (reserved (Action::SelectTab n) (.to_vec ([with_ctrl (&n.to_string ())])) "The 1st to 8th tab in tree order")
   out.push (reserved Action::SelectLast (.to_vec ([with_ctrl "9"])) "The last tab")
   out.push (reserved Action::Mute (.to_vec ([with_ctrl "m"])) "Mute or unmute the selected tab (the speaker in its sidebar row does the same)")
+  out.push (reserved Action::Pin (.to_vec ([with_ctrl_shift "k"])) "Pin or unpin the selected tab (Pin tab / Unpin tab in its sidebar row's right-click menu do the same)")
   out.push (page_first Action::History (.to_vec ([with_ctrl "h"])) "History (`vwb:history`)")
   out.push (page_first Action::Bookmark (.to_vec ([with_ctrl "d"])) "Bookmark the page, or edit its bookmark (the star does the same)")
   out.push (page_first Action::Bookmarks (.to_vec ([with_ctrl_shift "o"])) "Bookmarks (`vwb:bookmarks`)")
@@ -489,6 +491,7 @@ test "the palette is ours before the page's; f / Shift+F go to the page first, s
   assert_eq! \-> keys_of Action::TabSearch \-> Some ((.to_vec ([.to_string "Ctrl+Shift+A"]), Phase::Capture))
   assert_eq! \-> keys_of Action::Shortcuts \-> Some ((.to_vec ([.to_string "Ctrl+?"]), Phase::Capture))
   assert_eq! \-> keys_of Action::Mute \-> Some ((.to_vec ([.to_string "Ctrl+M"]), Phase::Capture))
+  assert_eq! \-> keys_of Action::Pin \-> Some ((.to_vec ([.to_string "Ctrl+Shift+K"]), Phase::Capture))
   assert_eq! \-> keys_of Action::Hints \-> Some ((.to_vec ([.to_string "F"]), Phase::Bubble))
   assert_eq! \-> keys_of Action::HintsChild \-> Some ((.to_vec ([.to_string "Shift+F"]), Phase::Bubble))
 

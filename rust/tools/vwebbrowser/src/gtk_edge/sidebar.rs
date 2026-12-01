@@ -182,6 +182,74 @@ pub(super) fn speaker_clicked(tab: Option<TabId>) -> Option<UiEvent> {
     tab.map(UiEvent::MuteToggled)
 }
 
+/// The row menu's pin item: what it does to the row's tab (#634).
+pub(super) fn pin_label(pinned: bool) -> &'static str {
+    if pinned { "Unpin tab" } else { "Pin tab" }
+}
+
+/// What the row menu's pin item asks: the tab pinned or unpinned.
+pub(super) fn pin_clicked(tab: Option<TabId>) -> Option<UiEvent> {
+    tab.map(UiEvent::PinToggled)
+}
+
+/// The rows' right-click menu (#634): one for the sidebar, pointed at the
+/// clicked row, its item saying what it does to that row's tab.
+pub(super) struct RowMenu {
+    popover: gtk::PopoverMenu,
+    actions: gio::SimpleActionGroup,
+    target: Cell<Option<TabId>>,
+}
+
+impl RowMenu {
+    fn new(shared: &Rc<Shared>) -> Rc<Self> {
+        let popover = gtk::PopoverMenu::from_model(None::<&gio::MenuModel>);
+        popover.set_has_arrow(false);
+        popover.set_halign(gtk::Align::Start);
+        let menu = Rc::new(RowMenu {
+            popover,
+            actions: gio::SimpleActionGroup::new(),
+            target: Cell::new(None),
+        });
+        let pin = gio::SimpleAction::new("pin", None);
+        let (m, s) = (Rc::downgrade(&menu), Rc::clone(shared));
+        pin.connect_activate(move |_, _| {
+            if let Some(e) = m.upgrade().and_then(|m| pin_clicked(m.target.get())) {
+                s.outbox.emit(e);
+            }
+        });
+        menu.actions.add_action(&pin);
+        menu
+    }
+
+    /// The menu lives on `parent` (the sidebar), its actions as `row.*`.
+    fn attach(&self, parent: &gtk::ScrolledWindow) {
+        self.popover.set_parent(parent);
+        parent.insert_action_group("row", Some(&self.actions));
+    }
+
+    /// The menu for `tab`, at (`x`, `y`) in `from` (its row).
+    fn open(&self, from: &gtk::Widget, x: f64, y: f64, tab: TabId, pinned: bool) {
+        let Some(parent) = self.popover.parent() else {
+            return;
+        };
+        let Some(at) = from.compute_point(&parent, &gtk::graphene::Point::new(x as f32, y as f32))
+        else {
+            return;
+        };
+        self.target.set(Some(tab));
+        let model = gio::Menu::new();
+        model.append(Some(pin_label(pinned)), Some("row.pin"));
+        self.popover.set_menu_model(Some(&model));
+        self.popover.set_pointing_to(Some(&gdk::Rectangle::new(
+            at.x() as i32,
+            at.y() as i32,
+            1,
+            1,
+        )));
+        self.popover.popup();
+    }
+}
+
 /// One tab in the model: its row, and its children's store if it has any.
 struct RowCell {
     row: RefCell<TabRow>,
@@ -211,6 +279,11 @@ pub(super) struct RowWidgets {
     crashed: gtk::Image,
     /// The speaker (playing or muted; a click mutes or unmutes).
     sound: gtk::Button,
+    /// The pin a pinned tab shows; a pinned tab has no close button.
+    pin: gtk::Image,
+    close: gtk::Button,
+    /// Whether the tab is pinned (the row menu says Pin or Unpin).
+    pinned: Rc<Cell<bool>>,
     /// The tab the item shows (the close and speaker buttons' target).
     id: Rc<Cell<Option<TabId>>>,
     /// The bound row and its `notify::expanded` handler (the user folding
@@ -219,7 +292,11 @@ pub(super) struct RowWidgets {
 }
 
 impl RowWidgets {
-    fn new(shared: &Rc<Shared>) -> Self {
+    fn new(shared: &Rc<Shared>, menu: &Rc<RowMenu>) -> Self {
+        let pin = gtk::Image::from_icon_name("view-pin-symbolic");
+        pin.set_tooltip_text(Some("Pinned tab"));
+        pin.set_visible(false);
+        let pinned: Rc<Cell<bool>> = Rc::default();
         let icon = gtk::Image::from_icon_name(GENERIC_ICON);
         icon.set_pixel_size(16);
         let title = gtk::Label::builder()
@@ -257,6 +334,7 @@ impl RowWidgets {
         });
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         line.append(&stripe);
+        line.append(&pin);
         line.append(&icon);
         line.append(&title);
         line.append(&spinner);
@@ -308,6 +386,18 @@ impl RowWidgets {
             }
         });
         expander.add_controller(middle);
+        // A right-click opens the row menu (Pin tab / Unpin tab, #634).
+        let right = gtk::GestureClick::builder()
+            .button(gdk::BUTTON_SECONDARY)
+            .build();
+        let (target, flag, m) = (Rc::clone(&id), Rc::clone(&pinned), Rc::clone(menu));
+        right.connect_pressed(move |click, _, x, y| {
+            click.set_state(gtk::EventSequenceState::Claimed);
+            if let (Some(tab), Some(row)) = (target.get(), click.widget()) {
+                m.open(&row, x, y, tab, flag.get());
+            }
+        });
+        expander.add_controller(right);
         RowWidgets {
             expander,
             stripe,
@@ -317,6 +407,9 @@ impl RowWidgets {
             spinner,
             crashed,
             sound,
+            pin,
+            close,
+            pinned,
             id,
             expanded: Rc::default(),
         }
@@ -370,6 +463,11 @@ impl Rows {
             w.sound.set_icon_name(icon);
             w.sound.set_tooltip_text(Some(tip));
         }
+        // A pinned tab shows its pin and no close button (Ctrl+W and a
+        // middle-click still close it).
+        w.pinned.set(row.pinned);
+        w.pin.set_visible(row.pinned);
+        w.close.set_visible(!row.pinned);
         // An unloaded tab (nothing loaded until it is selected) is dimmed.
         for part in [w.icon.upcast_ref::<gtk::Widget>(), w.title.upcast_ref()] {
             if row.unloaded {
@@ -459,11 +557,12 @@ pub(super) fn build(shared: &Rc<Shared>) -> (gtk::ScrolledWindow, gtk::SingleSel
         }
     });
 
+    let menu = RowMenu::new(shared);
     let factory = gtk::SignalListItemFactory::new();
-    let s = Rc::clone(shared);
+    let (s, m) = (Rc::clone(shared), Rc::clone(&menu));
     factory.connect_setup(move |_, object| {
         if let Some(item) = object.downcast_ref::<gtk::ListItem>() {
-            let w = RowWidgets::new(&s);
+            let w = RowWidgets::new(&s, &m);
             item.set_child(Some(&w.expander));
             s.rows.by_item.borrow_mut().insert(item.clone(), w);
         }
@@ -540,6 +639,7 @@ pub(super) fn build(shared: &Rc<Shared>) -> (gtk::ScrolledWindow, gtk::SingleSel
         .child(&list)
         .build();
     scrolled.add_controller(empty_double_click(shared));
+    menu.attach(&scrolled);
     (scrolled, selection)
 }
 
@@ -674,7 +774,19 @@ mod tests {
             container: String::new(),
             audio: false,
             muted: false,
+            pinned: false,
         }
+    }
+
+    #[test]
+    fn the_row_menu_pins_an_unpinned_tab_and_unpins_a_pinned_one() {
+        assert_eq!(pin_label(false), "Pin tab");
+        assert_eq!(pin_label(true), "Unpin tab");
+        assert_eq!(
+            pin_clicked(Some(TabId { id: 3 })),
+            Some(UiEvent::PinToggled(TabId { id: 3 }))
+        );
+        assert_eq!(pin_clicked(None), None);
     }
 
     #[test]

@@ -197,6 +197,8 @@ test "typing ranks the best match first and drops the rest"
   assert_eq! \-> rows[0].pick \-> Pick::Run Action::ReopenClosed
   muting = items (&crate::keymap::bindings ()) (&Vec::new ()) (tab 1) (&found) "mute"
   assert_eq! \-> muting[0].pick \-> Pick::Run Action::Mute
+  pinning = items (&crate::keymap::bindings ()) (&Vec::new ()) (tab 1) (&found) "pin or unpin"
+  assert_eq! \-> pinning[0].pick \-> Pick::Run Action::Pin
   pages = items (&crate::keymap::bindings ()) (&Vec::new ()) (tab 1) (&found) "exdom"
   assert_eq! \-> picks (&pages) \-> .to_vec ([Pick::Load (.to_string "https://example.org/")])
 
