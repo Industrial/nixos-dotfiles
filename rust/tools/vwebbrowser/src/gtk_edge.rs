@@ -605,9 +605,9 @@ fn command_in(reg: &mut Registry, at: WindowId, cmd: UiCmd) {
                 view::load(&shared, &view, &url);
             }
         }
-        UiCmd::SetMuted { tab, muted } => view_of(reg, tab)
-            .iter()
-            .for_each(|v| v.set_is_muted(muted)),
+        UiCmd::SetMuted { tab, muted } => {
+            view_of(reg, tab).iter().for_each(|v| v.set_is_muted(muted))
+        }
         UiCmd::Reload(tab) => view_of(reg, tab).iter().for_each(|v| v.reload()),
         UiCmd::Stop(tab) => view_of(reg, tab).iter().for_each(|v| v.stop_loading()),
         UiCmd::GoBack(tab) => view_of(reg, tab).iter().for_each(|v| v.go_back()),
@@ -1194,6 +1194,40 @@ fn shortcuts(window: &gtk::ApplicationWindow, shared: &Rc<Shared>) -> Keys {
     keys
 }
 
+/// The mouse's side buttons: 8 goes back, 9 forward (#633).
+fn side_button(button: u32) -> Option<fn(TabId) -> UiEvent> {
+    match button {
+        8 => Some(UiEvent::BackRequested),
+        9 => Some(UiEvent::ForwardRequested),
+        _ => None,
+    }
+}
+
+/// Back and forward on the mouse's side buttons, for the selected tab,
+/// anywhere in the window. Every button reaches it (button 0) in the capture
+/// phase; it claims 8 and 9, so the page never sees them, and denies the
+/// rest, so the sidebar's button-1 and button-2 gestures (#626, #632) and
+/// the page's clicks go on as before.
+fn side_buttons(shared: &Rc<Shared>) -> gtk::GestureClick {
+    let click = gtk::GestureClick::builder()
+        .button(0)
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
+    let s = Rc::clone(shared);
+    click.connect_pressed(
+        move |click, _, _, _| match side_button(click.current_button()) {
+            Some(event) => {
+                click.set_state(gtk::EventSequenceState::Claimed);
+                s.emit_for_selected(event);
+            }
+            None => {
+                click.set_state(gtk::EventSequenceState::Denied);
+            }
+        },
+    );
+    click
+}
+
 /// Every shortcut of `keys` replaced by one per binding of `table`.
 fn bind(keys: &Keys, shared: &Rc<Shared>, table: &[keymap::Binding]) {
     for c in [&keys.capture, &keys.bubble] {
@@ -1447,6 +1481,7 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
     // Hint mode's keys first, then the shortcuts.
     hints::keys(&window, shared);
     let keys = shortcuts(&window, shared);
+    window.add_controller(side_buttons(shared));
     let s = Rc::clone(shared);
     window.connect_close_request(move |_| {
         // The last window closing ends the program. Another one stays
@@ -1709,6 +1744,22 @@ pub fn run(launch: app::Launch, args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn side_buttons_go_back_and_forward_and_no_other_button_does() {
+        let t = TabId { id: 4 };
+        assert_eq!(
+            side_button(8).map(|e| e(t)),
+            Some(UiEvent::BackRequested(t))
+        );
+        assert_eq!(
+            side_button(9).map(|e| e(t)),
+            Some(UiEvent::ForwardRequested(t))
+        );
+        for other in [0, 1, 2, 3, 10] {
+            assert!(side_button(other).is_none(), "button {other}");
+        }
+    }
 
     #[test]
     fn no_network_session_keeps_credentials() {
