@@ -44,6 +44,11 @@
   # current password at this switch and at every activation after it (owner's choice); a
   # passwd here is undone by the next activation. Rollback: delete this line.
   features.security.sops.operatorPassword.enable = true;
+  # Store signing (#342, ADR-0007): every local build is signed with drakkar-store-1
+  # (nix-store-signing-key from secrets/hosts/drakkar.json, root 0400), and paths signed by
+  # any fleet storeKey are trusted. The operator stays trusted for now. Changes nix.conf, so
+  # the switch restarts nix-daemon. Rollback: delete this line.
+  features.hardening.storeSigning.enable = true;
   features.fleet.nix-remote-builder-server.enable = true;
   features.fleet.remote-access.enable = true;
   # Post-quantum-only ssh: hybrid ML-KEM/sntrup kex, no RSA host key, ed25519 user keys (#350).
