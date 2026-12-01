@@ -54,6 +54,10 @@
   # host key to /run/secrets/canary (tom, 0400). Read by nothing, restarts nothing; muninn is
   # first, then drakkar, then mimir. Rollback: delete this line.
   features.security.sops.canary.enable = true;
+  # The operator's password from sops (#341, ADR-0013): operator-password-hash (shared.json)
+  # becomes tom's hashedPasswordFile. muninn uses the perl user manager, so it applies when the
+  # account is created; the current /etc/shadow hash stays. Rollback: delete this line.
+  features.security.sops.operatorPassword.enable = true;
   features.monitoring.prometheus.enable = true;
   features.nixos.graphics.amd.enable = true;
 
