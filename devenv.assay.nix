@@ -76,13 +76,12 @@ in
       (lib.mapAttrs (_: h: lib.hasPrefix "${withDevenv}/bin/with-devenv " h.entry)
         (lib.filterAttrs (_: h: h ? entry) hooks))
       {
-        deepsec = true;
         moon-test = true;
       };
 
-    # deepsec blocks a push, not a commit (AGENTS.md "Git pre-push").
-    deepsecGatesPush = assay.eq [hooks.deepsec.enable hooks.deepsec.stages] [true ["pre-push"]];
-    deepsecRunsTheHookScript = assay.eq hooks.deepsec.entry "${withDevenv}/bin/with-devenv bin/git-hooks/deepsec-pre-push";
+    # The deepsec pre-push hook is gone (#344): .deepsec/ was deleted in #110, so it scanned
+    # nothing and exited 0. Secret scanning runs in CI instead (#346).
+    noDeepsecHook = assay.eq (hooks ? deepsec) false;
     affectedTestsGateCommit = assay.eq [hooks.moon-test.enable hooks.moon-test.stages] [true ["pre-commit"]];
     coverageHookIsOff = assay.eq hooks.moon-coverage.enable false;
 
