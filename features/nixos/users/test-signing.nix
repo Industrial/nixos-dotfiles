@@ -116,7 +116,9 @@ in
         # vci keeps its account and its allowed-users entry (probed below), but builds nothing.
         systemd.services.vci.wantedBy = lib.mkIf config.features.nix.vci.enable (lib.mkForce []);
 
-        # Signing on, operator trusted: the host after "signing on" (#342, step 4).
+        # Signing on, operator trusted: the host after "signing on" (#342, step 4), also on a
+        # host whose configuration has already untrusted the operator.
+        features.hardening.operatorTrusted = lib.mkForce true;
         features.hardening.storeSigning = {
           enable = true;
           publicKeys = lib.mkForce (map (k: lib.removeSuffix "\n" (builtins.readFile "${fixture}/${k}.pub")) ["machine" "peer"]);
@@ -147,7 +149,7 @@ in
         specialisation = {
           # The ticket's end state: the operator out of trusted-users. The only one: each
           # specialisation is another evaluation of the host (node.nix's memory budget).
-          untrusted.configuration.features.hardening.operatorTrusted = false;
+          untrusted.configuration.features.hardening.operatorTrusted = lib.mkOverride 40 false;
         };
         system.switch.enable = true;
       };

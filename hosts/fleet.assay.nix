@@ -135,6 +135,13 @@ in
         drakkar = ["canary" "nix-store-signing-key" "operator-password-hash"];
         mimir = ["canary" "grafana-admin-password" "grafana-secret-key" "nix-store-signing-key" "operator-password-hash"];
       });
+    # #342 AC: neither the operator nor @wheel is a trusted user, host by host (muninn,
+    # drakkar, mimir); huginn is out of scope and keeps the default until it returns.
+    trustedUsersPinned = assay.eq (forAll (c: lib.filter (u: u != "root") c.nix.settings.trusted-users)) (onAll ["tom"]
+      // {
+        muninn = [];
+      });
+    noWheelTrustAnywhere = assay.eq (forAll (c: lib.elem "@wheel" c.nix.settings.trusted-users)) (onAll false);
     # Store signing (#342) is turned on host by host: muninn, then drakkar, then mimir.
     storeSigningPinned = assay.eq (forAll (c: c.features.hardening.storeSigning.enable)) (onAll false
       // {

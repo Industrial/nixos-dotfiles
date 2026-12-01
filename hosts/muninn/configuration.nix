@@ -63,6 +63,11 @@
   # any fleet storeKey are trusted. The operator stays trusted for now. Changes nix.conf, so
   # the switch restarts nix-daemon. Rollback: delete this line.
   features.hardening.storeSigning.enable = true;
+  # The operator out of nix.settings.trusted-users (#342, ADR-0007): paths reach muninn's
+  # store because a fleet key signed them, not because tom is root-equivalent to the daemon.
+  # Changes nix.conf, so the switch restarts nix-daemon.
+  # Rollback: features.hardening.operatorTrusted = lib.mkForce true;
+  features.hardening.operatorTrusted = false;
   features.monitoring.prometheus.enable = true;
   # vposture (#347, #351): the security scorecard and the exposure check, as its own
   # unprivileged user, into vposture.prom. muninn first, then drakkar, then mimir.
