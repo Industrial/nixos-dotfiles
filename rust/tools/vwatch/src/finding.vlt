@@ -1,0 +1,54 @@
+-- A finding: one upstream change, reported once. `source` names the watcher
+-- (`stig`, `openssh`, `github`), `key` the change (a release, a version, a
+-- repository for a rolling issue). Together they make the marker line
+-- `<!-- vwatch:<source>:<key> -->` that an issue body ends with: the issue
+-- tracker is searched for it, so a change is one issue, updated in place,
+-- never a second one.
+
+export data Finding { export source String, export key String, export title String, export body String }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export marker : &Finding -> String
+marker f = "<!-- vwatch:#{f.source}:#{f.key} -->"
+
+-- The issue's (and the finding file's) text: the body, then the marker.
+export issue_body : &Finding -> String
+issue_body f = "#{f.body}\n#{marker f}\n"
+
+-- A name for the finding's file: the key with anything but [A-Za-z0-9._-]
+-- as `_`, so a repository's `/` never makes a directory.
+export file_name : &Finding -> String
+file_name f =
+  safe = f.key.chars () |> .map (\c -> kept c) |> .collect : String
+  "#{safe}.md"
+
+kept : char -> char
+kept c =
+  if c.is_ascii_alphanumeric () || c == '.' || c == '-' || c == '_'
+    c
+  else
+    '_'
+
+-- A golden file under tests/fixtures: what `got` must equal byte for byte.
+-- `VWATCH_BLESS=1 cargo test` rewrites it from `got` (then read the diff).
+#[cfg(test)]
+export golden : &str -> &str -> String
+golden name got =
+  file = std::path::Path::new (env!("CARGO_MANIFEST_DIR")) |> .join "tests/fixtures" |> .join name
+  if std::env::var "VWATCH_BLESS" |> .is_ok
+    std::fs::write (&file) got |> .expect "blessing a golden file"
+  std::fs::read_to_string (&file) |> .expect "a golden file"
+
+#[cfg(test)]
+sample : Finding
+sample = Finding { source = .to_string "github", key = .to_string "nix-community/lanzaboote:v1.3.0", title = .to_string "t", body = .to_string "line\n" }
+
+test "the marker names the source and the key, and closes the issue body"
+  f = sample ()
+  assert_eq! \-> marker (&f) \-> .to_string "<!-- vwatch:github:nix-community/lanzaboote:v1.3.0 -->"
+  assert_eq! \-> issue_body (&f) \-> .to_string "line\n\n<!-- vwatch:github:nix-community/lanzaboote:v1.3.0 -->\n"
+
+test "a file name never leaves its directory"
+  assert_eq! \-> file_name (&sample ()) \-> .to_string "nix-community_lanzaboote_v1.3.0.md"
+  dots = Finding { key = .to_string "../x", ...sample () }
+  assert_eq! \-> file_name (&dots) \-> .to_string ".._x.md"

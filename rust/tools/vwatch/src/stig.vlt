@@ -1,0 +1,217 @@
+-- The Anduril NixOS STIG watcher's pure core (#348).
+--
+-- The vendored XCCDF (features/security/stig/data/) and the one in DISA's
+-- current zip are read into the same facts: the benchmark version and
+-- release ("V1R3"), the release-info line, the sha256 of the XCCDF, and the
+-- controls (`V-…` group id, `SV-…r…_rule` rule id, severity, title). A
+-- different sha256 is a finding; its body lists the controls added, removed
+-- and changed (a new rule revision, severity or title).
+--
+-- DISA publishes no machine-readable listing that answers without a browser
+-- (NIST NCP is a script-rendered page behind a challenge), so the release is
+-- found by its download URL: the vendored release's own, and its successors
+-- `V<v>R<r+1>` and `V<v+1>R1` (`candidates`). This is the URL scheme
+-- PROVENANCE.md records.
+
+import std::collections::BTreeMap
+import sha2::{Digest, Sha256}
+import crate::finding::Finding
+
+export data Control { export id String, export rule String, export severity String, export title String }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export data Stig { export version u32, export release u32, export info String, export sha256 String, export controls Vec<Control> }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- "V1R3".
+export release_name : u32 -> u32 -> String
+release_name v r = "V#{v}R#{r}"
+
+export name_of : &Stig -> String
+name_of s = release_name s.version s.release
+
+-- The hex sha256 of `bytes`.
+export sha256_of : &[u8] -> String
+sha256_of bytes =
+  digest = Sha256::digest bytes
+  digest.iter () |> .map (\b -> hex_byte (*b)) |> .collect : String
+
+hex_byte : u8 -> String
+hex_byte b =
+  digits = "0123456789abcdef".as_bytes ()
+  hi = char::from (digits[usize::from (b >> 4)])
+  lo = char::from (digits[usize::from (b & 15)])
+  "#{hi}#{lo}"
+
+-- The text after `open` in `text`, up to `close`.
+export between : &str -> &str -> &str -> Option<String>
+between text open close =
+  start = (text.find open)? + open.len ()
+  (_, rest) = text.split_at start
+  end = (rest.find close)?
+  (inner, _) = rest.split_at end
+  Some (inner.to_string ())
+
+-- An XML text node as text: the five predefined entities.
+export unescaped : &str -> String
+unescaped s = s.replace "&lt;" "<" |> .replace "&gt;" ">" |> .replace "&quot;" "\"" |> .replace "&apos;" "'" |> .replace "&amp;" "&"
+
+-- "Release: 3 Benchmark Date: 30 Sep 2026" -> 3.
+export release_of_info : &str -> Option<u32>
+release_of_info info =
+  padded = "#{info} "
+  n = (between (&padded) "Release: " " ")?
+  n.trim ().parse () |> .ok
+
+control_of : &str -> Result<Control, String>
+control_of chunk =
+  id = (between chunk "" "\"" |> .ok_or "a Group without an id")?
+  rule_part = (chunk.find "<Rule " |> .ok_or "group #{id}: no Rule")?
+  (_, rule) = chunk.split_at rule_part
+  rule_id = (between rule "id=\"" "\"" |> .ok_or "group #{id}: a Rule without an id")?
+  severity = (between rule "severity=\"" "\"" |> .ok_or "group #{id}: a Rule without a severity")?
+  title = (between rule "<title>" "</title>" |> .ok_or "group #{id}: a Rule without a title")?
+  Ok (Control { id, rule = rule_id, severity, title = unescaped (&title) })
+
+-- The facts of an XCCDF document. An empty or unparsable document is an
+-- error, never a STIG without controls.
+export stig_of : &str -> Result<Stig, String>
+stig_of xml =
+  if !(xml.contains "<Benchmark")
+    return Err (.to_string "not an XCCDF benchmark (no <Benchmark>)")
+  first = (xml.find "<Group " |> .ok_or "the benchmark has no controls (no <Group>)")?
+  (head, body) = xml.split_at first
+  info = (between head "<plain-text id=\"release-info\">" "</plain-text>" |> .ok_or "no release-info")?
+  release = (release_of_info (&info) |> .ok_or "release-info has no release number: #{info}")?
+  -- The benchmark's own <version> is the last one before the first group
+  -- (the profiles carry none).
+  vpos = (head.rfind "<version>" |> .ok_or "no benchmark <version>")?
+  (_, vtail) = head.split_at vpos
+  vtext = (between vtail "<version>" "</version>" |> .ok_or "no benchmark <version>")?
+  version = (vtext.trim ().parse () |> .map_err (\_ -> "the benchmark version is not a number: #{vtext}"))? : u32
+  mut controls = Vec::new () : Vec<Control>
+  for chunk in body.split "<Group id=\"" |> .skip 1
+    controls.push ((control_of chunk)?)
+  controls.sort_by (\a b -> a.id.cmp (&b.id))
+  Ok (Stig { version, release, info = info.trim ().to_string (), sha256 = sha256_of (xml.as_bytes ()), controls })
+
+-- The releases that would succeed `v`R`r`, nearest first.
+export candidates : u32 -> u32 -> Vec<(u32, u32)>
+candidates v r = .to_vec ([(v, r + 1), (v + 1, 1)])
+
+-- DISA's zip for a release: `<base>/U_<name>_V<v>R<r>_STIG.zip`.
+export zip_url : &str -> &str -> u32 -> u32 -> String
+zip_url base name v r = "#{base.trim_end_matches '/'}/U_#{name}_#{release_name v r}_STIG.zip"
+
+export data Changes { export added Vec<Control>, export removed Vec<Control>, export changed Vec<(Control, Control)> }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export changes_of : &[Control] -> &[Control] -> Changes
+changes_of old new =
+  before = old.iter () |> .map (\c -> (c.id.clone (), c.clone ())) |> .collect : BTreeMap<String, Control>
+  after = new.iter () |> .map (\c -> (c.id.clone (), c.clone ())) |> .collect : BTreeMap<String, Control>
+  added = after.values () |> .filter (\c -> !(before.contains_key (&c.id))) |> .cloned |> .collect : Vec<Control>
+  removed = before.values () |> .filter (\c -> !(after.contains_key (&c.id))) |> .cloned |> .collect : Vec<Control>
+  mut changed = Vec::new () : Vec<(Control, Control)>
+  for pair in after.iter ()
+    (id, a) = pair
+    if before.get id is Some b
+      if b != a
+        changed.push ((b.clone (), a.clone ()))
+  Changes { added, removed, changed }
+
+-- What changed in one control, in words.
+export what_changed : &Control -> &Control -> String
+what_changed b a =
+  mut parts = Vec::new () : Vec<String>
+  if b.rule != a.rule
+    parts.push ("rule #{b.rule} -> #{a.rule}")
+  if b.severity != a.severity
+    parts.push ("severity #{b.severity} -> #{a.severity}")
+  if b.title != a.title
+    parts.push ("title now: #{a.title}")
+  parts.join "; "
+
+listed : &str -> &[Control] -> String
+listed heading cs =
+  mut s = "\n### #{heading} (#{cs.len ()})\n\n"
+  if cs.is_empty ()
+    s.push_str "None.\n"
+  for c in cs
+    s.push_str (&"- `#{c.id}` (#{c.severity}): #{c.title}\n")
+  s
+
+changed_list : &[(Control, Control)] -> String
+changed_list cs =
+  mut s = "\n### Changed (#{cs.len ()})\n\n"
+  if cs.is_empty ()
+    s.push_str "None.\n"
+  for pair in cs
+    (b, a) = pair
+    s.push_str (&"- `#{a.id}`: #{what_changed b a}\n")
+  s
+
+-- The finding when upstream's XCCDF is not the vendored one; None when the
+-- sha256 is the same. `url` is the zip it came from.
+export stig_finding : &Stig -> &Stig -> &str -> Option<Finding>
+stig_finding vendored upstream url =
+  if vendored.sha256 == upstream.sha256
+    return None
+  ours = name_of vendored
+  theirs = name_of upstream
+  short = upstream.sha256.chars () |> .take 12 |> .collect : String
+  title = if ours == theirs
+    "vwatch: Anduril NixOS STIG #{theirs} re-issued upstream (XCCDF changed)"
+  else
+    "vwatch: Anduril NixOS STIG #{theirs} released (#{ours} vendored)"
+  c = changes_of (&vendored.controls) (&upstream.controls)
+  mut body = String::from "DISA's current Anduril NixOS STIG is not the vendored one.\n\n"
+  body.push_str "| | vendored | upstream |\n|---|---|---|\n"
+  body.push_str (&"| Release | #{ours} (#{vendored.info}) | #{theirs} (#{upstream.info}) |\n")
+  body.push_str (&"| XCCDF sha256 | `#{vendored.sha256}` | `#{upstream.sha256}` |\n")
+  body.push_str (&"| Controls | #{vendored.controls.len ()} | #{upstream.controls.len ()} |\n")
+  body.push_str (&"\nSource: #{url}\n")
+  body.push_str (&listed "Added" (&c.added))
+  body.push_str (&listed "Removed" (&c.removed))
+  body.push_str (&changed_list (&c.changed))
+  body.push_str "\nNothing is applied automatically. To adopt it, follow \"Updating to a new release\" in `features/security/stig/data/PROVENANCE.md`: `lib/manifest.nix` throws until every added control is implemented and every removed one deleted.\n"
+  Some (Finding { source = .to_string "stig", key = "#{theirs}-#{short}", title, body })
+
+#[cfg(test)]
+import std::path::Path
+
+#[cfg(test)]
+fixture : &str -> String
+fixture name =
+  file = Path::new (env!("CARGO_MANIFEST_DIR")) |> .join "tests/fixtures" |> .join name
+  std::fs::read_to_string (&file) |> .expect "a fixture file"
+
+test "the vendored-style XCCDF: release, version, controls in id order"
+  s = stig_of (&fixture "stig-old.xccdf.xml") |> .expect "an XCCDF"
+  assert_eq! \-> (name_of (&s), s.info.as_str (), s.controls.len ()) \-> (.to_string "V1R3", "Release: 3 Benchmark Date: 30 Sep 2026", 3)
+  assert_eq! \-> s.controls[0].clone () \-> Control { id = .to_string "V-268078", rule = .to_string "SV-268078r1130947_rule", severity = .to_string "medium", title = .to_string "NixOS must enable the built-in firewall." }
+  assert_eq! \-> s.sha256.len () \-> 64
+
+test "not a benchmark, or one without controls, is an error"
+  assert! \-> stig_of "<html>blocked</html>" |> .is_err
+  assert! \-> stig_of "<Benchmark><plain-text id=\"release-info\">Release: 1 Benchmark Date: x</plain-text><version>1</version></Benchmark>" |> .is_err
+
+test "sha256 of a known input"
+  assert_eq! \-> sha256_of (b"abc") \-> .to_string "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+test "successor releases and their DISA URLs"
+  assert_eq! \-> candidates 1 3 \-> .to_vec ([(1, 4), (2, 1)])
+  assert_eq! \-> zip_url "https://dl.dod.cyber.mil/wp-content/uploads/stigs/zip/" "Anduril_NixOS" 1 4 \-> .to_string "https://dl.dod.cyber.mil/wp-content/uploads/stigs/zip/U_Anduril_NixOS_V1R4_STIG.zip"
+
+test "the same XCCDF is no finding"
+  s = stig_of (&fixture "stig-old.xccdf.xml") |> .expect "an XCCDF"
+  assert_eq! \-> stig_finding (&s) (&s) "u" \-> None
+
+test "old and new fixtures give the recorded issue body, byte for byte"
+  old = stig_of (&fixture "stig-old.xccdf.xml") |> .expect "the old XCCDF"
+  new = stig_of (&fixture "stig-new.xccdf.xml") |> .expect "the new XCCDF"
+  f = stig_finding (&old) (&new) "https://dl.dod.cyber.mil/wp-content/uploads/stigs/zip/U_Anduril_NixOS_V1R4_STIG.zip" |> .expect "a finding"
+  got = crate::finding::issue_body (&f)
+  want = crate::finding::golden "stig.expected.md" (&got)
+  assert_eq! \-> got \-> want
+  assert! \-> f.title.contains "V1R4 released (V1R3 vendored)"

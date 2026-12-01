@@ -1,0 +1,100 @@
+[
+  {
+    "commit": {
+      "sha": "6666666666666666666666666666666666666666",
+      "url": ""
+    },
+    "name": "v0.6.0"
+  },
+  {
+    "commit": {
+      "sha": "1e746a8987eb893adc8dd317b84e73d72803b650",
+      "url": "https://api.github.com/repos/microvm-nix/microvm.nix/commits/1e746a8987eb893adc8dd317b84e73d72803b650"
+    },
+    "name": "v0.5.0"
+  },
+  {
+    "commit": {
+      "sha": "883a67a71431f1e1b9349650bd3395b3cf679850",
+      "url": "https://api.github.com/repos/microvm-nix/microvm.nix/commits/883a67a71431f1e1b9349650bd3395b3cf679850"
+    },
+    "name": "v0.4.1"
+  },
+  {
+    "commit": {
+      "sha": "018691bf86a70b7e5d24eb37d6aad05ce1c1b12e",
+      "url": "https://api.github.com/repos/microvm-nix/microvm.nix/commits/018691bf86a70b7e5d24eb37d6aad05ce1c1b12e"
+    },
+    "name": "v0.4.0"
+  },
+  {
+    "commit": {
+      "sha": "dc244039cb0d6fc4ed844d60624135250731e195",
+      "url": "https://api.github.com/repos/microvm-nix/microvm.nix/commits/dc244039cb0d6fc4ed844d60624135250731e195"
+    },
+    "name": "v0.3.3"
+  },
+  {
+    "commit": {
+      "sha": "9bc97fe223048f09ec83de9b29b78766194e554c",
+      "url": "https://api.github.com/repos/microvm-nix/microvm.nix/commits/9bc97fe223048f09ec83de9b29b78766194e554c"
+    },
+    "name": "v0.3.2"
+  },
+  {
+    "commit": {
+      "sha": "9686131d02d8f91a0b440026eb2f308d858269b1",
+      "url": "https://api.github.com/repos/microvm-nix/microvm.nix/commits/9686131d02d8f91a0b440026eb2f308d858269b1"
+    },
+    "name": "v0.3.1"
+  },
+  {
+    "commit": {
+      "sha": "1491821efc5519fb90150cdefc5c3cb8ce9c3626",
+      "url": "https://api.github.com/repos/microvm-nix/microvm.nix/commits/1491821efc5519fb90150cdefc5c3cb8ce9c3626"
+    },
+    "name": "v0.3.0"
+  },
+  {
+    "commit": {
+      "sha": "faca45e0fa591355dda9853289e7723f2432e06e",
+      "url": "https://api.github.com/repos/microvm-nix/microvm.nix/commits/faca45e0fa591355dda9853289e7723f2432e06e"
+    },
+    "name": "v0.2.3"
+  },
+  {
+    "commit": {
+      "sha": "b9e573da877bd0ac280eeb4c2b1f50241a6c67ef",
+      "url": "https://api.github.com/repos/microvm-nix/microvm.nix/commits/b9e573da877bd0ac280eeb4c2b1f50241a6c67ef"
+    },
+    "name": "v0.2.2"
+  },
+  {
+    "commit": {
+      "sha": "ec5fbf7a885b90e61249c0b0fe44d672ee9226bb",
+      "url": "https://api.github.com/repos/microvm-nix/microvm.nix/commits/ec5fbf7a885b90e61249c0b0fe44d672ee9226bb"
+    },
+    "name": "v0.2.1"
+  },
+  {
+    "commit": {
+      "sha": "c45e0384ee0396b090c60ae4731a75d7f549b75a",
+      "url": "https://api.github.com/repos/microvm-nix/microvm.nix/commits/c45e0384ee0396b090c60ae4731a75d7f549b75a"
+    },
+    "name": "v0.2.0"
+  },
+  {
+    "commit": {
+      "sha": "afd0285c9e2775ca9aa44db7f8e7ba35b8aad3e0",
+      "url": "https://api.github.com/repos/microvm-nix/microvm.nix/commits/afd0285c9e2775ca9aa44db7f8e7ba35b8aad3e0"
+    },
+    "name": "v0.1.0"
+  },
+  {
+    "commit": {
+      "sha": "1e746a8987eb893adc8dd317b84e73d72803b650",
+      "url": "https://api.github.com/repos/microvm-nix/microvm.nix/commits/1e746a8987eb893adc8dd317b84e73d72803b650"
+    },
+    "name": "assets"
+  }
+]

@@ -1,0 +1,99 @@
+-- The configuration, a JSON file the NixOS module writes
+-- (features/security/vwatch): which sources are watched, what we have of
+-- each, the programs to run, and whether findings become issues.
+--
+--   { "curl": "…/bin/curl", "unzip": "…/bin/unzip",
+--     "stig": { "vendored": "…xccdf.xml", "base": "https://…/zip", "name": "Anduril_NixOS" },
+--     "openssh": { "pinned": "10.6p1", "listing": "https://…/portable/", "notes": "https://…" },
+--     "github": { "api": "https://api.github.com", "web": "https://github.com",
+--                 "upstreams": [ { "repo": "o/r", "watch": "release|tag|activity", "pinned": "v1.2.0" } ] },
+--     "issues": { "api": "https://api.github.com", "repo": "o/r", "tokenFile": "…", "labels": ["security"] } }
+--
+-- Every source is optional; `issues` absent or null is "issues off".
+
+import serde_json::Value
+
+export data Stig { export vendored String, export base String, export name String }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export data OpenSsh { export pinned String, export listing String, export notes String }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export data Upstream { export repo String, export watch String, export pinned Option<String> }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export data GitHub { export api String, export web String, export upstreams Vec<Upstream> }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export data Issues { export api String, export repo String, export token_file String, export labels Vec<String> }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export data Config { export curl String, export unzip String, export stig Option<Stig>, export openssh Option<OpenSsh>, export github Option<GitHub>, export issues Option<Issues> }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+field : &Value -> &str -> &str -> Result<String, String>
+field v section name =
+  case v.get name |> .and_then (\x -> x.as_str ()) of
+    Some s -> Ok (s.to_string ())
+    None -> Err "#{section}.#{name}: a string is required"
+
+or_default : &Value -> &str -> &str -> String
+or_default v name dflt = v.get name |> .and_then (\x -> x.as_str ()) |> .unwrap_or dflt |> .to_string
+
+-- The section, or None when it is absent or null.
+section : &Value -> &str -> Option<Value>
+section v name = v.get name |> .filter (\x -> !(x.is_null ())) |> .cloned
+
+upstream_of : &Value -> Result<Upstream, String>
+upstream_of u =
+  repo = (field u "github.upstreams[]" "repo")?
+  watch = (field u "github.upstreams[]" "watch")?
+  if watch != "release" && watch != "tag" && watch != "activity"
+    return Err "github.upstreams[] #{repo}: watch is release, tag or activity, not #{watch}"
+  pieces = repo.split ('/') |> .collect : Vec<&str>
+  if pieces.len () != 2
+    return Err "github.upstreams[]: #{repo} is not owner/name"
+  pinned = u.get "pinned" |> .and_then (\x -> x.as_str ()) |> .map (\x -> x.to_string ())
+  Ok (Upstream { repo, watch, pinned })
+
+github_of : &Value -> Result<GitHub, String>
+github_of g =
+  mut ups = Vec::new () : Vec<Upstream>
+  for u in g.get "upstreams" |> .and_then (\x -> x.as_array ()) |> .cloned |> .unwrap_or_default
+    ups.push ((upstream_of (&u))?)
+  Ok (GitHub { api = or_default g "api" "https://api.github.com", web = or_default g "web" "https://github.com", upstreams = ups })
+
+issues_of : &Value -> Result<Issues, String>
+issues_of i =
+  labels = i.get "labels" |> .and_then (\x -> x.as_array ()) |> .map (\xs -> xs.iter () |> .filter_map (\l -> l.as_str () |> .map (\s -> s.to_string ())) |> .collect) |> .unwrap_or_default : Vec<String>
+  Ok (Issues { api = or_default i "api" "https://api.github.com", repo = (field i "issues" "repo")?, token_file = (field i "issues" "tokenFile")?, labels })
+
+export config_of : &str -> Result<Config, String>
+config_of text =
+  v = (serde_json::from_str text |> .map_err (\e -> "the configuration is not JSON: #{e}"))? : Value
+  mut c = Config { curl = or_default (&v) "curl" "curl", unzip = or_default (&v) "unzip" "unzip", stig = None, openssh = None, github = None, issues = None }
+  if section (&v) "stig" is Some s
+    c.stig := Some (Stig { vendored = (field (&s) "stig" "vendored")?, base = (field (&s) "stig" "base")?, name = (field (&s) "stig" "name")? })
+  if section (&v) "openssh" is Some o
+    c.openssh := Some (OpenSsh { pinned = (field (&o) "openssh" "pinned")?, listing = (field (&o) "openssh" "listing")?, notes = (field (&o) "openssh" "notes")? })
+  if section (&v) "github" is Some g
+    c.github := Some ((github_of (&g))?)
+  if section (&v) "issues" is Some i
+    c.issues := Some ((issues_of (&i))?)
+  Ok c
+
+test "a full configuration"
+  text = "{\"curl\":\"/c\",\"stig\":{\"vendored\":\"/v.xml\",\"base\":\"https://b\",\"name\":\"N\"},\"openssh\":{\"pinned\":\"10.6p1\",\"listing\":\"l\",\"notes\":\"n\"},\"github\":{\"upstreams\":[{\"repo\":\"a/b\",\"watch\":\"release\",\"pinned\":\"v1\"},{\"repo\":\"c/d\",\"watch\":\"activity\"}]},\"issues\":null}"
+  c = config_of text |> .expect "a configuration"
+  assert_eq! \-> (c.curl.as_str (), c.unzip.as_str (), c.issues.is_none ()) \-> ("/c", "unzip", true)
+  assert_eq! \-> c.stig \-> Some (Stig { vendored = .to_string "/v.xml", base = .to_string "https://b", name = .to_string "N" })
+  g = c.github |> .expect "github"
+  assert_eq! \-> (g.api.as_str (), g.upstreams.len (), g.upstreams[1].pinned.clone ()) \-> ("https://api.github.com", 2, None)
+
+test "mistakes are errors, not silently skipped sources"
+  assert! \-> config_of "{\"stig\":{\"base\":\"b\",\"name\":\"n\"}}" |> .is_err
+  assert! \-> config_of "{\"github\":{\"upstreams\":[{\"repo\":\"a/b\",\"watch\":\"stars\"}]}}" |> .is_err
+  assert! \-> config_of "{\"github\":{\"upstreams\":[{\"repo\":\"ab\",\"watch\":\"tag\"}]}}" |> .is_err
+  assert! \-> config_of "{\"issues\":{\"repo\":\"a/b\"}}" |> .is_err
+  assert! \-> config_of "nope" |> .is_err
+  assert_eq! \-> config_of "{}" |> .map (\c -> c.stig.is_none () && c.github.is_none ()) \-> Ok true
