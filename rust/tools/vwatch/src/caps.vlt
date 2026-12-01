@@ -1,0 +1,382 @@
+-- The two capabilities vwatch needs from the outside, each a class with a
+-- live implementation and a scripted one for tests:
+--
+--   Net      an HTTP status (a HEAD request: is this release published?),
+--            a document's text, and the XCCDF inside a DISA zip;
+--   Tracker  one finding filed as one GitHub issue, opened once and updated
+--            in place after that (found by its marker), or off.
+--
+-- Live, both run curl (and unzip) as child processes, as vci does. The
+-- token for the issues is read from a file at every filing and handed to
+-- curl on stdin as a header, never in argv.
+
+import std::collections::BTreeMap
+import std::fs
+import std::io::Write
+import std::path::Path
+import std::process::{Command, Stdio}
+import std::sync::{Arc, Mutex}
+import id_effect::{Effect, HNil, Never, fail, succeed, suspend}
+import serde_json::{Map, Value}
+import crate::config::Issues
+import crate::finding::{Finding, issue_body, marker}
+import crate::stig::sha256_of
+
+-- Why a source could not be read. `Fetch` is the network's (retried on a
+-- bounded Schedule); `Source` is an answer that is not what was expected (a
+-- block page, a moved file): retrying does not change it.
+export errors WatchError
+  Fetch String   "#{0}"
+  Source String  "#{0}"
+
+export lifted : given <A: Send + 'static> Result<A, WatchError> -> Effect<A, WatchError, HNil>
+lifted r =
+  case r of
+    Ok a -> succeed a
+    Err e -> fail e
+
+export class Net
+  status : &self -> String -> Effect<u16, WatchError, HNil>
+  text : &self -> String -> Effect<String, WatchError, HNil>
+  xccdf : &self -> String -> Effect<String, WatchError, HNil>
+
+export newtype NetTool = NetTool (export Arc<dyn Net + Send + Sync>)
+
+instance Clone NetTool
+  clone : &self -> Self
+  clone self = NetTool (Arc::clone (&self.0))
+
+-- Ok (None): issues are off. Ok (Some n): issue n carries the finding.
+export class Tracker
+  file : &self -> Finding -> Effect<Result<Option<u64>, String>, Never, HNil>
+
+export newtype TrackerTool = TrackerTool (export Arc<dyn Tracker + Send + Sync>)
+
+instance Clone TrackerTool
+  clone : &self -> Self
+  clone self = TrackerTool (Arc::clone (&self.0))
+
+export data Caps { export net NetTool, export tracker TrackerTool }
+  deriving (Clone)
+
+-- ---------------------------------------------------------------- live
+
+-- The last `n` lines of `text`, for an error message.
+export tail_lines : &str -> usize -> String
+tail_lines text n =
+  lines = text.trim ().lines () |> .collect : Vec<&str>
+  start = lines.len ().saturating_sub n
+  (_, last) = lines.split_at start
+  last.join " | "
+
+-- `scratch` is a directory of vwatch's own for the downloaded zip.
+export data LiveNet { export curl String, export unzip String, export scratch String }
+  deriving (Debug, Clone)
+
+ran : Command -> &str -> Result<std::process::Output, String>
+ran c what =
+  mut c2 = c
+  c2.stdin (Stdio::null ()) |> .output |> .map_err (\e -> "running #{what}: #{e}")
+
+curl_cmd : &LiveNet -> Command
+curl_cmd n =
+  mut c = Command::new (&n.curl)
+  c.args (["--silent", "--show-error", "--location", "--proto", "=https,http", "--header", "User-Agent: vwatch"])
+  c
+
+-- The HTTP status of a HEAD request. curl failing (DNS, TLS, a timeout) is
+-- a Fetch error; any status is an answer.
+status_now : &LiveNet -> &str -> Result<u16, WatchError>
+status_now n url =
+  mut c = curl_cmd n
+  c.args (["--head", "--max-time", "60", "--output", "/dev/null", "--write-out", "%{http_code}", url])
+  out = (ran c "curl" |> .map_err (\e -> WatchError::Fetch e))?
+  if !out.status.success ()
+    return Err (WatchError::Fetch ("HEAD #{url}: curl failed (#{out.status}): #{tail_lines (&String::from_utf8_lossy (&out.stderr)) 3}"))
+  code = String::from_utf8_lossy (&out.stdout) |> .trim |> .to_string
+  code.parse () |> .map_err (\_ -> WatchError::Fetch ("HEAD #{url}: no HTTP status (#{code})"))
+
+text_now : &LiveNet -> &str -> Result<String, WatchError>
+text_now n url =
+  mut c = curl_cmd n
+  c.args (["--fail", "--max-time", "120", url])
+  out = (ran c "curl" |> .map_err (\e -> WatchError::Fetch e))?
+  if !out.status.success ()
+    return Err (WatchError::Fetch ("GET #{url}: curl failed (#{out.status}): #{tail_lines (&String::from_utf8_lossy (&out.stderr)) 3}"))
+  String::from_utf8 (out.stdout) |> .map_err (\_ -> WatchError::Source ("GET #{url}: the answer is not UTF-8"))
+
+-- The one `*xccdf.xml` member of the zip at `url`.
+xccdf_now : &LiveNet -> &str -> Result<String, WatchError>
+xccdf_now n url =
+  (fs::create_dir_all (&n.scratch) |> .map_err (\e -> WatchError::Source ("creating #{n.scratch}: #{e}")))?
+  zip = Path::new (&n.scratch) |> .join "stig.zip" |> .to_string_lossy () |> .to_string
+  mut c = curl_cmd n
+  c.args (["--fail", "--max-time", "300", "--output", zip.as_str (), url])
+  got = (ran c "curl" |> .map_err (\e -> WatchError::Fetch e))?
+  if !got.status.success ()
+    return Err (WatchError::Fetch ("GET #{url}: curl failed (#{got.status}): #{tail_lines (&String::from_utf8_lossy (&got.stderr)) 3}"))
+  mut list = Command::new (&n.unzip)
+  list.args (["-Z1", zip.as_str ()])
+  listed = (ran list "unzip" |> .map_err (\e -> WatchError::Source e))?
+  if !listed.status.success ()
+    return Err (WatchError::Source ("#{url} is not a zip: #{tail_lines (&String::from_utf8_lossy (&listed.stderr)) 3}"))
+  names = String::from_utf8_lossy (&listed.stdout) |> .lines |> .filter (\l -> l.ends_with "xccdf.xml") |> .map (\l -> l.to_string ()) |> .collect : Vec<String>
+  if names.len () != 1
+    return Err (WatchError::Source ("#{url}: #{names.len ()} *xccdf.xml members, not one"))
+  mut show = Command::new (&n.unzip)
+  show.args (["-p", zip.as_str (), names[0].as_str ()])
+  shown = (ran show "unzip" |> .map_err (\e -> WatchError::Source e))?
+  fs::remove_file (&zip) |> .ok
+  if !shown.status.success ()
+    return Err (WatchError::Source ("#{url}: extracting #{names[0]} failed"))
+  String::from_utf8 (shown.stdout) |> .map_err (\_ -> WatchError::Source ("#{url}: the XCCDF is not UTF-8"))
+
+instance Net LiveNet
+  status : &self -> String -> Effect<u16, WatchError, HNil>
+  status self url =
+    n = self.clone ()
+    suspend (move \-> lifted (status_now (&n) (&url)))
+  text : &self -> String -> Effect<String, WatchError, HNil>
+  text self url =
+    n = self.clone ()
+    suspend (move \-> lifted (text_now (&n) (&url)))
+  xccdf : &self -> String -> Effect<String, WatchError, HNil>
+  xccdf self url =
+    n = self.clone ()
+    suspend (move \-> lifted (xccdf_now (&n) (&url)))
+
+-- Issues off: nothing is filed; the findings stay in the state directory.
+export data NoTracker = NoTracker
+  deriving (Debug, Clone)
+
+instance Tracker NoTracker
+  file : &self -> Finding -> Effect<Result<Option<u64>, String>, Never, HNil>
+  file self _f = succeed (Ok None)
+
+-- Live issues: GitHub's REST API through curl. What was filed is recorded in
+-- `<state>/issues.json` (marker -> number and the sha256 of title and body),
+-- so an unchanged finding costs no call and a changed one is a PATCH of its
+-- own issue. A marker not recorded is looked for in the repository's issues
+-- (open and closed: a closed one is updated, never opened again), then
+-- opened.
+export data LiveTracker { export curl String, export issues Issues, export state String }
+  deriving (Debug, Clone)
+
+export record_file : &str -> std::path::PathBuf
+record_file state = Path::new state |> .join "issues.json"
+
+export data Filed { export number u64, export digest String }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export records_of : &str -> BTreeMap<String, Filed>
+records_of text =
+  mut out = BTreeMap::new () : BTreeMap<String, Filed>
+  v = (serde_json::from_str text : serde_json::Result<Value>) |> .unwrap_or (Value::Null)
+  if v.as_object () is Some m
+    for kx in m.iter ()
+      (k, x) = kx
+      num = x.get "number" |> .and_then (\n -> n.as_u64 ())
+      if num is Some number
+        digest = x.get "digest" |> .and_then (\d -> d.as_str ()) |> .unwrap_or "" |> .to_string
+        out.insert (k.clone ()) (Filed { number, digest })
+  out
+
+export records_json : &BTreeMap<String, Filed> -> String
+records_json rs =
+  mut m = Map::new ()
+  for kf in rs.iter ()
+    (k, f) = kf
+    mut x = Map::new ()
+    x.insert (.to_string "number") (Value::from f.number)
+    x.insert (.to_string "digest") (Value::from (f.digest.clone ()))
+    m.insert (k.clone ()) (Value::Object x)
+  serde_json::to_string_pretty (&Value::Object m) |> .unwrap_or_default
+
+export digest_of : &Finding -> String
+digest_of f = sha256_of ("#{f.title}\n#{issue_body f}" |> .as_bytes)
+
+-- The issue (not a pull request) whose body carries `mark`.
+export issue_with : &str -> &str -> Result<Option<u64>, String>
+issue_with listed mark =
+  v = (serde_json::from_str listed |> .map_err (\e -> "the issue list is not JSON: #{e}"))? : Value
+  xs = (v.as_array () |> .ok_or "the issue list is not a JSON array")?
+  Ok (xs.iter () |> .filter (\x -> x.get "pull_request" |> .is_none) |> .find (\x -> x.get "body" |> .and_then (\b -> b.as_str ()) |> .is_some_and (\b -> b.contains mark)) |> .and_then (\x -> x.get "number" |> .and_then (\n -> n.as_u64 ())))
+
+export issue_json : &Finding -> Option<&[String]> -> String
+issue_json f labels =
+  mut m = Map::new ()
+  m.insert (.to_string "title") (Value::from (f.title.clone ()))
+  m.insert (.to_string "body") (Value::from (issue_body f))
+  if labels is Some ls
+    m.insert (.to_string "labels") (Value::from (ls.to_vec ()))
+  Value::Object m |> .to_string
+
+-- The token, as a header, to curl's stdin (dropped after: curl sees EOF).
+fed : Option<std::process::ChildStdin> -> &str -> Result<(), String>
+fed stdin token =
+  case stdin of
+    None -> Err (.to_string "curl has no stdin")
+    Some p ->
+      mut pipe = p
+      pipe.write_all ("Authorization: Bearer #{token.trim ()}\n" |> .as_bytes) |> .map_err (\e -> "curl's stdin: #{e}")
+
+-- One GitHub API call; the token to curl's stdin as a header, never argv.
+gh_call : &LiveTracker -> &str -> &str -> &str -> Option<String> -> Result<String, String>
+gh_call s token method url body =
+  mut args = .to_vec (["--silent", "--show-error", "--fail", "--location", "--max-time", "60", "--header", "@-", "--header", "Accept: application/vnd.github+json", "--header", "User-Agent: vwatch", "--request", method]) |> .into_iter |> .map (\a -> a.to_string ()) |> .collect : Vec<String>
+  if &body is Some b
+    args.push (.to_string "--data-binary")
+    args.push (b.clone ())
+  args.push (url.to_string ())
+  mut child = (Command::new (&s.curl) |> .args (&args) |> .stdin (Stdio::piped ()) |> .stdout (Stdio::piped ()) |> .stderr (Stdio::piped ()) |> .spawn () |> .map_err (\e -> "running #{s.curl}: #{e}"))?
+  (fed (child.stdin.take ()) token)?
+  out = (child.wait_with_output () |> .map_err (\e -> "waiting for curl: #{e}"))?
+  if out.status.success ()
+    Ok (String::from_utf8_lossy (&out.stdout) |> .to_string)
+  else
+    Err "#{method} #{url}: curl failed (#{out.status}): #{tail_lines (&String::from_utf8_lossy (&out.stderr)) 3}"
+
+number_in : &str -> Result<u64, String>
+number_in answer =
+  v = (serde_json::from_str answer |> .map_err (\e -> "the issue answer is not JSON: #{e}"))? : Value
+  v.get "number" |> .and_then (\n -> n.as_u64 ()) |> .ok_or (.to_string "the issue answer has no number")
+
+filed_now : &LiveTracker -> &Finding -> Result<Option<u64>, String>
+filed_now s f =
+  file = record_file (&s.state)
+  previous = fs::read_to_string (&file) |> .unwrap_or_default
+  mut records = records_of (&previous)
+  mark = marker f
+  digest = digest_of f
+  known = records.get (&mark) |> .cloned
+  if &known is Some k
+    if k.digest == digest
+      return Ok (Some k.number)
+  token = (fs::read_to_string (&s.issues.token_file) |> .map_err (\e -> "reading the token file #{s.issues.token_file}: #{e}"))?
+  base = "#{s.issues.api.trim_end_matches '/'}/repos/#{s.issues.repo}/issues"
+  found = case &known of
+    Some k -> Some k.number
+    None ->
+      label = s.issues.labels.first () |> .cloned |> .unwrap_or_default
+      listed = (gh_call s (&token) "GET" (&"#{base}?state=all&labels=#{label}&per_page=100") None)?
+      (issue_with (&listed) (&mark))?
+  number = case found of
+    Some n ->
+      (gh_call s (&token) "PATCH" (&"#{base}/#{n}") (Some (issue_json f None)))?
+      n
+    None ->
+      answer = (gh_call s (&token) "POST" (&base) (Some (issue_json f (Some (&s.issues.labels)))))?
+      (number_in (&answer))?
+  records.insert mark (Filed { number, digest })
+  text = records_json (&records)
+  (fs::write (&file) text |> .map_err (\e -> "writing #{file.display ()}: #{e}"))?
+  Ok (Some number)
+
+instance Tracker LiveTracker
+  file : &self -> Finding -> Effect<Result<Option<u64>, String>, Never, HNil>
+  file self f =
+    s = self.clone ()
+    suspend (move \-> succeed (filed_now (&s) (&f)))
+
+-- ---------------------------------------------------------------- scripted
+
+-- A scripted network: each URL's answer (a status, a text, an XCCDF, or a
+-- network failure), and every request in `log`.
+export data Answer = Status u16 | Text String | Down String
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export data Scripted { export answers BTreeMap<String, Answer>, export log Arc<Mutex<Vec<String>>>, export filed Arc<Mutex<Vec<Finding>>>, export tracker_down bool, export issues_on bool }
+  deriving (Clone, Default)
+
+noted : &Scripted -> String -> ()
+noted s line =
+  if s.log.lock () is Ok held
+    mut l = held
+    l.push line
+  ()
+
+answered : Scripted -> String -> String -> Result<Answer, WatchError>
+answered s kind url =
+  noted (&s) ("#{kind} #{url}")
+  case s.answers.get (&url) of
+    None -> Err (WatchError::Fetch ("#{url}: no route (scripted)"))
+    Some (Answer::Down why) -> Err (WatchError::Fetch (why.clone ()))
+    Some a -> Ok (a.clone ())
+
+as_status : Result<Answer, WatchError> -> Result<u16, WatchError>
+as_status r =
+  case r of
+    Ok (Answer::Status c) -> Ok c
+    Ok (Answer::Text _) -> Ok 200
+    Ok (Answer::Down why) -> Err (WatchError::Fetch why)
+    Err e -> Err e
+
+as_text : Result<Answer, WatchError> -> Result<String, WatchError>
+as_text r =
+  case r of
+    Ok (Answer::Text t) -> Ok t
+    Ok (Answer::Status 404) -> Err (WatchError::Fetch (.to_string "404"))
+    Ok (Answer::Status c) -> Err (WatchError::Fetch ("status #{c}"))
+    Ok (Answer::Down why) -> Err (WatchError::Fetch why)
+    Err e -> Err e
+
+instance Net Scripted
+  status : &self -> String -> Effect<u16, WatchError, HNil>
+  status self url =
+    s = self.clone ()
+    suspend (move \-> lifted (as_status (answered s (.to_string "HEAD") url)))
+  text : &self -> String -> Effect<String, WatchError, HNil>
+  text self url =
+    s = self.clone ()
+    suspend (move \-> lifted (as_text (answered s (.to_string "GET") url)))
+  xccdf : &self -> String -> Effect<String, WatchError, HNil>
+  xccdf self url =
+    s = self.clone ()
+    suspend (move \-> lifted (as_text (answered s (.to_string "ZIP") url)))
+
+filed_scripted : Scripted -> Finding -> Result<Option<u64>, String>
+filed_scripted s f =
+  if !s.issues_on
+    return Ok None
+  if s.tracker_down
+    noted (&s) ("ISSUE down #{marker (&f)}")
+    return Err (.to_string "the tracker is down (scripted)")
+  noted (&s) ("ISSUE #{marker (&f)}")
+  if s.filed.lock () is Ok held
+    mut l = held
+    l.push f
+  Ok (Some 1)
+
+instance Tracker Scripted
+  file : &self -> Finding -> Effect<Result<Option<u64>, String>, Never, HNil>
+  file self f =
+    s = self.clone ()
+    suspend (move \-> succeed (filed_scripted s f))
+
+export scripted_caps : Scripted -> Caps
+scripted_caps s =
+  a = Arc::new s
+  Caps { net = NetTool (a.clone ()), tracker = TrackerTool a }
+
+export logged : &Scripted -> Vec<String>
+logged s = s.log.lock () |> .map (\l -> l.clone ()) |> .unwrap_or_default
+
+test "the issue carrying a marker is found among issues, never a pull request"
+  listed = "[{\"number\":3,\"body\":\"x <!-- vwatch:a:b -->\",\"pull_request\":{}},{\"number\":4,\"body\":\"y\\n<!-- vwatch:a:b -->\\n\"},{\"number\":5,\"body\":null}]"
+  assert_eq! \-> issue_with listed "<!-- vwatch:a:b -->" \-> Ok (Some 4)
+  assert_eq! \-> issue_with listed "<!-- vwatch:a:c -->" \-> Ok (None)
+  assert! \-> issue_with "{}" "m" |> .is_err
+
+test "the record of filed issues round-trips; a broken one is empty"
+  mut rs = BTreeMap::new () : BTreeMap<String, Filed>
+  rs.insert (.to_string "<!-- vwatch:a:b -->") (Filed { number = 7, digest = .to_string "d" })
+  assert_eq! \-> records_of (&records_json (&rs)) \-> rs
+  assert! \-> records_of "garbage" |> .is_empty
+
+test "a new issue carries its labels; an update does not touch them"
+  f = Finding { source = .to_string "s", key = .to_string "k", title = .to_string "T", body = .to_string "B\n" }
+  labels = .to_vec ([.to_string "security"]) : Vec<String>
+  made = issue_json (&f) (Some (&labels))
+  patched = issue_json (&f) None
+  assert! \-> made.contains "\"labels\":[\"security\"]" && !(patched.contains "labels")
+  assert! \-> patched.contains "<!-- vwatch:s:k -->"

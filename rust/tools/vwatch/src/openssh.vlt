@@ -1,0 +1,89 @@
+-- The OpenSSH watcher's pure core (#348): the newest portable release in
+-- the OpenBSD mirror's directory listing (`openssh-<version>.tar.gz`),
+-- against the version in the nixpkgs pin. A newer release is a finding, one
+-- per release.
+
+import crate::finding::Finding
+
+-- "10.6p2" -> ([10, 6, 0], 2); "2.1.1p4" -> ([2, 1, 1], 4). None for
+-- anything else (a snapshot, a signature's name).
+export version_key : &str -> Option<(Vec<u64>, u64)>
+version_key v =
+  (main, p) = (v.split_once 'p')?
+  mut parts = Vec::new () : Vec<u64>
+  for x in main.split '.'
+    parts.push ((x.parse () |> .ok)?)
+  if parts.is_empty () || parts.len () > 3
+    return None
+  while parts.len () < 3
+    parts.push 0
+  patch = (p.parse () |> .ok)?
+  Some ((parts, patch))
+
+-- Every release named in the listing.
+export releases_of : &str -> Vec<String>
+releases_of listing =
+  mut out = Vec::new () : Vec<String>
+  for chunk in listing.split "openssh-" |> .skip 1
+    if chunk.split_once ".tar.gz\"" is Some (v, _)
+      if version_key v |> .is_some
+        out.push (v.to_string ())
+  out.sort ()
+  out.dedup ()
+  out
+
+-- The newest release in the listing; an empty listing (a block page, an
+-- error page served with 200) is an error, never "no change".
+export latest_of : &str -> Result<String, String>
+latest_of listing =
+  rs = releases_of listing
+  best = rs.iter () |> .max_by_key (\v -> version_key v) |> .cloned
+  best |> .ok_or (.to_string "the listing names no openssh-<version>.tar.gz")
+
+export openssh_finding : &str -> &str -> &str -> &str -> Option<Finding>
+openssh_finding pinned latest listing_url notes_url =
+  newer = case (version_key pinned, version_key latest) of
+    (Some a, Some b) -> b > a
+    _ -> pinned != latest
+  if !newer
+    return None
+  mut body = "OpenSSH portable #{latest} is released; the nixpkgs pin has #{pinned}.\n\n"
+  body.push_str (&"- Release notes: #{notes_url}\n")
+  body.push_str (&"- Listing: #{listing_url}\n")
+  body.push_str "\nNothing is applied automatically. The fix arrives with a nixpkgs bump (vbump); a security release that cannot wait is an override in `features/network/ssh`.\n"
+  Some (Finding { source = .to_string "openssh", key = latest.to_string (), title = "vwatch: OpenSSH #{latest} released (#{pinned} pinned)", body })
+
+#[cfg(test)]
+import std::path::Path
+
+#[cfg(test)]
+fixture : &str -> String
+fixture name =
+  file = Path::new (env!("CARGO_MANIFEST_DIR")) |> .join "tests/fixtures" |> .join name
+  std::fs::read_to_string (&file) |> .expect "a fixture file"
+
+test "versions compare as numbers"
+  assert! \-> version_key "10.6p2" > version_key "10.6p1"
+  assert! \-> version_key "10.10p1" > version_key "10.9p1"
+  assert! \-> version_key "10.0p1" > version_key "9.9p2"
+  assert_eq! \-> (version_key "2.1.1p4", version_key "snapshot", version_key "10.6") \-> (Some ((.to_vec ([2, 1, 1]), 4)), None, None)
+
+test "the recorded listings: the newest release"
+  assert_eq! \-> latest_of (&fixture "openssh-old.html") \-> Ok (.to_string "10.6p1")
+  assert_eq! \-> latest_of (&fixture "openssh-new.html") \-> Ok (.to_string "10.6p2")
+  assert! \-> latest_of "<html>Access denied</html>" |> .is_err
+
+test "old listing: no finding; new listing: the recorded issue body"
+  listing = "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/"
+  notes = "https://www.openssh.com/releasenotes.html"
+  old = latest_of (&fixture "openssh-old.html") |> .expect "a release"
+  assert_eq! \-> openssh_finding "10.6p1" (&old) listing notes \-> None
+  new = latest_of (&fixture "openssh-new.html") |> .expect "a release"
+  f = openssh_finding "10.6p1" (&new) listing notes |> .expect "a finding"
+  got = crate::finding::issue_body (&f)
+  want = crate::finding::golden "openssh.expected.md" (&got)
+  assert_eq! \-> got \-> want
+  assert_eq! \-> f.title \-> .to_string "vwatch: OpenSSH 10.6p2 released (10.6p1 pinned)"
+
+test "a pin newer than the listing is no finding"
+  assert_eq! \-> openssh_finding "10.7p1" "10.6p2" "l" "n" \-> None

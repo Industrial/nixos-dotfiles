@@ -1,0 +1,586 @@
+-- One run: every configured source, one after another, each fetch retried
+-- on a bounded id_effect Schedule. A source that still cannot be read is
+-- down: its metric is 0, its last findings stay as they were, and the run
+-- (with `--once`, the exit code) fails. It is never "no change".
+--
+-- What a run leaves in the state directory:
+--
+--   findings/<source>/<key>.md   the current findings, one file each (the
+--                                issue's title and body); replaced per
+--                                source on every run that read the source
+--   seen/<owner>_<repo>          the baseline of an upstream with no pin:
+--                                the tag or head last reported
+--   issues.json                  marker -> issue number (caps.vlt)
+--   last-ok.at                   when every source was last read (Unix s)
+--
+-- and `vwatch.prom` in the textfile directory (metrics_of).
+--
+-- A baseline that is not there yet is recorded on the first run, with no
+-- finding: "new" starts from the day vwatch first looked. After that it
+-- advances only when the finding was filed as an issue, so with issues off
+-- the finding stays until someone reads it in findings/.
+
+import std::fs
+import std::path::Path
+import std::time::Duration
+import id_effect::{Effect, HNil, Never, Schedule, succeed, suspend}
+import crate::caps::{Caps, WatchError, lifted}
+import crate::config::{Config, OpenSsh, Upstream}
+import crate::config
+import crate::finding::{Finding, file_name, issue_body}
+import crate::github::{Head, Release, activity_finding, head_of, newest_tag_of, release_finding, release_of}
+import crate::openssh::{latest_of, openssh_finding}
+import crate::stig::{candidates, name_of, stig_finding, stig_of, zip_url}
+
+-- `retry_base`: the first retry's delay in seconds (10 live, 0 in tests).
+export data Settings { export state String, export textfile_dir Option<String>, export retry_base u64 }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- A baseline to record: the file and its new value. `first`: the file was
+-- not there, so it is recorded at once.
+export data Baseline { export file String, export value String, export first bool }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- What one source gave: its findings (and a baseline), or why it is down.
+export data Outcome { export source String, export dir String, export result Result<(Vec<Finding>, Option<Baseline>), String> }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- One source to watch.
+export data Watch = WStig config::Stig | WOpenSsh OpenSsh | WUp Upstream String String
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export watches_of : &Config -> Vec<Watch>
+watches_of c =
+  mut out = Vec::new () : Vec<Watch>
+  if &c.stig is Some s
+    out.push (Watch::WStig (s.clone ()))
+  if &c.openssh is Some o
+    out.push (Watch::WOpenSsh (o.clone ()))
+  if &c.github is Some g
+    for u in g.upstreams.iter ()
+      out.push (Watch::WUp (u.clone ()) (g.api.clone ()) (g.web.clone ()))
+  out
+
+-- The source label (metrics) and the findings directory of a watch.
+export names_of : &Watch -> (String, String)
+names_of w =
+  case w of
+    Watch::WStig _ -> (.to_string "stig", .to_string "stig")
+    Watch::WOpenSsh _ -> (.to_string "openssh", .to_string "openssh")
+    Watch::WUp u _ _ -> ("github:#{u.repo}", "github-#{u.repo.replace '/' "_"}")
+
+export seen_file : &str -> &str -> String
+seen_file state repo = Path::new state |> .join "seen" |> .join (repo.replace '/' "_") |> .to_string_lossy () |> .to_string
+
+-- Listing and fetching get two more attempts, `base` and 2 × `base`
+-- seconds later.
+transient : u64 -> Schedule<(Duration, u64), WatchError>
+transient base = Schedule::exponential (Duration::from_secs base) |> .intersect (Schedule::recurs 2)
+
+-- 200: published; 404 or 410: not; anything else is the network's (retried).
+export published_of : &str -> u16 -> Result<bool, WatchError>
+published_of url code =
+  case code of
+    200 -> Ok true
+    404 -> Ok false
+    410 -> Ok false
+    _ -> Err (WatchError::Fetch ("HEAD #{url}: HTTP #{code}"))
+
+published : Caps -> u64 -> String -> Effect<bool, WatchError, HNil>
+published caps base url =
+  Effect::retry (move \-> probe (caps.clone ()) (url.clone ())) (transient base)
+
+probe : Caps -> String -> Effect<bool, WatchError, HNil>
+probe caps url =
+  u = url.clone ()
+  caps.net.0.status url |> .flat_map (move \c -> lifted (published_of (&u) c))
+
+text : Caps -> u64 -> String -> Effect<String, WatchError, HNil>
+text caps base url =
+  Effect::retry (move \-> caps.net.0.text (url.clone ())) (transient base)
+
+xccdf : Caps -> u64 -> String -> Effect<String, WatchError, HNil>
+xccdf caps base url =
+  Effect::retry (move \-> caps.net.0.xccdf (url.clone ())) (transient base)
+
+source_err : given <T> Result<T, String> -> Result<T, WatchError>
+source_err r = r |> .map_err (\e -> WatchError::Source e)
+
+-- ---------------------------------------------------------------- the STIG
+
+-- Whether each URL is published, in order.
+all_published : Caps -> u64 -> Vec<String> -> Vec<bool> -> Effect<Vec<bool>, WatchError, HNil>
+all_published caps base urls acc =
+  case urls.split_first () of
+    None -> succeed acc
+    Some (u, rest) ->
+      c = caps.clone ()
+      more = rest.to_vec ()
+      published caps base (u.clone ()) |> .flat_map (move \p -> all_published c base more (with_one acc p))
+
+with_one : Vec<bool> -> bool -> Vec<bool>
+with_one acc p =
+  mut out = acc
+  out.push p
+  out
+
+-- The newest published of [the vendored release, its successors…]: a
+-- successor first; none published and the vendored one gone is an error.
+export newest_url : &[String] -> &[bool] -> Result<String, WatchError>
+newest_url urls found =
+  successors = urls.iter () |> .zip (found.iter ()) |> .skip 1 |> .find (\p -> *p.1) |> .map (\p -> p.0.clone ())
+  case successors of
+    Some u -> Ok u
+    None ->
+      if found.first () |> .copied |> .unwrap_or false
+        Ok (urls[0].clone ())
+      else
+        Err (WatchError::Source ("none of #{urls.join ", "} is published: DISA moved or renamed the download"))
+
+stig_watch : Caps -> u64 -> config::Stig -> Effect<(Vec<Finding>, Option<Baseline>), WatchError, HNil>
+stig_watch caps base cfg =
+  c = caps.clone ()
+  file = cfg.vendored.clone ()
+  suspend (move \-> lifted (vendored_of (&file))) |> .flat_map (move \ours -> stig_probed c base cfg ours)
+
+vendored_of : &str -> Result<crate::stig::Stig, WatchError>
+vendored_of file =
+  xml = (fs::read_to_string file |> .map_err (\e -> WatchError::Source ("reading the vendored XCCDF #{file}: #{e}")))?
+  source_err (stig_of (&xml) |> .map_err (\e -> "the vendored XCCDF #{file}: #{e}"))
+
+stig_probed : Caps -> u64 -> config::Stig -> crate::stig::Stig -> Effect<(Vec<Finding>, Option<Baseline>), WatchError, HNil>
+stig_probed caps base cfg ours =
+  mut urls = .to_vec ([zip_url (&cfg.base) (&cfg.name) ours.version ours.release]) : Vec<String>
+  for vr in candidates ours.version ours.release
+    urls.push (zip_url (&cfg.base) (&cfg.name) vr.0 vr.1)
+  c = caps.clone ()
+  u2 = urls.clone ()
+  all_published caps base urls (Vec::new ()) |> .flat_map (move \found -> lifted (newest_url (&u2) (&found))) |> .flat_map (move \url -> stig_fetched c base ours url)
+
+stig_fetched : Caps -> u64 -> crate::stig::Stig -> String -> Effect<(Vec<Finding>, Option<Baseline>), WatchError, HNil>
+stig_fetched caps base ours url =
+  u = url.clone ()
+  xccdf caps base url |> .flat_map (move \xml -> lifted (stig_compared (&ours) (&xml) (&u)))
+
+stig_compared : &crate::stig::Stig -> &str -> &str -> Result<(Vec<Finding>, Option<Baseline>), WatchError>
+stig_compared ours xml url =
+  theirs = (source_err (stig_of xml |> .map_err (\e -> "the XCCDF in #{url}: #{e}")))?
+  eprintln! \-> "vwatch: stig: #{name_of ours} vendored, #{name_of (&theirs)} at #{url}"
+  Ok ((stig_finding ours (&theirs) url |> .into_iter |> .collect, None))
+
+-- ---------------------------------------------------------------- OpenSSH
+
+openssh_watch : Caps -> u64 -> OpenSsh -> Effect<(Vec<Finding>, Option<Baseline>), WatchError, HNil>
+openssh_watch caps base cfg =
+  text caps base (cfg.listing.clone ()) |> .flat_map (move \listing -> lifted (openssh_compared (&cfg) (&listing)))
+
+openssh_compared : &OpenSsh -> &str -> Result<(Vec<Finding>, Option<Baseline>), WatchError>
+openssh_compared cfg listing =
+  latest = (source_err (latest_of listing |> .map_err (\e -> "#{cfg.listing}: #{e}")))?
+  Ok ((openssh_finding (&cfg.pinned) (&latest) (&cfg.listing) (&cfg.notes) |> .into_iter |> .collect, None))
+
+-- ---------------------------------------------------------------- upstreams
+
+export url_of : &Upstream -> &str -> String
+url_of u api =
+  root = "#{api.trim_end_matches '/'}/repos/#{u.repo}"
+  case u.watch.as_str () of
+    "release" -> "#{root}/releases/latest"
+    "tag" -> "#{root}/tags?per_page=100"
+    _ -> "#{root}/commits?per_page=1"
+
+-- The findings and the baseline of an upstream from its answer and, when it
+-- has no pin, what was seen before (`seen_file`'s content).
+export upstream_outcome : &Upstream -> &str -> &str -> &str -> Option<String> -> Result<(Vec<Finding>, Option<Baseline>), String>
+upstream_outcome u web seen_path answer seen =
+  if u.watch == "activity"
+    h = (head_of answer)?
+    activity_outcome u web seen_path h seen
+  else
+    r = (release_answer u web answer)?
+    release_outcome u seen_path r seen
+
+release_answer : &Upstream -> &str -> &str -> Result<Release, String>
+release_answer u web answer =
+  if u.watch == "release"
+    release_of answer
+  else
+    tag = (newest_tag_of answer)?
+    url = "#{web.trim_end_matches '/'}/#{u.repo}/tree/#{tag}"
+    Ok (Release { tag, url, date = String::new () })
+
+release_outcome : &Upstream -> &str -> Release -> Option<String> -> Result<(Vec<Finding>, Option<Baseline>), String>
+release_outcome u seen_path r seen =
+  case (&u.pinned, seen) of
+    (Some p, _) -> Ok ((release_finding (&u.repo) p "pinned" (&r) |> .into_iter |> .collect, None))
+    (None, None) -> Ok ((Vec::new (), Some (Baseline { file = seen_path.to_string (), value = r.tag.clone (), first = true })))
+    (None, Some s) ->
+      found = release_finding (&u.repo) (&s) "last reported" (&r) |> .into_iter |> .collect : Vec<Finding>
+      Ok ((found, Some (Baseline { file = seen_path.to_string (), value = r.tag.clone (), first = false })))
+
+activity_outcome : &Upstream -> &str -> &str -> Head -> Option<String> -> Result<(Vec<Finding>, Option<Baseline>), String>
+activity_outcome u web seen_path h seen =
+  case seen of
+    None -> Ok ((Vec::new (), Some (Baseline { file = seen_path.to_string (), value = h.sha.clone (), first = true })))
+    Some s ->
+      found = activity_finding web (&u.repo) (&s) (&h) |> .into_iter |> .collect : Vec<Finding>
+      Ok ((found, Some (Baseline { file = seen_path.to_string (), value = h.sha.clone (), first = false })))
+
+read_seen : &str -> Option<String>
+read_seen file = fs::read_to_string file |> .ok |> .map (\t -> t.trim ().to_string ()) |> .filter (\t -> !(t.is_empty ()))
+
+upstream_watch : Caps -> u64 -> String -> Upstream -> String -> String -> Effect<(Vec<Finding>, Option<Baseline>), WatchError, HNil>
+upstream_watch caps base state u api web =
+  url = url_of (&u) (&api)
+  path = seen_file (&state) (&u.repo)
+  text caps base url |> .flat_map (move \answer -> lifted (source_err (upstream_outcome (&u) (&web) (&path) (&answer) (read_seen (&path)))))
+
+-- ---------------------------------------------------------------- the run
+
+watched : Caps -> Settings -> Watch -> Effect<(Vec<Finding>, Option<Baseline>), WatchError, HNil>
+watched caps st w =
+  case w of
+    Watch::WStig s -> stig_watch caps st.retry_base s
+    Watch::WOpenSsh o -> openssh_watch caps st.retry_base o
+    Watch::WUp u api web -> upstream_watch caps st.retry_base (st.state.clone ()) u api web
+
+#[allow(clippy::type_complexity)]
+settled : Effect<(Vec<Finding>, Option<Baseline>), WatchError, HNil> -> Effect<Result<(Vec<Finding>, Option<Baseline>), String>, Never, HNil>
+settled eff = eff |> .map (\p -> Ok p) |> .catch (\e -> succeed (Err (e.to_string ())))
+
+outcome_of : Caps -> Settings -> Watch -> Effect<Outcome, Never, HNil>
+outcome_of caps st w =
+  (source, dir) = names_of (&w)
+  settled (watched caps st w) |> .map (move \r -> Outcome { source, dir, result = r })
+
+outcomes_from : Caps -> Settings -> Vec<Watch> -> Vec<Outcome> -> Effect<Vec<Outcome>, Never, HNil>
+outcomes_from caps st ws acc =
+  case ws.split_first () of
+    None -> succeed acc
+    Some (w, rest) ->
+      c = caps.clone ()
+      s2 = st.clone ()
+      more = rest.to_vec ()
+      outcome_of caps st (w.clone ()) |> .flat_map (move \o -> outcomes_from c s2 more (with_outcome acc o))
+
+with_outcome : Vec<Outcome> -> Outcome -> Vec<Outcome>
+with_outcome acc o =
+  mut out = acc
+  out.push o
+  out
+
+-- A source's line in the run's summary.
+export data Done { export source String, export up bool, export findings usize, export unfiled usize }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- The findings of a source that was read: its directory, replaced.
+export findings_written : &str -> &str -> &[Finding] -> std::io::Result<()>
+findings_written state dir fs_ =
+  d = Path::new state |> .join "findings" |> .join dir
+  if d.exists ()
+    (fs::remove_dir_all (&d))?
+  (fs::create_dir_all (&d))?
+  for f in fs_
+    (fs::write (d.join (file_name f)) ("# #{f.title}\n\n#{issue_body f}"))?
+  Ok (())
+
+baseline_written : &Baseline -> ()
+baseline_written b =
+  p = Path::new (&b.file)
+  dir = p.parent () |> .map (\d -> d.to_path_buf ()) |> .unwrap_or_default
+  r = fs::create_dir_all (&dir) |> .and_then (\_ -> fs::write p ("#{b.value}\n"))
+  if r is Err e
+    eprintln! \-> "vwatch: writing #{b.file}: #{e}"
+  ()
+
+-- File each finding; how many could not be filed (off counts as filed:
+-- nothing was asked of the tracker), and whether every one is on an issue.
+filed_from : Caps -> Vec<Finding> -> (usize, bool) -> Effect<(usize, bool), Never, HNil>
+filed_from caps fs_ acc =
+  case fs_.split_first () of
+    None -> succeed acc
+    Some (f, rest) ->
+      c = caps.clone ()
+      more = rest.to_vec ()
+      caps.tracker.0.file (f.clone ()) |> .flat_map (move \r -> filed_from c more (tallied acc r))
+
+tallied : (usize, bool) -> Result<Option<u64>, String> -> (usize, bool)
+tallied acc r =
+  case r of
+    Ok (Some _) -> acc
+    Ok None -> (acc.0, false)
+    Err e ->
+      eprintln! \-> "vwatch: filing an issue: #{e}; it stays in findings/ and is filed on the next run"
+      (acc.0 + 1, false)
+
+concluded : Caps -> Settings -> Outcome -> Effect<Done, Never, HNil>
+concluded caps st o =
+  case o.result of
+    Err why ->
+      eprintln! \-> "vwatch: #{o.source}: down: #{why}"
+      succeed (Done { source = o.source, up = false, findings = 0, unfiled = 0 })
+    Ok (found, base) ->
+      if findings_written (&st.state) (&o.dir) (&found) is Err e
+        eprintln! \-> "vwatch: #{o.source}: writing its findings: #{e}"
+      n = found.len ()
+      for f in found.iter ()
+        eprintln! \-> "vwatch: finding: #{f.title}"
+      if &base is Some b
+        if b.first
+          baseline_written b
+      source = o.source.clone ()
+      filed_from caps found (0, true) |> .map (move \r -> advanced source n base r)
+
+advanced : String -> usize -> Option<Baseline> -> (usize, bool) -> Done
+advanced source n base r =
+  if &base is Some b
+    if !b.first && r.1
+      baseline_written b
+  Done { source, up = true, findings = n, unfiled = r.0 }
+
+dones_from : Caps -> Settings -> Vec<Outcome> -> Vec<Done> -> Effect<Vec<Done>, Never, HNil>
+dones_from caps st os acc =
+  case os.split_first () of
+    None -> succeed acc
+    Some (o, rest) ->
+      c = caps.clone ()
+      s2 = st.clone ()
+      more = rest.to_vec ()
+      concluded caps st (o.clone ()) |> .flat_map (move \d -> dones_from c s2 more (with_done acc d))
+
+with_done : Vec<Done> -> Done -> Vec<Done>
+with_done acc d =
+  mut out = acc
+  out.push d
+  out
+
+-- ---------------------------------------------------------------- metrics
+
+export metrics_of : &[Done] -> bool -> u64 -> u64 -> String
+metrics_of dones issues now last_ok =
+  mut s = String::from "# HELP vwatch_source_up Whether the source was read on the last run (1) or is down (0).\n# TYPE vwatch_source_up gauge\n"
+  for d in dones
+    up = if_one d.up
+    s.push_str (&"vwatch_source_up{source=\"#{d.source}\"} #{up}\n")
+  s.push_str "# HELP vwatch_findings Current findings (upstream changes not adopted) per source.\n# TYPE vwatch_findings gauge\n"
+  for d in dones
+    if d.up
+      s.push_str (&"vwatch_findings{source=\"#{d.source}\"} #{d.findings}\n")
+  unfiled = dones.iter () |> .map (\d -> d.unfiled) |> .sum : usize
+  s.push_str (&"# HELP vwatch_issues_enabled Whether findings are filed as GitHub issues.\n# TYPE vwatch_issues_enabled gauge\nvwatch_issues_enabled #{if_one issues}\n")
+  s.push_str (&"# HELP vwatch_issues_unfiled Findings that could not be filed on the last run.\n# TYPE vwatch_issues_unfiled gauge\nvwatch_issues_unfiled #{unfiled}\n")
+  s.push_str (&"# HELP vwatch_last_run_timestamp_seconds When the last run ended.\n# TYPE vwatch_last_run_timestamp_seconds gauge\nvwatch_last_run_timestamp_seconds #{now}\n")
+  s.push_str (&"# HELP vwatch_last_success_timestamp_seconds When every source was last read.\n# TYPE vwatch_last_success_timestamp_seconds gauge\nvwatch_last_success_timestamp_seconds #{last_ok}\n")
+  s
+
+if_one : bool -> u8
+if_one b = u8::from b
+
+-- A temp file beside the target, then renamed over it.
+export write_atomic : &Path -> &str -> std::io::Result<()>
+write_atomic file text =
+  dir = file.parent () |> .unwrap_or (Path::new ".")
+  name = file.file_name () |> .map (\n -> n.to_string_lossy () |> .into_owned) |> .unwrap_or_default
+  tmp = dir.join (".#{name}.tmp")
+  (fs::write (&tmp) text)?
+  fs::rename (&tmp) file
+
+export now_secs : u64
+now_secs = std::time::SystemTime::now () |> .duration_since std::time::UNIX_EPOCH |> .map (\d -> d.as_secs ()) |> .unwrap_or 0
+
+export last_ok_file : &str -> std::path::PathBuf
+last_ok_file state = Path::new state |> .join "last-ok.at"
+
+export last_ok_of : &str -> u64
+last_ok_of state = fs::read_to_string (last_ok_file state) |> .ok |> .and_then (\t -> t.trim ().parse () |> .ok) |> .unwrap_or 0
+
+-- After a run: last-ok.at when every source was read, then the metrics.
+recorded : Settings -> bool -> Vec<Done> -> Vec<Done>
+recorded st issues dones =
+  now = now_secs ()
+  all_up = dones.iter () |> .all (\d -> d.up)
+  if all_up
+    marked = fs::create_dir_all (&st.state) |> .and_then (\_ -> write_atomic (&last_ok_file (&st.state)) (&"#{now}\n"))
+    if marked is Err e
+      eprintln! \-> "vwatch: writing last-ok.at: #{e}"
+  if &st.textfile_dir is Some dir
+    file = Path::new dir |> .join "vwatch.prom"
+    text = metrics_of (&dones) issues now (last_ok_of (&st.state))
+    if write_atomic (&file) (&text) is Err e
+      eprintln! \-> "vwatch: writing #{file.display ()}: #{e}"
+  dones
+
+-- One run over every watch. `issues`: whether the tracker is live (metrics).
+export run_once : Caps -> Settings -> Vec<Watch> -> bool -> Effect<Vec<Done>, Never, HNil>
+run_once caps st ws issues =
+  c = caps.clone ()
+  s2 = st.clone ()
+  s3 = st.clone ()
+  outcomes_from caps st ws (Vec::new ()) |> .flat_map (move \os -> dones_from c s2 os (Vec::new ())) |> .map (move \ds -> recorded s3 issues ds)
+
+-- ---------------------------------------------------------------- tests
+
+#[cfg(test)]
+import std::collections::BTreeMap
+#[cfg(test)]
+import crate::caps::{Answer, Scripted, logged, scripted_caps}
+
+#[cfg(test)]
+fixture : &str -> String
+fixture name =
+  file = Path::new (env!("CARGO_MANIFEST_DIR")) |> .join "tests/fixtures" |> .join name
+  fs::read_to_string (&file) |> .expect "a fixture file"
+
+#[cfg(test)]
+scratch : &str -> String
+scratch name =
+  d = std::env::temp_dir () |> .join ("vwatch-#{name}-#{std::process::id ()}")
+  fs::remove_dir_all (&d) |> .ok
+  fs::create_dir_all (&d) |> .ok
+  d.to_string_lossy () |> .to_string
+
+#[cfg(test)]
+settings : &str -> Settings
+settings state = Settings { state = state.to_string (), textfile_dir = Some (state.to_string ()), retry_base = 0 }
+
+#[cfg(test)]
+base_url : &'static str
+base_url = "https://dl.example/zip"
+
+#[cfg(test)]
+stig_cfg : &str -> config::Stig
+stig_cfg vendored = config::Stig { vendored = vendored.to_string (), base = base_url ().to_string (), name = .to_string "Anduril_NixOS" }
+
+#[cfg(test)]
+zip : &str -> String
+zip r = "#{base_url ()}/U_Anduril_NixOS_#{r}_STIG.zip"
+
+#[cfg(test)]
+ran : Scripted -> Vec<Watch> -> (Vec<Done>, Vec<String>)
+ran s ws =
+  st = settings (&scratch "x")
+  dones = id_effect::testing::run_test (run_once (scripted_caps (s.clone ())) st ws false) |> .into_result |> .unwrap_or_default
+  (dones, logged (&s))
+
+test "STIG: no successor and the same XCCDF is no finding"
+  vendored = Path::new (env!("CARGO_MANIFEST_DIR")) |> .join "tests/fixtures/stig-old.xccdf.xml" |> .to_string_lossy () |> .to_string
+  mut answers = BTreeMap::new () : BTreeMap<String, Answer>
+  answers.insert (zip "V1R3") (Answer::Text (fixture "stig-old.xccdf.xml"))
+  answers.insert (zip "V1R4") (Answer::Status 404)
+  answers.insert (zip "V2R1") (Answer::Status 404)
+  s = Scripted { answers, ...Scripted::default () }
+  (dones, log) = ran s (.to_vec ([Watch::WStig (stig_cfg (&vendored))]))
+  assert_eq! \-> dones \-> .to_vec ([Done { source = .to_string "stig", up = true, findings = 0, unfiled = 0 }])
+  assert_eq! \-> log.last () |> .cloned \-> Some ("ZIP #{zip "V1R3"}")
+
+test "STIG: a published successor is fetched and becomes the finding"
+  vendored = Path::new (env!("CARGO_MANIFEST_DIR")) |> .join "tests/fixtures/stig-old.xccdf.xml" |> .to_string_lossy () |> .to_string
+  mut answers = BTreeMap::new () : BTreeMap<String, Answer>
+  answers.insert (zip "V1R3") (Answer::Status 404)
+  answers.insert (zip "V1R4") (Answer::Text (fixture "stig-new.xccdf.xml"))
+  answers.insert (zip "V2R1") (Answer::Status 404)
+  state = scratch "stig-new"
+  s = Scripted { answers, issues_on = true, ...Scripted::default () }
+  dones = id_effect::testing::run_test (run_once (scripted_caps (s.clone ())) (settings (&state)) (.to_vec ([Watch::WStig (stig_cfg (&vendored))])) true) |> .into_result |> .unwrap_or_default
+  assert_eq! \-> dones[0].findings \-> 1
+  filed = s.filed.lock () |> .map (\l -> l.clone ()) |> .unwrap_or_default
+  assert_eq! \-> filed.len () \-> 1
+  file = Path::new (&state) |> .join "findings/stig" |> .join (file_name (&filed[0]))
+  assert! \-> fs::read_to_string (&file) |> .unwrap_or_default |> .contains "<!-- vwatch:stig:V1R4-"
+  prom = fs::read_to_string (Path::new (&state) |> .join "vwatch.prom") |> .unwrap_or_default
+  assert! \-> prom.contains "vwatch_source_up{source=\"stig\"} 1\n" && prom.contains "vwatch_findings{source=\"stig\"} 1\n" && prom.contains "vwatch_issues_enabled 1\n"
+
+test "STIG: DISA unreachable is down (after the retries), never no change"
+  vendored = Path::new (env!("CARGO_MANIFEST_DIR")) |> .join "tests/fixtures/stig-old.xccdf.xml" |> .to_string_lossy () |> .to_string
+  mut answers = BTreeMap::new () : BTreeMap<String, Answer>
+  answers.insert (zip "V1R3") (Answer::Down (.to_string "connection refused"))
+  s = Scripted { answers, ...Scripted::default () }
+  (dones, log) = ran s (.to_vec ([Watch::WStig (stig_cfg (&vendored))]))
+  assert! \-> !dones[0].up
+  -- The first attempt and two retries.
+  assert_eq! \-> log.iter () |> .filter (\l -> l.starts_with "HEAD ") |> .count \-> 3
+
+test "STIG: the vendored release gone with no successor is down"
+  vendored = Path::new (env!("CARGO_MANIFEST_DIR")) |> .join "tests/fixtures/stig-old.xccdf.xml" |> .to_string_lossy () |> .to_string
+  mut answers = BTreeMap::new () : BTreeMap<String, Answer>
+  answers.insert (zip "V1R3") (Answer::Status 404)
+  answers.insert (zip "V1R4") (Answer::Status 404)
+  answers.insert (zip "V2R1") (Answer::Status 404)
+  s = Scripted { answers, ...Scripted::default () }
+  (dones, _) = ran s (.to_vec ([Watch::WStig (stig_cfg (&vendored))]))
+  assert! \-> !dones[0].up
+
+test "OpenSSH: a block page served with 200 is down"
+  o = OpenSsh { pinned = .to_string "10.6p1", listing = .to_string "https://l/", notes = .to_string "n" }
+  mut answers = BTreeMap::new () : BTreeMap<String, Answer>
+  answers.insert (.to_string "https://l/") (Answer::Text (.to_string "<html>Access denied</html>"))
+  s = Scripted { answers, ...Scripted::default () }
+  (dones, _) = ran s (.to_vec ([Watch::WOpenSsh o]))
+  assert! \-> !dones[0].up
+
+#[cfg(test)]
+activity : Upstream
+activity = Upstream { repo = .to_string "anduril/jetpack-nixos", watch = .to_string "activity", pinned = None }
+
+test "activity: the first run records the head; new commits are a finding until filed"
+  state = scratch "activity"
+  st = settings (&state)
+  url = url_of (&activity ()) "https://api"
+  w = .to_vec ([Watch::WUp (activity ()) (.to_string "https://api") (.to_string "https://web")]) : Vec<Watch>
+  mut a1 = BTreeMap::new () : BTreeMap<String, Answer>
+  a1.insert (url.clone ()) (Answer::Text (fixture "commits-old.json"))
+  s1 = Scripted { answers = a1, ...Scripted::default () }
+  d1 = id_effect::testing::run_test (run_once (scripted_caps s1) (st.clone ()) (w.clone ()) false) |> .into_result |> .unwrap_or_default
+  assert_eq! \-> d1[0].findings \-> 0
+  seen = seen_file (&state) "anduril/jetpack-nixos"
+  first = fs::read_to_string (&seen) |> .unwrap_or_default
+  assert_eq! \-> first.trim ().len () \-> 40
+  mut a2 = BTreeMap::new () : BTreeMap<String, Answer>
+  a2.insert (url.clone ()) (Answer::Text (fixture "commits-new.json"))
+  -- Issues off: the finding stays, and so does the baseline.
+  s2 = Scripted { answers = a2.clone (), ...Scripted::default () }
+  d2 = id_effect::testing::run_test (run_once (scripted_caps s2) (st.clone ()) (w.clone ()) false) |> .into_result |> .unwrap_or_default
+  assert_eq! \-> (d2[0].findings, fs::read_to_string (&seen) |> .unwrap_or_default) \-> (1, first.clone ())
+  -- The tracker down: still kept, and counted as unfiled.
+  s3 = Scripted { answers = a2.clone (), issues_on = true, tracker_down = true, ...Scripted::default () }
+  d3 = id_effect::testing::run_test (run_once (scripted_caps s3) (st.clone ()) (w.clone ()) true) |> .into_result |> .unwrap_or_default
+  assert_eq! \-> (d3[0].unfiled, fs::read_to_string (&seen) |> .unwrap_or_default) \-> (1, first.clone ())
+  prom = fs::read_to_string (Path::new (&state) |> .join "vwatch.prom") |> .unwrap_or_default
+  assert! \-> prom.contains "vwatch_issues_unfiled 1\n"
+  -- Filed: the baseline advances, and the next run has nothing new.
+  s4 = Scripted { answers = a2.clone (), issues_on = true, ...Scripted::default () }
+  d4 = id_effect::testing::run_test (run_once (scripted_caps s4) (st.clone ()) (w.clone ()) true) |> .into_result |> .unwrap_or_default
+  assert_eq! \-> d4[0].unfiled \-> 0
+  assert! \-> fs::read_to_string (&seen) |> .unwrap_or_default |> .starts_with "83798fce"
+  s5 = Scripted { answers = a2, issues_on = true, ...Scripted::default () }
+  d5 = id_effect::testing::run_test (run_once (scripted_caps (s5.clone ())) st w true) |> .into_result |> .unwrap_or_default
+  assert_eq! \-> (d5[0].findings, s5.filed.lock () |> .map (\l -> l.len ()) |> .unwrap_or 9) \-> (0, 0)
+
+test "a pinned release: no baseline file, a newer release is a finding"
+  up = Upstream { repo = .to_string "nix-community/lanzaboote", watch = .to_string "release", pinned = Some (.to_string "v1.2.0") }
+  out = upstream_outcome (&up) "https://github.com" "/nonexistent" (&fixture "release-new.json") None |> .expect "an outcome"
+  assert_eq! \-> (out.0.len (), out.1) \-> (1, None)
+  same = upstream_outcome (&up) "https://github.com" "/nonexistent" (&fixture "release-old.json") None |> .expect "an outcome"
+  assert! \-> same.0.is_empty ()
+
+test "a tag watch without a pin starts from the first tag it sees"
+  up = Upstream { repo = .to_string "microvm-nix/microvm.nix", watch = .to_string "tag", pinned = None }
+  first = upstream_outcome (&up) "https://github.com" "/s" (&fixture "tags-old.json") None |> .expect "an outcome"
+  assert_eq! \-> first \-> (Vec::new (), Some (Baseline { file = .to_string "/s", value = .to_string "v0.5.0", first = true }))
+  later = upstream_outcome (&up) "https://github.com" "/s" (&fixture "tags-new.json") (Some (.to_string "v0.5.0")) |> .expect "an outcome"
+  assert_eq! \-> (later.0.len (), later.0[0].key.as_str ()) \-> (1, "microvm-nix/microvm.nix@v0.6.0")
+
+test "one source down never stops the others, and the metrics say which"
+  o = OpenSsh { pinned = .to_string "10.6p1", listing = .to_string "https://l/", notes = .to_string "n" }
+  mut answers = BTreeMap::new () : BTreeMap<String, Answer>
+  answers.insert (.to_string "https://l/") (Answer::Text (fixture "openssh-new.html"))
+  s = Scripted { answers, ...Scripted::default () }
+  state = scratch "mixed"
+  ws = .to_vec ([Watch::WUp (activity ()) (.to_string "https://api") (.to_string "https://web"), Watch::WOpenSsh o]) : Vec<Watch>
+  dones = id_effect::testing::run_test (run_once (scripted_caps s) (settings (&state)) ws false) |> .into_result |> .unwrap_or_default
+  pairs = dones.iter () |> .map (\d -> (d.up, d.findings)) |> .collect : Vec<(bool, usize)>
+  assert_eq! \-> pairs \-> .to_vec ([(false, 0), (true, 1)])
+  prom = fs::read_to_string (Path::new (&state) |> .join "vwatch.prom") |> .unwrap_or_default
+  assert! \-> prom.contains "vwatch_source_up{source=\"github:anduril/jetpack-nixos\"} 0\n" && prom.contains "vwatch_findings{source=\"openssh\"} 1\n"
+  assert! \-> prom.contains "vwatch_last_success_timestamp_seconds 0\n"
+  assert! \-> !(last_ok_file (&state) |> .exists)

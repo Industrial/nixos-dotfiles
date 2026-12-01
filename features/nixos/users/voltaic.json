@@ -94,6 +94,18 @@
           "isSystemUser": true
         }
       }
+    },
+    "vwatch": {
+      "groups": {
+        "vwatch": {}
+      },
+      "users": {
+        "vwatch": {
+          "description": "vwatch, the upstream security-baseline watcher",
+          "group": "vwatch",
+          "isSystemUser": true
+        }
+      }
     }
   },
   "operator": {

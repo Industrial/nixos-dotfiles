@@ -69,6 +69,15 @@ let
       };
       groups.vpush = {};
     };
+    # Added with features/security/vwatch (#348), after the move.
+    vwatch = {
+      users.vwatch = {
+        isSystemUser = true;
+        group = "vwatch";
+        description = "vwatch, the upstream security-baseline watcher";
+      };
+      groups.vwatch = {};
+    };
     users.groups = {
       data.gid = 1111;
       games.gid = 1112;
@@ -91,7 +100,7 @@ let
     modules = [./default.nix];
     inherit settings;
   };
-  alice = cfg.users.users.alice;
+  inherit (cfg.users.users) alice;
 in
   assay.suite "users-voltaic" {
     # 1. The subtree, moved unchanged.

@@ -1,0 +1,198 @@
+-- The program. The daemon checks every `--check` (an id_effect Schedule,
+-- hourly by default) whether a run is due: one is, when every source was
+-- last read `--every` ago (daily by default; `last-ok.at` in the state
+-- directory, so a restart or a deploy does not run early). A run with a
+-- source down leaves last-ok.at alone, so the next check tries again.
+-- `--once` runs once; a source that is down is exit 1.
+--
+--   vwatch --config FILE --state-dir DIR [--textfile-dir DIR] [--once]
+--          [--every DURATION] [--check DURATION] [--retry DURATION]
+--
+-- `--retry`: the first retry of a failed fetch (10s; the second is twice
+-- that), a bounded exponential Schedule.
+
+import std::time::Duration
+import id_effect::{Effect, HNil, Never, Schedule, effect, fail, succeed, suspend}
+import crate::caps::{Caps, LiveNet, LiveTracker, NetTool, NoTracker, TrackerTool}
+import crate::config::{Config, config_of}
+import crate::watch::{Done, Settings, Watch, last_ok_of, now_secs, run_once, watches_of}
+import std::sync::Arc
+
+export const USAGE : &str = "usage: vwatch --config FILE --state-dir DIR [--textfile-dir DIR] [--once] [--every DURATION] [--check DURATION] [--retry DURATION]"
+
+export data Options { export config String, export state_dir String, export textfile_dir Option<String>, export once bool, export every u64, export check u64, export retry u64, export help bool }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export defaults : Options
+defaults = Options { config = String::new (), state_dir = String::new (), textfile_dir = None, once = false, every = 86400, check = 3600, retry = 10, help = false }
+
+value : Option<&String> -> &str -> Result<String, String>
+value v flag =
+  case v of
+    Some s -> Ok (s.clone ())
+    None -> Err "#{flag} needs a value"
+
+-- Seconds, or a number with s/m/h/d.
+export seconds_of : &str -> Option<u64>
+seconds_of s =
+  (digits, unit) = case s.char_indices () |> .find (\ic -> !(ic.1.is_ascii_digit ())) of
+    Some (i, _) -> s.split_at i
+    None -> (s, "")
+  n = (digits.parse () : Result<u64, std::num::ParseIntError>) |> .ok
+  scale = case unit of
+    "" -> Some 1
+    "s" -> Some 1
+    "m" -> Some 60
+    "h" -> Some 3600
+    "d" -> Some 86400
+    _ -> None
+  n |> .zip scale |> .and_then (\p -> p.0.checked_mul p.1) |> .filter (\n -> *n > 0)
+
+duration : Option<&String> -> &str -> Result<u64, String>
+duration v flag =
+  text = (value v flag)?
+  seconds_of (&text) |> .ok_or ("#{flag}: not a positive duration: #{text}")
+
+export parse_args : &[String] -> Result<Options, String>
+parse_args args =
+  mut o = defaults ()
+  mut it = args.iter ()
+  while it.next () is Some a
+    case a.as_str () of
+      "--config" ->
+        o.config := (value (it.next ()) "--config")?
+      "--state-dir" ->
+        o.state_dir := (value (it.next ()) "--state-dir")?
+      "--textfile-dir" ->
+        o.textfile_dir := Some ((value (it.next ()) "--textfile-dir")?)
+      "--once" ->
+        o.once := true
+      "--every" ->
+        o.every := (duration (it.next ()) "--every")?
+      "--retry" ->
+        o.retry := (duration (it.next ()) "--retry")?
+      "--check" ->
+        o.check := (duration (it.next ()) "--check")?
+      "-h" ->
+        o.help := true
+      "--help" ->
+        o.help := true
+      other ->
+        return Err "unknown argument: #{other}"
+  if !o.help && (o.config.is_empty () || o.state_dir.is_empty ())
+    return Err (.to_string "--config and --state-dir are required")
+  Ok o
+
+-- The live capabilities for a configuration.
+export caps_of : &Config -> &str -> Caps
+caps_of c state =
+  scratch = std::path::Path::new state |> .join "scratch" |> .to_string_lossy () |> .to_string
+  net = NetTool (Arc::new (LiveNet { curl = c.curl.clone (), unzip = c.unzip.clone (), scratch }))
+  tracker = case &c.issues of
+    Some i -> TrackerTool (Arc::new (LiveTracker { curl = c.curl.clone (), issues = i.clone (), state = state.to_string () }))
+    None -> TrackerTool (Arc::new NoTracker)
+  Caps { net, tracker }
+
+export settings_of : &Options -> Settings
+settings_of o = Settings { state = o.state_dir.clone (), textfile_dir = o.textfile_dir.clone (), retry_base = o.retry }
+
+-- Whether a run is due: every source last read `every` seconds ago or more.
+export due : u64 -> u64 -> u64 -> bool
+due now last_ok every = now.saturating_sub last_ok >= every
+
+tick : Caps -> Settings -> Vec<Watch> -> bool -> u64 -> Effect<(), Never, HNil>
+tick caps st ws issues every =
+  if due (now_secs ()) (last_ok_of (&st.state)) every
+    run_once caps st ws issues |> .map (\_ -> ())
+  else
+    succeed (())
+
+daemon : Caps -> Settings -> Vec<Watch> -> bool -> Options -> Effect<(), Never, HNil>
+daemon caps st ws issues o =
+  eprintln! \-> "vwatch: #{ws.len ()} source(s), read every #{o.every}s (checked every #{o.check}s); issues #{on_off issues}"
+  hourly = Schedule::spaced (Duration::from_secs o.check)
+  every = o.every
+  Effect::repeat (move \-> tick (caps.clone ()) (st.clone ()) (ws.clone ()) issues every) hourly |> .map (\_ -> ())
+
+on_off : bool -> &'static str
+on_off b =
+  if b
+    "on"
+  else
+    "off"
+
+-- `--once`: a source that is down is the failure.
+export verdict_of : Vec<Done> -> Effect<(), String, HNil>
+verdict_of dones =
+  down = dones.iter () |> .filter (\d -> !d.up) |> .map (\d -> d.source.clone ()) |> .collect : Vec<String>
+  if down.is_empty ()
+    succeed (())
+  else
+    fail ("down: #{down.join ", "}")
+
+program : Options -> Effect<(), String, HNil>
+program o =
+  suspend (move \-> loaded o)
+
+loaded : Options -> Effect<(), String, HNil>
+loaded o =
+  read = std::fs::read_to_string (&o.config) |> .map_err (\e -> "reading #{o.config}: #{e}") |> .and_then (\t -> config_of (&t) |> .map_err (\e -> "#{o.config}: #{e}"))
+  case read of
+    Err e -> fail e
+    Ok c ->
+      caps = caps_of (&c) (&o.state_dir)
+      st = settings_of (&o)
+      ws = watches_of (&c)
+      issues = c.issues.is_some ()
+      if o.once
+        run_once caps st ws issues |> .widen |> .flat_map (\ds -> verdict_of ds)
+      else
+        daemon caps st ws issues o |> .widen
+
+-- On a fiber of the runtime's executor (as rust/tools/vexporter's app.vlt).
+supervised : Effect<(), String, HNil> -> Effect<(), String, HNil>
+supervised eff =
+  effect!
+    let child = ~eff.fork();
+    ~child.join::<HNil>()
+
+export main_code : std::process::ExitCode
+main_code =
+  args = std::env::args () |> .skip 1 |> .collect : Vec<String>
+  case parse_args (&args) of
+    Err why ->
+      eprintln! \-> "#{why}\n#{USAGE}"
+      std::process::ExitCode::from 64
+    Ok o -> if o.help
+      println! \-> "#{USAGE}"
+      std::process::ExitCode::SUCCESS
+    else
+      id_effect_cli::run_main (supervised (program o)) HNil (id_effect_cli::RunMainConfig::default ())
+
+#[cfg(test)]
+args : &[&str] -> Vec<String>
+args xs = xs.iter () |> .map (\s -> s.to_string ()) |> .collect
+
+test "the command line"
+  o = parse_args (&args (&["--config", "/c.json", "--state-dir", "/s"])) |> .expect "options"
+  assert_eq! \-> (o.every, o.check, o.once, o.textfile_dir.clone ()) \-> (86400, 3600, false, None)
+  p = parse_args (&args (&["--config", "/c", "--state-dir", "/s", "--once", "--every", "1d", "--check", "5m", "--textfile-dir", "/t", "--retry", "2s"])) |> .expect "options"
+  st = settings_of (&p)
+  assert_eq! \-> (p.every, p.check, p.once, p.textfile_dir.clone (), st.retry_base) \-> (86400, 300, true, Some (.to_string "/t"), 2)
+  assert! \-> parse_args (&args (&["--config", "/c"])) |> .is_err
+  assert! \-> parse_args (&args (&["--config", "/c", "--state-dir", "/s", "--every", "0"])) |> .is_err
+  assert! \-> parse_args (&args (&["--frob"])) |> .is_err
+
+test "a run is due a day after the last good one"
+  assert! \-> due 100000 0 86400 && due 186400 100000 86400 && !(due 186399 100000 86400)
+
+test "--once fails when a source is down"
+  up = Done { source = .to_string "stig", up = true, findings = 0, unfiled = 0 }
+  down = Done { source = .to_string "openssh", up = false, findings = 0, unfiled = 0 }
+  ok = id_effect::testing::run_test (verdict_of (.to_vec ([up.clone ()]))) |> .into_result |> .is_ok
+  bad = id_effect::testing::run_test (verdict_of (.to_vec ([up, down]))) |> .into_result |> .is_ok
+  assert_eq! \-> (ok, bad) \-> (true, false)
+
+test "a missing configuration file is an error, not a run"
+  o = parse_args (&args (&["--config", "/nonexistent/vwatch.json", "--state-dir", "/nonexistent", "--once"])) |> .expect "options"
+  assert! \-> id_effect::testing::run_test (program o) |> .into_result |> .is_err

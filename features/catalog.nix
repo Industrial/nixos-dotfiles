@@ -224,6 +224,7 @@
   ./security/stig/profiles/external-evidence.nix
   ./security/stig/profiles/test-host.nix
   ./security/veracrypt
+  ./security/vwatch
   ./security/yubikey
 
   # storage
