@@ -407,6 +407,13 @@
       // lib.listToAttrs (map (mode: lib.nameValuePair "users-vm-${mode}" (import ./features/nixos/users/test.nix {inherit pkgs mode;})) ["perl" "userborn" "migrate"])
       # vbuild's two-node test and fan-out benchmark (rust/tools/vbuild/vm-test.nix).
       // {vbuild-vm = import ./rust/tools/vbuild/vm-test.nix {inherit pkgs;};}
+      # The same against a builder that does not trust the connecting user (#342).
+      // {
+        vbuild-vm-untrusted = import ./rust/tools/vbuild/vm-test.nix {
+          inherit pkgs;
+          untrusted = true;
+        };
+      }
       # vwebbrowser's rendering test: JS, CSS, a web font and video over HTTPS, a
       # target=_blank child tab, exit 0 on close (rust/tools/vwebbrowser/vm-test.nix).
       // {vwebbrowser-vm = import ./rust/tools/vwebbrowser/vm-test.nix {inherit pkgs;};}
