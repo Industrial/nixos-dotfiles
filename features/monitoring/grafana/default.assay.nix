@@ -15,6 +15,7 @@ let
     };
   cfg = evalFor "mimir";
   sopsKey = cfg.sops.secrets.grafana-secret-key;
+  sopsAdmin = cfg.sops.secrets.grafana-admin-password;
   # Grafana's public built-in default; a key anyone can look up encrypts nothing.
   publicDefault = "SW2YcwTIb9zpOOhoPsMm";
   # The hosts that run Grafana (mimir, and muninn as the monitoring standby), and what
@@ -76,6 +77,15 @@ in
     sopsSecretKeyComesFromTheHostFile = assay.eq sopsKey.sopsFile ../../../secrets/hosts/mimir.json;
     everyGrafanaHostHoldsTheKey =
       assay.eq (builtins.filter (h: !((secretsOf h) ? grafana-secret-key)) grafanaHosts) [];
+
+    # #613: the admin password is not Grafana's default but the sops secret, which only the
+    # grafana user reads. It applies on a fresh database, so nothing restarts for it.
+    adminPasswordReferencesTheSopsSecret =
+      assay.eq grafana.settings.security.admin_password "$__file{/run/secrets/grafana-admin-password}";
+    sopsAdminPasswordIsGrafanas = assay.eq [sopsAdmin.path sopsAdmin.owner sopsAdmin.mode sopsAdmin.restartUnits] ["/run/secrets/grafana-admin-password" "grafana" "0400" []];
+    sopsAdminPasswordComesFromTheHostFile = assay.eq sopsAdmin.sopsFile ../../../secrets/hosts/mimir.json;
+    everyGrafanaHostHoldsTheAdminPassword =
+      assay.eq (builtins.filter (h: !((secretsOf h) ? grafana-admin-password)) grafanaHosts) [];
 
     # Exactly one datasource: the local Prometheus (features/monitoring/prometheus, port 9001).
     singlePrometheusDatasource = assay.eq (map (d: d.type) datasources) ["prometheus"];

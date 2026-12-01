@@ -95,9 +95,9 @@ in
     sopsEverywhere = assay.eq (forAll (c: c.features.security.sops.enable)) (onAll true);
     sopsSecretsArePinned = assay.eq (forAll (c: lib.attrNames c.sops.secrets)) (onAll []
       // {
-        muninn = ["canary" "grafana-secret-key"];
+        muninn = ["canary" "grafana-admin-password" "grafana-secret-key"];
         drakkar = ["canary"];
-        mimir = ["canary" "grafana-secret-key"];
+        mimir = ["canary" "grafana-admin-password" "grafana-secret-key"];
       });
     # Every secret lands under /run/secrets, never in the store.
     sopsSecretsOutsideStore =

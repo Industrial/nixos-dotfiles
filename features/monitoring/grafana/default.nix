@@ -7,6 +7,12 @@
 # A host that runs Grafana therefore needs that key in its secrets file. Rotating it
 # re-encrypts nothing here: the one datasource is provisioned with no secure fields, and
 # there are no contact points or service accounts. Existing login sessions end.
+#
+# admin_password (#613): likewise from sops, `grafana-admin-password` in the host file, read
+# through `$__file{}`, so the `admin` login never takes Grafana's built-in default. Grafana
+# applies it only when it creates the admin user, i.e. on a fresh database. An existing
+# database keeps its password: change it through the HTTP API (`PUT /api/user/password`) to
+# the value in the host file. No restartUnits: an existing database ignores a new value.
 {
   config,
   settings,
@@ -16,6 +22,10 @@
     owner = "grafana";
     mode = "0400";
     restartUnits = ["grafana.service"];
+  };
+  sops.secrets.grafana-admin-password = {
+    owner = "grafana";
+    mode = "0400";
   };
 
   services = {
@@ -27,6 +37,7 @@
           reporting_enabled = false;
         };
         security = {
+          admin_password = "$__file{${config.sops.secrets.grafana-admin-password.path}}";
           disable_gravatar = true;
           secret_key = "$__file{${config.sops.secrets.grafana-secret-key.path}}";
         };
