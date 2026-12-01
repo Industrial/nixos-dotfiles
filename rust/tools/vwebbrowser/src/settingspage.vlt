@@ -26,6 +26,11 @@
 --            changed. An action a system file binds is locked. A [keys]
 --            table in effect that does not check out is shown with its
 --            errors (the default keys are the ones in effect).
+--   engines  "Search engines": the user file's own [[search_engines]] as
+--            `keyword Name=template` entries; never locked, because the
+--            system's engines (shown as the placeholder) stay and the
+--            user's are merged over them by keyword (settings.vlt).
+--            `default_search` must name an engine in effect.
 --   apply    the saved settings are re-resolved from every source and become
 --            the program's (tabs.vlt `live_settings`); the view settings go
 --            to the window again (`Configure`). A field that is not live
@@ -36,7 +41,7 @@ import id_effect::{Effect, HNil, succeed, suspend}
 import crate::pages::{Html, el, join, text, void}
 import crate::keymap
 import crate::keymap::KeymapError
-import crate::settings::{CONFIG_FILE, DEFAULT_SEARCH_TEMPLATE, HwAccel, Partial, container_problem, containers_of, containers_text, QUERY_PLACEHOLDER, Settings, SettingsError, SettingsStore, config_paths, default_download_dir, env_partial, language_problem, languages_of, parse_file, resolve, resolved, user_dirs_path, user_file}
+import crate::settings::{CONFIG_FILE, DEFAULT_SEARCH_TEMPLATE, HwAccel, Partial, container_problem, containers_of, containers_text, engine_named, engine_problem, engines_of, engines_text, merged_engines, QUERY_PLACEHOLDER, Settings, SettingsError, SettingsStore, config_paths, default_download_dir, env_partial, language_problem, languages_of, parse_file, resolve, resolved, user_dirs_path, user_file}
 
 -- The page's name (vwb:settings).
 export const PAGE : &str = "settings"
@@ -80,9 +85,11 @@ rust """
   /// third-party cookies, HTTPS-only, spelling) to every open view. Hardware
   /// acceleration needs a restart: WebKit picks the compositing mode for a
   /// web process when it starts.
-  pub const FIELDS: [Field; 14] = [
+  pub const FIELDS: [Field; 16] = [
       Field { key: "homepage", label: "Homepage", help: "The address a new window or tab opens. Empty: about:blank.", env: "VWEBBROWSER_HOMEPAGE", widget: Widget::Text, live: true },
       Field { key: "search_template", label: "Search", help: "Where text typed in the address bar is searched; the query goes in place of", env: "VWEBBROWSER_SEARCH_TEMPLATE", widget: Widget::Text, live: true },
+      Field { key: "default_search", label: "Default search engine", help: "The keyword or name of the search engine plain words search. Empty: the Search address above.", env: "VWEBBROWSER_DEFAULT_SEARCH", widget: Widget::Text, live: true },
+      Field { key: "search_engines", label: "Search engines", help: "Your engines, added to the system's (shown when the field is empty): keyword Name=address entries separated by commas. Typing the keyword, a space and words in the address bar searches that engine; your keyword wins over a system engine's. The address must be http or https, with the query in place of", env: "", widget: Widget::List, live: true },
       Field { key: "https_only", label: "HTTPS only", help: "Load plain http pages as https; a site without https asks first.", env: "VWEBBROWSER_HTTPS_ONLY", widget: Widget::Toggle, live: true },
       Field { key: "block_third_party_cookies", label: "Block third-party cookies", help: "Refuse every cookie set by a site other than the page's own.", env: "VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES", widget: Widget::Toggle, live: true },
       Field { key: "clear_on_exit", label: "Clear site data on exit", help: "Remove cookies, storage and caches when the browser exits, except for sites marked keep me logged in.", env: "VWEBBROWSER_CLEAR_ON_EXIT", widget: Widget::Toggle, live: true },
@@ -166,6 +173,8 @@ rust """
           "spell_check" => on_off(s.spell_check),
           "spell_languages" => s.spell_languages.join(", "),
           "containers" => containers_text(&s.containers),
+          "default_search" => s.default_search.clone().unwrap_or_default(),
+          "search_engines" => engines_text(&s.search_engines),
           _ => String::new(),
       }
   }
@@ -187,6 +196,8 @@ rust """
           "spell_check" => p.spell_check.map(on_off),
           "spell_languages" => p.spell_languages.as_ref().map(|l| l.join(", ")),
           "containers" => p.containers.as_deref().map(containers_text),
+          "default_search" => p.default_search.clone(),
+          "search_engines" => p.search_engines.as_deref().map(engines_text),
           _ => None,
       }
   }
@@ -250,6 +261,14 @@ rust """
               }
               p.containers = (!containers.is_empty()).then_some(containers);
           }
+          "default_search" => p.default_search = given,
+          "search_engines" => {
+              let engines = engines_of(v)?;
+              if let Some(why) = engine_problem(&engines) {
+                  return Err(format!("{why}."));
+              }
+              p.search_engines = (!engines.is_empty()).then_some(engines);
+          }
           "unload_after_minutes" => {
               p.unload_after_minutes = match given {
                   None => None,
@@ -264,6 +283,9 @@ rust """
   /// Who sets `f` above the user file, if anyone: the environment wins,
   /// then the most important system file.
   pub fn lock_of(src: &Sources, f: &Field) -> Lock {
+      if f.key == ENGINES {
+          return Lock::Free;
+      }
       if set_by(&src.env, f.key).is_some() {
           return Lock::Environment(f.env);
       }
@@ -327,6 +349,14 @@ rust """
               }
               Lock::Free => {
                   let raw = args.get(f.key).cloned().or_else(|| set_by(&src.user, f.key)).unwrap_or_default();
+                  // The user's own engines, written as given (merged over
+                  // the system's by keyword, so nothing to leave out).
+                  if f.key == ENGINES {
+                      if let Err(e) = put(&mut out, f.key, &raw) {
+                          errors.insert(f.key.to_string(), e);
+                      }
+                      continue;
+                  }
                   match put(&mut out, f.key, &raw) {
                       Err(e) => {
                           errors.insert(f.key.to_string(), e);
@@ -341,7 +371,23 @@ rust """
           }
       }
       keys_planned(src, args, &mut out, &mut errors);
+      if let Some(d) = out.default_search.as_deref() {
+          let engines = merged_engines(&base.search_engines, &out.search_engines);
+          if engine_named(&engines, d).is_none() && !errors.contains_key(ENGINES) {
+              errors.insert("default_search".to_string(), format!("No search engine has the keyword or name {d:?}."));
+          }
+      }
       if errors.is_empty() { Ok(out) } else { Err(errors) }
+  }
+
+  /// The search engine list's field: merged over the system's, so never
+  /// locked, and showing the user file's own engines only.
+  pub const ENGINES: &str = "search_engines";
+
+  /// What a free field shows: the form's value, else the value in effect
+  /// (for the engines, the user file's own).
+  fn free_value(f: &Field, src: &Sources, live: &Settings, form: &Form) -> String {
+      form.values.get(f.key).cloned().unwrap_or_else(|| if f.key == ENGINES { set_by(&src.user, ENGINES).unwrap_or_default() } else { shown(live, f.key) })
   }
 
   /// The form field of an action's keys ("keys.new_tab").
@@ -441,7 +487,7 @@ rust """
   pub fn toml_of(p: &Partial) -> String {
       let mut out = String::from(HEADER);
       // Containers are tables, written after every top-level key.
-      for f in FIELDS.iter().filter(|f| f.key != "containers") {
+      for f in FIELDS.iter().filter(|f| f.key != "containers" && f.key != ENGINES) {
           if let Some(v) = set_by(p, f.key) {
               let value = match f.widget {
                   Widget::Toggle | Widget::Number => v,
@@ -473,6 +519,15 @@ rust """
               out.push_str("\nproxy = ");
               out.push_str(&quoted(proxy));
           }
+          out.push('\n');
+      }
+      for e in p.search_engines.iter().flatten() {
+          out.push_str("\n[[search_engines]]\nname = ");
+          out.push_str(&quoted(&e.name));
+          out.push_str("\nkeyword = ");
+          out.push_str(&quoted(&e.keyword));
+          out.push_str("\ntemplate = ");
+          out.push_str(&quoted(&e.template));
           out.push('\n');
       }
       out
@@ -559,14 +614,14 @@ rust """
   }
 
   fn help_of(f: &Field) -> String {
-      let help = if f.key == "search_template" { [f.help, " ", QUERY_PLACEHOLDER, "."].concat() } else { f.help.to_string() };
+      let help = if f.key == "search_template" || f.key == ENGINES { [f.help, " ", QUERY_PLACEHOLDER, "."].concat() } else { f.help.to_string() };
       [help.as_str(), if f.live { " Applies at once." } else { " Applies after a restart." }].concat()
   }
 
   fn row(f: &Field, src: &Sources, base: &Settings, live: &Settings, form: &Form, focus: bool) -> Html {
       let lock = lock_of(src, f);
       let value = match &lock {
-          Lock::Free => form.values.get(f.key).cloned().unwrap_or_else(|| shown(live, f.key)),
+          Lock::Free => free_value(f, src, live, form),
           Lock::System(_) => shown(base, f.key),
           Lock::Environment(_) => shown(live, f.key),
       };
@@ -736,7 +791,7 @@ html_of store = page_of store (&(resolved (&store.files) (&store.vars) |> .unwra
 
 test "every editable setting has a field; filter_dir (environment only) has none"
   keys = FIELDS |> .iter |> .map (\f -> f.key) |> .collect : Vec<&str>
-  assert_eq! \-> keys.len () \-> 14
+  assert_eq! \-> keys.len () \-> 16
   assert! \-> !keys.contains (&"filter_dir")
   store = store_of (vars ()) (Vec::new ())
   html = html_of (&store)
@@ -935,3 +990,32 @@ test "a broken [keys] in a file shows the defaults in effect and the errors on t
   html = html_of (&store)
   assert! \-> html.contains "The default keys are in effect: the [keys] table is not applied. keys: Ctrl+W is bound to new_tab and close_tab"
   assert! \-> html.contains "name=\"keys.new_tab\" id=\"keys.new_tab\" type=\"text\" value=\"Ctrl+W\" placeholder=\"Ctrl+T\" aria-invalid=\"true\""
+
+test "search engines save as [[search_engines]] tables over the system's, read back, and a bad list is refused"
+  system = "[[search_engines]]\nname = \"DuckDuckGo\"\nkeyword = \"ddg\"\ntemplate = \"https://duckduckgo.com/?q={query}\"\n"
+  store = store_of (vars ()) (.to_vec ([(SYSTEM, system)]))
+  html = html_of (&store)
+  assert! \-> html.contains "name=\"search_engines\" id=\"search_engines\" type=\"text\" value=\"\" placeholder=\"ddg DuckDuckGo=https://duckduckgo.com/?q={query}\"" \-> "#{html}"
+  saved = save (&store) (&(args_of (.to_vec ([("search_engines", "wp Wikipedia=https://w.test/?s={query}"), ("default_search", "wp")])))) (&(defaults ()))
+  assert! \-> saved.form.saved \-> "#{saved.form:?}"
+  text = user_text (&store) |> .unwrap
+  assert! \-> text.contains "\n[[search_engines]]\nname = \"Wikipedia\"\nkeyword = \"wp\"\ntemplate = \"https://w.test/?s={query}\"\n" \-> "#{text}"
+  assert! \-> text.contains "default_search = \"wp\"\n"
+  assert! \-> !text.contains "DuckDuckGo"
+  s = saved.settings |> .unwrap
+  assert_eq! \-> s.search_engines.len () \-> 2
+  assert_eq! \-> s.default_search \-> Some (.to_string "wp")
+  wiki = "https://w.test/?s={query}"
+  assert_eq! \-> crate::settings::default_template (&s) \-> wiki
+  assert! \-> html_of (&store) |> .contains "value=\"wp Wikipedia=https://w.test/?s={query}\""
+  for raw in ["wp", "wp Wikipedia", "w.p Wiki=https://w.test/?s={query}", "wp W=https://w.test/", "wp W=ftp://w.test/{query}", "a A=https://a.test/{query}, A B=https://b.test/{query}"]
+    bad = save (&store) (&(args_of (.to_vec ([("search_engines", raw)])))) (&(defaults ()))
+    assert! \-> !bad.form.saved \-> "#{raw} was accepted"
+    assert! \-> bad.form.errors.contains_key "search_engines"
+
+test "a default search that names no engine is refused on its field"
+  store = store_of (vars ()) (Vec::new ())
+  bad = save (&store) (&(args_of (.to_vec ([("default_search", "nope")])))) (&(defaults ()))
+  assert! \-> !bad.form.saved
+  assert! \-> bad.form.errors.contains_key "default_search"
+  assert! \-> user_text (&store) |> .is_none

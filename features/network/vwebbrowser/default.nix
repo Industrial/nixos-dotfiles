@@ -18,6 +18,10 @@
 # Its search engine is /etc/xdg/vwebbrowser/config.toml's search_template. With
 # features.network.searx on, that is the local SearXNG, on the port its service
 # listens on (localhost, never a hostname); otherwise DuckDuckGo.
+# Search keywords (#635): the same file seeds [[search_engines]], typed as
+# `<keyword> <words>` in the address bar: `sx` SearXNG (when searx is on), `ddg`
+# DuckDuckGo and `wp` Wikipedia. The user's own engines (vwb:settings) are merged over
+# them by keyword. Nothing is fetched from an engine until a search is entered.
 #
 # Location for pages (src/permissions.vlt asks first) needs GeoClue:
 # `features.network.vwebbrowser.geolocation = true;` turns services.geoclue2 on. Off by
@@ -63,13 +67,34 @@
 
   cfg = config.features.network.vwebbrowser;
 
+  searxTemplate = "http://localhost:${toString searxPort}/search?q={query}";
+  ddgTemplate = "https://duckduckgo.com/?q={query}";
+
   settings = {
     search_template =
       if searx
-      then "http://localhost:${toString searxPort}/search?q={query}"
-      else "https://duckduckgo.com/?q={query}";
+      then searxTemplate
+      else ddgTemplate;
     https_only = cfg.httpsOnly;
     clear_on_exit = cfg.clearOnExit;
+    search_engines =
+      lib.optional searx {
+        name = "SearXNG";
+        keyword = "sx";
+        template = searxTemplate;
+      }
+      ++ [
+        {
+          name = "DuckDuckGo";
+          keyword = "ddg";
+          template = ddgTemplate;
+        }
+        {
+          name = "Wikipedia";
+          keyword = "wp";
+          template = "https://en.wikipedia.org/w/index.php?search={query}";
+        }
+      ];
   };
 in {
   options.features.network.vwebbrowser = {

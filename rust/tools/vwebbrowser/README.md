@@ -85,6 +85,8 @@ With no URL it opens the homepage (or the saved session); with several, each
 in a tab of its own. The address bar takes a URL (`https`,
 `http`, `file`, `about` and the browser's own `vwb:` pages are allowed; a bare
 host such as `example.org` or `localhost:8080` gets `https://`) or a search.
+`<keyword> <words>` searches the engine with that keyword (`wp rust` searches
+Wikipedia; see [Search engines](#search-engines)).
 
 Links that open a new window (`target=_blank`, `window.open`) open a **child
 tab** of the page that opened them, in the background, and so does a
@@ -331,6 +333,8 @@ Settings are read from these sources, lowest priority first:
 | `spell_check` | `VWEBBROWSER_SPELL_CHECK` | `true` (misspelled words in text fields are underlined; see [Spell checking](#spell-checking)) |
 | `spell_languages` | `VWEBBROWSER_SPELL_LANGUAGES` | `["en_US"]` (hunspell dictionary names; the variable takes them comma- or space-separated) |
 | `[[containers]]` | none | none (tables of `name`, `colour` and an optional `proxy`; see [Containers](#containers)) |
+| `[[search_engines]]` | none | none (tables of `name`, `keyword` and `template`; see [Search engines](#search-engines)) |
+| `default_search` | `VWEBBROWSER_DEFAULT_SEARCH` | none (an engine's keyword or name; none: `search_template`) |
 
 `search_template` must contain `{query}`. A malformed file is an error that
 names the file. On a host with `features.network.searx` enabled, the feature
@@ -342,6 +346,32 @@ It also writes `https_only` and `clear_on_exit` from
 
 Set `hardware_acceleration = "never"` on a display without GL. With `always`,
 pages render blank there.
+
+### Search engines
+
+```toml
+default_search = "wp"
+
+[[search_engines]]
+name = "Wikipedia"
+keyword = "wp"
+template = "https://en.wikipedia.org/w/index.php?search={query}"
+```
+
+Typing a keyword, a space and words in the address bar searches that engine
+for the words (`wp rust book`). A keyword is one word with no dot, colon or
+slash, so an address is never read as one; keywords are unique in any case;
+a template is an `http` or `https` address containing `{query}`. A later
+source's engines are merged over the earlier ones by keyword, so the user
+file adds to the system's and replaces one with the same keyword.
+`default_search` picks the engine plain words search; without it,
+`search_template` does. The suggestions' last row names the engine
+("Search Wikipedia for …"). Nothing is sent to an engine while typing.
+
+The feature module seeds `ddg` (DuckDuckGo) and `wp` (Wikipedia), and `sx`
+(the local SearXNG, also the default) when `features.network.searx` is on.
+vwb:settings edits your own engines (`keyword Name=template`, separated by
+commas) and the default.
 
 ### The settings page
 
@@ -966,7 +996,8 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
   cookie and storage, a `beforeunload` page kept open when its close is
   cancelled, a hung one closed within 10 seconds with exit 0, and an idle
   background tab unloaded after a minute, one web process fewer, then loaded
-  again when selected).
+  again when selected, and `wp foo` in the address bar going to the test
+  engine from `/etc/xdg`).
   A YouTube watch page served offline as `www.youtube.com` must come out with
   no ad placements (`tests/fixtures/site/youtube.html`, `YT-FIXTURE-CLEAN`).
   CI does not run VM tests on pull requests, so run this by hand.

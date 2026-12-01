@@ -79,11 +79,20 @@ in
     searxPortFollowsTheService =
       assay.eq (generated withSearx).search_template
       "http://localhost:${toString withSearx.services.searx.settings.server.port}/search?q={query}";
-    duckDuckGoWithoutSearx = assay.eq (generated without) {
+    duckDuckGoWithoutSearx = assay.eq (removeAttrs (generated without) ["search_engines"]) {
       search_template = "https://duckduckgo.com/?q={query}";
       https_only = true;
       clear_on_exit = true;
     };
+
+    # #635: keywords. SearXNG (sx, the default's own template) only with searx; ddg and wp always.
+    keywordsWithSearx = assay.eq (map (e: e.keyword) (generated withSearx).search_engines) ["sx" "ddg" "wp"];
+    keywordsWithoutSearx = assay.eq (map (e: e.keyword) (generated without).search_engines) ["ddg" "wp"];
+    searxEngineIsTheDefaultTemplate =
+      assay.eq (builtins.head (generated withSearx).search_engines).template
+      (generated withSearx).search_template;
+    everyEngineHasTheQuery =
+      assay.eq (builtins.all (e: lib.hasInfix "{query}" e.template) ((generated withSearx).search_engines ++ (generated without).search_engines)) true;
 
     # #488: HTTPS-only and clear-on-exit are on by default; the host may switch them off.
     privacyOffWhenAsked = assay.eq (with generated withoutPrivacy; [https_only clear_on_exit]) [false false];

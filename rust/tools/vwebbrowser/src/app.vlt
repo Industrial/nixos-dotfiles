@@ -1265,7 +1265,7 @@ test "fast typing is answered once, for the newest edit: an open address is a ta
   items = answers[0].2.clone ()
   assert_eq! \-> items.len () \-> 2
   assert_eq! \-> items[0] \-> crate::ui::Suggestion { title = s "Example Domain", url = s "https://example.org/", kind = crate::ui::SuggestionKind::Switch (tab 2) }
-  assert_eq! \-> items[1].kind \-> crate::ui::SuggestionKind::Search
+  assert_eq! \-> items[1].kind \-> crate::ui::SuggestionKind::Search (String::new ())
   assert! \-> query_texts (&r) |> .iter |> .any (\q -> q.0 == crate::suggest::VISITS_SQL && q.1 == vec![SqlValue::Text("%exa%".to_string())])
   search = items[1].url.clone ()
   assert! \-> search.contains "exa"
