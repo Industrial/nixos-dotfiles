@@ -325,7 +325,7 @@ test "startup: view settings, the homepage in tab 1, the tree; a closed window e
   assert_exit_success (&r.exit) (&())
   assert_eq! \-> exit_byte (&r.exit) \-> 0
   tree = TreeSnapshot { rows = .to_vec ([blank_row 1 0 "https://home.example/" false]), selected = Some (tab 1) }
-  config = ViewConfig { hardware_acceleration = true, developer_extras = false, block_third_party_cookies = true, https_only = true, spell_check = true, spell_languages = .to_vec ([s "en_US"]), pdf_inline = true }
+  config = ViewConfig { hardware_acceleration = true, developer_extras = false, block_third_party_cookies = true, https_only = true, spell_check = true, spell_languages = .to_vec ([s "en_US"]), pdf_inline = true, back_forward_gestures = true }
   assert_eq! \-> r.sent \-> .to_vec ([UiCmd::Configure config, UiCmd::LoadFilters (Vec::new ()), UiCmd::SetBlocking { tab = tab 1, enabled = true }, UiCmd::OpenTab { id = tab 1, url = s "https://home.example/", load = true, container = String::new () }, UiCmd::Select (tab 1), UiCmd::RenderTree tree, UiCmd::ClearOnExit (Vec::new ()), UiCmd::Quit])
 
 test "startup: the command-line address goes through the omnibox"
@@ -482,7 +482,7 @@ test "a window that refuses commands is a typed failure: exit 1, and Quit is sti
   assert_eq! \-> exit_byte (&r.exit) \-> 1
   e = expect_exit_failure r.exit
   assert_eq! \-> e \-> AppError::Tabs (TabsError::Window (UiError::Unavailable (s "no window")))
-  assert_eq! \-> r.sent \-> .to_vec ([UiCmd::Configure (ViewConfig { hardware_acceleration = true, developer_extras = false, block_third_party_cookies = true, https_only = true, spell_check = true, spell_languages = .to_vec ([s "en_US"]), pdf_inline = true }), UiCmd::Quit])
+  assert_eq! \-> r.sent \-> .to_vec ([UiCmd::Configure (ViewConfig { hardware_acceleration = true, developer_extras = false, block_third_party_cookies = true, https_only = true, spell_check = true, spell_languages = .to_vec ([s "en_US"]), pdf_inline = true, back_forward_gestures = true }), UiCmd::Quit])
 
 test "blocking: a load sets the tab's filters from its site's switch before the machine steps"
   t = tab 1
@@ -615,7 +615,7 @@ test "vwb:settings: a save writes the user file, configures the views again, and
   assert_exit_success (&r.exit) (&())
   configured = r.sent |> .iter |> .filter (\c -> matches!(c, UiCmd::Configure(_))) |> .count
   assert_eq! \-> configured \-> 2
-  assert! \-> r.sent.contains (&(UiCmd::Configure (ViewConfig { hardware_acceleration = true, developer_extras = true, block_third_party_cookies = true, https_only = true, spell_check = true, spell_languages = .to_vec ([s "en_US"]), pdf_inline = true })))
+  assert! \-> r.sent.contains (&(UiCmd::Configure (ViewConfig { hardware_acceleration = true, developer_extras = true, block_third_party_cookies = true, https_only = true, spell_check = true, spell_languages = .to_vec ([s "en_US"]), pdf_inline = true, back_forward_gestures = true })))
   assert! \-> r.sent.iter ().any (\c -> matches!(c, UiCmd::OpenTab { url, .. } if url == "https://saved.example/"))
   text = store.files.0.read_text "/h/.config/vwebbrowser/config.toml" |> .unwrap () |> .expect "the user file"
   assert! \-> text.contains "homepage = \"https://saved.example/\""

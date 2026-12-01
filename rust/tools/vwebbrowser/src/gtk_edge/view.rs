@@ -392,6 +392,7 @@ pub(super) fn configure(settings: &webkit6::Settings, config: &ViewConfig) {
         HardwareAccelerationPolicy::Never
     });
     settings.set_enable_developer_extras(config.developer_extras);
+    settings.set_enable_back_forward_navigation_gestures(config.back_forward_gestures);
 }
 
 /// Ad and tracker blocking on the GTK side: the compiled content filters,
