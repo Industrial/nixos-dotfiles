@@ -151,6 +151,7 @@
   ./monitoring/prometheus
   ./monitoring/prometheus-exporter
   ./monitoring/vexporter
+  ./monitoring/vposture
 
   # network
   ./network/chromium

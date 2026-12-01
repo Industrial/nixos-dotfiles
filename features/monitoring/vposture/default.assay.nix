@@ -1,0 +1,52 @@
+# Colocated suite for features/monitoring/vposture: the service that writes vposture.prom,
+# as whom, how sandboxed, into which directory, with which facts.
+let
+  assay = import ../../../common/assay/default.nix;
+  nixos = import ../../../common/assay/nixos.nix;
+  inherit (nixos) lib;
+
+  cfg = nixos.eval {
+    modules = [
+      ./default.nix
+      {
+        services.openssh.enable = true;
+        features.monitoring.vposture.exposure = [
+          {
+            proto = "tcp";
+            port = 22;
+            owner = "o";
+            reason = "r";
+          }
+        ];
+      }
+    ];
+  };
+  svc = cfg.systemd.services.vposture;
+  sc = svc.serviceConfig;
+  has = s: lib.hasInfix s sc.ExecStart;
+  # The facts file, read back from the store path in ExecStart.
+  factsPath = builtins.head (builtins.filter (lib.hasSuffix ".json") (lib.splitString " " sc.ExecStart));
+  facts = builtins.fromJSON (builtins.readFile (lib.removePrefix "'" (lib.removeSuffix "'" factsPath)));
+  plain = nixos.eval {modules = [./default.nix];};
+in
+  assay.suite "monitoring-vposture" {
+    startsAtBoot = assay.eq svc.wantedBy ["multi-user.target"];
+    everyTenMinutes = assay.eq [(has "observed") (has "--interval 10m") (has "--textfile-dir /var/lib/prometheus-node-exporter-text")] [true true true];
+    # Its own unprivileged user, writing only the textfile directory through its group.
+    ownUser = assay.eq [sc.User cfg.users.users.vposture.isSystemUser sc.SupplementaryGroups] ["vposture" true ["prometheus-textfile"]];
+    writesOnlyTheTextfileDir = assay.eq sc.ReadWritePaths ["/var/lib/prometheus-node-exporter-text"];
+    # No capabilities, read-only elsewhere; the host's network namespace (it must see the
+    # host's sockets), with its own traffic held to loopback.
+    sandboxed = assay.eq [sc.ProtectSystem sc.ProtectHome sc.NoNewPrivileges sc.CapabilityBoundingSet] ["strict" true true ""];
+    hostNetworkLoopbackOnly = assay.eq [sc.PrivateNetwork sc.IPAddressDeny sc.IPAddressAllow] [false "any" "localhost"];
+    notADaemonUser = assay.eq (builtins.elem "vposture" (cfg.nix.settings.allowed-users or [])) false;
+    readableOutput = assay.eq sc.UMask "0022";
+    # ssh-audit against this host's own sshd when it runs one; none otherwise.
+    sshAuditWithSshd = assay.eq [(has "--ssh-audit") (has "--ssh-port 22")] [true true];
+    noSshAuditWithoutSshd = assay.eq (lib.hasInfix "--ssh-audit" plain.systemd.services.vposture.serviceConfig.ExecStart) false;
+    # No vci scan on this system: no CVE summary to read.
+    noCveSummaryWithoutVci = assay.eq (has "--cve-summary") false;
+    # The facts are lib/posture.nix's, schema 1, with the allowlist given.
+    factsSchemaOne = assay.eq [facts.schema facts.host] [1 cfg.networking.hostName];
+    factsCarryTheAllowlist = assay.eq (map (e: e.ports) facts.exposure) [[22 22]];
+  }

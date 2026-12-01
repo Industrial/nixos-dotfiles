@@ -1,0 +1,361 @@
+-- The program.
+--
+--   vposture declared --facts FILE [--host H] [--json] [--now SECS]
+--   vposture observed --facts FILE [--json] [--textfile-dir DIR [--once] [--interval D]]
+--                     [--ssh-audit PROG] [--ssh-port N] [--cve-summary FILE] [--root DIR]
+--   vposture pin CARD.json...
+--   vposture gate --baseline FILE --exceptions FILE [--today YYYY-MM-DD] CARD.json...
+--
+-- `declared` scores the facts (CI: `nix eval --json .#postureFacts.<host>`).
+-- `observed` reads the running host; with --textfile-dir it writes both halves
+-- into vposture.prom and vposture.json there, atomically, every --interval (an
+-- id_effect Schedule), or once with --once. `pin` prints the baseline the cards
+-- pin; `gate` judges cards against a baseline and exceptions, exit 1 on a
+-- regression.
+
+import std::fs
+import std::io::Write
+import std::path::Path
+import std::time::{Duration, SystemTime, UNIX_EPOCH}
+import id_effect::{Effect, HNil, Never, Schedule, effect, fail, succeed, suspend}
+import crate::check::{Card, card, card_json, card_text, prom}
+import crate::declared::{Facts, declared_checks, facts_of}
+import crate::exposure::unlisted
+import crate::gate::{Baseline, Exceptions, failing, findings_text, judged, pinned, today}
+import crate::observed::{Paths, observed_checks, read_all, sources_of}
+
+export const USAGE : &str = "usage: vposture declared --facts FILE [--host H] [--json] [--now SECS]\n       vposture observed --facts FILE [--json] [--textfile-dir DIR [--once] [--interval D]] [--ssh-audit PROG] [--ssh-port N] [--cve-summary FILE] [--root DIR]\n       vposture pin CARD.json...\n       vposture gate --baseline FILE --exceptions FILE [--today YYYY-MM-DD] CARD.json..."
+
+export const PROM : &str = "vposture.prom"
+export const JSON : &str = "vposture.json"
+
+export data Options
+  { export command String
+  , export facts String
+  , export host Option<String>
+  , export json bool
+  , export now Option<u64>
+  , export textfile_dir Option<String>
+  , export once bool
+  , export interval u64
+  , export paths Paths
+  , export baseline String
+  , export exceptions String
+  , export today Option<String>
+  , export cards Vec<String>
+  , export help bool
+  }
+  deriving (Debug, Clone)
+
+export defaults : Options
+defaults = Options { command = String::new (), facts = String::new (), host = None, json = false, now = None, textfile_dir = None, once = false, interval = 600, paths = Paths { root = .to_string "/", ssh_audit = None, ssh_port = 22, cve_summary = None }, baseline = String::new (), exceptions = String::new (), today = None, cards = Vec::new (), help = false }
+
+value : Option<&String> -> &str -> Result<String, String>
+value v flag =
+  case v of
+    Some s -> Ok (s.clone ())
+    None -> Err "#{flag} needs a value"
+
+-- Seconds, or a number with s/m/h.
+export seconds_of : &str -> Option<u64>
+seconds_of s =
+  (digits, unit) = case s.char_indices () |> .find (\ic -> !(ic.1.is_ascii_digit ())) of
+    Some (i, _) -> s.split_at i
+    None -> (s, "")
+  n = (digits.parse () : Result<u64, std::num::ParseIntError>) |> .ok
+  scale = case unit of
+    "" -> Some 1
+    "s" -> Some 1
+    "m" -> Some 60
+    "h" -> Some 3600
+    _ -> None
+  n |> .zip scale |> .and_then (\p -> p.0.checked_mul p.1) |> .filter (\n -> *n > 0)
+
+number : String -> &str -> Result<u64, String>
+number v flag = (v.parse () : Result<u64, std::num::ParseIntError>) |> .map_err (\_ -> "#{flag}: not a number: #{v}")
+
+export parse_args : &[String] -> Result<Options, String>
+parse_args args =
+  mut o = defaults ()
+  mut it = args.iter ()
+  case it.next () of
+    Some c ->
+      o.command := c.clone ()
+    None ->
+      return Err (.to_string "a command is required")
+  if o.command == "-h" || o.command == "--help"
+    o.help := true
+    return Ok o
+  while it.next () is Some a
+    case a.as_str () of
+      "--facts" ->
+        o.facts := (value (it.next ()) "--facts")?
+      "--host" ->
+        o.host := Some ((value (it.next ()) "--host")?)
+      "--json" ->
+        o.json := true
+      "--now" ->
+        o.now := Some ((number ((value (it.next ()) "--now")?) "--now")?)
+      "--textfile-dir" ->
+        o.textfile_dir := Some ((value (it.next ()) "--textfile-dir")?)
+      "--once" ->
+        o.once := true
+      "--interval" ->
+        v = (value (it.next ()) "--interval")?
+        o.interval := (seconds_of (&v) |> .ok_or ("--interval: not a positive duration: #{v}"))?
+      "--ssh-audit" ->
+        o.paths.ssh_audit := Some ((value (it.next ()) "--ssh-audit")?)
+      "--ssh-port" ->
+        p = (number ((value (it.next ()) "--ssh-port")?) "--ssh-port")?
+        o.paths.ssh_port := (u16::try_from p |> .map_err (\_ -> "--ssh-port: out of range: #{p}"))?
+      "--cve-summary" ->
+        o.paths.cve_summary := Some ((value (it.next ()) "--cve-summary")?)
+      "--root" ->
+        o.paths.root := (value (it.next ()) "--root")?
+      "--baseline" ->
+        o.baseline := (value (it.next ()) "--baseline")?
+      "--exceptions" ->
+        o.exceptions := (value (it.next ()) "--exceptions")?
+      "--today" ->
+        o.today := Some ((value (it.next ()) "--today")?)
+      "-h" ->
+        o.help := true
+      "--help" ->
+        o.help := true
+      other -> if other.starts_with "--"
+        return Err "unknown argument: #{other}"
+      else
+        o.cards.push (other.to_string ())
+  if o.help
+    return Ok o
+  case o.command.as_str () of
+    "declared" -> if o.facts.is_empty ()
+      return Err (.to_string "declared: --facts is required")
+    "observed" -> if o.facts.is_empty ()
+      return Err (.to_string "observed: --facts is required")
+    "pin" -> if o.cards.is_empty ()
+      return Err (.to_string "pin: at least one card is required")
+    "gate" -> if o.baseline.is_empty () || o.exceptions.is_empty () || o.cards.is_empty ()
+      return Err (.to_string "gate: --baseline, --exceptions and at least one card are required")
+    other ->
+      return Err "unknown command: #{other}"
+  Ok o
+
+now_secs : u64
+now_secs = SystemTime::now () |> .duration_since UNIX_EPOCH |> .map (\d -> d.as_secs ()) |> .unwrap_or 0
+
+read : &str -> Result<String, String>
+read file = fs::read_to_string file |> .map_err (\e -> "#{file}: #{e}")
+
+card_in : &str -> Result<Card, String>
+card_in file =
+  text = (read file)?
+  serde_json::from_str (&text) |> .map_err (\e -> "#{file}: #{e}")
+
+baseline_in : &str -> Result<Baseline, String>
+baseline_in file =
+  text = (read file)?
+  serde_json::from_str (&text) |> .map_err (\e -> "#{file}: #{e}")
+
+exceptions_in : &str -> Result<Exceptions, String>
+exceptions_in file =
+  text = (read file)?
+  serde_json::from_str (&text) |> .map_err (\e -> "#{file}: #{e}")
+
+facts_in : &Options -> Result<Facts, String>
+facts_in o =
+  f = (facts_of (&(read (&o.facts))?) |> .map_err (\e -> "#{o.facts}: #{e}"))?
+  if (&o.host) is Some h
+    if *h != f.host
+      return Err "#{o.facts} holds the facts of #{f.host}, not #{h}"
+  Ok f
+
+-- A temp file beside the target, synced, then renamed over it.
+export write_atomic : &Path -> &str -> std::io::Result<()>
+write_atomic file text =
+  dir = file.parent () |> .unwrap_or (Path::new ".")
+  name = file.file_name () |> .map (\n -> n.to_string_lossy () |> .into_owned) |> .unwrap_or_default
+  tmp = dir.join (".#{name}.tmp")
+  mut out = (fs::File::create (&tmp))?
+  (out.write_all (text.as_bytes ()))?
+  (out.sync_all ())?
+  fs::rename (&tmp) file
+
+-- Both halves of the host now, and which sources were read.
+export cards_now : &Facts -> &Paths -> u64 -> (Card, Card, Vec<(String, bool)>)
+cards_now f p now =
+  declared = card (&f.host) "declared" now (declared_checks f now)
+  r = read_all p
+  sockets = r.sockets.clone () |> .unwrap_or_default
+  out = unlisted (&f.exposure) (&sockets)
+  n = i64::try_from (out.len ()) |> .unwrap_or i64::MAX
+  mut observed = card (&f.host) "observed" now (observed_checks (&r) (&f.boot.kernel_params) n)
+  observed.listening := sockets
+  observed.unlisted := out
+  mut sources = .to_vec ([(.to_string "facts", true)])
+  sources.extend (sources_of (&r))
+  (declared, observed, sources)
+
+-- One run into the textfile directory: vposture.prom and vposture.json.
+export ran : Options -> Result<(), String>
+ran o =
+  f = (facts_in (&o))?
+  dir = o.textfile_dir.clone () |> .unwrap_or_default
+  now = now_secs ()
+  (declared, observed, sources) = cards_now (&f) (&o.paths) now
+  text = prom (&[declared.clone (), observed.clone ()]) (&sources) now
+  both = serde_json::to_string_pretty (&[declared, observed]) |> .unwrap_or_default
+  path_json = Path::new (&dir) |> .join JSON
+  path_prom = Path::new (&dir) |> .join PROM
+  (write_atomic (&path_json) (&"#{both}\n") |> .map_err (\e -> "writing #{dir}/#{JSON}: #{e}"))?
+  write_atomic (&path_prom) (&text) |> .map_err (\e -> "writing #{dir}/#{PROM}: #{e}")
+
+tick : Options -> Effect<(), Never, HNil>
+tick o =
+  suspend (move \-> said (ran o))
+
+said : Result<(), String> -> Effect<(), Never, HNil>
+said r =
+  if r is Err e
+    eprintln! \-> "vposture: #{e}"
+  succeed (())
+
+-- The daemon: a run now, then one every `interval` seconds.
+export daemon : Options -> Effect<(), Never, HNil>
+daemon o =
+  dir = o.textfile_dir.clone () |> .unwrap_or_default
+  eprintln! \-> "vposture: writing #{dir}/#{PROM} every #{o.interval}s"
+  every = Schedule::spaced (Duration::from_secs o.interval)
+  Effect::repeat (move \-> tick (o.clone ())) every |> .map (\_ -> ())
+
+shown : Card -> bool -> String
+shown c json =
+  if json
+    card_json (&c)
+  else
+    card_text (&c)
+
+-- The commands that print and exit: their text, or why they failed (and the
+-- gate's verdict: Ok (text, failed)).
+export printed : &Options -> Result<(String, bool), String>
+printed o =
+  case o.command.as_str () of
+    "declared" ->
+      f = (facts_in o)?
+      now = o.now |> .unwrap_or_else (\-> now_secs ())
+      Ok ((shown (card (&f.host) "declared" now (declared_checks (&f) now)) o.json), false)
+    "observed" ->
+      f = (facts_in o)?
+      (_, observed, _) = cards_now (&f) (&o.paths) (now_secs ())
+      Ok ((shown observed o.json), false)
+    "pin" ->
+      mut cards = Vec::new () : Vec<Card>
+      for c in &o.cards
+        cards.push ((card_in c)?)
+      Ok (("#{serde_json::to_string_pretty (&pinned (&cards)) |> .unwrap_or_default}\n", false))
+    _ ->
+      base = (baseline_in (&o.baseline))?
+      exc = (exceptions_in (&o.exceptions))?
+      mut cards = Vec::new () : Vec<Card>
+      for c in &o.cards
+        cards.push ((card_in c)?)
+      day = o.today.clone () |> .unwrap_or_else (\-> today (now_secs ()))
+      findings = judged (&cards) (&base) (&exc) (&day)
+      bad = failing (&findings)
+      verdict = if bad
+        .to_string "vposture gate: FAILED (a regression against the pinned baseline; fix it, or add an exception with a reason and an expiry to the exceptions file)\n"
+      else
+        .to_string "vposture gate: OK\n"
+      Ok ("#{findings_text (&findings)}#{verdict}", bad)
+
+-- `--once`: one run; its failure is the exit code.
+once : Options -> Effect<(), String, HNil>
+once o =
+  suspend (move \-> done_or (ran o))
+
+done_or : Result<(), String> -> Effect<(), String, HNil>
+done_or r =
+  case r of
+    Ok () -> succeed (())
+    Err e -> fail e
+
+program : Options -> Effect<(), String, HNil>
+program o =
+  if o.once
+    once o
+  else
+    daemon o |> .widen
+
+-- On a fiber of the runtime's executor (as rust/tools/vexporter's app.vlt).
+supervised : Effect<(), String, HNil> -> Effect<(), String, HNil>
+supervised eff =
+  effect!
+    let child = ~eff.fork();
+    ~child.join::<HNil>()
+
+export main_code : std::process::ExitCode
+main_code =
+  args = std::env::args () |> .skip 1 |> .collect : Vec<String>
+  case parse_args (&args) of
+    Err why ->
+      eprintln! \-> "#{why}\n#{USAGE}"
+      std::process::ExitCode::from 64
+    Ok o -> if o.help
+      println! \-> "#{USAGE}"
+      std::process::ExitCode::SUCCESS
+    else if o.command == "observed" && o.textfile_dir.is_some ()
+      id_effect_cli::run_main (supervised (program o)) HNil (id_effect_cli::RunMainConfig::default ())
+    else
+      case printed (&o) of
+        Ok (text, bad) ->
+          print! \-> "#{text}"
+          if bad
+            std::process::ExitCode::FAILURE
+          else
+            std::process::ExitCode::SUCCESS
+        Err why ->
+          eprintln! \-> "vposture: #{why}"
+          std::process::ExitCode::FAILURE
+
+#[cfg(test)]
+args : &[&str] -> Vec<String>
+args xs = xs.iter () |> .map (\s -> s.to_string ()) |> .collect
+
+test "the command line"
+  o = parse_args (&args (&["observed", "--facts", "/f", "--textfile-dir", "/t", "--interval", "5m", "--ssh-audit", "/bin/sa", "--ssh-port", "2222"])) |> .expect "options"
+  assert_eq! \-> (o.command.as_str (), o.interval, o.paths.ssh_port, o.textfile_dir) \-> ("observed", 300, 2222, Some (.to_string "/t"))
+  g = parse_args (&args (&["gate", "--baseline", "/b", "--exceptions", "/e", "a.json", "b.json"])) |> .expect "options"
+  assert_eq! \-> g.cards \-> args (&["a.json", "b.json"])
+  assert! \-> parse_args (&args (&["declared"])) |> .is_err
+  assert! \-> parse_args (&args (&["gate", "--baseline", "/b", "a.json"])) |> .is_err
+  assert! \-> parse_args (&args (&["frob"])) |> .is_err
+  assert! \-> parse_args (&args (&[])) |> .is_err
+
+test "declared, pinned and gated end to end through files; a run writes both files atomically"
+  d = std::env::temp_dir () |> .join ("vposture-app-#{std::process::id ()}")
+  fs::remove_dir_all (&d) |> .ok
+  fs::create_dir_all (&d) |> .ok
+  facts = d.join "facts.json"
+  fs::write (&facts) crate::declared::SAMPLE |> .ok
+  fp = facts.to_string_lossy () |> .to_string
+  o = parse_args (&args (&["declared", "--facts", &fp, "--host", "h", "--json", "--now", "0"])) |> .expect "options"
+  (text, _) = printed (&o) |> .expect "declared"
+  cardf = d.join "h.json"
+  fs::write (&cardf) (&text) |> .ok
+  cp = cardf.to_string_lossy () |> .to_string
+  (base, _) = printed (&(parse_args (&args (&["pin", &cp])) |> .expect "options")) |> .expect "pin"
+  basef = d.join "baseline.json"
+  fs::write (&basef) (&base) |> .ok
+  excf = d.join "exceptions.json"
+  fs::write (&excf) "{\"schema\":1,\"exceptions\":[]}" |> .ok
+  (verdict, bad) = printed (&(parse_args (&args (&["gate", "--baseline", &basef.to_string_lossy (), "--exceptions", &excf.to_string_lossy (), &cp])) |> .expect "options")) |> .expect "gate"
+  assert! \-> !bad && verdict.contains "OK"
+  -- The wrong host's facts are refused.
+  assert! \-> printed (&(parse_args (&args (&["declared", "--facts", &fp, "--host", "other"])) |> .expect "options")) |> .is_err
+  run = parse_args (&args (&["observed", "--facts", &fp, "--textfile-dir", &d.to_string_lossy (), "--root", "/nonexistent", "--once"])) |> .expect "options"
+  assert! \-> ran run |> .is_ok
+  t = fs::read_to_string (d.join PROM) |> .unwrap_or_default
+  assert! \-> t.contains "vposture_source_up{source=\"sockets\"} 0\n" && t.contains "vposture_check{half=\"declared\",check=\"ssh.no_root_login\"} 1\n"
+  assert! \-> d.join JSON |> .exists
+  assert! \-> !(d.join (".#{PROM}.tmp") |> .exists)
+  fs::remove_dir_all (&d) |> .ok

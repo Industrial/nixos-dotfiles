@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# CI gate for the declared security posture (#347) and the exposure allowlist (#351).
+#
+# For every in-scope host (a host with an `exposure` allowlist in common/fleet.nix;
+# huginn has none by decision): evaluate its facts (`.#postureFacts.<host>`,
+# lib/posture.nix), score them with `vposture declared`, then judge every card with
+# `vposture gate` against the pinned baseline, common/posture/baseline.json, and the
+# exceptions in common/posture/exceptions.json.
+#
+# The gate fails when a gated check is worse than its pin (a STIG control turned off, the
+# operator made trusted, a classical ssh key exchange, a firewall opening or a declared
+# listener no allowlist entry covers, ...) and no exception in force excuses it. An
+# improvement passes and is reported; raise the pin on purpose with --pin.
+#
+# Why a pinned baseline and not HEAD^1: the comparison is to what the fleet committed to,
+# so a regression cannot be laundered by landing it in two steps, and the job evaluates
+# each host once instead of twice (one host is ~3 GB of evaluator memory).
+#
+# CVE counts are not part of this gate: the scan (#345) runs on drakkar, which a runner
+# cannot reach. vci gates them itself; each host's vposture.prom exports them.
+#
+# Usage:
+#   bin/ci/posture          score and gate every in-scope host
+#   bin/ci/posture --pin    rewrite the baseline from this tree's cards (commit it)
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$ROOT"
+
+BASELINE=common/posture/baseline.json
+EXCEPTIONS=common/posture/exceptions.json
+mapfile -t HOSTS < <(nix eval --json -f common/fleet.nix hosts --apply 'hs: builtins.filter (n: hs.${n} ? exposure) (builtins.attrNames hs)' | jq -r '.[]')
+((${#HOSTS[@]})) || {
+  echo "bin/ci/posture: no host has an exposure allowlist in common/fleet.nix" >&2
+  exit 1
+}
+
+vposture="$(nix build --no-link --print-out-paths .#vposture)/bin/vposture"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+cards=()
+for host in "${HOSTS[@]}"; do
+  # One host at a time: each evaluation is a whole system.
+  nix eval --json ".#postureFacts.${host}" >"$work/facts-${host}.json"
+  "$vposture" declared --facts "$work/facts-${host}.json" --host "$host"
+  "$vposture" declared --facts "$work/facts-${host}.json" --host "$host" --json >"$work/card-${host}.json"
+  cards+=("$work/card-${host}.json")
+done
+
+if [ "${1:-}" = "--pin" ]; then
+  "$vposture" pin "${cards[@]}" >"$BASELINE"
+  echo "bin/ci/posture: pinned ${HOSTS[*]} in $BASELINE"
+  exit 0
+fi
+
+echo
+echo "=== the gate: against $BASELINE, with $EXCEPTIONS ==="
+"$vposture" gate --baseline "$BASELINE" --exceptions "$EXCEPTIONS" "${cards[@]}"

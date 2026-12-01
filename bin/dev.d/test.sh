@@ -64,7 +64,7 @@ expect "check -n prints the plan" 0 '^bin/dev check' "$DEV" check -n --no-rust
 for s in format deadnix feature-reachability lint-fetch-pins assay bin-dev-selftest; do
     has "check plan has $s" "^  $s "
 done
-lacks "check builds or evaluates no host by default" '^  (check-|flake-checks|cargo-|shell-budget|clamav|lynis|stig) '
+lacks "check builds or evaluates no host by default" '^  (check-|flake-checks|cargo-|shell-budget|clamav|lynis|stig|posture) '
 has "check format-checks only changed files by default" '^  format +bin/dev format --check$'
 expect "check --format-all checks the whole tree, as CI" 0 '^  format +bin/dev format --check --all$' "$DEV" check -n --no-rust --format-all
 expect "check --host runs CI's check-host for it" 0 '^  check-mimir +bin/ci/check-host mimir$' "$DEV" check -n --no-rust --host mimir

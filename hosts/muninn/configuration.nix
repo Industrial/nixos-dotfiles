@@ -64,6 +64,10 @@
   # the switch restarts nix-daemon. Rollback: delete this line.
   features.hardening.storeSigning.enable = true;
   features.monitoring.prometheus.enable = true;
+  # vposture (#347, #351): the security scorecard and the exposure check, as its own
+  # unprivileged user, into vposture.prom. muninn first, then drakkar, then mimir.
+  # Rollback: delete this line.
+  features.monitoring.vposture.enable = true;
   features.nixos.graphics.amd.enable = true;
 
   # Anduril NixOS STIG V1R3, test-host. muninn is the fleet's STIG test host (ADR-0008): it

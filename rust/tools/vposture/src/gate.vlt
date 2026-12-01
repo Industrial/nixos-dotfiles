@@ -1,0 +1,211 @@
+-- The never-regress gate (GH-347): each host's declared card against its
+-- pinned baseline (common/posture/baseline.json), with the exceptions in
+-- common/posture/exceptions.json. Pure.
+--
+-- A gated check regresses when
+--
+--   flag    the baseline passed and the card fails
+--   higher  the card's value is below the baseline's
+--   lower   the card's value is above the baseline's
+--   gone    the baseline pins it and the card no longer has it
+--
+-- A check with no verdict and no value in the card (its input is missing) is
+-- never a regression. An exception (host, check, reason, expires) excuses a
+-- regression until the end of its `expires` day (UTC); an expired one does
+-- not, and is itself reported. Improvements pass and are reported, so the
+-- baseline is raised on purpose (`bin/ci/posture --pin`), never silently.
+
+import std::collections::BTreeMap
+import crate::check::{Card, Check}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+export data Pinned { export id String, export pass Option<bool>, export value Option<i64> }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+export data Baseline { export schema u64, export hosts BTreeMap<String, Vec<Pinned>> }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+export data Exception { export host String, export check String, export reason String, export expires String }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+export data Exceptions { export schema u64, export exceptions Vec<Exception> }
+
+-- One line of the verdict. `kind`: regressed, excepted, expired, improved, unpinned.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+export data Finding { export host String, export check String, export kind String, export detail String }
+
+-- The baseline a set of cards pins: the gated checks' verdicts and values.
+export pinned : &[Card] -> Baseline
+pinned cards =
+  mut hosts = BTreeMap::new ()
+  for c in cards
+    pins = c.checks.iter () |> .filter (\k -> k.gated && (k.pass.is_some () || k.value.is_some ())) |> .map (\k -> Pinned { id = k.id.clone (), pass = k.pass, value = k.value }) |> .collect : Vec<Pinned>
+    hosts.insert (c.host.clone ()) pins
+  Baseline { schema = 1, hosts }
+
+shown : Option<bool> -> Option<i64> -> String
+shown pass value =
+  case (pass, value) of
+    (_, Some v) -> v.to_string ()
+    (Some true, None) -> .to_string "pass"
+    (Some false, None) -> .to_string "fail"
+    (None, None) -> .to_string "unknown"
+
+-- Regressed (Some true), improved (Some false), or neither (None).
+export moved : &Check -> &Pinned -> Option<bool>
+moved k p =
+  case (k.better.as_str (), k.value, p.value) of
+    ("higher", Some now, Some was) -> if now < was
+      Some true
+    else if now > was
+      Some false
+    else
+      None
+    ("lower", Some now, Some was) -> if now > was
+      Some true
+    else if now < was
+      Some false
+    else
+      None
+    _ -> case (k.pass, p.pass) of
+      (Some false, Some true) -> Some true
+      (Some true, Some false) -> Some false
+      _ -> None
+
+-- The card against the host's pins, before exceptions.
+export compared : &Card -> &[Pinned] -> Vec<Finding>
+compared card pins =
+  mut out = Vec::new () : Vec<Finding>
+  for p in pins
+    case card.checks.iter () |> .find (\k -> k.id == p.id) of
+      None ->
+        out.push (Finding { host = card.host.clone (), check = p.id.clone (), kind = .to_string "regressed", detail = .to_string "the check is gone from the card" })
+      Some k -> if k.gated
+        detail = "#{shown p.pass p.value} -> #{shown k.pass k.value}"
+        case moved k p of
+          Some true ->
+            out.push (Finding { host = card.host.clone (), check = k.id.clone (), kind = .to_string "regressed", detail })
+          Some false ->
+            out.push (Finding { host = card.host.clone (), check = k.id.clone (), kind = .to_string "improved", detail })
+          None ->
+            ()
+  out
+
+-- Days since 1970-01-01 as YYYY-MM-DD (proleptic Gregorian; H. Hinnant's
+-- civil_from_days, for days >= 0).
+export civil : i64 -> String
+civil days =
+  z = days + 719468
+  era = z / 146097
+  doe = z - era * 146097
+  yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  mp = (5 * doy + 2) / 153
+  d = doy - (153 * mp + 2) / 5 + 1
+  m = if mp < 10
+    mp + 3
+  else
+    mp - 9
+  y = if m <= 2
+    yoe + era * 400 + 1
+  else
+    yoe + era * 400
+  "#{y}-#{two m}-#{two d}"
+
+two : i64 -> String
+two n =
+  if n < 10
+    "0#{n}"
+  else
+    n.to_string ()
+
+-- Today (UTC) at `now` Unix seconds.
+export today : u64 -> String
+today now = civil (i64::try_from (now / 86400) |> .unwrap_or 0)
+
+-- The verdict: the comparison of every card, the exceptions applied. An
+-- exception in force turns a regression into `excepted`; an expired one that
+-- still matches a regression is reported as `expired` and does not excuse it.
+export judged : &[Card] -> &Baseline -> &Exceptions -> &str -> Vec<Finding>
+judged cards base exc day =
+  mut out = Vec::new () : Vec<Finding>
+  for c in cards
+    case base.hosts.get (&c.host) of
+      None ->
+        out.push (Finding { host = c.host.clone (), check = .to_string "*", kind = .to_string "unpinned", detail = .to_string "no baseline for this host" })
+      Some pins ->
+        for f in compared c pins
+          if f.kind == "regressed"
+            matching = exc.exceptions.iter () |> .filter (\e -> e.host == f.host && e.check == f.check) |> .collect : Vec<&Exception>
+            live = matching.iter () |> .find (\e -> e.expires.as_str () >= day)
+            case live of
+              Some e ->
+                out.push (Finding { kind = .to_string "excepted", detail = "#{f.detail}; until #{e.expires}: #{e.reason}", ...f })
+              None -> if matching.is_empty ()
+                out.push f
+              else
+                out.push (Finding { host = f.host.clone (), check = f.check.clone (), kind = .to_string "expired", detail = "#{f.detail}; the exception expired" })
+                out.push f
+          else
+            out.push f
+  out
+
+-- Whether the gate fails: any regression, or an unpinned host.
+export failing : &[Finding] -> bool
+failing findings = findings.iter () |> .any (\f -> f.kind == "regressed" || f.kind == "unpinned")
+
+export findings_text : &[Finding] -> String
+findings_text findings =
+  mut out = String::new ()
+  for f in findings
+    out.push_str (&"  #{f.kind}  #{f.host}  #{f.check}  #{f.detail}\n")
+  out
+
+#[cfg(test)]
+card_with : Vec<Check> -> Card
+card_with checks = crate::check::card "h" "declared" 0 checks
+
+#[cfg(test)]
+base_of : Vec<Check> -> Baseline
+base_of checks = pinned (&[card_with checks])
+
+#[cfg(test)]
+none : Exceptions
+none = Exceptions { schema = 1, exceptions = Vec::new () }
+
+#[cfg(test)]
+kinds : &[Finding] -> Vec<String>
+kinds fs = fs.iter () |> .map (\f -> "#{f.kind} #{f.check}") |> .collect
+
+test "a STIG control turned off regresses; an exception in force excuses it; an expired one does not"
+  base = base_of (.to_vec ([crate::check::more "stig.compliant" 80 (String::new ())]))
+  head = card_with (.to_vec ([crate::check::more "stig.compliant" 79 (String::new ())]))
+  f = judged (std::slice::from_ref (&head)) (&base) (&none ()) "2026-12-01"
+  assert_eq! \-> kinds (&f) \-> .to_vec ([.to_string "regressed stig.compliant"])
+  assert! \-> failing (&f)
+  exc = Exceptions { schema = 1, exceptions = .to_vec ([Exception { host = .to_string "h", check = .to_string "stig.compliant", reason = .to_string "test", expires = .to_string "2026-12-31" }]) }
+  g = judged (std::slice::from_ref (&head)) (&base) (&exc) "2026-12-31"
+  assert_eq! \-> kinds (&g) \-> .to_vec ([.to_string "excepted stig.compliant"])
+  assert! \-> !(failing (&g))
+  h = judged (&[head]) (&base) (&exc) "2027-01-01"
+  assert_eq! \-> kinds (&h) \-> .to_vec ([.to_string "expired stig.compliant", .to_string "regressed stig.compliant"])
+  assert! \-> failing (&h)
+
+test "flags, fewer-is-better counts, a check that is gone, and improvements"
+  base = base_of (.to_vec ([crate::check::flag "a" true (String::new ()), crate::check::fewer "b" 0 (String::new ()), crate::check::flag "c" true (String::new ()), crate::check::flag "d" false (String::new ())]))
+  head = card_with (.to_vec ([crate::check::flag "a" false (String::new ()), crate::check::fewer "b" 1 (String::new ()), crate::check::flag "d" true (String::new ())]))
+  f = judged (&[head]) (&base) (&none ()) "2026-12-01"
+  assert_eq! \-> kinds (&f) \-> .to_vec ([.to_string "regressed a", .to_string "regressed b", .to_string "regressed c", .to_string "improved d"])
+
+test "an unknown verdict, an ungated check and an unchanged one are not regressions"
+  base = base_of (.to_vec ([crate::check::flag "a" true (String::new ()), crate::check::flag "b" true (String::new ())]))
+  head = card_with (.to_vec ([crate::check::unknown "a" (String::new ()), crate::check::ungated (crate::check::flag "b" false (String::new ()))]))
+  assert! \-> judged (&[head]) (&base) (&none ()) "2026-12-01" |> .is_empty
+
+test "a host with no baseline fails until it is pinned"
+  empty = Vec::new () : Vec<Check>
+  f = judged (&[crate::check::card "new" "declared" 0 (empty.clone ())]) (&base_of empty) (&none ()) "2026-12-01"
+  assert! \-> failing (&f)
+
+test "dates"
+  assert_eq! \-> (civil 0, civil 20423, today 1796083200) \-> (.to_string "1970-01-01", .to_string "2025-12-01", .to_string "2026-12-01")

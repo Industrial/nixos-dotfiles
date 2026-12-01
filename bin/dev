@@ -48,7 +48,7 @@ Before pushing
     --hosts               add check-<h> for every nixosConfigurations host, as CI does
     --flake-checks        add flake-checks: bin/ci/flake-checks (~6 min, ~6 GiB)
     --shell-budget        add shell-budget: bin/ci/shell-budget
-    --scans               add clamav, lynis, stig
+    --scans               add clamav, lynis, stig, posture
     --all                 all of the above: the whole ci.yml job list
     --format-all          format-check the whole tree, as CI does (default: the
                           files changed against the merge base)
@@ -279,7 +279,7 @@ cmd_check() {
     "assay|bin/ci/assay"
   )
   ((shell_budget)) && plan+=("shell-budget|bin/ci/shell-budget")
-  ((scans)) && plan+=("stig|bin/ci/stig")
+  ((scans)) && plan+=("stig|bin/ci/stig" "posture|bin/ci/posture")
   if ((rust)); then
     plan+=(
       'cargo-clippy|nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#clippy -c bash -c "cd rust && cargo clippy --workspace --all-targets -- -D warnings"'
@@ -317,7 +317,7 @@ cmd_check() {
     printf '  %-22s %s\n' "${entry%%|*}" "${entry#*|}"
   done
   local left=()
-  ((scans)) || left+=(clamav lynis stig)
+  ((scans)) || left+=(clamav lynis stig posture)
   ((shell_budget)) || left+=(shell-budget)
   ((rust)) || left+=("cargo-*")
   ((${#hosts[@]})) || left+=("check (<host>)")

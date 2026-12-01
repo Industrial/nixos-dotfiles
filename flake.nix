@@ -360,6 +360,8 @@
       installer-iso = nixosConfigurations.installer.config.system.build.isoImage;
       # The compartments guest kernel (#425): nix build .#compartment-guest-kernel
       compartment-guest-kernel = pkgs.callPackage ./features/compartments/guest-kernel/package.nix {};
+      # The posture scorecard and its gate (#347): bin/ci/posture runs it.
+      vposture = pkgs.callPackage ./rust/tools/vposture/default.nix {};
     };
 
     deploy = {
@@ -380,6 +382,19 @@
       import ./features/security/stig/lib/report.nix {
         inherit pkgs lib;
         inherit (nixosConfigurations.${hostname}) config;
+      });
+
+    # Per-host declared posture facts for vposture (#347, #351): lib/posture.nix.
+    #   nix eval --json .#postureFacts.muninn | vposture declared --facts /dev/stdin --json
+    postureFacts = lib.genAttrs hosts (hostname: let
+      host = nixosConfigurations.${hostname};
+    in
+      (import ./lib/posture.nix {inherit lib;}).facts {
+        inherit (host) config;
+        hostName = hostname;
+        operator = host._module.specialArgs.settings.username;
+        stigSummary = self.stigReport.${hostname}.passthru.summary;
+        lock = builtins.fromJSON (builtins.readFile ./flake.lock);
       });
 
     # deploy-rs's checks, once per node (`deploy-schema-<host>`, `deploy-activate-<host>`)
@@ -491,6 +506,9 @@
       # features/monitoring/vexporter (GH-248): the store, gcroots and generations read under
       # STIG base-safe; a failed source never blanks the file.
       // {vexporter-vm = import ./features/monitoring/vexporter/test.nix {inherit pkgs;};}
+      # features/monitoring/vposture (#347, #351): switched in and out under STIG base-safe, probed as
+      # a normal user and as the vposture user; an unlisted socket raises the gauge.
+      // {vposture-vm = import ./features/monitoring/vposture/test.nix {inherit pkgs;};}
       # features/nix/vci (GH-242): main and open PRs built on the cache host, substituted by
       # a client with zero local builds; switched in and out live.
       // {vci-vm = import ./features/nix/vci/test.nix {inherit pkgs;};}

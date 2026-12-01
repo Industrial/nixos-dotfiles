@@ -68,7 +68,111 @@
 # unreachable says so next to its facts.
 #
 # Host names double as MagicDNS short names on the tailnet.
+#
+# Exposure allowlist (GH-351), per in-scope host (`exposure`; huginn has none by
+# decision): what may listen on a non-loopback address. vposture (rust/tools/vposture)
+# judges both halves against it: CI fails a PR whose declared firewall openings or
+# declared listeners (lib/posture.nix) an entry does not cover, and each host exports
+# `vposture_unlisted_sockets` for what is listening and no entry names. An entry:
+#   proto   "tcp", "udp" or "any"
+#   port    one port, or ports = [lo hi]
+#   bind    optional: "wildcard", "tailnet", "lan", "link-local" or "multicast"
+#           (absent: any); loopback is never judged
+#   user    optional: the socket's owner, "@operator" for the operator's account
+#   owner   the feature (or program) that opens it;   reason   why it may
+# The entries were read on 2026-12-01 from `ss -ltnuH` on each host (non-root), and
+# from the declared facts. `trustedInterfaces = ["tailscale0"]` makes every listener
+# reachable from the tailnet, so a wildcard bind is tailnet exposure (#352).
 let
+  # Shared entries, by what opens them.
+  allow = rec {
+    ssh = {
+      proto = "tcp";
+      port = 22;
+      owner = "features/network/ssh";
+      reason = "operator logins, fleet deploys and remote builds";
+    };
+    nodeExporter = {
+      proto = "tcp";
+      port = 9002;
+      owner = "features/monitoring/prometheus (node exporter)";
+      reason = "scraped by Prometheus on mimir and muninn over the tailnet";
+    };
+    tailscale = {
+      proto = "udp";
+      port = 41641;
+      owner = "features/security/tailscale";
+      reason = "tailscaled's WireGuard port";
+    };
+    tailscalePeerApi = {
+      proto = "tcp";
+      ports = [1024 65535];
+      bind = "tailnet";
+      user = "root";
+      owner = "features/security/tailscale";
+      reason = "tailscaled's peer API, on a random port of the tailnet address only";
+    };
+    mdns = {
+      proto = "udp";
+      port = 5353;
+      owner = "avahi (features/nixos/networking), browsers and media apps";
+      reason = "multicast DNS service discovery on the local link";
+    };
+    dhcpv6 = {
+      proto = "udp";
+      port = 546;
+      bind = "link-local";
+      owner = "NetworkManager / dhcpcd";
+      reason = "the DHCPv6 client, on the link-local address";
+    };
+    searx = {
+      proto = "tcp";
+      port = 4001;
+      owner = "features/network/searx";
+      reason = "local SearXNG for the operator and mcp-searxng";
+    };
+    homepage = {
+      proto = "tcp";
+      port = 8083;
+      owner = "features/monitoring/homepage-dashboard";
+      reason = "the fleet dashboard page";
+    };
+    grafana = {
+      proto = "tcp";
+      port = 3000;
+      owner = "features/monitoring/grafana";
+      reason = "dashboards, over the tailnet";
+    };
+    prometheus = {
+      proto = "tcp";
+      port = 9001;
+      owner = "features/monitoring/prometheus";
+      reason = "Prometheus' UI and API, read by Grafana";
+    };
+    rpcbind = {
+      proto = "any";
+      port = 111;
+      owner = "NFS (features/storage/nfs-server, nfs-client)";
+      reason = "rpcbind, which NFSv3 clients and servers need";
+    };
+    gsconnect = {
+      proto = "any";
+      port = 1716;
+      user = "@operator";
+      owner = "features/window-manager/gnome (GSConnect)";
+      reason = "KDE Connect protocol, phone pairing";
+    };
+    # A desktop's own apps (browsers, Spotify, qBittorrent) open client and discovery
+    # sockets in the kernel's ephemeral range; only for the operator's account.
+    operatorEphemeral = {
+      proto = "any";
+      ports = [32768 60999];
+      user = "@operator";
+      owner = "the operator's desktop session";
+      reason = "client and discovery sockets of desktop apps, in the ephemeral range";
+    };
+  };
+
   hosts = {
     drakkar = {
       description = "desktop and gaming station";
@@ -99,6 +203,60 @@ let
         speedFactor = 2;
         supportedFeatures = ["big-parallel" "kvm" "nixos-test"];
       };
+      exposure = with allow; [
+        ssh
+        nodeExporter
+        tailscale
+        tailscalePeerApi
+        mdns
+        dhcpv6
+        searx
+        rpcbind
+        gsconnect
+        operatorEphemeral
+        {
+          proto = "tcp";
+          port = 5100;
+          bind = "tailnet";
+          owner = "features/nix/vcache";
+          reason = "the fleet's binary cache, on the tailnet address only";
+        }
+        {
+          proto = "tcp";
+          port = 3128;
+          bind = "lan";
+          owner = "features/ai/agent-vm";
+          reason = "each agent VM's allowlisting proxy, on its host-side bridge address only";
+        }
+        {
+          proto = "any";
+          port = 57621;
+          user = "@operator";
+          owner = "features/media/spotify";
+          reason = "Spotify Connect's local discovery";
+        }
+        {
+          proto = "udp";
+          port = 1900;
+          user = "@operator";
+          owner = "features/media/spotify";
+          reason = "SSDP discovery of speakers and casts";
+        }
+        {
+          proto = "any";
+          port = 42932;
+          user = "@operator";
+          owner = "features/media/qbittorrent";
+          reason = "qBittorrent's incoming peer port";
+        }
+        {
+          proto = "udp";
+          port = 6771;
+          user = "@operator";
+          owner = "features/media/qbittorrent";
+          reason = "BitTorrent local service discovery";
+        }
+      ];
     };
     huginn = {
       # Out of reach since 2026-11 (no WiFi, router full): no longer a builder for clients (GH-252).
@@ -156,6 +314,59 @@ let
       hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPmAI+mn8+U+riF4SepsIDiBWVclRkyCiIPlfwWFlJny";
       ageRecipient = "age1sqw3582hsmkspeltykj0wc3xarc4x87vy6fyga9vfplyxhxu4gxs5lqn25";
       storeKey = "mimir-store-1:/vIJYP5NsYaCA28n2Zj2x7tErQmn0j6KMqkNQb+W/CM=";
+      exposure = with allow; [
+        ssh
+        nodeExporter
+        tailscale
+        tailscalePeerApi
+        mdns
+        dhcpv6
+        searx
+        homepage
+        grafana
+        prometheus
+        rpcbind
+        {
+          proto = "any";
+          port = 2049;
+          owner = "features/storage/nfs-server";
+          reason = "nfsd, the media share for the nfs-client hosts";
+        }
+        {
+          proto = "any";
+          port = 20048;
+          owner = "features/storage/nfs-server";
+          reason = "rpc.mountd on its pinned port";
+        }
+        # Unpinned rpc.statd / lockd ports (follow-up issue: pin them, then narrow this).
+        {
+          proto = "any";
+          ports = [32768 65535];
+          user = "root";
+          owner = "features/storage/nfs-server";
+          reason = "rpc.statd and lockd on ports the kernel picks";
+        }
+        {
+          proto = "tcp";
+          ports = [21115 21119];
+          owner = "features/fleet/remote-desktop-relay";
+          reason = "RustDesk rendezvous and relay (hbbs, hbbr)";
+        }
+        {
+          proto = "udp";
+          port = 21116;
+          owner = "features/fleet/remote-desktop-relay";
+          reason = "RustDesk rendezvous (hbbs)";
+        }
+        {
+          proto = "tcp";
+          port = 8990;
+          bind = "tailnet";
+          user = "trader";
+          owner = "the trading service (outside this repository)";
+          reason = "its API, on the tailnet address only";
+        }
+      ];
     };
     muninn = {
       # The STIG test host (GH-356): back on the tailnet over WiFi since 2026-11-26, deployed
@@ -189,6 +400,27 @@ let
         speedFactor = 1;
         supportedFeatures = ["kvm" "nixos-test"];
       };
+      exposure = with allow; [
+        ssh
+        nodeExporter
+        tailscale
+        tailscalePeerApi
+        mdns
+        dhcpv6
+        searx
+        homepage
+        grafana
+        prometheus
+        gsconnect
+        operatorEphemeral
+        {
+          proto = "tcp";
+          port = 3128;
+          bind = "lan";
+          owner = "features/ai/agent-vm";
+          reason = "each agent VM's allowlisting proxy, on its host-side bridge address only";
+        }
+      ];
     };
   };
 

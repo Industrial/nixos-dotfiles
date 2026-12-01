@@ -82,6 +82,18 @@
         }
       }
     },
+    "vposture": {
+      "groups": {
+        "vposture": {}
+      },
+      "users": {
+        "vposture": {
+          "description": "vposture, the host's security scorecard",
+          "group": "vposture",
+          "isSystemUser": true
+        }
+      }
+    },
     "vpush": {
       "groups": {
         "vpush": {}

@@ -110,5 +110,8 @@ in
       assay.eq [node.profiles.system.magicRollback node.profiles.system.autoRollback] [false false];
 
     stigReportForEveryHost = assay.eq (builtins.attrNames outputs.stigReport) (lib.sort (a: b: a < b) hosts);
+    # vposture's declared facts (#347): one document per host, and the tool that scores them.
+    postureFactsForEveryHost = assay.eq (builtins.attrNames outputs.postureFacts) (lib.sort (a: b: a < b) hosts);
+    buildsVposture = assay.eq (outputs.packages.x86_64-linux ? vposture) true;
     formatterIsAlejandra = assay.eq (lib.getName outputs.formatter.x86_64-linux) "alejandra";
   }

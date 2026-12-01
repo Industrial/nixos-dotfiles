@@ -1,0 +1,177 @@
+-- The scorecard (schema 1, README.md): checks, the card that holds them, and
+-- its renderings (JSON, a text summary, node_exporter's textfile). Pure.
+--
+-- A check has an id, and either a verdict (`pass`), a count (`value`), or
+-- both. `better` says which way is better, which is what the gate compares:
+--
+--   flag    pass true is better; a pass that turns false is a regression
+--   higher  a larger value is better (STIG controls compliant)
+--   lower   a smaller value is better, and zero passes (unlisted ports)
+--   info    reported, never compared (`gated` is false)
+--
+-- A check whose input is missing has pass None: it is reported as unknown,
+-- never counted in the score and never a regression.
+
+import crate::exposure::Socket
+
+export const SCHEMA : u64 = 1
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+export data Check { export id String, export pass Option<bool>, export value Option<i64>, export better String, export gated bool, export detail String }
+
+-- A verdict.
+export flag : &str -> bool -> String -> Check
+flag id ok detail = Check { id = id.to_string (), pass = Some ok, value = None, better = .to_string "flag", gated = true, detail }
+
+-- A verdict whose input is missing.
+export unknown : &str -> String -> Check
+unknown id detail = Check { id = id.to_string (), pass = None, value = None, better = .to_string "flag", gated = true, detail }
+
+-- A count where fewer is better; it passes at zero.
+export fewer : &str -> i64 -> String -> Check
+fewer id n detail = Check { id = id.to_string (), pass = Some (n == 0), value = Some n, better = .to_string "lower", gated = true, detail }
+
+-- A count where more is better; it has no verdict of its own.
+export more : &str -> i64 -> String -> Check
+more id n detail = Check { id = id.to_string (), pass = None, value = Some n, better = .to_string "higher", gated = true, detail }
+
+-- Reported, never gated.
+export info : &str -> Option<i64> -> String -> Check
+info id n detail = Check { id = id.to_string (), pass = None, value = n, better = .to_string "info", gated = false, detail }
+
+-- The same check, reported but not gated.
+export ungated : Check -> Check
+ungated c = Check { gated = false, ...c }
+
+-- (passed, known): the score is passed / known, over the checks with a verdict.
+export score : &[Check] -> (u64, u64)
+score checks =
+  mut passed = 0 : u64
+  mut known = 0 : u64
+  for c in checks
+    if (c.pass) is Some ok
+      known := known + 1
+      if ok
+        passed := passed + 1
+  (passed, known)
+
+-- One host's half of the posture.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+export data Card { export schema u64, export host String, export half String, export at u64, export passed u64, export known u64, export checks Vec<Check>, #[serde(default)] export listening Vec<Socket>, #[serde(default)] export unlisted Vec<Socket> }
+
+export card : &str -> &str -> u64 -> Vec<Check> -> Card
+card host half at checks =
+  (passed, known) = score (&checks)
+  Card { schema = SCHEMA, host = host.to_string (), half = half.to_string (), at, passed, known, checks, listening = Vec::new (), unlisted = Vec::new () }
+
+export card_json : &Card -> String
+card_json c = "#{serde_json::to_string_pretty c |> .unwrap_or_default}\n"
+
+verdict : &Check -> &str
+verdict c =
+  case c.pass of
+    Some true -> "PASS"
+    Some false -> "FAIL"
+    None -> if c.value.is_some () || c.better == "info"
+      "  --"
+    else
+      "  ??"
+
+shown : &Check -> String
+shown c =
+  case c.value of
+    Some v -> "#{c.id} = #{v}"
+    None -> c.id.clone ()
+
+-- The text summary: one line per check, then the score.
+export card_text : &Card -> String
+card_text c =
+  mut out = "vposture #{c.host} (#{c.half}): #{c.passed} of #{c.known} checks pass\n"
+  for k in &c.checks
+    out.push_str (&"  #{verdict k}  #{shown k}")
+    if !(k.detail.is_empty ())
+      out.push_str (&"  (#{k.detail})")
+    out.push '\n'
+  for s in &c.unlisted
+    out.push_str (&"  UNLISTED  #{s.proto}/#{s.port} on #{s.addr} (#{s.bind}, user #{s.user})\n")
+  out
+
+-- A label value, escaped as the text format wants.
+export escaped : &str -> String
+escaped s = s.replace "\\" "\\\\" |> .replace "\"" "\\\"" |> .replace "\n" "\\n"
+
+head : &str -> &str -> String
+head name help = "# HELP #{name} #{help}\n# TYPE #{name} gauge\n"
+
+flag_of : bool -> String
+flag_of b =
+  if b
+    .to_string "1"
+  else
+    .to_string "0"
+
+-- At most this many per-socket series, per metric (the labels stay bounded).
+export const MAX_SOCKETS : usize = 256
+
+socket_line : &str -> &Socket -> String
+socket_line name s = "#{name}{proto=\"#{s.proto}\",addr=\"#{escaped (&s.addr)}\",port=\"#{s.port}\",bind=\"#{s.bind}\",user=\"#{escaped (&s.user)}\"} 1\n"
+
+-- The textfile: both halves' checks, the scores, and the observed sockets.
+export prom : &[Card] -> &[(String, bool)] -> u64 -> String
+prom cards sources now =
+  mut out = String::new ()
+  out.push_str (&head "vposture_check" "1 when the check passes, 0 when it fails; a check with no verdict is left out.")
+  for c in cards
+    for k in &c.checks
+      if (k.pass) is Some ok
+        out.push_str (&"vposture_check{half=\"#{c.half}\",check=\"#{escaped (&k.id)}\"} #{flag_of ok}\n")
+  out.push_str (&head "vposture_check_value" "The check's count (controls compliant, unlisted ports, CVEs).")
+  for c in cards
+    for k in &c.checks
+      if (k.value) is Some v
+        out.push_str (&"vposture_check_value{half=\"#{c.half}\",check=\"#{escaped (&k.id)}\"} #{v}\n")
+  out.push_str (&head "vposture_checks_passed" "Checks with a verdict that pass.")
+  for c in cards
+    out.push_str (&"vposture_checks_passed{half=\"#{c.half}\"} #{c.passed}\n")
+  out.push_str (&head "vposture_checks_known" "Checks with a verdict.")
+  for c in cards
+    out.push_str (&"vposture_checks_known{half=\"#{c.half}\"} #{c.known}\n")
+  observed = cards.iter () |> .find (\c -> c.half == "observed")
+  if observed is Some o
+    out.push_str (&head "vposture_listening" "A listening socket (TCP LISTEN, unconnected UDP), loopback included.")
+    for s in o.listening.iter () |> .take MAX_SOCKETS
+      out.push_str (&socket_line "vposture_listening" s)
+    out.push_str (&head "vposture_unlisted" "A non-loopback listening socket that matches no entry of the host's allowlist.")
+    for s in o.unlisted.iter () |> .take MAX_SOCKETS
+      out.push_str (&socket_line "vposture_unlisted" s)
+    out.push_str (&head "vposture_unlisted_sockets" "Non-loopback listening sockets that match no allowlist entry.")
+    out.push_str (&"vposture_unlisted_sockets #{o.unlisted.len ()}\n")
+  out.push_str (&head "vposture_source_up" "1 when the source was read this run.")
+  for pair in sources
+    (name, ok) = pair
+    out.push_str (&"vposture_source_up{source=\"#{name}\"} #{flag_of (*ok)}\n")
+  out.push_str (&head "vposture_last_run_timestamp_seconds" "When vposture last wrote this file.")
+  out.push_str (&"vposture_last_run_timestamp_seconds #{now}\n")
+  out
+
+#[cfg(test)]
+sample : Card
+sample = card "h" "declared" 5 (.to_vec ([flag "a" true (String::new ()), flag "b" false (.to_string "why"), fewer "c" 2 (String::new ()), more "d" 7 (String::new ()), unknown "e" (String::new ())]))
+
+test "the score counts only the checks with a verdict"
+  c = sample ()
+  assert_eq! \-> (c.passed, c.known) \-> (1, 3)
+
+test "the card round-trips through its JSON"
+  c = sample ()
+  back = serde_json::from_str (&card_json (&c)) |> .ok : Option<Card>
+  assert_eq! \-> back \-> Some c
+
+test "the textfile has a verdict per check with one, a value per count, and the sources"
+  t = prom (&[sample ()]) (&[(.to_string "facts", true), (.to_string "sockets", false)]) 9
+  for line in ["vposture_check{half=\"declared\",check=\"a\"} 1\n", "vposture_check{half=\"declared\",check=\"b\"} 0\n", "vposture_check_value{half=\"declared\",check=\"c\"} 2\n", "vposture_check_value{half=\"declared\",check=\"d\"} 7\n", "vposture_checks_passed{half=\"declared\"} 1\n", "vposture_source_up{source=\"sockets\"} 0\n", "vposture_last_run_timestamp_seconds 9\n"]
+    assert! \-> t.contains line
+  assert! \-> !(t.contains "check=\"e\"")
+
+test "label values are escaped"
+  assert_eq! \-> escaped "a\"b\\c" \-> "a\\\"b\\\\c"
