@@ -142,7 +142,11 @@ in
 
     testScript = ''
       import time
-      UNTRUSTED = ${if untrusted then "True" else "False"}
+      UNTRUSTED = ${
+        if untrusted
+        then "True"
+        else "False"
+      }
       MODE = "Signed" if UNTRUSTED else "Trusted"
 
       def build(tag):
