@@ -131,6 +131,19 @@ no CBC, 3DES/arcfour, SHA-1, NIST-curve kex or truncated MAC is offered. Added:
 `MaxStartups 10:30:60`. Agent and TCP forwarding stay on, because pam `sshAgentAuth` and
 remote development use them.
 
+**Key exchange and keys are pinned (#350, 2026-12-01).** The defaults above still offer three
+classical exchanges (curve25519 twice, DH group exchange), which is what "record now, decrypt
+later" targets. `features.network.ssh.modernOnly`, enabled per host, offers only
+`mlkem768x25519-sha256`, then `sntrup761x25519-sha512` (both spellings); loads no RSA host
+key (ed25519 and mldsa44-ed25519 remain; the RSA key file stays on disk); and accepts
+ed25519 / sk-ed25519 user keys only. This reverses "does not pin" for key exchange alone,
+and the claims keep it honest: OpenSSH >= 10 and ML-KEM first on every host
+(`hosts/fleet.assay.nix`), nothing non-hybrid where the switch is on. No fallback to
+curve25519 is kept: every client seen in 30 days of sshd logs is a fleet host on OpenSSH 10.6,
+and a client without mlkem768 or sntrup761 is refused. Rollout muninn, drakkar, mimir;
+huginn is not assessed. On mimir and muninn the STIG cipher/MAC lists stay, recorded as a
+deviation in `docs/security/stig-triage.md`. VM test: `checks.ssh-pq-vm`.
+
 **sshguard, not fail2ban.** sshguard is already enabled with the Tailscale range
 whitelisted. fail2ban would parse the same log a second time and add nothing for a key-only
 server.

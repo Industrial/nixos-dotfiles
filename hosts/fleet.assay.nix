@@ -53,6 +53,29 @@ in
     sshdNoRootEverywhere = assay.eq (forAll (c: c.services.openssh.settings.PermitRootLogin)) (onAll "no");
     tailscaleEverywhere = assay.eq (forAll (c: c.services.tailscale.enable)) (onAll true);
 
+    # Post-quantum ssh (#350): OpenSSH 10 and ML-KEM first everywhere. The hosts with
+    # features.network.ssh.modernOnly are pinned here, so each flip is a deliberate edit;
+    # on them nothing but the hybrid exchanges is offered and no RSA host key is loaded.
+    # huginn is not assessed (out of scope by decision on #350): it is held at off.
+    openssh10Everywhere =
+      assay.eq (forAll (c: lib.versionAtLeast c.services.openssh.package.version "10")) (onAll true);
+    sshMlkemFirstEverywhere =
+      assay.eq (forAll (c: builtins.head c.services.openssh.settings.KexAlgorithms)) (onAll "mlkem768x25519-sha256");
+    sshModernOnlyHosts = assay.eq (forAll (c: c.features.network.ssh.modernOnly)) (onAll false);
+    sshOnlyHybridKexWhereModern =
+      assay.eq
+      (forAll (c:
+        !c.features.network.ssh.modernOnly
+        || c.services.openssh.settings.KexAlgorithms == (import ../features/network/ssh/modern.nix).kex))
+      (onAll true);
+    sshNoRsaHostKeyWhereModern =
+      assay.eq
+      (forAll (c: !c.features.network.ssh.modernOnly || !(lib.any (k: k.type == "rsa") c.services.openssh.hostKeys)))
+      (onAll true);
+    # The user keys the fleet authorises: ed25519 only (no RSA key in the repo).
+    operatorKeysEd25519 =
+      assay.eq (forAll (c: lib.all (k: lib.hasPrefix "ssh-ed25519 " k) c.users.users.tom.openssh.authorizedKeys.keys)) (onAll true);
+
     # RustDesk: the client everywhere, the signal/relay server on mimir alone.
     rustdeskClientEverywhere = assay.eq (forAll (c: nixos.hasPackage c "rustdesk")) (onAll true);
     rustdeskServerOnlyOnMimir =

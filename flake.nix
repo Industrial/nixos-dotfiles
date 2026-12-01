@@ -434,6 +434,10 @@
       // {vdaemon-proxy-native-vm = import ./features/nix/vdaemon-proxy/test-native.nix {inherit pkgs;};}
       # features/nix/vpush's VM test: builds pushed to vcache, substituted by a fresh store.
       // {vpush-vm = import ./features/nix/vpush/test.nix {inherit pkgs;};}
+      # features/network/ssh (#350): post-quantum-only kex and no RSA host key, switched into
+      # and out of live on a plain and a STIG base-safe node, probed as the operator and
+      # through the vpush and remote-build ssh paths.
+      // {ssh-pq-vm = import ./features/network/ssh/test.nix {inherit pkgs;};}
       # features/nix/vfetch's VM test: a substitution goes through vfetch serve.
       // {vfetch-vm = import ./features/nix/vfetch/test.nix {inherit pkgs;};}
       # features/nix/vcache's request counters (GH-248): counted, flushed, served by node_exporter.
