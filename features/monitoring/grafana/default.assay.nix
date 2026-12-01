@@ -40,13 +40,17 @@ let
   nixTargets = builtins.concatMap (p: p.targets or []) (builtins.filter (p: p.type != "row") nixDash.panels);
   inherit (nixos) lib;
   # Every metric name a panel uses: identifiers with an exporter's prefix.
-  prefixes = ["vexporter_" "vci_" "vdeploy_" "vhealth_" "vverify_" "vcache_" "node_"];
+  prefixes = ["vexporter_" "vci_" "vdeploy_" "vhealth_" "vverify_" "vcache_" "vposture_" "node_"];
   metricsIn = expr:
     builtins.filter (t: builtins.any (p: lib.hasPrefix p t) prefixes)
     (map builtins.head (builtins.filter builtins.isList (builtins.split "([a-z][a-z0-9_]*)" expr)));
   panelMetrics = lib.unique (builtins.concatMap (t: metricsIn t.expr) nixTargets);
+  # #347: the Security posture dashboard.
+  postureDash = builtins.fromJSON (builtins.readFile ./dashboards/posture.json);
+  postureTargets = builtins.concatMap (p: p.targets or []) (builtins.filter (p: p.type != "row") postureDash.panels);
+  postureMetrics = lib.unique (builtins.concatMap (t: metricsIn t.expr) postureTargets);
   # What the exporters write: their sources (node_exporter's own names are its).
-  tools = ["vexporter" "vci" "vdeploy" "vhealth" "vverify" "vcache"];
+  tools = ["vexporter" "vci" "vdeploy" "vhealth" "vverify" "vcache" "vposture"];
   sources = builtins.concatMap (tool: let
     dir = ../../../rust/tools + "/${tool}/src";
   in
@@ -120,6 +124,10 @@ in
     nixDashboardHasPanels = assay.eq ((builtins.length nixTargets) >= 15) true;
     nixDashboardUsesTheLiveDatasource = assay.eq (lib.unique (map (t: t.datasource.uid) nixTargets)) [liveDsUid];
     nixDashboardMetricsExist = assay.eq (builtins.filter (m: !(written m)) panelMetrics) [];
+    postureDashboardProvisioned = assay.eq [(builtins.pathExists (provider.options.path + "/posture.json")) postureDash.uid] [true "security-posture"];
+    postureDashboardUsesTheLiveDatasource = assay.eq (lib.unique (map (t: t.datasource.uid) postureTargets)) [liveDsUid];
+    postureDashboardMetricsExist = assay.eq (builtins.filter (m: !(written m)) postureMetrics) [];
+    postureDashboardShowsTheGauges = assay.eq (builtins.all (m: builtins.elem m postureMetrics) ["vposture_checks_passed" "vposture_unlisted_sockets" "vposture_unlisted" "vposture_check"]) true;
     nixDashboardNamesVexporter = assay.eq (builtins.elem "vexporter_deploy_lag_seconds" panelMetrics) true;
     nixDashboardNamesVcache = assay.eq (builtins.all (m: builtins.elem m panelMetrics) ["vcache_narinfo_requests_total" "vcache_nar_bytes_served_total"]) true;
     # The check bites: a name no exporter writes is caught.

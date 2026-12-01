@@ -8,6 +8,31 @@ in {
       listenAddress = "0.0.0.0";
       port = 9001;
 
+      # #351: a listening socket no allowlist entry names (common/fleet.nix `exposure`),
+      # for 15 minutes. Shown in Prometheus and on the Security posture dashboard; nothing
+      # delivers it yet (no Alertmanager, #672). JSON is YAML.
+      rules = [
+        (builtins.toJSON {
+          groups = [
+            {
+              name = "vposture";
+              rules = [
+                {
+                  alert = "VpostureUnlistedSocket";
+                  expr = "vposture_unlisted_sockets > 0";
+                  for = "15m";
+                  labels.severity = "warning";
+                  annotations = {
+                    summary = "{{ $labels.host }}: {{ $value }} listening socket(s) not in the exposure allowlist";
+                    description = "vposture_unlisted on {{ $labels.host }} names them. Close the socket, or add an entry with an owner and a reason to the host's exposure in common/fleet.nix.";
+                  };
+                }
+              ];
+            }
+          ];
+        })
+      ];
+
       # Scrape configurations
       scrapeConfigs = [
         {
