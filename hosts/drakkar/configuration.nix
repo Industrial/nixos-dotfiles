@@ -39,6 +39,11 @@
   # to /run/secrets/canary (tom, 0400) by sops-install-secrets.service, before sysinit.target
   # (userborn). Read by nothing, restarts nothing. Rollback: delete this line.
   features.security.sops.canary.enable = true;
+  # The operator's password from sops (#341, ADR-0013): operator-password-hash (shared.json)
+  # becomes tom's hashedPasswordFile. drakkar runs userborn, so the sops hash REPLACES the
+  # current password at this switch and at every activation after it (owner's choice); a
+  # passwd here is undone by the next activation. Rollback: delete this line.
+  features.security.sops.operatorPassword.enable = true;
   features.fleet.nix-remote-builder-server.enable = true;
   features.fleet.remote-access.enable = true;
   # Post-quantum-only ssh: hybrid ML-KEM/sntrup kex, no RSA host key, ed25519 user keys (#350).
