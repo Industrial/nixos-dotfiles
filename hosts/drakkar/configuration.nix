@@ -54,6 +54,9 @@
   # Post-quantum-only ssh: hybrid ML-KEM/sntrup kex, no RSA host key, ed25519 user keys (#350).
   features.network.ssh.modernOnly = true;
   features.monitoring.prometheus-exporter.enable = true;
+  # vposture (#347, #351): the security scorecard and the exposure check, after muninn.
+  # It reads vci's CVE summary for this host (the scan host). Rollback: delete this line.
+  features.monitoring.vposture.enable = true;
   features.nixos.graphics.amd.enable = true;
   # The fleet binary cache (GH-147); its cacheKey in common/fleet.nix is filled in
   # from the first start's journal.
