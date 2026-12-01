@@ -22,6 +22,24 @@ let
     };
   enabled = lib.genAttrs fleet.names (name: features.enabledFeatures (selection name));
   runs = feature: lib.filter (name: builtins.elem feature enabled.${name}) fleet.order;
+
+  # sops (#340): .sops.yaml, its generator, and the encrypted files (sops JSON).
+  sopsYaml = builtins.fromJSON (builtins.readFile ../.sops.yaml);
+  sopsConfig = import ../secrets/sops-config.nix;
+  secretFiles =
+    map (name: "secrets/hosts/${name}") (lib.attrNames (builtins.readDir ../secrets/hosts))
+    ++ ["secrets/shared.json"];
+  readSecret = path: builtins.fromJSON (builtins.readFile (../. + "/${path}"));
+  # The rule sops picks for `path`: the first whose path_regex matches.
+  ruleFor = path: lib.findFirst (r: builtins.match ".*${r.path_regex}" path != null) null sopsYaml.creation_rules;
+  # Leaves of a decoded sops document, its own `sops` metadata left out.
+  leaves = v:
+    if builtins.isAttrs v
+    then lib.concatMap leaves (lib.attrValues v)
+    else if builtins.isList v
+    then lib.concatMap leaves v
+    else [v];
+  plaintextIn = path: lib.filter (v: !(builtins.isString v && lib.hasPrefix "ENC[" v)) (leaves (removeAttrs (readSecret path) ["sops"]));
 in
   assay.suite "fleet" {
     # Every inventory host has a hosts/<name>/ directory, and vice versa.
@@ -99,6 +117,26 @@ in
     cacheNeverPushes = assay.eq (lib.filter (c: fleet.pushesToCache c.name) fleet.binaryCaches) [];
     nonBuilderNeverPushes = assay.eq (lib.filter fleet.pushesToCache (lib.filter (n: !(fleet.hasRole "builder" n)) fleet.order)) [];
     vpushRunsOnThePushers = assay.eq (runs "nix.vpush") fleet.cachePushers;
+    # sops (#340). Recipients have one source: .sops.yaml is secrets/sops-config.nix, which
+    # reads common/fleet.nix. huginn holds nothing, operator key included.
+    sopsYamlIsGenerated = assay.eq sopsYaml sopsConfig;
+    sopsHostsAreTheRecipientHosts = assay.eq fleet.sopsHosts ["drakkar" "mimir" "muninn"];
+    huginnIsNoRecipient =
+      assay.eq
+      (lib.filter (r: lib.any (k: lib.hasSuffix "tom@huginn" k) r.age) sopsYaml.creation_rules)
+      [];
+    hostKeysAreEd25519 = assay.eq (map (n: lib.hasPrefix "ssh-ed25519 " fleet.hosts.${n}.hostKey) fleet.sopsHosts) (map (_: true) fleet.sopsHosts);
+    oneSecretsFilePerSopsHost =
+      assay.eq (lib.attrNames (builtins.readDir ../secrets/hosts)) (map (n: "${n}.json") fleet.sopsHosts);
+    # Every file is encrypted to exactly the recipients its rule names now: a stale file
+    # after a recipient change (missing `sops updatekeys`) fails here.
+    secretFilesMatchTheirRule =
+      assay.eq
+      (map (p: lib.sort lib.lessThan (map (a: a.recipient) (readSecret p).sops.age)) secretFiles)
+      (map (p: lib.sort lib.lessThan (ruleFor p).age) secretFiles);
+    # No plaintext: every value in every secrets file is a sops ENC[...] blob.
+    noPlaintextSecrets = assay.eq (lib.concatMap plaintextIn secretFiles) [];
+
     noCacheNoPushers = let
       noKeys = builtins.mapAttrs (_: h: removeAttrs h ["cacheKey"]) fleet.hosts;
     in
