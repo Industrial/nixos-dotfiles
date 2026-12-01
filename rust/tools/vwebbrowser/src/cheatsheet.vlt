@@ -50,6 +50,7 @@ rust """
           | Action::PrevTab
           | Action::SelectTab(_)
           | Action::SelectLast
+          | Action::Mute
           | Action::TabSearch => Group::Tabs,
           Action::FocusAddress
           | Action::Reload

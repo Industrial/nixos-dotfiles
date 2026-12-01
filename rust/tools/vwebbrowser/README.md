@@ -137,6 +137,7 @@ work.
 | Ctrl+Shift+Tab, Ctrl+PgUp | Previous tab (the first wraps to the last) |
 | Ctrl+1, Ctrl+2, Ctrl+3, Ctrl+4, Ctrl+5, Ctrl+6, Ctrl+7, Ctrl+8 | The 1st to 8th tab in tree order |
 | Ctrl+9 | The last tab |
+| Ctrl+M | Mute or unmute the selected tab (the speaker in its sidebar row does the same) |
 | Ctrl+H | History (`vwb:history`) |
 | Ctrl+D | Bookmark the page, or edit its bookmark (the star does the same) |
 | Ctrl+Shift+O | Bookmarks (`vwb:bookmarks`) |
@@ -201,7 +202,7 @@ The actions, in the table's order: `new_tab`, `close_tab`,
 `reopen_closed`, `new_window`, `new_private_window`, `focus_address`, `reload`, `back`, `forward`, `home`,
 `next_tab`, `prev_tab`, `select_tab_1`, `select_tab_2`, `select_tab_3`,
 `select_tab_4`, `select_tab_5`, `select_tab_6`, `select_tab_7`,
-`select_tab_8`, `select_last`, `history`, `bookmark`, `bookmarks`,
+`select_tab_8`, `select_last`, `mute`, `history`, `bookmark`, `bookmarks`,
 `downloads`, `find`, `find_next`, `find_prev`, `zoom_in`, `zoom_out`,
 `zoom_reset`, `print`, `source`, `reader`, `download_page`,
 `open_externally`, `site_panel`, `fullscreen`, `inspector`,
@@ -605,6 +606,16 @@ time); `vwb:` pages, `about:` and `data:` are not. Ctrl+H opens
 (`vwb:history?q=…`) lists the visits whose title or address contains the
 text, ignoring ASCII case. Each entry can be opened or deleted. History is
 kept until deleted, and clearing data on exit will not touch it.
+
+### Muting tabs
+
+A tab whose page plays audio shows a speaker in its sidebar row, before
+the close button. Clicking the speaker, or Ctrl+M for the selected tab (also
+in the command palette), mutes the tab; the row then shows the muted
+speaker, even after the page goes quiet, and the same click or key unmutes
+it. A muted tab stays muted across reloads and navigations, and when an
+unloaded tab loads again. Muting is not saved: after a restart every tab
+plays again.
 
 ## Bookmarks
 

@@ -1115,6 +1115,7 @@ fn act(s: &Shared, action: Action) -> bool {
         Action::PrevTab => s.outbox.emit(UiEvent::PrevTabRequested),
         Action::SelectTab(n) => s.outbox.emit(UiEvent::SelectNthRequested(n)),
         Action::SelectLast => s.outbox.emit(UiEvent::SelectLastRequested),
+        Action::Mute => s.emit_for_selected(UiEvent::MuteToggled),
         Action::History => s.outbox.emit(UiEvent::HistoryRequested),
         Action::Shortcuts => s.outbox.emit(UiEvent::ShortcutsRequested),
         Action::Downloads => s.outbox.emit(UiEvent::DownloadsRequested),
