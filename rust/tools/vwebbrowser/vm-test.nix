@@ -1200,6 +1200,49 @@ in
           close_and_wait("HOME-OK")
           assert as_alice_sql("select count(*) from session_tabs") == "1", as_alice_sql("select url from session_tabs")
 
+      pins_query = "select pos, ifnull(parent_pos, '-'), pinned, url from session_tabs order by pos"
+
+      with subtest("pinned tabs: Ctrl+Shift+K pins a child tab first; after a restart it is still first and pinned; the row menu opens on a right-click (#634)"):
+          page("middle.html", "MIDDLE-READY")
+          # A background child (tab 2, home.html), then selected and pinned.
+          client.succeed(as_alice(
+              "sh -c 'eval $(xdotool getactivewindow getwindowgeometry --shell);"
+              " xdotool mousemove --window $WINDOW $((WIDTH * 3 / 4)) $((HEIGHT * 2 / 3)) click 2'"
+          ))
+          wait_logged("tab 1: link opened in background child 2")
+          key("ctrl+Tab")
+          wait_title("HOME-OK")
+          key("ctrl+shift+k")
+          wait_logged("tab #2: pinned")
+          client.sleep(1)
+          client.screenshot("pinned-tab")
+          close_and_wait("HOME-OK")
+          saved = as_alice_sql(pins_query)
+          assert saved == "\n".join([
+              "0|-|1|https://${host}/home.html",
+              "1|-|0|https://${host}/middle.html",
+          ]), f"saved:\n{saved}"
+          # The restart restores the pinned tab first (tab 1 now), pinned.
+          client.succeed(as_alice("${launch} >/dev/null 2>&1 &"))
+          wait_title("HOME-OK")
+          key("ctrl+9")
+          wait_title("MIDDLE-READY")
+          key("ctrl+1")
+          wait_title("HOME-OK")
+          # A right-click on the first row opens its menu (Unpin tab).
+          client.succeed(as_alice(
+              "sh -c 'eval $(xdotool getactivewindow getwindowgeometry --shell);"
+              " xdotool mousemove --window $WINDOW 100 22 click 3'"
+          ))
+          client.sleep(1)
+          client.screenshot("pinned-row-menu")
+          key("Escape")
+          # Still pinned after the restart: the key now unpins it.
+          key("ctrl+shift+k")
+          wait_logged("tab #1: unpinned")
+          close_and_wait("HOME-OK")
+          assert as_alice_sql("select count(*) from session_tabs where pinned = 1") == "0", as_alice_sql(pins_query)
+
       def hint_lines() -> int:
           return int(client.succeed(f"grep -c 'link hints: 2 links' {vwb_log} || true").strip() or "0")
 

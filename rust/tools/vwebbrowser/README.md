@@ -144,6 +144,7 @@ work.
 | Ctrl+1, Ctrl+2, Ctrl+3, Ctrl+4, Ctrl+5, Ctrl+6, Ctrl+7, Ctrl+8 | The 1st to 8th tab in tree order |
 | Ctrl+9 | The last tab |
 | Ctrl+M | Mute or unmute the selected tab (the speaker in its sidebar row does the same) |
+| Ctrl+Shift+K | Pin or unpin the selected tab (Pin tab / Unpin tab in its sidebar row's right-click menu do the same) |
 | Ctrl+H | History (`vwb:history`) |
 | Ctrl+D | Bookmark the page, or edit its bookmark (the star does the same) |
 | Ctrl+Shift+O | Bookmarks (`vwb:bookmarks`) |
@@ -208,7 +209,7 @@ The actions, in the table's order: `new_tab`, `close_tab`,
 `reopen_closed`, `new_window`, `new_private_window`, `focus_address`, `reload`, `back`, `forward`, `home`,
 `next_tab`, `prev_tab`, `select_tab_1`, `select_tab_2`, `select_tab_3`,
 `select_tab_4`, `select_tab_5`, `select_tab_6`, `select_tab_7`,
-`select_tab_8`, `select_last`, `mute`, `history`, `bookmark`, `bookmarks`,
+`select_tab_8`, `select_last`, `mute`, `pin`, `history`, `bookmark`, `bookmarks`,
 `downloads`, `find`, `find_next`, `find_prev`, `zoom_in`, `zoom_out`,
 `zoom_reset`, `print`, `source`, `reader`, `download_page`,
 `open_externally`, `site_panel`, `fullscreen`, `inspector`,
@@ -610,7 +611,7 @@ its web view goes, and with it the web process and the page's memory. The
 tab keeps its address, title, favicon and place in the tree, is dimmed in
 the sidebar, and is saved with the session as before. Selecting it makes a
 new view and loads the address again (back/forward history and scroll
-position are not kept). Never unloaded: the selected tab, a tab playing
+position are not kept). Never unloaded: the selected tab, a pinned tab, a tab playing
 audio, one that is loading, closing or asking for a permission, and one
 whose page holds form input it has not sent (a field, box or choice changed
 from what the page loaded with; a page that cannot be asked, e.g. between
@@ -635,6 +636,21 @@ speaker, even after the page goes quiet, and the same click or key unmutes
 it. A muted tab stays muted across reloads and navigations, and when an
 unloaded tab loads again. Muting is not saved: after a restart every tab
 plays again.
+
+### Pinned tabs
+
+Right-click a tab's sidebar row and choose Pin tab, or press Ctrl+Shift+K
+for the selected tab (also in the command palette): the tab becomes a
+top-level tab after the window's other pinned tabs, ahead of every unpinned
+one. Its child tabs stay its children. A pinned row shows a pin and no
+close button; Ctrl+W and a middle-click on the row still close it, without
+asking. Pinned tabs keep their place: a pinned tab dragged in the sidebar
+moves only among the pinned tabs (dropping it onto another tab does
+nothing), and any other tab dropped among them lands after them. A pinned
+tab is never unloaded while idle. Unpin tab (or the key again) makes it the
+first of the unpinned top-level tabs. Pinning is saved with the session
+(`session_tabs.pinned`): after a restart the pinned tabs are pinned and
+first again, and a pinned tab moved to another window stays pinned there.
 
 ## Bookmarks
 

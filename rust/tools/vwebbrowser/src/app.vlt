@@ -296,7 +296,7 @@ argv xs = xs |> .into_iter |> .map (\x -> x.to_string ()) |> .collect
 
 #[cfg(test)]
 blank_row : u64 -> usize -> &str -> bool -> TabRow
-blank_row id depth uri has_children = TabRow { id = tab id, depth, title = String::new (), uri = .to_string uri, loading = false, progress = None, crashed = false, has_children, collapsed = false, unloaded = false, container = String::new (), audio = false, muted = false }
+blank_row id depth uri has_children = TabRow { id = tab id, depth, title = String::new (), uri = .to_string uri, loading = false, progress = None, crashed = false, has_children, collapsed = false, unloaded = false, container = String::new (), audio = false, muted = false, pinned = false }
 
 #[cfg(test)]
 homepage_vars : Vec<(String, String)>
@@ -1118,8 +1118,8 @@ test "the session is saved before the program quits: the whole tree, in one tran
   assert! \-> n >= 3
   -- the last save: the old rows cleared, then one row per tab in sidebar order
   assert_eq! \-> writes[n - 3].0 \-> s crate::session::CLEAR_SQL
-  assert_eq! \-> writes[n - 2].1 \-> .to_vec ([SqlValue::I64 0, SqlValue::Null, SqlValue::Text (s "https://home.example/"), SqlValue::Text (String::new ()), SqlValue::I64 1, SqlValue::I64 0, SqlValue::Text (String::new ()), SqlValue::I64 0])
-  assert_eq! \-> writes[n - 1].1 \-> .to_vec ([SqlValue::I64 1, SqlValue::I64 0, SqlValue::Text (s "https://child.example/"), SqlValue::Text (String::new ()), SqlValue::I64 0, SqlValue::I64 0, SqlValue::Text (String::new ()), SqlValue::I64 0])
+  assert_eq! \-> writes[n - 2].1 \-> .to_vec ([SqlValue::I64 0, SqlValue::Null, SqlValue::Text (s "https://home.example/"), SqlValue::Text (String::new ()), SqlValue::I64 1, SqlValue::I64 0, SqlValue::Text (String::new ()), SqlValue::I64 0, SqlValue::I64 0])
+  assert_eq! \-> writes[n - 1].1 \-> .to_vec ([SqlValue::I64 1, SqlValue::I64 0, SqlValue::Text (s "https://child.example/"), SqlValue::Text (String::new ()), SqlValue::I64 0, SqlValue::I64 0, SqlValue::Text (String::new ()), SqlValue::I64 0, SqlValue::I64 0])
   assert! \-> r.sql.commits () >= 1
   assert_eq! \-> r.sql.open_transactions () \-> 0
 
@@ -2059,3 +2059,70 @@ test "a link opened in a private window (LinkTarget::Private) opens one the firs
   presented = r.sent |> .iter |> .filter (\c -> **c == UiCmd::PresentWindow (win 2)) |> .count
   assert_eq! \-> presented \-> 2
   assert! \-> logged (&r) "link opened in private window 2"
+
+-- Pinned tabs (#634)
+
+#[cfg(test)]
+pinned_ids : &TreeSnapshot -> Vec<u64>
+pinned_ids snap = snap.rows |> .iter |> .filter (\r -> r.pinned) |> .map (\r -> r.id.id) |> .collect
+
+-- Whether `c` is a RenderTree with a pinned row.
+#[cfg(test)]
+shows_a_pin : &UiCmd -> bool
+shows_a_pin c = case c of
+  UiCmd::RenderTree snap -> !(pinned_ids snap).is_empty ()
+  _ -> false
+
+#[cfg(test)]
+session_left : &Run -> Vec<crate::session::SessionTab>
+session_left r =
+  left = run_test (r.tabs.cell.get ()) : Exit<crate::tabs::State, Never>
+  case left of
+    Exit::Success st -> crate::tabs::session_of (&st)
+    Exit::Failure _ -> panic! \-> "the tabs cell is readable"
+
+test "pinning: PinToggled makes the tab the first top-level tab, pinned in its row and the session; again unpins it (#634)"
+  -- 1 [3], 2: tab 3 (a child of 1) pinned goes first, a top-level tab.
+  r = ran (behind (.to_vec ([UiEvent::ChildRequested { parent = tab 1, nonce = 1, uri = s "https://c.example/" }, UiEvent::PinToggled (tab 3), UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  snap = last_render (&r)
+  assert_eq! \-> shape (&snap) \-> .to_vec ([(3, 0), (1, 0), (2, 0)])
+  assert_eq! \-> pinned_ids (&snap) \-> .to_vec ([3])
+  assert! \-> logged (&r) "tab #3: pinned"
+  rows = session_left (&r)
+  assert! \-> rows[0].pinned && rows[0].parent.is_none ()
+  assert! \-> rows |> .iter |> .skip 1 |> .all (\t -> !t.pinned)
+  -- Toggled twice: unpinned, the first of the unpinned top-level tabs.
+  twice = ran (behind (.to_vec ([UiEvent::PinToggled (tab 2), UiEvent::PinToggled (tab 2), UiEvent::WindowClosed])))
+  last = last_render (&twice)
+  assert_eq! \-> shape (&last) \-> .to_vec ([(2, 0), (1, 0)])
+  assert! \-> pinned_ids (&last) |> .is_empty
+  assert! \-> logged (&twice) "tab #2: unpinned"
+
+test "pinning: a pinned tab is never sent UnloadTab; unpinned, it unloads once idle again (#634)"
+  pinned = .to_vec ([(45 * 60, .to_vec ([UiEvent::WindowClosed]))])
+  kept = fed_run (behind (.to_vec ([UiEvent::PinToggled (tab 1)]))) pinned
+  assert_exit_success (&kept.exit) (&())
+  assert_eq! \-> count_of (&kept) (&(UiCmd::UnloadTab (tab 1))) \-> 0
+  -- Pinned for 45 minutes, then unpinned: asked to unload 30 minutes on.
+  steps = .to_vec ([(45 * 60, .to_vec ([UiEvent::PinToggled (tab 1)])), (32 * 60, .to_vec ([UiEvent::WindowClosed]))])
+  later = fed_run (behind (.to_vec ([UiEvent::PinToggled (tab 1)]))) steps
+  assert_exit_success (&later.exit) (&())
+  assert_eq! \-> count_of (&later) (&(UiCmd::UnloadTab (tab 1))) \-> 1
+  shown_pinned = later.sent |> .iter |> .rposition shows_a_pin |> .expect "a render with the pinned tab"
+  unload = first_at (&later) (&(UiCmd::UnloadTab (tab 1))) |> .expect "an UnloadTab"
+  assert! \-> shown_pinned < unload
+
+test "pinning: a pinned tab survives a restart, first and pinned; a pinned row saved under a parent comes back a top-level tab (#634)"
+  sql = id_effect_sql::TestSqlClient::new ()
+  pin_row = \pos parent url selected -> SqlRow::from_pairs (.to_vec ([("pos", SqlValue::I64 pos), ("parent_pos", parent), ("url", SqlValue::Text (s url)), ("title", SqlValue::Text (s "P")), ("selected", SqlValue::I64 (flag selected)), ("collapsed", SqlValue::I64 0), ("pinned", SqlValue::I64 1)]))
+  sql.script_query crate::session::LOAD_SQL (.to_vec ([pin_row 0 SqlValue::Null "https://p.test/" false, saved_row 1 None "https://a.test/" true, saved_row 2 (Some 1) "https://b.test/" false, pin_row 3 (SqlValue::I64 1) "https://q.test/" false]))
+  r = ran_on (scenario (.to_vec ([UiEvent::WindowClosed]))) sql
+  assert_exit_success (&r.exit) (&())
+  snap = last_render (&r)
+  assert_eq! \-> shape (&snap) \-> .to_vec ([(1, 0), (4, 0), (2, 0), (3, 1)])
+  assert_eq! \-> pinned_ids (&snap) \-> .to_vec ([1, 4])
+  -- Saved again as restored: the pinned tabs first, pinned.
+  rows = session_left (&r)
+  pins = rows |> .iter |> .map (\t -> t.pinned) |> .collect : Vec<bool>
+  assert_eq! \-> pins \-> .to_vec ([true, true, false, false])

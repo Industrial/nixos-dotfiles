@@ -1,14 +1,14 @@
 -- The saved session: the tab tree as rows of the store's `session_tabs`
--- table (migration 0003; 0006 adds each tab's container, 0007 its window),
--- one per tab in
--- sidebar order.
+-- table (migration 0003; 0006 adds each tab's container, 0007 its window,
+-- 0008 whether it is pinned), one per tab in sidebar order.
 --
 --   SessionTab  one tab: its parent's position (None for a top-level tab),
 --               its address and title, whether it was selected, whether
 --               its branch was folded in the sidebar, and its container's
 --               key ("" for Default), and its window (numbered from 0 in
 --               window order; the rows of a window are together, in its
---               sidebar order, and `parent` is a position within them)
+--               sidebar order, and `parent` is a position within them),
+--               and whether it is pinned (#634)
 --   save        the whole tree, rewritten in one transaction (the old rows
 --               deleted, the new ones inserted), so a crash mid-save keeps
 --               the session before it
@@ -28,14 +28,14 @@ import crate::state::{State, StateEnv, StateError}
 -- How long the tree must stay unchanged before it is saved.
 export const SAVE_DELAY_MS : u64 = 1000
 
-export const LOAD_SQL : &str = "SELECT pos, parent_pos, url, title, selected, collapsed, container, win FROM session_tabs ORDER BY pos"
+export const LOAD_SQL : &str = "SELECT pos, parent_pos, url, title, selected, collapsed, container, win, pinned FROM session_tabs ORDER BY pos"
 
 export const CLEAR_SQL : &str = "DELETE FROM session_tabs"
 
-export const INSERT_SQL : &str = "INSERT INTO session_tabs (pos, parent_pos, url, title, selected, collapsed, container, win) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
+export const INSERT_SQL : &str = "INSERT INTO session_tabs (pos, parent_pos, url, title, selected, collapsed, container, win, pinned) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
 
 -- One saved tab; its position is its index in the list.
-export data SessionTab { export parent Option<usize>, export url String, export title String, export selected bool, export collapsed bool, export container String, export window u64 }
+export data SessionTab { export parent Option<usize>, export url String, export title String, export selected bool, export collapsed bool, export container String, export window u64, export pinned bool }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- Every row's parent position, in order: what tabtree::from_rows takes.
@@ -73,6 +73,7 @@ rust """
           flag(tab.collapsed),
           SqlValue::Text(tab.container.clone()),
           SqlValue::I64(i64::try_from(tab.window).unwrap_or(0)),
+          flag(tab.pinned),
       ]
   }
 
@@ -92,12 +93,14 @@ rust """
           let container: Option<String> = r.get("container").unwrap_or(None);
           let window: Option<i64> = r.get("win").unwrap_or(None);
           let window = window.and_then(|w| u64::try_from(w).ok()).unwrap_or(0);
-          read.push((pos, parent, url, title, selected != 0, collapsed != 0, container.unwrap_or_default(), window));
+          // A row with no pinned column (or a NULL) is not pinned.
+          let pinned: Option<i64> = r.get("pinned").unwrap_or(None);
+          read.push((pos, parent, url, title, selected != 0, collapsed != 0, container.unwrap_or_default(), window, pinned.unwrap_or(0) != 0));
       }
       let at: BTreeMap<i64, usize> = read.iter().enumerate().map(|(i, r)| (r.0, i)).collect();
       let stored: Vec<SessionTab> = read
           .into_iter()
-          .map(|(_, parent, url, title, selected, collapsed, container, window)| SessionTab {
+          .map(|(_, parent, url, title, selected, collapsed, container, window, pinned)| SessionTab {
               parent: parent.and_then(|p| at.get(&p).copied()),
               url,
               title,
@@ -105,6 +108,7 @@ rust """
               collapsed,
               container,
               window,
+              pinned,
           })
           .collect();
       Ok(localized(stored))
@@ -185,7 +189,7 @@ on_tokio eff =
 
 #[cfg(test)]
 tab : Option<usize> -> &str -> bool -> SessionTab
-tab parent url selected = SessionTab { parent, url = .to_string url, title = "title of #{url}", selected, collapsed = false, container = String::new (), window = 0 }
+tab parent url selected = SessionTab { parent, url = .to_string url, title = "title of #{url}", selected, collapsed = false, container = String::new (), window = 0, pinned = false }
 
 #[cfg(test)]
 three_levels : Vec<SessionTab>
@@ -260,3 +264,18 @@ test "each tab's window is saved and loads back, parents within their window (mi
   assert_eq! \-> windows \-> .to_vec ([0, 0, 1, 1])
   assert_eq! \-> parents_of (&got) \-> .to_vec ([None, Some 0, None, Some 0])
   assert! \-> got[3].selected
+
+#[cfg(test)]
+pinned_saved : Effect<Vec<SessionTab>, StateError, StateEnv>
+pinned_saved =
+  effect!
+    ~save::<StateError>(vec![SessionTab { pinned: true, ..tab(None, "https://p.test/", false) }, tab(None, "https://a.test/", true)]);
+    ~load::<StateError>()
+
+test "whether each tab is pinned is saved and loads back (migration 0008's column)"
+  program = (pinned_saved ()).provide_layer (crate::state::temp_file_layer ())
+  got = case on_tokio program of
+    Exit::Success v -> v
+    Exit::Failure cause -> panic! \-> "expected success, got #{cause:?}"
+  pins = got |> .iter |> .map (\t -> t.pinned) |> .collect : Vec<bool>
+  assert_eq! \-> pins \-> .to_vec ([true, false])

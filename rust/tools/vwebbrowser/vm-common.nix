@@ -177,6 +177,9 @@ in {
     virtualisation = {
       memorySize = 3072;
       cores = 2;
+      # The default 1 GiB filled up late in the run (#634's subtest made
+      # it "database or disk is full" in the proxies subtest).
+      diskSize = 2048;
     };
     networking.hosts.${nodes.server.networking.primaryIPAddress} = [host tracker untrusted youtube];
     # plain.test is this machine, where nothing answers https (port 443
