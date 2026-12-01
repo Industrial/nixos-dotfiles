@@ -41,7 +41,7 @@
       mv ${signingConf}.tmp ${signingConf}
     else
       rm -f ${signingConf}
-      echo "nixStoreSigning: WARNING: $key is missing or empty; local builds stay unsigned until it exists and nix-daemon restarts" >&2
+      echo "nix-signing-conf: WARNING: $key is missing or empty; local builds stay unsigned until it exists and nix-daemon restarts" >&2
     fi
   '';
 
@@ -175,11 +175,24 @@ in {
       '';
     };
 
-    # Written at every activation, before nix-daemon is (re)started by the switch. A secrets
-    # feature that delivers the key adds its own step to `deps` (features/security/sops).
-    system.activationScripts.nixStoreSigning = lib.mkIf cfg.storeSigning.enable {
-      deps = ["specialfs"];
-      text = writeSigningConf;
+    # Written each time nix-daemon starts, just before it: on boot, and on every switch that
+    # restarts the daemon. After sops-install-secrets.service, which exists where sops-nix
+    # decrypts with systemd activation (userborn hosts); elsewhere sops' activation script
+    # has run before any unit starts. Never fails, so it never keeps the daemon down. Not
+    # RemainAfterExit: each daemon start runs it again.
+    systemd.services.nix-signing-conf = lib.mkIf cfg.storeSigning.enable {
+      description = "Point nix-daemon at the store signing key, if it exists (#342)";
+      after = ["sops-install-secrets.service"];
+      before = ["nix-daemon.service"];
+      unitConfig.DefaultDependencies = false;
+      serviceConfig.Type = "oneshot";
+      script = writeSigningConf;
+    };
+    systemd.services.nix-daemon = lib.mkIf cfg.storeSigning.enable {
+      wants = ["nix-signing-conf.service"];
+      after = ["nix-signing-conf.service"];
+      # The daemon reads secret-key-files when it starts; a different key path restarts it.
+      restartTriggers = [cfg.storeSigning.secretKeyFile];
     };
 
     # The records are Voltaic's (#457, rust/tools/nixos-users): the data and games gids,

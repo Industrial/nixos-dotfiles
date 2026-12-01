@@ -151,11 +151,12 @@ in {
         inherit (cfg.storeSigningKey) sopsFile;
         owner = "root";
         mode = "0400";
+        # A key that arrives or changes reaches the daemon (which reads secret-key-files at
+        # start) and nix-signing-conf, which runs again before it (features/nixos/users).
+        restartUnits = ["nix-daemon.service"];
       };
       # At sops-nix's default path, /run/secrets/${storeKey}: storeSigning.secretKeyFile's
       # default (features/nixos/users), so neither module sets the other's options.
-      # nixStoreSigning checks for the key, so it runs after sops has decrypted it.
-      system.activationScripts.nixStoreSigning.deps = lib.mkIf (!config.sops.useSystemdActivation) ["setupSecrets"];
     })
 
     (lib.mkIf cfg.operatorPassword.enable {

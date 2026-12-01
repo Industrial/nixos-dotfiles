@@ -95,13 +95,22 @@ in
     signingIncludesTheFragment =
       assay.eq (lib.hasInfix "!include /run/nix-signing/nix.conf" signing.nix.extraOptions) true;
     noFragmentByDefault = assay.eq (lib.hasInfix "nix-signing" default.nix.extraOptions) false;
-    fragmentWrittenAtActivation = assay.eq (map (p: lib.hasInfix p signing.system.activationScripts.nixStoreSigning.text) [
+    fragmentWrittenBeforeTheDaemon = assay.eq (map (p: lib.hasInfix p signing.systemd.services.nix-signing-conf.script) [
       "key=/run/secrets/nix-store-signing-key"
       "if [ -s \"$key\" ]"
       "secret-key-files = %s"
       "rm -f /run/nix-signing/nix.conf"
     ]) [true true true true];
-    noFragmentScriptByDefault = assay.eq (default.system.activationScripts ? nixStoreSigning) false;
+    noFragmentUnitByDefault = assay.eq (default.systemd.services ? nix-signing-conf) false;
+    # Ordered between sops and the daemon, pulled in by every daemon start, and never kept
+    # active (so the next start runs it again).
+    fragmentUnitOrdering =
+      assay.eq (with signing.systemd.services.nix-signing-conf; [after before serviceConfig.Type (serviceConfig.RemainAfterExit or false)])
+      [["sops-install-secrets.service"] ["nix-daemon.service"] "oneshot" false];
+    daemonPullsTheFragmentIn =
+      assay.eq (with signing.systemd.services.nix-daemon; [(lib.elem "nix-signing-conf.service" wants) (lib.elem "nix-signing-conf.service" after)]) [true true];
+    daemonRestartsOnAnotherKeyPath =
+      assay.eq (lib.elem "/run/secrets/nix-store-signing-key" signing.systemd.services.nix-daemon.restartTriggers) true;
     keyFileIsTheSopsPath =
       assay.eq signing.features.hardening.storeSigning.secretKeyFile "/run/secrets/nix-store-signing-key";
     # The fleet's public halves are the default, and they are the three sops hosts'.

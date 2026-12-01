@@ -104,6 +104,6 @@ in
     (map (h: ["root" "0400" "/run/secrets/nix-store-signing-key" "${h}.json"]) ["muninn" "drakkar" "mimir"]);
     signingKeyIsTheConfiguredFile =
       assay.eq (signingOn "muninn").features.hardening.storeSigning.secretKeyFile (signingOn "muninn").sops.secrets.nix-store-signing-key.path;
-    signingFragmentAfterDecryption =
-      assay.eq (lib.elem "setupSecrets" (signingOn "muninn").system.activationScripts.nixStoreSigning.deps) true;
+    signingKeyRestartsTheDaemon =
+      assay.eq (signingOn "muninn").sops.secrets.nix-store-signing-key.restartUnits ["nix-daemon.service"];
   }
