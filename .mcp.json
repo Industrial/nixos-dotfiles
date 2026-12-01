@@ -5,14 +5,18 @@
       "command": "npx",
       "args": [
         "-y",
-        "@debugmcp/mcp-debugger",
+        "@debugmcp/mcp-debugger@0.27.0",
         "stdio",
         "--log-level",
         "debug",
         "--log-file",
         ".tmp/debug-mcp-server.log"
       ],
-      "autoApprove": ["create_debug_session", "set_breakpoint", "get_variables"]
+      "autoApprove": [
+        "create_debug_session",
+        "set_breakpoint",
+        "get_variables"
+      ]
     },
     "lean-ctx": {
       "type": "stdio",
@@ -23,40 +27,19 @@
     "roam-code": {
       "type": "stdio",
       "command": "roam",
-      "args": ["mcp"],
+      "args": [
+        "mcp"
+      ],
       "description": "roam-code MCP from the system profile (features/ai/roam-code), not devenv, so it starts under paseo and any other non-login launcher"
     },
     "fetch": {
-      "type": "stdio",
-      "command": "uvx",
-      "args": ["mcp-server-fetch"],
-      "env": {
-        "UV_PYTHON_PREFERENCE": "only-system",
-        "UV_PYTHON_DOWNLOADS": "never"
-      }
+      "command": "mcp-server-fetch"
     },
     "git": {
-      "type": "stdio",
-      "command": "uvx",
-      "args": ["mcp-server-git"],
-      "env": {
-        "UV_PYTHON_PREFERENCE": "only-system",
-        "UV_PYTHON_DOWNLOADS": "never"
-      }
+      "command": "mcp-server-git"
     },
     "time": {
-      "type": "stdio",
-      "command": "uvx",
-      "args": ["mcp-server-time"],
-      "env": {
-        "UV_PYTHON_PREFERENCE": "only-system",
-        "UV_PYTHON_DOWNLOADS": "never"
-      }
-    },
-    "github": {
-      "type": "stdio",
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-github@latest"]
+      "command": "mcp-server-time"
     }
   }
 }
