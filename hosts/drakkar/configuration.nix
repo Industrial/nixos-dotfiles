@@ -41,6 +41,8 @@
   features.security.sops.canary.enable = true;
   features.fleet.nix-remote-builder-server.enable = true;
   features.fleet.remote-access.enable = true;
+  # Post-quantum-only ssh: hybrid ML-KEM/sntrup kex, no RSA host key, ed25519 user keys (#350).
+  features.network.ssh.modernOnly = true;
   features.monitoring.prometheus-exporter.enable = true;
   features.nixos.graphics.amd.enable = true;
   # The fleet binary cache (GH-147); its cacheKey in common/fleet.nix is filled in
