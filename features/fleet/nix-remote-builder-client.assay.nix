@@ -7,16 +7,18 @@ let
   machines = cfg.nix.buildMachines;
   hostNames = map (m: m.hostName) machines;
   sshConfig = cfg.programs.ssh.extraConfig;
-  offline = builtins.filter (n: !(fleet.isOnline n)) fleet.order;
+  # Offline (huginn) and intermittent (muninn) hosts: never a builder for clients.
+  notServing = builtins.filter (n: !(fleet.servesClients n)) fleet.order;
 in
   assay.suite "nix-remote-builder-client" {
     enablesDistributed = assay.eq cfg.nix.distributedBuilds true;
-    # huginn and muninn are offline (common/fleet.nix `online = false`, GH-252).
+    # huginn is offline and muninn intermittent (common/fleet.nix, GH-252, GH-356).
     targetsFleetBuilders = assay.eq hostNames ["drakkar"];
     targetsOnlyTheFleetsBuilders = assay.eq hostNames (map (b: b.name) fleet.builders);
 
-    # A dead builder costs a TCP timeout per derivation (GH-252): none is listed.
-    noOfflineBuilder = assay.eq [(offline != []) (builtins.filter (n: builtins.elem n offline) hostNames)] [true []];
+    # A dead builder costs a TCP timeout per derivation (GH-252): neither an offline nor
+    # an intermittent host is listed.
+    noOfflineBuilder = assay.eq [notServing (builtins.filter (n: builtins.elem n notServing) hostNames)] [["huginn" "muninn"] []];
 
     # drakkar is the big box: it alone takes big-parallel jobs and is preferred.
     onlyDrakkarBigParallel =

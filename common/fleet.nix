@@ -34,6 +34,13 @@
 #                  hook can pick a dead builder and wait out the TCP timeout for a
 #                  derivation (GH-252). Absent = true. Bringing a host back is
 #                  deleting its `online = false;` line.
+#   intermittent — true for a host that is reachable and deployed (vdeploy, vhealth,
+#                  fleet status) but not always on, like a laptop. It is a deploy
+#                  target and keeps every role, but clients never use it as a remote
+#                  builder or cache, for the same reason as `online = false` (GH-356).
+#                  Absent = false. The split: `online` says whether a host is in reach
+#                  at all, `intermittent` whether clients may depend on it being up;
+#                  `servesClients` is the conjunction.
 #
 # Compartment trust facts (GH-421, epic GH-419). What the hardware can attest, read by the
 # compartment policy; every host carries all four.
@@ -136,8 +143,10 @@ let
       ageRecipient = "age1sqw3582hsmkspeltykj0wc3xarc4x87vy6fyga9vfplyxhxu4gxs5lqn25";
     };
     muninn = {
-      # Out of reach since 2026-11 (no WiFi, router full): no longer a builder for clients (GH-252).
-      online = false;
+      # The STIG test host (GH-356): back on the tailnet over WiFi since 2026-11-26, deployed
+      # by vdeploy and checked by vhealth, but a laptop that is not always on. So it is a
+      # deploy target and never a remote builder or cache for clients (GH-252).
+      intermittent = true;
       description = "work laptop; monitoring standby when mimir is down";
       trustTier = "local-hw-attested";
       # Comet Lake-H: vmx, no TDX.
@@ -153,6 +162,8 @@ let
       # mounts mimir's /data nor appears in its export list.
       # vdeploy: vdeploy deploys this host instead of comin (#437), the test host first.
       roles = ["laptop" "work" "builder" "monitoring" "vdeploy"];
+      # WiFi; read from `tailscale status` on 2026-12-01, the same address as on 2026-11-26.
+      tailscaleIp = "100.91.184.44";
       operatorKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAC/xRRyQ1Om1ChkxfeqfK8HjvAgzg1d+bfgU9ALxgYx tom@muninn";
       hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG7UmbMfwXcu312ys9BrqdB74Zw2HbgI1rNaB7jjvtoF";
       ageRecipient = "age1qazlj70esmky5ltfr98gzf0un7kzl85u8l7xkl9epy6926jrm3sqaj3f3s";
@@ -173,9 +184,12 @@ let
 
   hasRole = role: name: builtins.elem role hosts.${name}.roles;
   isOnline = name: hosts.${name}.online or true;
+  isIntermittent = name: hosts.${name}.intermittent or false;
+  # Whether clients may use the host as a remote builder or cache: in reach and always on.
+  servesClients = name: isOnline name && !(isIntermittent name);
 
-  # The builders clients actually use: builderOrder minus the hosts marked offline.
-  onlineBuilderOrder = builtins.filter isOnline builderOrder;
+  # The builders clients actually use: builderOrder minus the offline and intermittent hosts.
+  clientBuilderOrder = builtins.filter servesClients builderOrder;
   withRole = role: builtins.filter (hasRole role) order;
 
   # vcache's TCP port, on every serving host's tailnet address.
@@ -199,7 +213,7 @@ let
   in
     builtins.elem "builder" (h.roles or []) && !(isCacheIn hs name) && otherCaches != [];
 in {
-  inherit hosts order hasRole isOnline withRole cachePort isCacheIn pushesToCacheIn;
+  inherit hosts order hasRole isOnline isIntermittent servesClients withRole cachePort isCacheIn pushesToCacheIn;
 
   pushesToCache = pushesToCacheIn hosts;
 
@@ -207,20 +221,20 @@ in {
   cachePushers = builtins.filter (pushesToCacheIn hosts) order;
 
   # The fleet's binary caches (features/nix/vcache), in builder preference order:
-  # online builder-role hosts with a tailnet address and a published cacheKey.
+  # builder-role hosts that serve clients, with a tailnet address and a published cacheKey.
   binaryCaches =
     map (name: {
       inherit name;
       url = "http://${hosts.${name}.tailscaleIp}:${toString cachePort}";
       publicKey = hosts.${name}.cacheKey;
     })
-    (builtins.filter (name: hasRole "builder" name && hosts.${name} ? tailscaleIp && (hosts.${name}.cacheKey or null) != null) onlineBuilderOrder);
+    (builtins.filter (name: hasRole "builder" name && hosts.${name} ? tailscaleIp && (hosts.${name}.cacheKey or null) != null) clientBuilderOrder);
 
   # Alphabetical, like builtins.attrNames.
   names = builtins.attrNames hosts;
 
-  # Remote builders for clients, in preference order; offline hosts are left out.
-  builders = map (name: {inherit name;} // hosts.${name}.builder) onlineBuilderOrder;
+  # Remote builders for clients, in preference order; offline and intermittent hosts are left out.
+  builders = map (name: {inherit name;} // hosts.${name}.builder) clientBuilderOrder;
 
   nfsClients = builtins.filter (hasRole "nfs-client") nfsClientOrder;
 
