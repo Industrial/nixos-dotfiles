@@ -21,7 +21,11 @@ and X11 WM class), and the desktop entry is named after it:
 `hosts/drakkar/configuration.nix`. On the next deploy the links are removed
 and the user's own choice (LibreWolf) is the default again.
 
-## Features (0.4.1)
+## Features (0.4.2)
+
+New in 0.4.2: the address bar's suggestions hang from the bar at exactly its
+width, a double-click on the sidebar's empty space opens a new tab, and the
+sidebar's tab filter field is gone (tab search is Ctrl+Shift+A).
 
 New in 0.4.1: YouTube's ads are blocked. uBlock Origin's own filter lists
 (uAssets) ship beside EasyList and EasyPrivacy, only they may use uBlock
@@ -875,8 +879,8 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
    ```yaml
    - type: git
      url: https://github.com/Industrial/nixos-dotfiles.git
-     tag: vwebbrowser-v0.4.1
-     commit: <the tag's commit, `git rev-list -n1 vwebbrowser-v0.4.1`>
+     tag: vwebbrowser-v0.4.2
+     commit: <the tag's commit, `git rev-list -n1 vwebbrowser-v0.4.2`>
    ```
 5. Optionally, a `flathub.json` with `{"only-arches": ["x86_64"]}`, for
    x86_64 only (the build is tested there and nowhere else).
@@ -933,7 +937,7 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
   After each step, as the user: `xdg-mime query default`, `gio mime`, and
   `xdg-open` starting the right browser.
 
-## Known gaps (0.4.1)
+## Known gaps (0.4.2)
 
 - **Exceptions across lists.** WebKit applies a list's exceptions to that
   list only, so uBlock Origin's unbreak list cannot lift an EasyList rule,
