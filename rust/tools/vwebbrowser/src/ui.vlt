@@ -226,6 +226,16 @@ export data DropPlace
   | After
   deriving (Debug, Clone, Copy, PartialEq, Eq)
 
+-- Where a link from a page opens (#632): a background child of its tab, as
+-- a target=_blank link does (a middle-click); a new top-level tab in the
+-- container with this key ("" = Default); or a private window, the one
+-- open or a new one.
+export data LinkTarget
+  = Child
+  | Container String
+  | Private
+  deriving (Debug, Clone, PartialEq, Eq)
+
 -- What the program asks of the window.
 --
 --   OpenTab        a new web view for `id`, loading `url` when `load` (a
@@ -545,6 +555,9 @@ export data UiCmd
 -- homepage) in new tabs, in a new window with `new_window`. Only the edge's
 -- GApplication command-line handler sends it, never a page. Private windows
 -- never receive it.
+--
+-- OpenLinkRequested: a link on the tab's page, middle-clicked (Child) or
+-- picked from its context menu, to open per `target` (#632).
 export data UiEvent
   = WindowClosed
   | TitleChanged TabId String
@@ -639,6 +652,7 @@ export data UiEvent
   | NewWindowRequested bool
   | MoveToWindowRequested { tab TabId, window Option<WindowId> }
   | RemoteOpen { urls Vec<String>, new_window bool }
+  | OpenLinkRequested { tab TabId, uri String, target LinkTarget }
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The window as a port: one method, because handing a command over is all
