@@ -13,7 +13,8 @@
 --      VWEBBROWSER_DOWNLOAD_DIR, VWEBBROWSER_DOWNLOAD_ASK, VWEBBROWSER_PDF_INLINE,
 --      VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES, VWEBBROWSER_HTTPS_ONLY,
 --      VWEBBROWSER_CLEAR_ON_EXIT, VWEBBROWSER_SPELL_CHECK,
---      VWEBBROWSER_SPELL_LANGUAGES (comma- or space-separated)
+--      VWEBBROWSER_SPELL_LANGUAGES (comma- or space-separated),
+--      VWEBBROWSER_DEFAULT_SEARCH
 --
 -- Downloads: `download_dir` (absolute) is where they are saved; unset, it
 -- is the XDG download directory (XDG_DOWNLOAD_DIR in
@@ -61,6 +62,17 @@
 -- a background tab that has not been selected for that long, unless it is
 -- playing audio or holds form input; it reloads when selected.
 --
+-- Search engines (omnibox.vlt, suggest.vlt): `[[search_engines]]` tables,
+-- each `name`, `keyword` and `template` (an http(s) URL containing
+-- {query}). Typing `<keyword> <words>` in the address bar searches that
+-- engine for the words. A later source's engines are merged over the
+-- earlier ones by keyword (same keyword: replaced; new: added), so a user
+-- file adds engines to the system's. `default_search` (or
+-- VWEBBROWSER_DEFAULT_SEARCH) names the engine, by keyword or name, that
+-- plain words search; unset, `search_template` is the default search.
+-- Keywords are unique (any case) and never contain a dot, a colon, a slash
+-- or a space, so an address is never taken for a keyword.
+--
 -- A missing file is no file. The NixOS feature writes the system file
 -- (/etc/xdg/vwebbrowser/config.toml), e.g. SearXNG as the search template.
 --
@@ -102,10 +114,10 @@ export data HwAccel
 
 -- The resolved settings: a capability (`need::<Settings>()`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-export data Settings { export homepage String, export search_template String, export hardware_acceleration HwAccel, export developer_extras bool, export filter_dir Option<String>, export download_dir Option<String>, export download_ask bool, export pdf_inline bool, export block_third_party_cookies bool, export https_only bool, export clear_on_exit bool, export unload_after_minutes u64, export spell_check bool, export spell_languages Vec<String>, export keys BTreeMap<String, Vec<String>>, export containers Vec<ContainerDef> }
+export data Settings { export homepage String, export search_template String, export hardware_acceleration HwAccel, export developer_extras bool, export filter_dir Option<String>, export download_dir Option<String>, export download_ask bool, export pdf_inline bool, export block_third_party_cookies bool, export https_only bool, export clear_on_exit bool, export unload_after_minutes u64, export spell_check bool, export spell_languages Vec<String>, export keys BTreeMap<String, Vec<String>>, export containers Vec<ContainerDef>, export search_engines Vec<SearchEngine>, export default_search Option<String> }
 
 export defaults : Settings
-defaults = Settings { homepage = .to_string DEFAULT_HOMEPAGE, search_template = .to_string DEFAULT_SEARCH_TEMPLATE, hardware_acceleration = HwAccel::Always, developer_extras = false, filter_dir = None, download_dir = None, download_ask = false, pdf_inline = true, block_third_party_cookies = true, https_only = true, clear_on_exit = true, unload_after_minutes = DEFAULT_UNLOAD_AFTER_MINUTES, spell_check = true, spell_languages = .to_vec ([.to_string DEFAULT_SPELL_LANGUAGE]), keys = BTreeMap::new (), containers = Vec::new () }
+defaults = Settings { homepage = .to_string DEFAULT_HOMEPAGE, search_template = .to_string DEFAULT_SEARCH_TEMPLATE, hardware_acceleration = HwAccel::Always, developer_extras = false, filter_dir = None, download_dir = None, download_ask = false, pdf_inline = true, block_third_party_cookies = true, https_only = true, clear_on_exit = true, unload_after_minutes = DEFAULT_UNLOAD_AFTER_MINUTES, spell_check = true, spell_languages = .to_vec ([.to_string DEFAULT_SPELL_LANGUAGE]), keys = BTreeMap::new (), containers = Vec::new (), search_engines = Vec::new (), default_search = None }
 
 -- The search URL for `query` (already percent-encoded by the caller).
 export search_url : &Settings -> &str -> String
@@ -136,7 +148,7 @@ instance From ConfigError SettingsError
 -- "environment") is for messages; it is never read from the document.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-export data Partial { #[serde(skip)] export origin String, export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<bool>, #[serde(skip)] export filter_dir Option<String>, export download_dir Option<String>, export download_ask Option<bool>, export pdf_inline Option<bool>, export block_third_party_cookies Option<bool>, export https_only Option<bool>, export clear_on_exit Option<bool>, export unload_after_minutes Option<u64>, export spell_check Option<bool>, export spell_languages Option<Vec<String>>, #[serde(default)] export keys Option<BTreeMap<String, Vec<String>>>, #[serde(default)] export containers Option<Vec<ContainerDef>> }
+export data Partial { #[serde(skip)] export origin String, export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<bool>, #[serde(skip)] export filter_dir Option<String>, export download_dir Option<String>, export download_ask Option<bool>, export pdf_inline Option<bool>, export block_third_party_cookies Option<bool>, export https_only Option<bool>, export clear_on_exit Option<bool>, export unload_after_minutes Option<u64>, export spell_check Option<bool>, export spell_languages Option<Vec<String>>, #[serde(default)] export keys Option<BTreeMap<String, Vec<String>>>, #[serde(default)] export containers Option<Vec<ContainerDef>>, #[serde(default)] export search_engines Option<Vec<SearchEngine>>, export default_search Option<String> }
 
 -- A tab container (`[[containers]]`): its name, its sidebar colour and
 -- its proxy (`proxy_of`; none written = the system's, #508).
@@ -144,9 +156,16 @@ export data Partial { #[serde(skip)] export origin String, export homepage Optio
 #[serde(deny_unknown_fields)]
 export data ContainerDef { export name String, export colour String, #[serde(default)] export proxy Option<String> }
 
+-- A search engine (`[[search_engines]]`): its name (the suggestion row
+-- says "Search <name> for …"), the keyword that picks it in the address
+-- bar, and its URL with {query} where the words go.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+export data SearchEngine { export name String, export keyword String, export template String }
+
 -- The environment variables settings read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-export data EnvVars { export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<String>, export filter_dir Option<String>, export download_dir Option<String>, export download_ask Option<String>, export pdf_inline Option<String>, export block_third_party_cookies Option<String>, export https_only Option<String>, export clear_on_exit Option<String>, export unload_after_minutes Option<String>, export spell_check Option<String>, export spell_languages Option<String>, export config_dirs Option<String>, export config_home Option<String>, export home Option<String> }
+export data EnvVars { export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<String>, export filter_dir Option<String>, export download_dir Option<String>, export download_ask Option<String>, export pdf_inline Option<String>, export block_third_party_cookies Option<String>, export https_only Option<String>, export clear_on_exit Option<String>, export unload_after_minutes Option<String>, export spell_check Option<String>, export spell_languages Option<String>, export default_search Option<String>, export config_dirs Option<String>, export config_home Option<String>, export home Option<String> }
 
 -- Pure core
 
@@ -227,7 +246,7 @@ env_partial vars =
     Some raw -> Some ((parse_bool "VWEBBROWSER_SPELL_CHECK" raw)?)
     None -> None
   languages = vars.spell_languages.as_deref () |> .map languages_of |> .filter (\l -> !l.is_empty ())
-  Ok (Partial { origin = .to_string "environment", homepage = vars.homepage.clone (), search_template = vars.search_template.clone (), hardware_acceleration = vars.hardware_acceleration.clone (), developer_extras = extras, filter_dir = vars.filter_dir.clone () |> .filter (\d -> !d.is_empty ()), download_dir = vars.download_dir.clone () |> .filter (\d -> !d.is_empty ()), download_ask = ask, pdf_inline = pdf, block_third_party_cookies = cookies, https_only = https, clear_on_exit = clear, unload_after_minutes = unload, spell_check = spell, spell_languages = languages, keys = None, containers = None })
+  Ok (Partial { origin = .to_string "environment", homepage = vars.homepage.clone (), search_template = vars.search_template.clone (), hardware_acceleration = vars.hardware_acceleration.clone (), developer_extras = extras, filter_dir = vars.filter_dir.clone () |> .filter (\d -> !d.is_empty ()), download_dir = vars.download_dir.clone () |> .filter (\d -> !d.is_empty ()), download_ask = ask, pdf_inline = pdf, block_third_party_cookies = cookies, https_only = https, clear_on_exit = clear, unload_after_minutes = unload, spell_check = spell, spell_languages = languages, keys = None, containers = None, search_engines = None, default_search = vars.default_search.clone () |> .filter (\d -> !d.trim ().is_empty ()) })
 
 -- Each source's fields over the previous, then validation against the
 -- source that set the value.
@@ -236,8 +255,18 @@ resolve layers =
   mut s = defaults ()
   for p in layers
     (check p)?
-    s := Settings { homepage = p.homepage.clone () |> .unwrap_or (s.homepage.clone ()), search_template = p.search_template.clone () |> .unwrap_or (s.search_template.clone ()), hardware_acceleration = (hw_over p s.hardware_acceleration)?, developer_extras = p.developer_extras |> .unwrap_or s.developer_extras, filter_dir = p.filter_dir.clone () |> .or (s.filter_dir.clone ()), download_dir = p.download_dir.clone () |> .or (s.download_dir.clone ()), download_ask = p.download_ask |> .unwrap_or s.download_ask, pdf_inline = p.pdf_inline |> .unwrap_or s.pdf_inline, block_third_party_cookies = p.block_third_party_cookies |> .unwrap_or s.block_third_party_cookies, https_only = p.https_only |> .unwrap_or s.https_only, clear_on_exit = p.clear_on_exit |> .unwrap_or s.clear_on_exit, unload_after_minutes = p.unload_after_minutes |> .unwrap_or s.unload_after_minutes, spell_check = p.spell_check |> .unwrap_or s.spell_check, spell_languages = p.spell_languages.clone () |> .unwrap_or (s.spell_languages.clone ()), keys = merged_keys (&s.keys) (&p.keys), containers = p.containers.clone () |> .unwrap_or (s.containers.clone ()) }
+    s := Settings { homepage = p.homepage.clone () |> .unwrap_or (s.homepage.clone ()), search_template = p.search_template.clone () |> .unwrap_or (s.search_template.clone ()), hardware_acceleration = (hw_over p s.hardware_acceleration)?, developer_extras = p.developer_extras |> .unwrap_or s.developer_extras, filter_dir = p.filter_dir.clone () |> .or (s.filter_dir.clone ()), download_dir = p.download_dir.clone () |> .or (s.download_dir.clone ()), download_ask = p.download_ask |> .unwrap_or s.download_ask, pdf_inline = p.pdf_inline |> .unwrap_or s.pdf_inline, block_third_party_cookies = p.block_third_party_cookies |> .unwrap_or s.block_third_party_cookies, https_only = p.https_only |> .unwrap_or s.https_only, clear_on_exit = p.clear_on_exit |> .unwrap_or s.clear_on_exit, unload_after_minutes = p.unload_after_minutes |> .unwrap_or s.unload_after_minutes, spell_check = p.spell_check |> .unwrap_or s.spell_check, spell_languages = p.spell_languages.clone () |> .unwrap_or (s.spell_languages.clone ()), keys = merged_keys (&s.keys) (&p.keys), containers = p.containers.clone () |> .unwrap_or (s.containers.clone ()), search_engines = merged_engines (&s.search_engines) (&p.search_engines), default_search = p.default_search.clone () |> .or (s.default_search.clone ()) }
+  (check_default (&s))?
   Ok s
+
+-- The default search names an engine in effect.
+check_default : &Settings -> Result<(), SettingsError>
+check_default s = case &s.default_search of
+  Some d -> if (engine_named (&s.search_engines) d).is_some ()
+    Ok (())
+  else
+    Err (SettingsError::Invalid { field = .to_string "default_search", detail = "#{d:?} is not the keyword or the name of a search engine" })
+  None -> Ok (())
 
 -- A source's [keys] over the current ones, per action. Not checked here:
 -- the keymap checks the whole table (keymap.vlt `remap`), and a bad one
@@ -261,6 +290,7 @@ check p =
   (check_download_dir p)?
   (check_languages p)?
   (check_containers p)?
+  (check_engines p)?
   case &p.search_template of
     Some t -> if t.contains QUERY_PLACEHOLDER
       Ok (())
@@ -279,6 +309,13 @@ check_containers : &Partial -> Result<(), SettingsError>
 check_containers p = case &p.containers of
   Some cs -> case container_problem cs of
     Some why -> Err (SettingsError::Invalid { field = .to_string "containers", detail = "#{why} (from #{p.origin})" })
+    None -> Ok (())
+  None -> Ok (())
+
+check_engines : &Partial -> Result<(), SettingsError>
+check_engines p = case &p.search_engines of
+  Some es -> case engine_problem es of
+    Some why -> Err (SettingsError::Invalid { field = .to_string "search_engines", detail = "#{why} (from #{p.origin})" })
     None -> Ok (())
   None -> Ok (())
 
@@ -524,6 +561,97 @@ rust """
           .join(", ")
   }
 
+  /// Whether `keyword` can pick a search engine: one word with no dot,
+  /// colon or slash, so no address or scheme is ever read as a keyword.
+  pub fn is_keyword(keyword: &str) -> bool {
+      !keyword.is_empty() && !keyword.chars().any(|c| c.is_whitespace() || c == '.' || c == ':' || c == '/')
+  }
+
+  /// What is wrong with a search engine list, if anything: an empty name,
+  /// a keyword that is not one word or is listed twice (any case), or a
+  /// template that is not an http(s) URL with the query placeholder.
+  pub fn engine_problem(engines: &[SearchEngine]) -> Option<String> {
+      let mut seen = std::collections::BTreeSet::new();
+      for e in engines {
+          if e.name.trim().is_empty() {
+              return Some(format!("search engine {:?} needs a name", e.keyword));
+          }
+          if !is_keyword(&e.keyword) {
+              return Some(format!("search engine {:?} has keyword {:?}; use one word without a dot, colon or slash", e.name, e.keyword));
+          }
+          if !seen.insert(e.keyword.to_ascii_lowercase()) {
+              return Some(format!("keyword {:?} is used twice", e.keyword));
+          }
+          let lower = e.template.trim().to_ascii_lowercase();
+          if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+              return Some(format!("search engine {:?} has template {:?}; it must be an http or https address", e.name, e.template));
+          }
+          if !e.template.contains(QUERY_PLACEHOLDER) {
+              return Some(format!("search engine {:?} has template {:?} with no {} placeholder", e.name, e.template, QUERY_PLACEHOLDER));
+          }
+      }
+      None
+  }
+
+  /// A source's engines over the ones in effect: one with a keyword in
+  /// effect (any case) replaces it in place, a new one is added at the end.
+  pub fn merged_engines(was: &[SearchEngine], over: &Option<Vec<SearchEngine>>) -> Vec<SearchEngine> {
+      let mut out = was.to_vec();
+      for e in over.iter().flatten() {
+          match out.iter_mut().find(|o| o.keyword.eq_ignore_ascii_case(&e.keyword)) {
+              Some(o) => *o = e.clone(),
+              None => out.push(e.clone()),
+          }
+      }
+      out
+  }
+
+  /// The engine `wanted` names: by keyword first, then by name (any case).
+  pub fn engine_named<'a>(engines: &'a [SearchEngine], wanted: &str) -> Option<&'a SearchEngine> {
+      let w = wanted.trim();
+      engines.iter().find(|e| e.keyword.eq_ignore_ascii_case(w)).or_else(|| engines.iter().find(|e| e.name.trim().eq_ignore_ascii_case(w)))
+  }
+
+  /// The template plain words are searched with: the `default_search`
+  /// engine's, else `search_template`.
+  pub fn default_template(s: &Settings) -> String {
+      default_engine(s).map_or_else(|| s.search_template.clone(), |e| e.template.clone())
+  }
+
+  /// The default search's engine: the one `default_search` names, else the
+  /// one whose template is `search_template` (e.g. SearXNG, seeded by the
+  /// NixOS feature with the same template); None for an unnamed template.
+  pub fn default_engine(s: &Settings) -> Option<&SearchEngine> {
+      match s.default_search.as_deref() {
+          Some(d) => engine_named(&s.search_engines, d),
+          None => s.search_engines.iter().find(|e| e.template == s.search_template),
+      }
+  }
+
+  /// An engine list as a form field writes it: `keyword Name=template`
+  /// entries separated by commas ("wp Wikipedia=https://en.wikipedia.org/w/index.php?search={query}").
+  pub fn engines_of(raw: &str) -> Result<Vec<SearchEngine>, String> {
+      raw.split(',')
+          .map(str::trim)
+          .filter(|e| !e.is_empty())
+          .map(|e| {
+              let (head, template) = e.split_once('=').ok_or_else(|| format!("{e:?} has no template; write keyword Name=https://…"))?;
+              let mut words = head.split_whitespace();
+              let keyword = words.next().unwrap_or_default().to_string();
+              let name = words.collect::<Vec<_>>().join(" ");
+              if name.is_empty() {
+                  return Err(format!("{e:?} has no name; write keyword Name=https://…"));
+              }
+              Ok(SearchEngine { name, keyword, template: template.trim().to_string() })
+          })
+          .collect()
+  }
+
+  /// `engines` as the form field shows them (engines_of's input).
+  pub fn engines_text(engines: &[SearchEngine]) -> String {
+      engines.iter().map(|e| format!("{} {}={}", e.keyword, e.name, e.template)).collect::<Vec<_>>().join(", ")
+  }
+
   /// A language list as written in a variable or a form field: names split
   /// on commas and white space.
   pub fn languages_of(raw: &str) -> Vec<String> {
@@ -565,6 +693,7 @@ rust """
           unload_after_minutes: var("VWEBBROWSER_UNLOAD_AFTER_MINUTES"),
           spell_check: var("VWEBBROWSER_SPELL_CHECK"),
           spell_languages: var("VWEBBROWSER_SPELL_LANGUAGES"),
+          default_search: var("VWEBBROWSER_DEFAULT_SEARCH"),
           config_dirs: var("XDG_CONFIG_DIRS"),
           config_home: var("XDG_CONFIG_HOME"),
           home: var("HOME"),
@@ -602,15 +731,16 @@ env_config : Config<EnvVars>
 env_config =
   base = Config::all ((Config::optional_string "VWEBBROWSER_HOMEPAGE", Config::optional_string "VWEBBROWSER_SEARCH_TEMPLATE", Config::optional_string "VWEBBROWSER_HARDWARE_ACCELERATION", Config::optional_string "VWEBBROWSER_DEVELOPER_EXTRAS", Config::optional_string "VWEBBROWSER_FILTER_DIR", Config::optional_string "XDG_CONFIG_DIRS", Config::optional_string "XDG_CONFIG_HOME", Config::optional_string "HOME"))
   downloads = Config::all ((Config::optional_string "VWEBBROWSER_DOWNLOAD_DIR", Config::optional_string "VWEBBROWSER_DOWNLOAD_ASK", Config::optional_string "VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES", Config::optional_string "VWEBBROWSER_HTTPS_ONLY", Config::optional_string "VWEBBROWSER_CLEAR_ON_EXIT", Config::optional_string "VWEBBROWSER_UNLOAD_AFTER_MINUTES", Config::optional_string "VWEBBROWSER_SPELL_CHECK", Config::optional_string "VWEBBROWSER_SPELL_LANGUAGES", Config::optional_string "VWEBBROWSER_PDF_INLINE"))
-  Config::all ((base, downloads)) |> .map env_vars_of
+  Config::all ((base, downloads, Config::optional_string "VWEBBROWSER_DEFAULT_SEARCH")) |> .map env_vars_of
 
 -- The download, cookie, privacy, memory, spelling and PDF variables, in env_config's order.
 type MoreTuple = (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)
 
-env_vars_of : (EnvTuple, MoreTuple) -> EnvVars
+-- The last one is VWEBBROWSER_DEFAULT_SEARCH (both tuples are full).
+env_vars_of : (EnvTuple, MoreTuple, Option<String>) -> EnvVars
 env_vars_of fields =
-  ((homepage, search_template, hardware_acceleration, developer_extras, filter_dir, config_dirs, config_home, home), (download_dir, download_ask, block_third_party_cookies, https_only, clear_on_exit, unload_after_minutes, spell_check, spell_languages, pdf_inline)) = fields
-  EnvVars { homepage, search_template, hardware_acceleration, developer_extras, filter_dir, download_dir, download_ask, block_third_party_cookies, https_only, clear_on_exit, unload_after_minutes, spell_check, spell_languages, pdf_inline, config_dirs, config_home, home }
+  ((homepage, search_template, hardware_acceleration, developer_extras, filter_dir, config_dirs, config_home, home), (download_dir, download_ask, block_third_party_cookies, https_only, clear_on_exit, unload_after_minutes, spell_check, spell_languages, pdf_inline), default_search) = fields
+  EnvVars { homepage, search_template, hardware_acceleration, developer_extras, filter_dir, download_dir, download_ask, block_third_party_cookies, https_only, clear_on_exit, unload_after_minutes, spell_check, spell_languages, default_search, pdf_inline, config_dirs, config_home, home }
 
 -- Every file, read in path order, then the merge. Blocking reads: the one
 -- effect that touches files.
@@ -728,6 +858,8 @@ env_with pairs =
       v.spell_check := val
     else if k == "VWEBBROWSER_SPELL_LANGUAGES"
       v.spell_languages := val
+    else if k == "VWEBBROWSER_DEFAULT_SEARCH"
+      v.default_search := val
     else
       v.developer_extras := val
   v
@@ -821,7 +953,7 @@ test "the Settings layer, built from injected env and files, provides the merged
   files = files_of (.to_vec ([("/etc/xdg/vwebbrowser/config.toml", "search_template = \"http://localhost:4001/search?q={query}\"\n"), ("/cfg/vwebbrowser/config.toml", "homepage = \"https://start.example\"\n")]))
   program = current () : Effect<Settings, SettingsError, SettingsEnv>
   exit = run_test (program.provide_layer (layer_from vars files))
-  expected = Settings { homepage = .to_string "https://start.example", search_template = .to_string "http://localhost:4001/search?q={query}", hardware_acceleration = HwAccel::Always, developer_extras = true, filter_dir = None, download_dir = None, download_ask = false, pdf_inline = true, block_third_party_cookies = true, https_only = true, clear_on_exit = true, unload_after_minutes = 30, spell_check = true, spell_languages = .to_vec ([.to_string "en_US"]), keys = BTreeMap::new (), containers = Vec::new () }
+  expected = Settings { homepage = .to_string "https://start.example", search_template = .to_string "http://localhost:4001/search?q={query}", hardware_acceleration = HwAccel::Always, developer_extras = true, filter_dir = None, download_dir = None, download_ask = false, pdf_inline = true, block_third_party_cookies = true, https_only = true, clear_on_exit = true, unload_after_minutes = 30, spell_check = true, spell_languages = .to_vec ([.to_string "en_US"]), keys = BTreeMap::new (), containers = Vec::new (), search_engines = Vec::new (), default_search = None }
   assert_exit_success (&exit) (&expected)
 
 test "the Settings layer fails with the typed error when a file is malformed"
@@ -974,3 +1106,47 @@ test "pdf_inline: on by default; a file turns it off, the environment over the f
   assert! \-> e.pdf_inline
   bad = resolve_with (env_with (.to_vec ([("VWEBBROWSER_PDF_INLINE", "sometimes")]))) (Vec::new ())
   assert! \-> matches!(&bad, Err(SettingsError::Invalid { field, .. }) if field == "VWEBBROWSER_PDF_INLINE")
+
+#[cfg(test)]
+engine : &str -> &str -> &str -> SearchEngine
+engine name keyword template = SearchEngine { name = .to_string name, keyword = .to_string keyword, template = .to_string template }
+
+test "search engines: none by default; a later source's engines merge over the earlier ones by keyword"
+  assert! \-> defaults ().search_engines.is_empty ()
+  system = "[[search_engines]]\nname = \"DuckDuckGo\"\nkeyword = \"ddg\"\ntemplate = \"https://duckduckgo.com/?q={query}\"\n\n[[search_engines]]\nname = \"Wikipedia\"\nkeyword = \"wp\"\ntemplate = \"https://en.wikipedia.org/w/index.php?search={query}\"\n"
+  user = "[[search_engines]]\nname = \"Wikipedia (de)\"\nkeyword = \"WP\"\ntemplate = \"https://de.wikipedia.org/w/index.php?search={query}\"\n\n[[search_engines]]\nname = \"Crates\"\nkeyword = \"cr\"\ntemplate = \"https://crates.io/search?q={query}\"\n"
+  s = resolve_with (env_with (.to_vec ([("HOME", "/h"), ("XDG_CONFIG_DIRS", "/etc/xdg")]))) (.to_vec ([("/etc/xdg/vwebbrowser/config.toml", system), ("/h/.config/vwebbrowser/config.toml", user)])) |> .unwrap
+  want = .to_vec ([engine "DuckDuckGo" "ddg" "https://duckduckgo.com/?q={query}", engine "Wikipedia (de)" "WP" "https://de.wikipedia.org/w/index.php?search={query}", engine "Crates" "cr" "https://crates.io/search?q={query}"])
+  assert_eq! \-> s.search_engines \-> want
+
+test "search engines: duplicate keywords, a dotted keyword, a template without {query} or not http(s) are Invalid"
+  for bad in ["[[search_engines]]\nname = \"A\"\nkeyword = \"a\"\ntemplate = \"https://a.test/?q={query}\"\n\n[[search_engines]]\nname = \"B\"\nkeyword = \"A\"\ntemplate = \"https://b.test/?q={query}\"\n", "[[search_engines]]\nname = \"A\"\nkeyword = \"a.b\"\ntemplate = \"https://a.test/?q={query}\"\n", "[[search_engines]]\nname = \"A\"\nkeyword = \"a\"\ntemplate = \"https://a.test/?q=\"\n", "[[search_engines]]\nname = \"A\"\nkeyword = \"a\"\ntemplate = \"javascript:{query}\"\n", "[[search_engines]]\nname = \" \"\nkeyword = \"a\"\ntemplate = \"https://a.test/?q={query}\"\n", "[[search_engines]]\nname = \"A\"\nkeyword = \"a b\"\ntemplate = \"https://a.test/?q={query}\"\n"]
+    r = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", bad)]))
+    assert! \-> matches!(&r, Err(SettingsError::Invalid { field, .. }) if field == "search_engines") \-> "#{bad} resolved"
+  assert! \-> parse_file "/c.toml" "[[search_engines]]\nname = \"A\"\nkeyword = \"a\"\n" |> .is_err
+
+test "default_search names an engine by keyword or name; unset, search_template is the default; an unknown one is Invalid"
+  file = "search_template = \"https://t.test/?q={query}\"\n\n[[search_engines]]\nname = \"Wikipedia\"\nkeyword = \"wp\"\ntemplate = \"https://w.test/?s={query}\"\n\n[[search_engines]]\nname = \"Plain\"\nkeyword = \"pl\"\ntemplate = \"https://t.test/?q={query}\"\n"
+  path = "/h/.config/vwebbrowser/config.toml"
+  unset = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([(path, file)])) |> .unwrap
+  plain = "https://t.test/?q={query}"
+  assert_eq! \-> default_template (&unset) \-> plain
+  assert_eq! \-> default_engine (&unset) |> .map (\e -> e.name.clone ()) \-> Some (.to_string "Plain")
+  by_name = resolve_with (env_with (.to_vec ([("HOME", "/h"), ("VWEBBROWSER_DEFAULT_SEARCH", "wikipedia")]))) (.to_vec ([(path, file)])) |> .unwrap
+  wiki = "https://w.test/?s={query}"
+  assert_eq! \-> default_template (&by_name) \-> wiki
+  with_key = "default_search = \"WP\"\n#{file}"
+  by_key = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([(path, with_key.as_str ())])) |> .unwrap
+  assert_eq! \-> default_engine (&by_key) |> .map (\e -> e.keyword.clone ()) \-> Some (.to_string "wp")
+  bad = resolve_with (env_with (.to_vec ([("HOME", "/h"), ("VWEBBROWSER_DEFAULT_SEARCH", "nope")]))) (.to_vec ([(path, file)]))
+  assert! \-> matches!(&bad, Err(SettingsError::Invalid { field, .. }) if field == "default_search") \-> "#{bad:?}"
+  assert_eq! \-> default_engine (&(defaults ())) \-> None
+
+test "the engine form field round-trips, and a malformed entry is refused"
+  raw = "wp Wikipedia (en)=https://w.test/?s={query}&x=1, ddg DuckDuckGo=https://duckduckgo.com/?q={query}"
+  es = engines_of raw |> .unwrap
+  assert_eq! \-> es[0] \-> engine "Wikipedia (en)" "wp" "https://w.test/?s={query}&x=1"
+  assert_eq! \-> engines_text (&es) \-> raw
+  assert! \-> engines_of "wp=https://w.test/?s={query}" |> .is_err
+  assert! \-> engines_of "wp Wikipedia" |> .is_err
+  assert_eq! \-> engines_of " , " \-> Ok (Vec::new ())
