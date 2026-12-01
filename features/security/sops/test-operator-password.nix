@@ -96,7 +96,7 @@ in
         # The host's own secrets are encrypted to its real host key, which the VM does not
         # have; they would fail to decrypt and fail their consumers, for no reason of this test's.
         features.security.sops.canary.enable = lib.mkForce false;
-        features.monitoring.grafana.sopsSecretKey.enable = lib.mkForce false;
+        features.monitoring.grafana.enable = lib.mkForce false;
 
         features.security.sops.operatorPassword = {
           enable = true;
