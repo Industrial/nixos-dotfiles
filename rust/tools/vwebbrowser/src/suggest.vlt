@@ -22,12 +22,19 @@
 -- store answers the visit counts per age bucket; `frecency` weighs them.
 --
 -- An address already open in another tab is offered as "switch to tab".
+--
+-- The search entry names its engine ("Search Wikipedia for …"): the
+-- keyword's engine for `<keyword> <words>` (omnibox.vlt `keyword_search`),
+-- else the default search's (settings.vlt `default_engine`; unnamed when
+-- search_template is no listed engine's). Nothing is sent to any engine
+-- while typing: the entry is only the URL the omnibox would load.
 
 import std::sync::Arc
 import std::sync::atomic::AtomicU64
 import id_effect::{Effect, HNil, Queue, effect, fail, succeed, suspend}
 import id_effect_sql::{SqlRow, SqlValue}
 import crate::bookmarks::Bookmark
+import crate::settings::Settings
 import crate::state::{State, StateEnv, StateError}
 import crate::ui::{Suggestion, SuggestionKind, TabId, UiCmd}
 
@@ -151,21 +158,31 @@ kind_of c open current =
         SuggestionKind::History
 
 -- The search entry for `q` (None for no text or a template without its
--- placeholder): the template's URL for it, which the omnibox loads as is.
-export search_entry : &str -> &str -> Option<Suggestion>
-search_entry q template =
+-- placeholder): the template's URL for it, which the omnibox loads as is,
+-- titled with the words and naming the engine ("" for an unnamed one).
+export search_entry : &str -> &str -> &str -> Option<Suggestion>
+search_entry q template engine =
   wanted = q.trim ()
   if wanted.is_empty () || !template.contains crate::omnibox::PLACEHOLDER
     None
   else
-    Some (Suggestion { title = wanted.to_string (), url = template.replace crate::omnibox::PLACEHOLDER (&(crate::omnibox::percent_encode wanted)), kind = SuggestionKind::Search })
+    Some (Suggestion { title = wanted.to_string (), url = template.replace crate::omnibox::PLACEHOLDER (&(crate::omnibox::percent_encode wanted)), kind = SuggestionKind::Search (.to_string engine) })
+
+-- The search entry under the settings: `<keyword> <words>` is that
+-- engine's search for the words, anything else the default search's.
+export search_for : &str -> &Settings -> Option<Suggestion>
+search_for q settings = case crate::omnibox::keyword_search q (&settings.search_engines) of
+  Some (e, words) -> search_entry (&words) (&e.template) (&e.name)
+  None ->
+    name = crate::settings::default_engine settings |> .map (\e -> e.name.clone ()) |> .unwrap_or_default
+    search_entry q (&(crate::settings::default_template settings)) (&name)
 
 -- The dropdown for `q` in `current`: the ranked candidates, then the search.
 -- `open` is every open tab and its address.
-export suggestions : &[Candidate] -> &[(TabId, String)] -> TabId -> &str -> &str -> Vec<Suggestion>
-suggestions ranked_ open current q template =
+export suggestions : &[Candidate] -> &[(TabId, String)] -> TabId -> &str -> &Settings -> Vec<Suggestion>
+suggestions ranked_ open current q settings =
   mut out = ranked_ |> .iter |> .map (\c -> Suggestion { title = c.title.clone (), url = c.url.clone (), kind = kind_of c open current }) |> .collect : Vec<Suggestion>
-  out.extend (search_entry q template)
+  out.extend (search_for q settings)
   out
 
 -- The seq guard: the answer for the edit `seq` of `tab`, unless a newer edit
@@ -297,12 +314,22 @@ test "bookmarks join their visited address or come in unvisited"
 test "the dropdown: switch to another tab showing the address, bookmark or history, then the search last"
   cs = .to_vec ([cand "https://a.test/" "A" (.to_vec ([1])) false, cand "https://b.test/" "B" (Vec::new ()) true, cand "https://c.test/" "C" (.to_vec ([1])) false])
   open = .to_vec ([(tab 1, .to_string "https://c.test/"), (tab 2, .to_string "https://a.test/")])
-  got = suggestions (&cs) (&open) (tab 1) " a b " "https://s.test/?q={query}"
+  settings = Settings { search_template = .to_string "https://s.test/?q={query}", ...crate::settings::defaults () }
+  got = suggestions (&cs) (&open) (tab 1) " a b " (&settings)
   kinds = got |> .iter |> .map (\s -> s.kind.clone ()) |> .collect : Vec<SuggestionKind>
-  assert_eq! \-> kinds \-> .to_vec ([SuggestionKind::Switch (tab 2), SuggestionKind::Bookmark, SuggestionKind::History, SuggestionKind::Search])
-  assert_eq! \-> got[3] \-> Suggestion { title = .to_string "a b", url = .to_string "https://s.test/?q=a%20b", kind = SuggestionKind::Search }
-  assert_eq! \-> search_entry "" "https://s.test/?q={query}" \-> None
-  assert_eq! \-> search_entry "x" "https://s.test/" \-> None
+  assert_eq! \-> kinds \-> .to_vec ([SuggestionKind::Switch (tab 2), SuggestionKind::Bookmark, SuggestionKind::History, SuggestionKind::Search (String::new ())])
+  assert_eq! \-> got[3] \-> Suggestion { title = .to_string "a b", url = .to_string "https://s.test/?q=a%20b", kind = SuggestionKind::Search (String::new ()) }
+  assert_eq! \-> search_entry "" "https://s.test/?q={query}" "" \-> None
+  assert_eq! \-> search_entry "x" "https://s.test/" "" \-> None
+
+test "the search entry: a keyword names its engine and searches the words; otherwise the default engine, by name"
+  wp = crate::settings::SearchEngine { name = .to_string "Wikipedia", keyword = .to_string "wp", template = .to_string "https://w.test/?s={query}" }
+  sx = crate::settings::SearchEngine { name = .to_string "SearXNG", keyword = .to_string "sx", template = .to_string "http://localhost:4001/search?q={query}" }
+  settings = Settings { search_template = sx.template.clone (), search_engines = .to_vec ([wp, sx]), ...crate::settings::defaults () }
+  assert_eq! \-> search_for "wp rust book" (&settings) \-> Some (Suggestion { title = .to_string "rust book", url = .to_string "https://w.test/?s=rust%20book", kind = SuggestionKind::Search (.to_string "Wikipedia") })
+  assert_eq! \-> search_for "rust" (&settings) \-> Some (Suggestion { title = .to_string "rust", url = .to_string "http://localhost:4001/search?q=rust", kind = SuggestionKind::Search (.to_string "SearXNG") })
+  chosen = Settings { default_search = Some (.to_string "wp"), ...settings.clone () }
+  assert_eq! \-> search_for "wp" (&chosen) |> .map (\s -> s.url) \-> Some (.to_string "https://w.test/?s=wp")
 
 test "the seq guard: only the newest edit's answer is sent"
   items = .to_vec ([Suggestion { title = .to_string "x", url = .to_string "https://x.test/", kind = SuggestionKind::History }])

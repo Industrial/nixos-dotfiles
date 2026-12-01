@@ -1411,7 +1411,7 @@ address id input =
     let settings = ~live_settings();
     let st = ~now();
     let info = info_of(&st, id)?;
-    let target = crate::omnibox::classify(&input, &settings.search_template);
+    let target = crate::omnibox::classify_for(&input, &settings);
     ~entered(id, info.uri, target)
 
 entered : TabId -> String -> Result<Target, OmniboxError> -> Effect<Flow, TabsError, TabsEnv>
@@ -1458,7 +1458,7 @@ suggested t =
     let st = ~now();
     let tabs = ~Tabs;
     let latest = tabs.typed.latest.load(Ordering::SeqCst);
-    let items = crate::suggest::suggestions(&found, &open_uris(&st), t.tab, &t.text, &settings.search_template);
+    let items = crate::suggest::suggestions(&found, &open_uris(&st), t.tab, &t.text, &settings);
     ~answered(crate::suggest::answer(latest, t.tab, t.seq, items))
 
 answered : Option<UiCmd> -> Effect<(), TabsError, TabsEnv>
@@ -3038,7 +3038,7 @@ remote_open urls new_window =
     let st = ~now();
     let settings = ~live_settings();
     let w = ~remote_window(st, new_window);
-    let inputs = remote_inputs(urls, &settings.homepage, &settings.search_template);
+    let inputs = remote_inputs(urls, &settings);
     let n = inputs.len();
     ~Stream::from_iterable(inputs).run_for_each_effect(remote_tab);
     ~crate::log::info::<TabsError>(format!("remote open: {} tab(s) in window {}", n, w.id));
@@ -3063,16 +3063,16 @@ opened_window st private =
     ~crate::log::info::<TabsError>(format!("window {} opened{}", w.id, if private { " (private)" } else { "" }));
     w
 
--- One (address, homepage, search template) per tab to open; no addresses
+-- One (address, homepage, settings for its search) per tab to open; no addresses
 -- is one homepage tab.
-export remote_inputs : Vec<String> -> &str -> &str -> Vec<(Option<String>, String, String)>
-remote_inputs urls homepage template =
+export remote_inputs : Vec<String> -> &Settings -> Vec<(Option<String>, String, Settings)>
+remote_inputs urls settings =
   if urls.is_empty ()
-    .to_vec ([(None, .to_string homepage, .to_string template)])
+    .to_vec ([(None, settings.homepage.clone (), settings.clone ())])
   else
-    urls |> .into_iter |> .map (\u -> (Some u, .to_string homepage, .to_string template)) |> .collect
+    urls |> .into_iter |> .map (\u -> (Some u, settings.homepage.clone (), settings.clone ())) |> .collect
 
-remote_tab : (Option<String>, String, String) -> Effect<(), TabsError, TabsEnv>
+remote_tab : (Option<String>, String, Settings) -> Effect<(), TabsError, TabsEnv>
 remote_tab input = (first_url input.0 input.1 input.2).flat_map (\url -> open_top url) |> .map (\_ -> ())
 -- Ctrl+N / Ctrl+Shift+N: a new window (`private`: its tabs on the private
 -- session, nothing of it saved or recorded), the homepage in its first tab
@@ -3253,12 +3253,12 @@ start argv =
     ~user_content_started();
     ~downloads_loaded();
     let restored = ~restore(argv.is_none());
-    ~first_tab(argv, restored, settings.homepage.clone(), settings.search_template.clone());
+    ~first_tab(argv, restored, settings.homepage.clone(), settings.clone());
     ()
 
 -- The first tab: none when a session was restored and there is no address
 -- on the command line; else that address (or the homepage), selected.
-first_tab : Option<String> -> bool -> String -> String -> Effect<Flow, TabsError, TabsEnv>
+first_tab : Option<String> -> bool -> String -> Settings -> Effect<Flow, TabsError, TabsEnv>
 first_tab argv restored homepage template =
   if restored && argv.is_none ()
     succeed Flow::Continue
@@ -3304,10 +3304,10 @@ session_noted outcome = case outcome of
   Ok tabs -> succeed tabs
   Err e -> (warn_on ("session: #{e}; starting without the saved tabs")).map (\_ -> Vec::new ())
 
-first_url : Option<String> -> String -> String -> Effect<String, TabsError, TabsEnv>
-first_url argv homepage template = case argv of
+first_url : Option<String> -> String -> Settings -> Effect<String, TabsError, TabsEnv>
+first_url argv homepage settings = case argv of
   None -> succeed homepage
-  Some input -> classified homepage (crate::omnibox::classify (&input) (&template))
+  Some input -> classified homepage (crate::omnibox::classify_for (&input) (&settings))
 
 classified : String -> Result<Target, OmniboxError> -> Effect<String, TabsError, TabsEnv>
 classified homepage target = case target of

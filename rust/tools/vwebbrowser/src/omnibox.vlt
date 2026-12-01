@@ -5,6 +5,10 @@
 --
 -- The rules, in order, on the trimmed input:
 --   1. empty: `Empty`.
+--   1a. (classify_with / classify_for) a first word that is a search
+--      engine's keyword (any case), a space and more words: that engine's
+--      search for the words. A keyword never holds a dot, colon or slash
+--      (settings.vlt checks), so an address never reads as one.
 --   2. a scheme: `https`, `http`, `file`, `about` and `vwb` (the browser's own
 --      pages, pages.vlt) load as typed; every
 --      other scheme (`javascript:`, `data:`, `mailto:`, `vwb-action:`, …) is
@@ -23,6 +27,8 @@
 -- is NOT one or more digits followed by the end or by `/`, `?` or `#`.
 -- So `localhost:8080`, `example.org:443/x` are addresses; `mailto:a@b.org`
 -- and `foo:bar` are schemes, and refused: an unknown scheme is never loaded.
+
+import crate::settings::{SearchEngine, Settings, default_template}
 
 -- The placeholder a search template must contain.
 export const PLACEHOLDER : &str = "{query}"
@@ -68,6 +74,34 @@ classify input search_template =
         case address s of
           Some url -> Ok (Target::Load url)
           None -> Ok (Target::Load (search_template.replace PLACEHOLDER (&(percent_encode s))))
+
+-- `classify` with search keywords: `<keyword> <words>` searches that
+-- engine for the words (its template must hold `{query}` too).
+export classify_with : &str -> &str -> &[SearchEngine] -> Result<Target, OmniboxError>
+classify_with input search_template engines = case keyword_search input engines of
+  Some (e, words) ->
+    if e.template.contains PLACEHOLDER
+      Ok (Target::Load (e.template.replace PLACEHOLDER (&(percent_encode (&words)))))
+    else
+      Err OmniboxError::BadTemplate
+  None -> classify input search_template
+
+-- The address bar under the settings: their engines, and their default
+-- search (`default_search`, else `search_template`).
+export classify_for : &str -> &Settings -> Result<Target, OmniboxError>
+classify_for input settings = classify_with input (&(default_template settings)) (&settings.search_engines)
+
+-- The engine a `<keyword> <words>` input picks, and the words; None when
+-- the first word is no keyword, holds a dot, or nothing follows it.
+export keyword_search : &str -> &[SearchEngine] -> Option<(SearchEngine, String)>
+keyword_search input engines = case input.trim ().split_once ' ' of
+  Some (word, rest) ->
+    words = rest.trim ()
+    if words.is_empty () || word.contains '.'
+      None
+    else
+      engines.iter () |> .find (\e -> e.keyword.eq_ignore_ascii_case word) |> .map (\e -> (e.clone (), .to_string words))
+  None -> None
 
 -- Schemes loaded as typed.
 allowed : &str -> bool
@@ -281,3 +315,100 @@ test "errors read as sentences"
   want = "the search template has no {query} placeholder"
   assert_eq! \-> OmniboxError::BadTemplate.to_string () \-> want
   assert_eq! \-> (OmniboxError::Refused (.to_string "data")).to_string () \-> "refusing to load a data: URL"
+
+#[cfg(test)]
+fixture_engines : Vec<SearchEngine>
+fixture_engines = .to_vec ([SearchEngine { name = .to_string "Wikipedia", keyword = .to_string "wp", template = .to_string "https://en.wikipedia.org/w/index.php?search={query}" }, SearchEngine { name = .to_string "DuckDuckGo", keyword = .to_string "ddg", template = .to_string DDG }, SearchEngine { name = .to_string "Localhost", keyword = .to_string "localhost", template = .to_string LOCAL_SEARCH }])
+
+#[cfg(test)]
+wp : &str -> Result<Target, OmniboxError>
+wp encoded = Ok (Target::Load (.to_string "https://en.wikipedia.org/w/index.php?search=#{encoded}"))
+
+-- Keywords against hosts and plain searches, with the local search as the
+-- default: each row is (input, where it leads).
+#[cfg(test)]
+test "the keyword table: a keyword and words is that engine; hosts, URLs and lone words are not"
+  rows = .to_vec ([
+    ("wp foo", wp "foo"),
+    ("WP foo bar", wp "foo%20bar"),
+    ("  wp   rust book  ", wp "rust%20book"),
+    ("wp example.org", wp "example.org"),
+    ("ddg rust", search "rust"),
+    ("wp", local "wp"),
+    ("wp ", local "wp"),
+    ("wpx foo", local "wpx%20foo"),
+    ("foo wp", local "foo%20wp"),
+    ("wp.org", load "https://wp.org"),
+    ("wp.org foo", local "wp.org%20foo"),
+    ("wp:foo", refused_as "wp"),
+    ("localhost", load "http://localhost"),
+    ("localhost:8080", load "http://localhost:8080"),
+    ("localhost foo", Ok (Target::Load (.to_string "http://localhost:4001/search?q=foo"))),
+    ("https://wp.example/", load "https://wp.example/"),
+    ("example.org", load "https://example.org"),
+    ("plain words", local "plain%20words"),
+    ("", Err OmniboxError::Empty)
+  ])
+  for row in rows
+    assert_eq! \-> (row.0, classify_with row.0 LOCAL_SEARCH (&(fixture_engines ()))) \-> (row.0, row.1)
+
+test "an engine whose template lost its placeholder is BadTemplate, not a load"
+  broken = .to_vec ([SearchEngine { name = .to_string "B", keyword = .to_string "b", template = .to_string "https://b.test/" }])
+  assert_eq! \-> classify_with "b x" DDG (&broken) \-> Err OmniboxError::BadTemplate
+  assert_eq! \-> classify_with "c x" DDG (&broken) \-> search "c%20x"
+
+test "classify_for searches the default_search engine, else search_template"
+  base = crate::settings::Settings { search_engines = fixture_engines (), ...crate::settings::defaults () }
+  assert_eq! \-> classify_for "rust" (&base) \-> search "rust"
+  chosen = crate::settings::Settings { default_search = Some (.to_string "Wikipedia"), ...base.clone () }
+  assert_eq! \-> classify_for "rust" (&chosen) \-> wp "rust"
+  assert_eq! \-> classify_for "ddg rust" (&chosen) \-> search "rust"
+
+#[cfg(test)]
+lcg : u64 -> u64
+lcg s = s |> .wrapping_mul 6364136223846793005 |> .wrapping_add 1442695040888963407
+
+#[cfg(test)]
+below : u64 -> usize -> usize
+below r n =
+  m = u64::try_from n |> .unwrap_or 1
+  usize::try_from (r % m) |> .unwrap_or 0
+
+#[cfg(test)]
+local : &str -> Result<Target, OmniboxError>
+local encoded = Ok (Target::Load (LOCAL_SEARCH.replace PLACEHOLDER encoded))
+
+#[cfg(test)]
+word_of : u64 -> String
+word_of seed =
+  alphabet = .to_vec (['a', 'b', 'z', '0', '7', '-', '.', 'W', 'P', 'é'])
+  mut s = seed
+  mut out = String::new ()
+  len = 1 + below (seed >> 59) 32
+  for _ in 0 .. len
+    s := lcg s
+    out.push (alphabet[below (s >> 33) 10])
+  out
+
+test "property: a keyword then words is always that engine's search; a dotted first word never is (seeded LCG, 2000 cases)"
+  es = fixture_engines ()
+  mut s = 99
+  for _ in 0 .. 2000
+    s := lcg s
+    first = word_of s
+    s := lcg s
+    second = word_of s
+    input = "#{first} #{second}"
+    picked = keyword_search (&input) (&es)
+    is_keyword = es.iter () |> .any (\e -> e.keyword.eq_ignore_ascii_case (&first))
+    if first.contains '.'
+      assert! \-> picked.is_none () \-> "#{input:?} picked an engine"
+    else if is_keyword
+      assert_eq! \-> picked.map (\p -> p.1) \-> Some (second.clone ())
+    else
+      assert! \-> picked.is_none () \-> "#{input:?} picked an engine"
+    s := lcg s
+    kw = es[below s 3].clone ()
+    typed = "#{kw.keyword} #{second}"
+    want = kw.template.replace PLACEHOLDER (&(percent_encode (&second)))
+    assert_eq! \-> classify_with (&typed) DDG (&es) \-> Ok (Target::Load want)

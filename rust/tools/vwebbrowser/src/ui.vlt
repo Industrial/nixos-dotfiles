@@ -80,12 +80,13 @@ export data FolderChoice { export id u64, export name String }
 
 -- What choosing an address-bar suggestion does (suggest.vlt): load a
 -- visited or bookmarked address, switch to the open tab showing it, or run
--- the search (its `url` is the search URL).
+-- the search (its `url` is the search URL; the engine's name, "" for an
+-- unnamed search template).
 export data SuggestionKind
   = History
   | Bookmark
   | Switch TabId
-  | Search
+  | Search String
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- One row of the address bar's dropdown.

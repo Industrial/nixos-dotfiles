@@ -229,9 +229,13 @@ pub(super) fn labels(item: &Suggestion) -> (String, String) {
     } else {
         item.title.clone()
     };
-    match item.kind {
-        SuggestionKind::Search => (
+    match &item.kind {
+        SuggestionKind::Search(engine) if engine.is_empty() => (
             format!("Search for \u{201c}{}\u{201d}", item.title),
+            String::new(),
+        ),
+        SuggestionKind::Search(engine) => (
+            format!("Search {engine} for \u{201c}{}\u{201d}", item.title),
             String::new(),
         ),
         SuggestionKind::Switch(_) => (name, format!("Switch to tab \u{b7} {}", item.url)),
@@ -304,7 +308,7 @@ mod tests {
         let search = Suggestion {
             title: "exa".to_string(),
             url: "https://s.test/?q=exa".to_string(),
-            kind: SuggestionKind::Search,
+            kind: SuggestionKind::Search(String::new()),
         };
         assert_eq!(
             event_for(tab, &search),
@@ -323,8 +327,16 @@ mod tests {
             ("https://a.test/".to_string(), "https://a.test/".to_string())
         );
         assert_eq!(
-            labels(&item(SuggestionKind::Search, "exa")).0,
+            labels(&item(SuggestionKind::Search(String::new()), "exa")).0,
             "Search for \u{201c}exa\u{201d}"
+        );
+        assert_eq!(
+            labels(&item(
+                SuggestionKind::Search("Wikipedia".to_string()),
+                "exa"
+            ))
+            .0,
+            "Search Wikipedia for \u{201c}exa\u{201d}"
         );
         assert!(
             labels(&item(SuggestionKind::Switch(TabId { id: 2 }), "A"))
