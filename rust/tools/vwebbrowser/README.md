@@ -21,7 +21,25 @@ and X11 WM class), and the desktop entry is named after it:
 `hosts/drakkar/configuration.nix`. On the next deploy the links are removed
 and the user's own choice (LibreWolf) is the default again.
 
-## Features (0.4.2)
+## Features (0.5.0)
+
+New in 0.5.0, from the gap list (#628):
+
+- A shortcut cheat sheet, `vwb:shortcuts` (Ctrl+?), generated from the
+  keymap in effect, remaps included (#630).
+- Mute a tab (Ctrl+M, or the speaker in its sidebar row), which also shows
+  which tabs play audio (#631).
+- Middle-click a link for a background child tab, or a sidebar row to close
+  it, and a link context menu: open in a child tab, in a container, in a
+  private window (#632).
+- The mouse's back and forward buttons, and touchpad swipe and pinch
+  gestures (#633).
+- Pinned tabs, first in the tree and never unloaded (Ctrl+Shift+K, or the
+  row's right-click menu; see [Pinned tabs](#pinned-tabs)) (#634).
+- Search keywords: several search engines, each with a keyword (`ddg foo`),
+  managed on `vwb:settings` (#635).
+- Clear browsing data by time range (Ctrl+Shift+Delete, `vwb:clear`; see
+  [Clear browsing data](#clear-browsing-data)) (#636).
 
 New in 0.4.2: the address bar's suggestions hang from the bar at exactly its
 width, a double-click on the sidebar's empty space opens a new tab, and the
@@ -983,8 +1001,8 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
    ```yaml
    - type: git
      url: https://github.com/Industrial/nixos-dotfiles.git
-     tag: vwebbrowser-v0.4.2
-     commit: <the tag's commit, `git rev-list -n1 vwebbrowser-v0.4.2`>
+     tag: vwebbrowser-v0.5.0
+     commit: <the tag's commit, `git rev-list -n1 vwebbrowser-v0.5.0`>
    ```
 5. Optionally, a `flathub.json` with `{"only-arches": ["x86_64"]}`, for
    x86_64 only (the build is tested there and nowhere else).
@@ -1042,8 +1060,17 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
   After each step, as the user: `xdg-mime query default`, `gio mime`, and
   `xdg-open` starting the right browser.
 
-## Known gaps (0.4.2)
+## Known gaps (0.5.0)
 
+- **No WebRTC.** Video and voice calls (Meet, Jitsi, Teams) do not work:
+  nixpkgs builds WebKitGTK without its experimental features, WebRTC among
+  them, and turning it on means building WebKitGTK ourselves. It was left
+  out of 0.5.0 (gap list #628).
+- **Clear browsing data and permissions.** The time range for remembered
+  permissions goes by when the site's settings last changed, not by when
+  each answer was given; WebKit's cookies and site data go by their own
+  modification times. The list of recently closed tabs (Ctrl+Shift+T) is
+  kept.
 - **Exceptions across lists.** WebKit applies a list's exceptions to that
   list only, so uBlock Origin's unbreak list cannot lift an EasyList rule,
   and its exceptions without a rule of their own are dropped (above).

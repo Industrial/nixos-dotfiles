@@ -53,6 +53,11 @@
   </branding>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.5.0" date="2026-12-02">
+      <description>
+        <p>A shortcut cheat sheet (Ctrl+?), muting a tab with an audio indicator in the sidebar, middle-click and a link context menu, the mouse's back and forward buttons and touchpad gestures, pinned tabs, search keywords for several search engines, and Clear browsing data by time range (Ctrl+Shift+Delete).</p>
+      </description>
+    </release>
     <release version="0.4.2" date="2026-12-01">
       <description>
         <p>The address bar's suggestions hang from the bar at its width, a double-click on the tab tree's empty space opens a new tab, and the sidebar's tab filter field is gone (tab search stays on Ctrl+Shift+A).</p>
