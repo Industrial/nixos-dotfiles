@@ -33,8 +33,7 @@ New in 0.4.0, "reading and routing":
 
 - Reader view: an article alone, in a child tab (`vwb:reader`, Ctrl+Alt+R;
   see [Reader view](#reader-view)).
-- Tab search (Ctrl+Shift+A) over the open tabs of every window, and a
-  filter field in the sidebar.
+- Tab search (Ctrl+Shift+A) over the open tabs of every window.
 - PDFs shown in the tab (WebKit's PDF.js), Ctrl+S to save the page and
   Ctrl+Shift+E to open it with the desktop's handler; `pdf_inline = false`
   downloads them instead.
@@ -662,11 +661,6 @@ Ctrl+Shift+A opens the same palette over the open tabs alone (every
 window's, but a private window's tabs only in private windows): typing
 filters them by title or address, Enter switches to the match and brings
 its window up.
-
-The filter field under the sidebar's tab tree narrows it as you type: a row
-whose title or address holds the text (any case) stays as it is, so do its
-ancestors (the tree's context), and every other row is dimmed. Enter selects
-the first match; Escape clears the field and restores every row.
 
 F shows link hints on the page: each visible link gets a label (home-row
 letters). Typing a label follows its link; Shift+F opens it as a background
