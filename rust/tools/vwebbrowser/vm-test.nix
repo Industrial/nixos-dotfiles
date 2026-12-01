@@ -189,6 +189,11 @@ in
         name = "Tunnel"
         colour = "#30a46c"
         proxy = "socks5://server:1080"
+
+        [[search_engines]]
+        name = "Test"
+        keyword = "wp"
+        template = "https://site.test/search.html?q={query}"
       '';
     };
 
@@ -717,6 +722,16 @@ in
       def page(path: str, token: str) -> None:
           launch_at(f"https://${host}/{path}", token)
 
+      with subtest("search keywords: `wp foo bar` in the address bar loads the /etc/xdg test engine's search (#635)"):
+          page("home.html", "HOME-OK")
+          key("ctrl+l")
+          client.succeed(as_alice("xdotool type --delay 20 'wp foo bar'"))
+          key("Return")
+          wait_title("SEARCH-OK", timeout=60)
+          client.screenshot("search-keyword")
+          server.succeed("grep -q 'GET /search.html?q=foo%20bar ' /var/log/nginx/access.log")
+          close_and_wait("SEARCH-OK")
+
       with subtest("site panel: JavaScript off for the site keeps nojs.html's static title, also after a restart; on again runs it"):
           page("nojs.html", "JS-ON")
           site_panel("Return", "JavaScript off for site.test")
@@ -956,10 +971,10 @@ in
           wait_title("Settings")
           key("ctrl+a")
           client.succeed(as_alice("xdotool type --delay 20 https://${host}/home.html"))
-          # The eleven free settings fields (developer_extras is locked by
+          # The thirteen free settings fields (developer_extras is locked by
           # /etc/xdg, hardware acceleration by the environment), then the
           # first keymap row: New tab.
-          for _ in range(11):
+          for _ in range(13):
               key("Tab")
           key("ctrl+a")
           client.succeed(as_alice("xdotool type --delay 20 Ctrl+Y"))
