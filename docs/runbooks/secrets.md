@@ -38,6 +38,21 @@ To add a value without it ever touching the disk, set it from a pipe:
 openssl rand -hex 32 | bin/with-devenv sops set --value-stdin secrets/hosts/muninn.json '["name"]'
 ```
 
+## The operator's password (#341)
+
+The operator's login password hash is `operator-password-hash`. Only the owner sets it, on an
+operator machine, so no agent session ever sees the password:
+
+```bash
+bin/set-operator-password                 # secrets/shared.json, every sops host
+bin/set-operator-password --host muninn   # secrets/hosts/muninn.json, overrides shared on muninn
+```
+
+It asks for the password twice without echo (at least 15 characters), hashes it with yescrypt,
+and writes the hash with `sops set --value-stdin`. Neither the password nor the hash touches the
+disk in plaintext or appears on a command line. It prints only the files it changed. Commit
+them and open a PR as usual.
+
 ## Use a secret on a host
 
 Declare the secret in the host's configuration, or in the feature that consumes it:
