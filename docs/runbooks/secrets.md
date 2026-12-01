@@ -1,6 +1,6 @@
 # Secrets (sops-nix)
 
-The decision and its known hole are in ADR-0011. In short:
+The decision and its known hole are in ADR-0012 (`docs/adr/0012-secrets-sops-nix.md`). In short:
 
 - secrets live encrypted in `secrets/`, as sops JSON;
 - each host decrypts its own `secrets/hosts/<host>.json` at activation with its ed25519 ssh host key;
@@ -22,7 +22,7 @@ No age key exists anywhere. huginn holds no secrets.
   - CI's gitleaks job scans every push.
 - **Never hand-edit `.sops.yaml`.** It is generated from `common/fleet.nix` by
   `secrets/sops-config.nix`, and the assay suite fails when the two differ.
-- **Agent sessions can read the operator key** (ADR-0011, until #353). Do not put a secret in
+- **Agent sessions can read the operator key** (ADR-0012, until #353). Do not put a secret in
   `secrets/` that you would not hand to an agent session on an operator machine.
 
 ## Read or edit a secret

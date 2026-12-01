@@ -1,4 +1,4 @@
-# ADR-0011: Secrets with sops-nix, keyed on ssh keys the fleet already has
+# ADR-0012: Secrets with sops-nix, keyed on ssh keys the fleet already has
 
 **Status:** Accepted
 **Date:** 2026-12-01

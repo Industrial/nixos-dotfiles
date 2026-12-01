@@ -69,7 +69,7 @@ in {
     features.security.apparmor.enable = true;
     features.security.keepassxc.enable = true;
     features.security.pam.enable = true;
-    # sops-nix (#340, ADR-0011): on everywhere, inert until a host declares a secret.
+    # sops-nix (#340, ADR-0012): on everywhere, inert until a host declares a secret.
     features.security.sops.enable = true;
     features.security.veracrypt.enable = true;
     features.security.yubikey.enable = true;
