@@ -64,9 +64,10 @@ in
     # The operator's password (#341): off by default, so no host's users change.
     passwordOffByDefault = assay.eq inert.features.security.sops.operatorPassword.enable false;
     noPasswordFileByDefault = assay.eq (passwordUsers inert) {};
-    # Refused until the owner has written the secret (bin/set-operator-password), and
-    # refused outright on a host that cannot decrypt shared.json (huginn).
-    passwordNeedsTheSecret = assay.eq (map (h: refusesPassword (passwordOn h)) ["muninn" "drakkar" "mimir" "huginn"]) [true true true true];
+    # Refused on a host that cannot decrypt shared.json (huginn). Accepted on the sops hosts
+    # since the owner wrote `operator-password-hash` into secrets/shared.json (#341); before
+    # that it was refused on all four.
+    passwordNeedsTheSecret = assay.eq (map (h: refusesPassword (passwordOn h)) ["muninn" "drakkar" "mimir" "huginn"]) [false false false true];
     # Where it applies: the operator's hashedPasswordFile, decrypted before users, root-owned.
     passwordFromFixtureEvaluates = assay.eq (failed passwordFixture) [];
     passwordIsTheOperators =
