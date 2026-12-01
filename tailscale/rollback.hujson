@@ -1,0 +1,28 @@
+// Rollback for the tailnet policy (#352): every node may reach every node on every port.
+//
+// Why this and not an export: no credential exists yet to read the live policy, and a
+// non-root user cannot read the netmap. What is measured (2026-12-01, as tom, no root):
+// a TCP connect between drakkar, mimir and muninn, in every direction, to three ports
+// nothing listens on (9, 6553, 31337) was refused by the far host rather than dropped,
+// so today's policy lets every fleet node reach every port of every other. That is
+// Tailscale's default policy, reproduced here. Restoring it cannot lock anyone out.
+//
+// Before the first apply, tailscale/apply.sh saves the live policy from the API
+// (.tmp/tailnet/live-<time>.hujson) and refuses to go on without it; that export, once
+// committed, replaces this file as the rollback.
+//
+// Use: paste into the admin console (Access controls, JSON editor), or point the GitOps
+// workflow at it by reverting the restrictive commit (docs/runbooks/tailnet-policy.md).
+{
+  "acls": [
+    {"action": "accept", "src": ["*"], "dst": ["*:*"]},
+  ],
+  "ssh": [
+    {
+      "action": "check",
+      "src":    ["autogroup:member"],
+      "dst":    ["autogroup:self"],
+      "users":  ["autogroup:nonroot", "root"],
+    },
+  ],
+}

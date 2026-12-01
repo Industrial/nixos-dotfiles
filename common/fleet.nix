@@ -16,6 +16,9 @@
 #                  features/fleet/operator-ssh.nix. null = not yet enrolled.
 #   tailscaleIp  — tailnet IPv4, for consumers that need an address rather than a
 #                  MagicDNS name (NFS export lists, the vcache listener).
+#   tailscaleIp6 — tailnet IPv6 (fd7a:…), read only by the tailnet policy (tailscale/,
+#                  #352): MagicDNS answers with both addresses, so the policy allows both.
+#                  Read with `tailscale status --json` as tom on 2026-12-01.
 #   cacheKey     — public half of the host's vcache signing key (features/nix/vcache).
 #                  The secret half is generated on the host at the service's first
 #                  start and never leaves it; the public half is copied here so
@@ -83,6 +86,7 @@ let
       # retired (features/nix/vdeploy, GH-160).
       roles = ["desktop" "builder" "nfs-client" "vdeploy"];
       tailscaleIp = "100.69.213.35";
+      tailscaleIp6 = "fd7a:115c:a1e0::7938:d524";
       # Public half of /var/lib/private/vcache/secret-key, logged by vcache-ensure-key
       # (`journalctl -u vcache`). Rotating that key means updating this line.
       cacheKey = "drakkar-vcache-1:WtADMHunhHX0O8Et3619eHQwtbl4EkFEfwrujjaYMv8=";
@@ -114,6 +118,7 @@ let
       attestationRoot = null;
       roles = ["tablet" "builder" "nfs-client"];
       tailscaleIp = "100.70.136.13";
+      tailscaleIp6 = "fd7a:115c:a1e0::4838:880e";
       operatorKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINvaH/4XK0nQr6vo1ZZYpk0SIv0LvtJm6yxWMv7U2/Gb tom@huginn";
       builder = {
         maxJobs = 4;
@@ -146,6 +151,7 @@ let
       # a plan takes.
       deployDebounce = "2m";
       tailscaleIp = "100.103.79.41";
+      tailscaleIp6 = "fd7a:115c:a1e0::a738:4f2a";
       operatorKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHaaBOy2a1WnlGy5B6WwEmVlf7s5VUgVIbsjdGZrsmK+ tom@mimir";
       hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPmAI+mn8+U+riF4SepsIDiBWVclRkyCiIPlfwWFlJny";
       ageRecipient = "age1sqw3582hsmkspeltykj0wc3xarc4x87vy6fyga9vfplyxhxu4gxs5lqn25";
@@ -173,6 +179,7 @@ let
       roles = ["laptop" "work" "builder" "monitoring" "vdeploy"];
       # WiFi; read from `tailscale status` on 2026-12-01, the same address as on 2026-11-26.
       tailscaleIp = "100.91.184.44";
+      tailscaleIp6 = "fd7a:115c:a1e0::902a:b82d";
       operatorKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAC/xRRyQ1Om1ChkxfeqfK8HjvAgzg1d+bfgU9ALxgYx tom@muninn";
       hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG7UmbMfwXcu312ys9BrqdB74Zw2HbgI1rNaB7jjvtoF";
       ageRecipient = "age1qazlj70esmky5ltfr98gzf0un7kzl85u8l7xkl9epy6926jrm3sqaj3f3s";

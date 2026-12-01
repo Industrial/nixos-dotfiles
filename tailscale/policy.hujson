@@ -1,0 +1,469 @@
+// Tailnet policy for the fleet (#352). GENERATED from tailscale/policy.nix and
+// common/fleet.nix by `bash tailscale/render.sh`: edit those, never this file, and never
+// the admin console. An emergency console edit must be followed by a PR that puts the
+// same change here (docs/runbooks/tailnet-policy.md).
+{
+  "acls": [
+    {
+      "action": "accept",
+      "dst": [
+        "mimir:22",
+        "mimir-v6:22",
+        "drakkar:22",
+        "drakkar-v6:22",
+        "huginn:22",
+        "huginn-v6:22",
+        "muninn:22",
+        "muninn-v6:22"
+      ],
+      "src": [
+        "mimir",
+        "mimir-v6",
+        "drakkar",
+        "drakkar-v6",
+        "muninn",
+        "muninn-v6"
+      ]
+    },
+    {
+      "action": "accept",
+      "dst": [
+        "drakkar:22",
+        "drakkar-v6:22"
+      ],
+      "src": [
+        "huginn",
+        "huginn-v6",
+        "muninn",
+        "muninn-v6"
+      ]
+    },
+    {
+      "action": "accept",
+      "dst": [
+        "drakkar:22",
+        "drakkar-v6:22"
+      ],
+      "src": [
+        "mimir",
+        "mimir-v6",
+        "drakkar",
+        "drakkar-v6",
+        "huginn",
+        "huginn-v6",
+        "muninn",
+        "muninn-v6"
+      ]
+    },
+    {
+      "action": "accept",
+      "dst": [
+        "drakkar:5100",
+        "drakkar-v6:5100"
+      ],
+      "src": [
+        "mimir",
+        "mimir-v6",
+        "drakkar",
+        "drakkar-v6",
+        "huginn",
+        "huginn-v6",
+        "muninn",
+        "muninn-v6"
+      ]
+    },
+    {
+      "action": "accept",
+      "dst": [
+        "mimir:111,2049,20048",
+        "mimir-v6:111,2049,20048"
+      ],
+      "src": [
+        "drakkar",
+        "drakkar-v6",
+        "huginn",
+        "huginn-v6"
+      ]
+    },
+    {
+      "action": "accept",
+      "dst": [
+        "mimir:4243,9002",
+        "mimir-v6:4243,9002",
+        "drakkar:4243,9002",
+        "drakkar-v6:4243,9002",
+        "huginn:4243,9002",
+        "huginn-v6:4243,9002",
+        "muninn:4243,9002",
+        "muninn-v6:4243,9002"
+      ],
+      "src": [
+        "mimir",
+        "mimir-v6",
+        "muninn",
+        "muninn-v6"
+      ]
+    },
+    {
+      "action": "accept",
+      "dst": [
+        "mimir:3000,4001,8083,9001",
+        "mimir-v6:3000,4001,8083,9001",
+        "muninn:3000,4001,8083,9001",
+        "muninn-v6:3000,4001,8083,9001"
+      ],
+      "src": [
+        "mimir",
+        "mimir-v6",
+        "drakkar",
+        "drakkar-v6",
+        "muninn",
+        "muninn-v6"
+      ]
+    },
+    {
+      "action": "accept",
+      "dst": [
+        "mimir:21115-21119",
+        "mimir-v6:21115-21119"
+      ],
+      "src": [
+        "mimir",
+        "mimir-v6",
+        "drakkar",
+        "drakkar-v6",
+        "huginn",
+        "huginn-v6",
+        "muninn",
+        "muninn-v6"
+      ]
+    },
+    {
+      "action": "accept",
+      "dst": [
+        "mimir:8990",
+        "mimir-v6:8990"
+      ],
+      "src": [
+        "mimir",
+        "mimir-v6",
+        "drakkar",
+        "drakkar-v6",
+        "muninn",
+        "muninn-v6"
+      ]
+    }
+  ],
+  "hosts": {
+    "drakkar": "100.69.213.35",
+    "drakkar-v6": "fd7a:115c:a1e0::7938:d524",
+    "huginn": "100.70.136.13",
+    "huginn-v6": "fd7a:115c:a1e0::4838:880e",
+    "mimir": "100.103.79.41",
+    "mimir-v6": "fd7a:115c:a1e0::a738:4f2a",
+    "muninn": "100.91.184.44",
+    "muninn-v6": "fd7a:115c:a1e0::902a:b82d"
+  },
+  "tagOwners": {
+    "tag:agent": [
+      "autogroup:admin"
+    ],
+    "tag:desktop": [
+      "autogroup:admin"
+    ],
+    "tag:laptop": [
+      "autogroup:admin"
+    ],
+    "tag:server": [
+      "autogroup:admin"
+    ],
+    "tag:tablet": [
+      "autogroup:admin"
+    ]
+  },
+  "tests": [
+    {
+      "accept": [
+        "drakkar-v6:22",
+        "drakkar-v6:4243",
+        "drakkar-v6:5100",
+        "drakkar-v6:9002",
+        "drakkar:22",
+        "drakkar:4243",
+        "drakkar:5100",
+        "drakkar:9002",
+        "huginn-v6:22",
+        "huginn-v6:4243",
+        "huginn-v6:9002",
+        "huginn:22",
+        "huginn:4243",
+        "huginn:9002",
+        "mimir-v6:21115",
+        "mimir-v6:21119",
+        "mimir-v6:22",
+        "mimir-v6:3000",
+        "mimir-v6:4001",
+        "mimir-v6:4243",
+        "mimir-v6:8083",
+        "mimir-v6:8990",
+        "mimir-v6:9001",
+        "mimir-v6:9002",
+        "mimir:21115",
+        "mimir:21119",
+        "mimir:22",
+        "mimir:3000",
+        "mimir:4001",
+        "mimir:4243",
+        "mimir:8083",
+        "mimir:8990",
+        "mimir:9001",
+        "mimir:9002",
+        "muninn-v6:22",
+        "muninn-v6:3000",
+        "muninn-v6:4001",
+        "muninn-v6:4243",
+        "muninn-v6:8083",
+        "muninn-v6:9001",
+        "muninn-v6:9002",
+        "muninn:22",
+        "muninn:3000",
+        "muninn:4001",
+        "muninn:4243",
+        "muninn:8083",
+        "muninn:9001",
+        "muninn:9002"
+      ],
+      "deny": [
+        "drakkar:31337",
+        "huginn:31337",
+        "muninn:31337"
+      ],
+      "src": "mimir"
+    },
+    {
+      "accept": [
+        "drakkar-v6:22",
+        "drakkar-v6:5100",
+        "drakkar:22",
+        "drakkar:5100",
+        "huginn-v6:22",
+        "huginn:22",
+        "mimir-v6:111",
+        "mimir-v6:20048",
+        "mimir-v6:2049",
+        "mimir-v6:21115",
+        "mimir-v6:21119",
+        "mimir-v6:22",
+        "mimir-v6:3000",
+        "mimir-v6:4001",
+        "mimir-v6:8083",
+        "mimir-v6:8990",
+        "mimir-v6:9001",
+        "mimir:111",
+        "mimir:20048",
+        "mimir:2049",
+        "mimir:21115",
+        "mimir:21119",
+        "mimir:22",
+        "mimir:3000",
+        "mimir:4001",
+        "mimir:8083",
+        "mimir:8990",
+        "mimir:9001",
+        "muninn-v6:22",
+        "muninn-v6:3000",
+        "muninn-v6:4001",
+        "muninn-v6:8083",
+        "muninn-v6:9001",
+        "muninn:22",
+        "muninn:3000",
+        "muninn:4001",
+        "muninn:8083",
+        "muninn:9001"
+      ],
+      "deny": [
+        "mimir:31337",
+        "huginn:31337",
+        "muninn:31337"
+      ],
+      "src": "drakkar"
+    },
+    {
+      "accept": [
+        "drakkar-v6:22",
+        "drakkar-v6:5100",
+        "drakkar:22",
+        "drakkar:5100",
+        "mimir-v6:111",
+        "mimir-v6:20048",
+        "mimir-v6:2049",
+        "mimir-v6:21115",
+        "mimir-v6:21119",
+        "mimir:111",
+        "mimir:20048",
+        "mimir:2049",
+        "mimir:21115",
+        "mimir:21119"
+      ],
+      "deny": [
+        "mimir:31337",
+        "drakkar:31337",
+        "muninn:31337"
+      ],
+      "src": "huginn"
+    },
+    {
+      "accept": [
+        "drakkar-v6:22",
+        "drakkar-v6:4243",
+        "drakkar-v6:5100",
+        "drakkar-v6:9002",
+        "drakkar:22",
+        "drakkar:4243",
+        "drakkar:5100",
+        "drakkar:9002",
+        "huginn-v6:22",
+        "huginn-v6:4243",
+        "huginn-v6:9002",
+        "huginn:22",
+        "huginn:4243",
+        "huginn:9002",
+        "mimir-v6:21115",
+        "mimir-v6:21119",
+        "mimir-v6:22",
+        "mimir-v6:3000",
+        "mimir-v6:4001",
+        "mimir-v6:4243",
+        "mimir-v6:8083",
+        "mimir-v6:8990",
+        "mimir-v6:9001",
+        "mimir-v6:9002",
+        "mimir:21115",
+        "mimir:21119",
+        "mimir:22",
+        "mimir:3000",
+        "mimir:4001",
+        "mimir:4243",
+        "mimir:8083",
+        "mimir:8990",
+        "mimir:9001",
+        "mimir:9002",
+        "muninn-v6:22",
+        "muninn-v6:3000",
+        "muninn-v6:4001",
+        "muninn-v6:4243",
+        "muninn-v6:8083",
+        "muninn-v6:9001",
+        "muninn-v6:9002",
+        "muninn:22",
+        "muninn:3000",
+        "muninn:4001",
+        "muninn:4243",
+        "muninn:8083",
+        "muninn:9001",
+        "muninn:9002"
+      ],
+      "deny": [
+        "mimir:31337",
+        "drakkar:31337",
+        "huginn:31337"
+      ],
+      "src": "muninn"
+    },
+    {
+      "deny": [
+        "mimir:22",
+        "mimir:3000",
+        "mimir:4001",
+        "mimir:8083",
+        "mimir:9001",
+        "mimir:8990",
+        "muninn:22",
+        "muninn:3000",
+        "muninn:4001",
+        "muninn:8083",
+        "muninn:9001",
+        "muninn:8990"
+      ],
+      "src": "huginn"
+    },
+    {
+      "deny": [
+        "mimir:22",
+        "mimir:3000",
+        "mimir:4001",
+        "mimir:8083",
+        "mimir:9001",
+        "mimir:8990",
+        "muninn:22",
+        "muninn:3000",
+        "muninn:4001",
+        "muninn:8083",
+        "muninn:9001",
+        "muninn:8990"
+      ],
+      "src": "tag:tablet"
+    },
+    {
+      "deny": [
+        "mimir:111",
+        "mimir:20048",
+        "mimir:2049",
+        "mimir:21115",
+        "mimir:21119",
+        "mimir:22",
+        "mimir:3000",
+        "mimir:4001",
+        "mimir:4243",
+        "mimir:5100",
+        "mimir:8083",
+        "mimir:8990",
+        "mimir:9001",
+        "mimir:9002",
+        "drakkar:111",
+        "drakkar:20048",
+        "drakkar:2049",
+        "drakkar:21115",
+        "drakkar:21119",
+        "drakkar:22",
+        "drakkar:3000",
+        "drakkar:4001",
+        "drakkar:4243",
+        "drakkar:5100",
+        "drakkar:8083",
+        "drakkar:8990",
+        "drakkar:9001",
+        "drakkar:9002",
+        "huginn:111",
+        "huginn:20048",
+        "huginn:2049",
+        "huginn:21115",
+        "huginn:21119",
+        "huginn:22",
+        "huginn:3000",
+        "huginn:4001",
+        "huginn:4243",
+        "huginn:5100",
+        "huginn:8083",
+        "huginn:8990",
+        "huginn:9001",
+        "huginn:9002",
+        "muninn:111",
+        "muninn:20048",
+        "muninn:2049",
+        "muninn:21115",
+        "muninn:21119",
+        "muninn:22",
+        "muninn:3000",
+        "muninn:4001",
+        "muninn:4243",
+        "muninn:5100",
+        "muninn:8083",
+        "muninn:8990",
+        "muninn:9001",
+        "muninn:9002"
+      ],
+      "src": "tag:agent"
+    }
+  ]
+}
