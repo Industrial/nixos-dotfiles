@@ -1,4 +1,4 @@
-# Secrets with sops-nix (#340, ADR-0011).
+# Secrets with sops-nix (#340, ADR-0012).
 #
 # sops-nix is adopted upstream and used as it is; this feature only imports its module
 # and fixes the fleet's choices:
