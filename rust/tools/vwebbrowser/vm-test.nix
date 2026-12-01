@@ -1289,13 +1289,13 @@ in
           bookmarks_before = as_alice_sql("select count(*) from bookmarks")
           # A cookie and storage in Default, then in a new tab in Work.
           page("cookie.html?set", "COOKIE-SET")
-          before = work_tabs()
+          tabs_in_work = work_tabs()
           key("ctrl+shift+p")
           client.sleep(1)
           client.succeed(as_alice("xdotool type --delay 40 'new tab in work'"))
           client.sleep(1)
           key("Return")
-          retry(lambda _last: work_tabs() > before, 60)
+          retry(lambda _last: work_tabs() > tabs_in_work, 60)
           go("https://${host}/cookie.html?set", "COOKIE-SET")
           client.wait_until_succeeds(as_alice("test $(sqlite3 /home/alice/.local/share/vwebbrowser/containers/work/cookies.sqlite \"select count(*) from moz_cookies where name = 'vwb'\") -ge 1"), timeout=60)
           assert int(as_alice_sql("select count(*) from visits where url like '%cookie.html%'")) >= 2
