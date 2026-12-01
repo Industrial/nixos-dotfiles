@@ -61,7 +61,7 @@ import crate::errorpages::Answer
 import crate::settings::{HwAccel, Settings}
 import crate::state::{StateEnv, StateError}
 import crate::tabtree::TabTree
-import crate::ui::{DropPlace, PermissionKind, TabId, TabRow, TreeSnapshot, Ui, UiCmd, UiEvent, UiEvents, ViewConfig, WindowId, ZoomStep}
+import crate::ui::{DropPlace, LinkTarget, PermissionKind, TabId, TabRow, TreeSnapshot, Ui, UiCmd, UiEvent, UiEvents, ViewConfig, WindowId, ZoomStep}
 import crate::permissions::{Ask, Decision}
 import crate::hints::{Followed, Step}
 
@@ -672,7 +672,8 @@ rust """
           | E::HintsRequested { tab, .. }
           | E::HintsFound { tab, .. }
           | E::HintKey { tab, .. }
-          | E::MoveToWindowRequested { tab, .. } => Some(*tab),
+          | E::MoveToWindowRequested { tab, .. }
+          | E::OpenLinkRequested { tab, .. } => Some(*tab),
           E::ChildRequested { parent, .. } => Some(*parent),
           _ => None,
       }
@@ -1581,12 +1582,63 @@ hints_child : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
 hints_child tab url =
   effect!
     ~hints_ended(tab, None);
+    ~background_child(tab, url);
+    Flow::Continue
+
+-- `url` in a new child tab of `tab`, loading in the background (the
+-- selection stays); its id.
+background_child : TabId -> String -> Effect<TabId, TabsError, TabsEnv>
+background_child tab url =
+  effect!
     let id = ~open(Some(tab), url.clone(), false);
     ~primed(id, url.clone());
     ~view_cmd(id, url, true);
     let st = ~now();
     ~render(st);
+    id
+
+-- A link from `tab`'s page, middle-clicked or picked from its context menu
+-- (#632): a background child of the tab, a top-level tab in a container,
+-- or a tab in a private window.
+open_link : TabId -> String -> LinkTarget -> Effect<Flow, TabsError, TabsEnv>
+open_link tab uri target = case target of
+  LinkTarget::Child -> link_child tab uri
+  LinkTarget::Container key -> top_in key uri
+  LinkTarget::Private -> private_link uri
+
+link_child : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
+link_child tab uri =
+  effect!
+    let id = ~background_child(tab, uri);
+    ~crate::log::info::<TabsError>(format!("tab {}: link opened in background child {}", tab.id, id.id));
     Flow::Continue
+
+-- The link in a new top-level tab of a private window, selected, and the
+-- window raised: the current window when it is private, else the first
+-- private one open, else a new one.
+private_link : String -> Effect<Flow, TabsError, TabsEnv>
+private_link uri =
+  effect!
+    let st = ~now();
+    let w = ~private_window(st);
+    ~open_top(uri);
+    ~cmd(UiCmd::PresentWindow(w));
+    ~crate::log::info::<TabsError>(format!("link opened in private window {}", w.id));
+    Flow::Continue
+
+private_window : State -> Effect<WindowId, TabsError, TabsEnv>
+private_window st = case private_of (&st) of
+  Some w -> (entered_if st w).map (move \_ -> w)
+  None -> opened_window st true
+
+-- The private window a link goes to: the current one when it is private,
+-- else the first private one open (None: none is).
+export private_of : &State -> Option<WindowId>
+private_of st =
+  if st.private
+    Some st.window
+  else
+    st.others.iter () |> .find (\e -> e.1.private) |> .map (\e -> *e.0)
 
 -- Blocking (blocker.vlt).
 
@@ -2842,6 +2894,7 @@ handle event = case event of
   UiEvent::AuthRequested { tab, key, host, realm, retry, secure } -> sign_in tab key host realm retry secure
   UiEvent::WebProcessTerminated id -> nav_event id NavEvent::WebProcessTerminated
   UiEvent::ChildRequested { parent, nonce, uri } -> adopt_child parent nonce uri
+  UiEvent::OpenLinkRequested { tab, uri, target } -> open_link tab uri target
   UiEvent::PageClosed id -> close_tab id
   UiEvent::NewTabRequested -> new_tab ()
   UiEvent::NewTabInRequested key -> new_tab_in key
@@ -2975,17 +3028,18 @@ remote_open urls new_window =
 remote_window : State -> bool -> Effect<WindowId, TabsError, TabsEnv>
 remote_window st new_window =
   if new_window || st.private
-    opened_window st
+    opened_window st false
   else
     succeed st.window
 
-opened_window : State -> Effect<WindowId, TabsError, TabsEnv>
-opened_window st =
+-- A new window (`private` or not), current; its id.
+opened_window : State -> bool -> Effect<WindowId, TabsError, TabsEnv>
+opened_window st private =
   effect!
-    let (next, w) = with_window(&st, false);
+    let (next, w) = with_window(&st, private);
     ~store(next);
-    ~cmd(UiCmd::OpenWindow { window: w, private: false });
-    ~crate::log::info::<TabsError>(format!("window {} opened", w.id));
+    ~cmd(UiCmd::OpenWindow { window: w, private });
+    ~crate::log::info::<TabsError>(format!("window {} opened{}", w.id, if private { " (private)" } else { "" }));
     w
 
 -- One (address, homepage, search template) per tab to open; no addresses

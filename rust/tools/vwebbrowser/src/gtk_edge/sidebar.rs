@@ -67,6 +67,12 @@ pub(super) fn click_event(presses: i32, on_item: bool) -> Option<UiEvent> {
     (presses == 2 && !on_item).then_some(UiEvent::NewTabRequested)
 }
 
+/// What a middle-click on the row showing `id` asks: its tab closed, as the
+/// row's close button does (#632).
+pub(super) fn middle_clicked(id: Option<TabId>) -> Option<UiEvent> {
+    id.map(UiEvent::CloseRequested)
+}
+
 /// Whether the point (`x`, `y`) of `area` is on a row or a scrollbar: the
 /// picked widget or one of its ancestors up to `area` is one.
 fn on_item(area: &gtk::Widget, x: f64, y: f64) -> bool {
@@ -287,6 +293,21 @@ impl RowWidgets {
                 s.outbox.emit(event);
             }
         });
+        // A middle-click on the row closes its tab too (#632). Claimed, so
+        // the row neither selects nor drags (both are the primary button's).
+        let middle = gtk::GestureClick::builder()
+            .button(gdk::BUTTON_MIDDLE)
+            .build();
+        middle.connect_pressed(|click, _, _, _| {
+            click.set_state(gtk::EventSequenceState::Claimed);
+        });
+        let (target, s) = (Rc::clone(&id), Rc::clone(shared));
+        middle.connect_released(move |_, _, _, _| {
+            if let Some(e) = middle_clicked(target.get()) {
+                s.outbox.emit(e);
+            }
+        });
+        expander.add_controller(middle);
         RowWidgets {
             expander,
             stripe,
@@ -759,6 +780,15 @@ mod tests {
         // A single or a triple click: nothing.
         assert_eq!(click_event(1, false), None);
         assert_eq!(click_event(3, false), None);
+    }
+
+    #[test]
+    fn a_middle_click_on_a_row_closes_its_tab() {
+        assert_eq!(
+            middle_clicked(Some(TabId { id: 4 })),
+            Some(UiEvent::CloseRequested(TabId { id: 4 }))
+        );
+        assert_eq!(middle_clicked(None), None);
     }
 
     #[test]

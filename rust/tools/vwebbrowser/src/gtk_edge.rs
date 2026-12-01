@@ -35,6 +35,7 @@ mod failures;
 mod hints;
 mod injection;
 mod internal;
+mod linkmenu;
 mod pagetools;
 mod palette;
 mod permissions;
