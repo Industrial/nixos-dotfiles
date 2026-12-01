@@ -6,7 +6,7 @@ runs:
     - name: Install Nix
       uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
       with:
-        # Still needed by the bin/ci scripts that use `nix-shell -p` (clamav, deadnix, vulnix).
+        # Still needed by the bin/ci scripts that use `nix-shell -p` (clamav, deadnix).
         nix_path: nixpkgs=channel:nixos-unstable
     # Nix store cache. Every path this job builds locally (not ones cache.nixos.org already
     # serves) is pushed to the GitHub Actions cache and offered back to later runs as a

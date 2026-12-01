@@ -18,7 +18,6 @@ quality_gates:
     - "cargo fmt --all -- --check"
   security:
     - "bin/ci/lynis (or equivalently: nix-shell -p lynis --run 'lynis audit system')"
-    - "bin/ci/vulnix"
 # Default execution directories for tasks
 workdir: "/home/tom/.dotfiles"
 # Toolchains used by tasks

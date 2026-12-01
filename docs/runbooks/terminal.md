@@ -204,7 +204,6 @@ novel. Each one is a separate change with its own blast radius.
 |---|---|
 | `common/settings.nix:25` | `useremail` interpolates `system`, not `hostname`: `tom@x86_64-linux.local`. Consumed by `features/programming/git` (`user.email`) and `features/cli/create-ssh-key` (the key comment). |
 | `.github/workflows/pr.yml` | the `check` matrix is `[drakkar, huginn, mimir]` — **muninn is omitted**, and `.github/actions/check/action.yml` hard-rejects any host outside those three, so adding it to the matrix alone is not enough. |
-| `.github/actions/vulnix/` | exists, is wired to no workflow job in any file under `.github/`. |
 | `features/programming/git/default.nix:75` | `[core] mergeoptions = --no-edit` has been inert its whole life — git reads `merge.mergeoptions`, not `core.mergeoptions`. Pinned as-is by `mergeoptionsSurvive`. |
 | `bin/generations/rollback:7` | `PREVIOUS_GENERATION="$@"` expands unquoted into a scalar, and the line that computed a default is commented out directly above it. The script is broken for its documented no-argument use. |
 | `features/cli/nushell/config.nu:89` | `def p` lacks `--env`, so it cannot move the caller's directory — and it `cd`s to `~/projects`, which does not exist on drakkar. Outside the REPL `p` is a different command entirely: `/run/current-system/sw/bin/p` runs pnpm. |
