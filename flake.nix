@@ -502,6 +502,10 @@
             touch $out
           '';
       }
+      # features/security/sops (#340): the canary decrypted on muninn's configuration (perl
+      # activation) and drakkar's (userborn, the unit before sysinit), both on the /etc
+      # overlay; a fresh-install first boot, a cold boot, a live switch out and back in.
+      // lib.listToAttrs (map (mode: lib.nameValuePair "sops-vm-${mode}" (import ./features/security/sops/test.nix {inherit pkgs inputs mode;})) ["perl" "userborn"])
       // {flake-lock-follows = flakeLockFollows;};
 
     formatter.${system} = pkgs.alejandra;
