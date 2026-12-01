@@ -1,6 +1,7 @@
 # Mimir system configuration (file server)
 {
   inputs,
+  pkgs,
   lib,
   ...
 }: {
@@ -67,4 +68,7 @@
   # gate: etc-overlay-live-switch-mimir). The STIG audit rules reload on the switch, so their
   # /etc watches follow the mount. Rollback: lib.mkForce false copies the state back out.
   features.nixos.etc-overlay.enable = true;
+  # THROWAWAY (#345): lapack 3 carries CVE-2021-4048 (CVSS 9.1), absent from main's mimir
+  # closure. vci's scan of this PR must fail. Never merge.
+  environment.systemPackages = [pkgs.lapack];
 }
