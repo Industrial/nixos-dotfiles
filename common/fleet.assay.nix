@@ -103,4 +103,15 @@ in
       noKeys = builtins.mapAttrs (_: h: removeAttrs h ["cacheKey"]) fleet.hosts;
     in
       assay.eq (lib.filter (fleet.pushesToCacheIn noKeys) fleet.order) [];
+
+    # Store signing keys (#342): every sops host has one, named <host>-store-N, and its
+    # secret half is in that host's own secrets file (the key name is plaintext in sops JSON).
+    storeKeysOnTheSopsHosts = assay.eq (lib.sort lib.lessThan (lib.filter (n: fleet.hosts.${n} ? storeKey) fleet.names)) fleet.sopsHosts;
+    storeKeysNamedAfterTheirHost =
+      assay.eq (lib.all (n: lib.hasPrefix "${n}-store-" fleet.hosts.${n}.storeKey) fleet.sopsHosts) true;
+    storeKeysInFleetOrder = assay.eq fleet.storeKeys (map (n: fleet.hosts.${n}.storeKey) (lib.filter (n: fleet.hosts.${n} ? storeKey) fleet.order));
+    storeKeySecretsInTheHostFiles =
+      assay.eq (lib.all (n: (lib.importJSON (../secrets/hosts + "/${n}.json")) ? nix-store-signing-key) fleet.sopsHosts) true;
+    storeKeysAreNotCacheKeys =
+      assay.eq (lib.filter (k: builtins.elem k (map (n: fleet.hosts.${n}.cacheKey or null) fleet.names)) fleet.storeKeys) [];
   }
