@@ -49,6 +49,11 @@
   # any fleet storeKey are trusted. The operator stays trusted for now. Changes nix.conf, so
   # the switch restarts nix-daemon. Rollback: delete this line.
   features.hardening.storeSigning.enable = true;
+  # The operator out of nix.settings.trusted-users (#342, ADR-0007): pushes from muninn
+  # (vpush, Signed mode) and remote builds from mimir (vbuild) arrive signed by fleet keys.
+  # Changes nix.conf, so the switch restarts nix-daemon.
+  # Rollback: features.hardening.operatorTrusted = lib.mkForce true;
+  features.hardening.operatorTrusted = false;
   features.fleet.nix-remote-builder-server.enable = true;
   features.fleet.remote-access.enable = true;
   # Post-quantum-only ssh: hybrid ML-KEM/sntrup kex, no RSA host key, ed25519 user keys (#350).
