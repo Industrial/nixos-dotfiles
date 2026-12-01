@@ -429,29 +429,21 @@ pub(super) fn clear_span(
         return;
     }
     let tally = Rc::new(RefCell::new(Tally {
-        left: managers.len() * plan.len(),
+        left: managers.len(),
         error: None,
         done,
     }));
-    for (manager, (types, span)) in managers
-        .iter()
-        .flat_map(|m| plan.iter().map(move |p| (m, *p)))
-    {
-        let timespan =
-            glib::TimeSpan::from_seconds(i64::try_from(span).unwrap_or(i64::MAX / 1_000_000));
-        // WebKit calls back on this (the GTK) thread; the guard makes the
-        // Rc-holding closure Send as the binding asks.
-        let guard = glib::thread_guard::ThreadGuard::new((Rc::clone(shared), Rc::clone(&tally)));
-        manager.clear(
-            types,
-            timespan,
-            None::<&gtk::gio::Cancellable>,
-            move |result| {
-                let (s, t) = guard.get_ref();
+    for manager in managers {
+        let (s, t) = (Rc::clone(shared), Rc::clone(&tally));
+        clear_steps(
+            manager,
+            plan.clone(),
+            None,
+            Box::new(move |error| {
                 let mut t = t.borrow_mut();
                 t.left -= 1;
                 if t.error.is_none() {
-                    t.error = result.err().map(|e| e.to_string());
+                    t.error = error;
                 }
                 if t.left == 0 {
                     s.outbox.emit(UiEvent::BrowsingDataCleared {
@@ -460,9 +452,38 @@ pub(super) fn clear_span(
                         error: t.error.take(),
                     });
                 }
-            },
+            }),
         );
     }
+}
+
+/// One session's clears, one after another (never two at once on a
+/// manager); `finished` with the first error once the last has answered.
+fn clear_steps(
+    manager: WebsiteDataManager,
+    mut steps: Vec<(WebsiteDataTypes, u64)>,
+    error: Option<String>,
+    finished: Box<dyn FnOnce(Option<String>)>,
+) {
+    if steps.is_empty() {
+        return finished(error);
+    }
+    let (types, span) = steps.remove(0);
+    let timespan =
+        glib::TimeSpan::from_seconds(i64::try_from(span).unwrap_or(i64::MAX / 1_000_000));
+    // WebKit calls back on this (the GTK) thread; the guard makes the
+    // closure Send as the binding asks.
+    let guard = glib::thread_guard::ThreadGuard::new((manager.clone(), steps, finished));
+    manager.clear(
+        types,
+        timespan,
+        None::<&gtk::gio::Cancellable>,
+        move |result| {
+            let (manager, steps, finished) = guard.into_inner();
+            let error = error.or_else(|| result.err().map(|e| e.to_string()));
+            clear_steps(manager, steps, error, finished)
+        },
+    );
 }
 
 type Removed = Box<dyn FnOnce(Result<(), glib::Error>)>;

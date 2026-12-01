@@ -1316,7 +1316,11 @@ in
               return title() == "Clear browsing data: cleared"
 
           with client.nested("submitting vwb:clear"):
-              retry(submitted, 60)
+              try:
+                  retry(submitted, 60)
+              except Exception:
+                  client.execute(f"tail -n 30 {vwb_log} >&2; tail -n 30 /tmp/vwb.log >&2")
+                  raise
           client.screenshot("clear-data")
           wait_logged("Cleared browsing history, cookies and site data, cached images and files, the downloads list and remembered site permissions from the last hour.")
           assert as_alice_sql("select count(*) from visits where url like '%cookie.html%'") == "0"
