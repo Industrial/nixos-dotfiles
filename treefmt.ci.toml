@@ -129,12 +129,18 @@ excludes = [
   "features/games/wow-forever/WTF/**",
   # Vendored upstream (Mozilla Readability.js), checksummed byte for byte.
   "rust/tools/vwebbrowser/src/readability/**",
+  # sops-owned (#340): sops writes these files in its own layout on every edit, and
+  # secrets/sops-config.assay.nix reads them as JSON.
+  "secrets/*.json",
+  "secrets/**/*.json",
 ]
 priority = 4
 
 [formatter.yaml]
 command = "yamlfmt"
 includes = ["*.{yml,yaml}"]
+# .sops.yaml is generated as JSON by secrets/sops-config.nix (#340) and read back as JSON.
+excludes = [".sops.yaml"]
 priority = 5
 
 [formatter.toml]
