@@ -51,6 +51,10 @@ in
     # Root: locked by declaration, and the old "test" hash is gone.
     rootLocked = assay.eq default.users.users.root.hashedPassword "!";
     rootHasNoInitialHash = assay.eq default.users.users.root.initialHashedPassword null;
+    # #341: the operator's "test" initial hash is retired; the module declares no password.
+    operatorDeclaresNoPassword =
+      assay.eq (map (o: default.users.users.alice.${o}) ["hashedPassword" "hashedPasswordFile" "initialHashedPassword" "initialPassword" "password"])
+      [null null null null null];
     lockScriptPresent = assay.eq (default.system.activationScripts ? lockRootPassword) true;
     lockScriptRunsAfterUsers =
       assay.eq default.system.activationScripts.lockRootPassword.deps ["users"];

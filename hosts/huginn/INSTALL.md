@@ -82,6 +82,10 @@ suspend-to-RAM alone drains the battery).
    drakkar and run `sudo passwd tom`. Failing that, boot this stick again and use
    `nixos-enter` as above.
 
+   On a sops host (an `ageRecipient` in `common/fleet.nix`) that enables
+   `features.security.sops.operatorPassword`, `tom`'s hash comes from sops instead, once the
+   new host key is enrolled: see `docs/runbooks/secrets.md`, "Fresh install" (#341).
+
 ## After first boot
 
 - **Verify hibernation.** `boot.resumeDevice` is set in [`hardware.nix`](./hardware.nix), and

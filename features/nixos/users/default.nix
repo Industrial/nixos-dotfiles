@@ -25,11 +25,6 @@
   user = settings.username;
   voltaic = import ./voltaic.nix;
 
-  # Hash of "test". It only applies when the account is first created (mutableUsers keeps an
-  # existing /etc/shadow entry), so on an installed host it is long gone. Kept for fresh
-  # installs, where the first login is expected to run `passwd`. See ADR-0007.
-  initialOperatorHash = "$6$jne0QlJa/oBzEapq$4/gnXjNpggz.R45ND4QYwzqOyIz9CeblnqKzfnN7njIuKZSEfweNISngx87xy6VA0bEmncyyTmiNa5Q5GXDj5/";
-
   # Locks root, once, and only while the operator still has a password to sudo with. Shared
   # by the activation snippet (perl user management) and the unit that follows userborn.
   # Does nothing until /etc/shadow exists: under userborn a fresh boot activates before
@@ -174,8 +169,10 @@ in {
           // {
             home = settings.userdir;
             description = settings.userfullname;
-            # Initial password is "test". Change it on first login. See initialOperatorHash.
-            initialHashedPassword = lib.mkForce initialOperatorHash;
+            # No password here (the "test" initial hash is retired, #341). The operator's hash
+            # comes from sops where features.security.sops.operatorPassword is on (ADR-0013);
+            # elsewhere an installed host keeps its /etc/shadow entry, and a fresh install sets
+            # one at install time (docs/runbooks/secrets.md, "Fresh install").
           };
       }
     ];
