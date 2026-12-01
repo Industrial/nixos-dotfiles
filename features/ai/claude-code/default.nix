@@ -14,6 +14,7 @@
     ../maestro
     ../mcp-searxng
     ../roam-code
+    ../vctx
   ];
 
   environment = {
