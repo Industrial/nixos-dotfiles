@@ -35,6 +35,10 @@
   # vdeploy (Voltaic) deploys drakkar: the `vdeploy` role in common/fleet.nix (GH-160); comin
   # is gone (GH-225). Rollback: `fleet deploy drakkar --legacy` (deploy-rs).
   features.nix.vdeploy.enable = true;
+  # sops-nix canary (#340): secrets/hosts/drakkar.json decrypted with the ed25519 host key
+  # to /run/secrets/canary (tom, 0400) by sops-install-secrets.service, before sysinit.target
+  # (userborn). Read by nothing, restarts nothing. Rollback: delete this line.
+  features.security.sops.canary.enable = true;
   features.fleet.nix-remote-builder-server.enable = true;
   features.fleet.remote-access.enable = true;
   features.monitoring.prometheus-exporter.enable = true;
