@@ -1,4 +1,11 @@
 {
   "schema": 1,
-  "exceptions": []
+  "exceptions": [
+    {
+      "host": "muninn",
+      "check": "stig.compliant",
+      "reason": "throwaway gate test (#347): V-268080 off on purpose, never merged",
+      "expires": "2026-12-31"
+    }
+  ]
 }
