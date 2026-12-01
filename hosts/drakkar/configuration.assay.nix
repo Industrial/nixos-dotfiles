@@ -17,6 +17,8 @@ in
     enablesAi = assay.eq cfg.profiles.ai.enable true;
     servesBuilds = assay.eq (has "fleet.nix-remote-builder-server") true;
     servesTheBinaryCache = assay.eq (has "nix.vcache") true;
+    # vposture after muninn (#347, #351).
+    vposture = assay.eq (has "monitoring.vposture") true;
     verifiesTheStore = assay.eq (has "nix.vverify") true;
     vbuildIsTheBuildHook = assay.eq (has "fleet.vbuild") true;
     # userborn manages the user database (GH-187; docs/runbooks/userborn.md).
