@@ -21,7 +21,11 @@ and X11 WM class), and the desktop entry is named after it:
 `hosts/drakkar/configuration.nix`. On the next deploy the links are removed
 and the user's own choice (LibreWolf) is the default again.
 
-## Features (0.4.1)
+## Features (0.4.2)
+
+New in 0.4.2: the address bar's suggestions hang from the bar at exactly its
+width, a double-click on the sidebar's empty space opens a new tab, and the
+sidebar's tab filter field is gone (tab search is Ctrl+Shift+A).
 
 New in 0.4.1: YouTube's ads are blocked. uBlock Origin's own filter lists
 (uAssets) ship beside EasyList and EasyPrivacy, only they may use uBlock
@@ -33,8 +37,7 @@ New in 0.4.0, "reading and routing":
 
 - Reader view: an article alone, in a child tab (`vwb:reader`, Ctrl+Alt+R;
   see [Reader view](#reader-view)).
-- Tab search (Ctrl+Shift+A) over the open tabs of every window, and a
-  filter field in the sidebar.
+- Tab search (Ctrl+Shift+A) over the open tabs of every window.
 - PDFs shown in the tab (WebKit's PDF.js), Ctrl+S to save the page and
   Ctrl+Shift+E to open it with the desktop's handler; `pdf_inline = false`
   downloads them instead.
@@ -88,8 +91,9 @@ tab** of the page that opened them, in the background. The sidebar shows the
 tree. Drag a tab onto another to make it that tab's last child (with its own
 children), or between two to reorder; dropping below the rows makes it the
 last top-level tab, and a tab cannot go under its own descendants. Branches
-fold and unfold with the row's expander. Back and Forward are enabled only
-while the selected tab has history.
+fold and unfold with the row's expander. A double-click on the sidebar's
+empty space, below the rows, opens a new tab, as Ctrl+T does. Back and
+Forward are enabled only while the selected tab has history.
 
 Closing a tab promotes its children in its place. Closing runs the page's
 `beforeunload` handler first: a page that asks shows WebKit's leave-page
@@ -662,11 +666,6 @@ window's, but a private window's tabs only in private windows): typing
 filters them by title or address, Enter switches to the match and brings
 its window up.
 
-The filter field under the sidebar's tab tree narrows it as you type: a row
-whose title or address holds the text (any case) stays as it is, so do its
-ancestors (the tree's context), and every other row is dimmed. Enter selects
-the first match; Escape clears the field and restores every row.
-
 F shows link hints on the page: each visible link gets a label (home-row
 letters). Typing a label follows its link; Shift+F opens it as a background
 child tab instead. Escape cancels; BackSpace takes a letter back. F and
@@ -880,8 +879,8 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
    ```yaml
    - type: git
      url: https://github.com/Industrial/nixos-dotfiles.git
-     tag: vwebbrowser-v0.4.1
-     commit: <the tag's commit, `git rev-list -n1 vwebbrowser-v0.4.1`>
+     tag: vwebbrowser-v0.4.2
+     commit: <the tag's commit, `git rev-list -n1 vwebbrowser-v0.4.2`>
    ```
 5. Optionally, a `flathub.json` with `{"only-arches": ["x86_64"]}`, for
    x86_64 only (the build is tested there and nowhere else).
@@ -938,7 +937,7 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
   After each step, as the user: `xdg-mime query default`, `gio mime`, and
   `xdg-open` starting the right browser.
 
-## Known gaps (0.4.1)
+## Known gaps (0.4.2)
 
 - **Exceptions across lists.** WebKit applies a list's exceptions to that
   list only, so uBlock Origin's unbreak list cannot lift an EasyList rule,

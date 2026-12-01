@@ -59,6 +59,48 @@ pub(super) fn drop_event(
     }
 }
 
+/// What `presses` clicks of the primary button in the sidebar ask of the
+/// program: a double click on empty space (`on_item` false: below the rows,
+/// not on a row or the scrollbar) opens a new tab, as Ctrl+T does (#626).
+/// Anything else is the rows' own business (select, drag).
+pub(super) fn click_event(presses: i32, on_item: bool) -> Option<UiEvent> {
+    (presses == 2 && !on_item).then_some(UiEvent::NewTabRequested)
+}
+
+/// Whether the point (`x`, `y`) of `area` is on a row or a scrollbar: the
+/// picked widget or one of its ancestors up to `area` is one.
+fn on_item(area: &gtk::Widget, x: f64, y: f64) -> bool {
+    let mut at = area.pick(x, y, gtk::PickFlags::DEFAULT);
+    while let Some(w) = at {
+        if w == *area {
+            return false;
+        }
+        if matches!(w.css_name().as_str(), "row" | "scrollbar") {
+            return true;
+        }
+        at = w.parent();
+    }
+    false
+}
+
+/// A double click on the sidebar's empty space opens a new tab (#626). In
+/// the capture phase and never claiming, so the rows' own clicks and drags
+/// go on as before.
+fn empty_double_click(shared: &Rc<Shared>) -> gtk::GestureClick {
+    let click = gtk::GestureClick::builder()
+        .button(gdk::BUTTON_PRIMARY)
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
+    let s = Rc::clone(shared);
+    click.connect_pressed(move |click, presses, x, y| {
+        let on = click.widget().is_some_and(|area| on_item(&area, x, y));
+        if let Some(e) = click_event(presses, on) {
+            s.outbox.emit(e);
+        }
+    });
+    click
+}
+
 /// A drop target for a dragged tab (its id, a `u64`) that emits what
 /// `event` makes of the drop.
 fn tab_drop(
@@ -238,50 +280,9 @@ pub(super) struct Rows {
     favicons: RefCell<HashMap<TabId, gdk::Texture>>,
     /// Each configured container's colour and name, by key (SetContainers).
     colours: RefCell<HashMap<String, (gdk::RGBA, String)>>,
-    /// The filter field's text and the rows last rendered (#506).
-    filter: RefCell<String>,
-    latest: RefCell<Vec<TabRow>>,
-    /// The rows the filter dims.
-    dimmed: RefCell<HashSet<TabId>>,
 }
 
 impl Rows {
-    /// The rows about to be rendered: the filter's dimming worked out for
-    /// them (before rows bind). True when the dimming changed.
-    fn rendered(&self, rows: &[TabRow]) -> bool {
-        *self.latest.borrow_mut() = rows.to_vec();
-        self.refiltered()
-    }
-
-    fn refiltered(&self) -> bool {
-        let latest = self.latest.borrow();
-        let dimmed: HashSet<TabId> = latest
-            .iter()
-            .zip(crate::palette::filtered(&latest, &self.filter.borrow()))
-            .filter(|(_, shown)| *shown == crate::palette::Shown::Dimmed)
-            .map(|(row, _)| row.id)
-            .collect();
-        let changed = *self.dimmed.borrow() != dimmed;
-        *self.dimmed.borrow_mut() = dimmed;
-        changed
-    }
-
-    /// The filter field edited: every row shown again under `q`.
-    fn set_filter(&self, q: &str) {
-        *self.filter.borrow_mut() = q.to_string();
-        if self.refiltered() {
-            let rows = self.latest.borrow().clone();
-            for row in &rows {
-                self.refresh(row);
-            }
-        }
-    }
-
-    /// Enter in the filter field: the first row it matches.
-    fn first_match(&self) -> Option<TabId> {
-        crate::palette::first_match(&self.latest.borrow(), &self.filter.borrow())
-    }
-
     /// The containers' colours from now on, and every row shown again.
     pub(super) fn set_colours(&self, containers: &[Container], rows: &[TabRow]) {
         *self.colours.borrow_mut() = containers
@@ -320,10 +321,6 @@ impl Rows {
             }
         }
         w.expander.set_hide_expander(!row.has_children);
-        // A row the filter does not match (nor any row under it) is dimmed.
-        let dim = self.dimmed.borrow().contains(&row.id);
-        w.expander
-            .set_opacity(if dim { DIMMED_OPACITY } else { 1.0 });
         self.show_container(w, row);
         self.show_icon(w, row.id);
     }
@@ -378,36 +375,10 @@ impl Tree {
     }
 }
 
-/// How opaque a row the filter dims is.
-const DIMMED_OPACITY: f64 = 0.35;
-
-/// The filter field under the tree (#506): typing dims the rows whose title
-/// and address do not hold the text (their matching descendants' ancestors
-/// stay), Enter selects the first match, Escape clears it.
-fn filter_field(shared: &Rc<Shared>) -> gtk::SearchEntry {
-    let field = gtk::SearchEntry::builder()
-        .placeholder_text("Filter tabs")
-        .margin_start(6)
-        .margin_end(6)
-        .margin_bottom(6)
-        .build();
-    let s = Rc::clone(shared);
-    field.connect_search_changed(move |f| s.rows.set_filter(f.text().as_str()));
-    let s = Rc::clone(shared);
-    field.connect_activate(move |_| {
-        if let Some(id) = s.rows.first_match()
-            && Some(id) != s.selected.get()
-        {
-            s.outbox.emit(UiEvent::SelectRequested(id));
-        }
-    });
-    field.connect_stop_search(|f| f.set_text(""));
-    field
-}
-
-/// The sidebar widget (the tree over its filter field) and its selection
-/// model.
-pub(super) fn build(shared: &Rc<Shared>) -> (gtk::Box, gtk::SingleSelection) {
+/// The sidebar widget (the tree, scrolled) and its selection model. Tab
+/// search is Ctrl+Shift+A (the palette over the tabs), not a field here
+/// (#627).
+pub(super) fn build(shared: &Rc<Shared>) -> (gtk::ScrolledWindow, gtk::SingleSelection) {
     let selection = gtk::SingleSelection::builder()
         .autoselect(false)
         .can_unselect(true)
@@ -510,12 +481,8 @@ pub(super) fn build(shared: &Rc<Shared>) -> (gtk::Box, gtk::SingleSelection) {
         .vexpand(true)
         .child(&list)
         .build();
-    // The field goes under the tree: as the window's first focusable widget
-    // it would take the initial focus and eat the page-first keys (Ctrl+U).
-    let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    column.append(&scrolled);
-    column.append(&filter_field(shared));
-    (column, selection)
+    scrolled.add_controller(empty_double_click(shared));
+    (scrolled, selection)
 }
 
 fn tree_model(selection: &gtk::SingleSelection) -> Option<gtk::TreeListModel> {
@@ -606,10 +573,9 @@ pub(super) fn render(
     shared: &Shared,
 ) {
     shared.syncing.set(true);
-    let redimmed = shared.rows.rendered(&snap.rows);
     if same_shape(&tree.rows, &snap.rows) && tree_model(selection).is_some() {
         for (old, new) in tree.rows.iter().zip(&snap.rows) {
-            if old != new || redimmed {
+            if old != new {
                 if let Some(cell) = tree
                     .items
                     .get(&new.id)
@@ -721,6 +687,16 @@ mod tests {
                 place: DropPlace::After
             })
         );
+    }
+
+    #[test]
+    fn a_double_click_on_empty_space_opens_a_tab() {
+        assert_eq!(click_event(2, false), Some(UiEvent::NewTabRequested));
+        // On a row (or the scrollbar): the row's own behaviour, no tab.
+        assert_eq!(click_event(2, true), None);
+        // A single or a triple click: nothing.
+        assert_eq!(click_event(1, false), None);
+        assert_eq!(click_event(3, false), None);
     }
 
     #[test]

@@ -1099,6 +1099,34 @@ in
           wait_title("HINTS-READY")
           close_and_wait("HINTS-READY")
 
+      def double_click_sidebar(y: str) -> None:
+          # x 100 is inside the 260 px sidebar, left of a row's close button.
+          client.succeed(as_alice(
+              "sh -c 'eval $(xdotool getactivewindow getwindowgeometry --shell);"
+              f" xdotool mousemove --window $WINDOW 100 {y} click --repeat 2 --delay 120 1'"
+          ))
+
+      with subtest("a double-click on the sidebar's empty space opens a new tab as Ctrl+T does; on a row it does not (#626)"):
+          as_alice_sql("delete from session_tabs")
+          # The homepage (gone since the keymap subtest) so the new tab shows.
+          client.succeed(
+              f"printf '%s\\n' 'homepage = \"https://${host}/home.html\"' > {user_cfg}"
+              f" && chown alice: {user_cfg}"
+          )
+          page("hints.html", "HINTS-READY")
+          # On the only row (the first, at the top): selected as before, no tab.
+          double_click_sidebar("22")
+          client.sleep(3)
+          assert title() == "HINTS-READY", title()
+          # Below the rows: a new tab on the homepage, selected.
+          double_click_sidebar("$((HEIGHT - 80))")
+          wait_title("HOME-OK")
+          client.screenshot("sidebar-new-tab")
+          close_and_wait("HOME-OK")
+          # Exactly one tab was opened: the session holds two.
+          assert as_alice_sql("select count(*) from session_tabs") == "2", as_alice_sql("select url from session_tabs")
+          client.succeed(f"rm -f {user_cfg}")
+
       def hint_lines() -> int:
           return int(client.succeed(f"grep -c 'link hints: 2 links' {vwb_log} || true").strip() or "0")
 

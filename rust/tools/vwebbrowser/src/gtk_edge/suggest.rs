@@ -8,8 +8,14 @@
 //! before the Entry sees them), Enter opens the selected row (else the typed
 //! text, as before), Escape closes it and puts the page's address back, and
 //! a click opens a row.
+//!
+//! It hangs from the bar at exactly the bar's width (#625): its rows'
+//! labels ask for no width of their own (they ellipsize), the list is given
+//! the bar's width, and while it is open a tick follows the bar as the
+//! window resizes (and presents the popover again, as its parent does not).
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use gtk4 as gtk;
 use webkit6::prelude::*;
@@ -25,6 +31,28 @@ pub(super) struct Dropdown {
     seq: Cell<u64>,
     /// Set while the edge itself sets the text, so it is not an edit.
     muted: Cell<bool>,
+    /// While open: the tick that keeps the list as wide as the bar.
+    follow: RefCell<Option<gtk::TickCallbackId>>,
+}
+
+/// The popover's own CSS class: no padding and no border around its list,
+/// so its edges are the list's (and so the bar's), whatever the theme.
+const CSS_CLASS: &str = "vwb-suggest";
+const CSS: &str = "popover.vwb-suggest > contents { padding: 0; border: none; }";
+
+/// The bar's width as drawn: its border box. `width()` is the content box,
+/// short of the entry's border and padding on both sides.
+fn drawn_width(entry: &gtk::Entry) -> i32 {
+    entry
+        .compute_bounds(entry)
+        .map_or_else(|| entry.width(), |b| b.width().round() as i32)
+}
+
+/// The list's width for a bar drawn `bar` wide: the bar's own (the
+/// popover adds nothing around it), never below 1 (before the bar is laid
+/// out).
+pub(super) fn list_width(bar: i32) -> i32 {
+    bar.max(1)
 }
 
 impl Dropdown {
@@ -39,8 +67,16 @@ impl Dropdown {
             .has_arrow(false)
             .can_focus(false)
             .position(gtk::PositionType::Bottom)
+            .css_classes([CSS_CLASS])
             .child(&list)
             .build();
+        let css = gtk::CssProvider::new();
+        css.load_from_string(CSS);
+        gtk::style_context_add_provider_for_display(
+            &entry.display(),
+            &css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
         popover.set_parent(entry);
         Dropdown {
             popover,
@@ -48,7 +84,31 @@ impl Dropdown {
             items: RefCell::new(Vec::new()),
             seq: Cell::new(0),
             muted: Cell::new(false),
+            follow: RefCell::new(None),
         }
+    }
+
+    /// The list as wide as `entry` from now until it closes, following the
+    /// bar when the window resizes.
+    fn fit(&self, entry: &gtk::Entry) {
+        let width = |e: &gtk::Entry| list_width(drawn_width(e));
+        self.list.set_size_request(width(entry), -1);
+        if self.follow.borrow().is_some() {
+            return;
+        }
+        let (list, popover) = (self.list.clone(), self.popover.clone());
+        let last = Rc::new(Cell::new(drawn_width(entry)));
+        let id = entry.add_tick_callback(move |e, _| {
+            if drawn_width(e) != last.get() {
+                last.set(drawn_width(e));
+                list.set_size_request(width(e), -1);
+                // The Entry does not present a popover it does not know of
+                // in its size-allocate, so this one is placed again here.
+                popover.present();
+            }
+            gtk::glib::ControlFlow::Continue
+        });
+        *self.follow.borrow_mut() = Some(id);
     }
 
     /// A new edit by the user: its number.
@@ -89,7 +149,7 @@ impl Dropdown {
             self.list.append(&row(item));
         }
         *self.items.borrow_mut() = items;
-        self.popover.set_size_request(entry.width().max(240), -1);
+        self.fit(entry);
         self.popover.popup();
         // Belt and braces: the typing stays in the address bar.
         if !super::focus_within(entry) {
@@ -101,6 +161,9 @@ impl Dropdown {
     pub(super) fn close(&self) {
         self.seq.set(self.seq.get() + 1);
         self.popover.popdown();
+        if let Some(id) = self.follow.borrow_mut().take() {
+            id.remove();
+        }
         self.items.borrow_mut().clear();
         self.list.remove_all();
     }
@@ -134,10 +197,13 @@ impl Dropdown {
 fn row(item: &Suggestion) -> gtk::ListBoxRow {
     let (name, detail) = labels(item);
     let lines = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    // max_width_chars: an ellipsizing label still asks for its whole text
+    // as its natural width, which widened the popover past the bar.
     let first = gtk::Label::builder()
         .label(name)
         .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(1)
         .build();
     lines.append(&first);
     if !detail.is_empty() {
@@ -145,6 +211,7 @@ fn row(item: &Suggestion) -> gtk::ListBoxRow {
             .label(detail)
             .xalign(0.0)
             .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .max_width_chars(1)
             .css_classes(["dim-label", "caption"])
             .build();
         lines.append(&second);
@@ -207,6 +274,13 @@ mod tests {
             url: "https://a.test/".to_string(),
             kind,
         }
+    }
+
+    #[test]
+    fn the_list_is_as_wide_as_the_bar() {
+        assert_eq!(list_width(771), 771);
+        assert_eq!(list_width(1), 1);
+        assert_eq!(list_width(0), 1);
     }
 
     #[test]
