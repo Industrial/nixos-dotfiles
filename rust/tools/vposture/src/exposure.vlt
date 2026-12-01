@@ -157,10 +157,22 @@ matches e s =
 export unlisted : &[Entry] -> &[Socket] -> Vec<Socket>
 unlisted entries sockets = sockets.iter () |> .filter (\s -> s.bind != "loopback" && !(entries.iter () |> .any (\e -> matches e s))) |> .cloned |> .collect
 
--- Whether an entry covers a declared opening or listener (protocol and the
--- whole port range; the bind class and user are the observed half's).
-export covers : &Entry -> &str -> u16 -> u16 -> bool
-covers e proto from to = proto_ok e proto && lo_of e <= from && to <= hi_of e
+-- Whether an entry covers a declared opening or listener: the protocol, the
+-- whole port range, and where it is reachable (`bind`: a listener's class, or an
+-- opening's interface as one, see `opening_bind`). An entry that names a user
+-- covers nothing declared: a socket's owner is only known on the host, and such
+-- an entry (a desktop app's, tailscaled's peer API) must not hide an opening.
+export covers : &Entry -> &str -> u16 -> u16 -> &str -> bool
+covers e proto from to bind = e.user.is_none () && (e.bind == "any" || e.bind == bind) && proto_ok e proto && lo_of e <= from && to <= hi_of e
+
+-- The bind class a firewall opening amounts to: global is every interface, the
+-- tailnet's interface is the tailnet, any other interface a local network.
+export opening_bind : &str -> &str
+opening_bind interface =
+  case interface of
+    "any" -> "wildcard"
+    "tailscale0" -> "tailnet"
+    _ -> "lan"
 
 -- How a declared range reads in a finding: `tcp/22` or `udp/21115-21119`.
 export range_text : &str -> u16 -> u16 -> String
@@ -202,7 +214,12 @@ test "an entry matches by protocol, range, bind class and user; loopback is neve
 
 test "a declared range is covered only whole"
   e = entry "tcp" 21115 21119 "any" None
-  assert! \-> covers (&e) "tcp" 21115 21119 && !(covers (&e) "tcp" 21114 21119) && !(covers (&e) "udp" 21116 21116)
+  assert! \-> covers (&e) "tcp" 21115 21119 "wildcard" && !(covers (&e) "tcp" 21114 21119 "wildcard") && !(covers (&e) "udp" 21116 21116 "wildcard")
+  -- A tailnet-only entry covers the tailnet, not every interface; a user-bound one covers nothing declared.
+  t = entry "tcp" 1024 65535 "tailnet" None
+  assert! \-> covers (&t) "tcp" 5100 5100 (opening_bind "tailscale0") && !(covers (&t) "tcp" 3128 3128 (opening_bind "agvm1")) && !(covers (&t) "tcp" 8000 8000 "wildcard")
+  r = entry "tcp" 1024 65535 "any" (Some "root")
+  assert! \-> !(covers (&r) "tcp" 8000 8000 "wildcard")
   assert_eq! \-> (range_text "tcp" 22 22, range_text "udp" 1 2) \-> (.to_string "tcp/22", .to_string "udp/1-2")
 
 test "an entry without a bind class reads as any"

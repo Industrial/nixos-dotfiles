@@ -4,7 +4,7 @@
 -- renders the same document into the store), so both say the same thing.
 
 import crate::check::{Check, flag, fewer, info, more, unknown}
-import crate::exposure::{Entry, covers, range_text}
+import crate::exposure::{Entry, covers, opening_bind, range_text}
 
 export const FACTS_SCHEMA : u64 = 1
 
@@ -71,10 +71,10 @@ export unlisted_declared : &Facts -> Vec<String>
 unlisted_declared f =
   mut out = Vec::new () : Vec<String>
   for o in &f.firewall.open
-    if !(f.exposure.iter () |> .any (\e -> covers e (&o.proto) o.from o.to))
+    if !(f.exposure.iter () |> .any (\e -> covers e (&o.proto) o.from o.to (opening_bind (&o.interface))))
       out.push "#{range_text (&o.proto) o.from o.to} (firewall, #{o.interface})"
   for l in &f.listeners
-    if !(f.exposure.iter () |> .any (\e -> covers e (&l.proto) l.from l.to))
+    if !(f.exposure.iter () |> .any (\e -> covers e (&l.proto) l.from l.to (&l.bind)))
       out.push "#{range_text (&l.proto) l.from l.to} (#{l.service}, #{l.bind})"
   out.sort ()
   out.dedup ()

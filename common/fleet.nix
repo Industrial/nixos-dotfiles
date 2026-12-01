@@ -222,6 +222,13 @@ let
           reason = "the fleet's binary cache, on the tailnet address only";
         }
         {
+          proto = "tcp";
+          port = 3128;
+          bind = "lan";
+          owner = "features/ai/agent-vm";
+          reason = "each agent VM's allowlisting proxy, on its host-side bridge address only";
+        }
+        {
           proto = "any";
           port = 57621;
           user = "@operator";
