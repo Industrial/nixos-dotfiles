@@ -70,6 +70,10 @@
   features.nixos.vfiles.enable = true;
   # vgen (Voltaic) owns generation retention and the boot entries; vgc only collects (GH-190).
   features.nixos.vgen.enable = true;
+  # vci's CVE scan (#345, ADR-0011): sbomnix + vulnxscan on each deployed host's toplevel
+  # after vci builds it, into /var/lib/vci/scan; a nightly re-scan of main. Advisory statuses.
+  # Rollback (the one kept): `features.nix.vci.scan.enable = lib.mkForce false;`.
+  features.nix.vci.scan.enable = true;
   # vhealth (Voltaic): the probes drakkar's features declare (vcache, node_exporter, sshd,
   # vverify's metrics), checked every minute into node_exporter; `vhealth check` (GH-180).
   features.nix.vhealth.enable = true;
