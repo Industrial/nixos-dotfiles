@@ -66,7 +66,7 @@ in
     # storeSigning is on.
     operatorKeyAsCredential = assay.eq sc.LoadCredential ["ssh-key:/home/tom/.ssh/id_ed25519"];
     noSigningKeyByDefault = assay.eq (has "--sign-key-file") false;
-    storeSigningKeyHandedOver = assay.eq signingSc.LoadCredential ["ssh-key:/home/tom/.ssh/id_ed25519" "sign-key:/var/lib/nix-signing/secret-key"];
+    storeSigningKeyHandedOver = assay.eq signingSc.LoadCredential ["ssh-key:/home/tom/.ssh/id_ed25519" "sign-key:/run/secrets/nix-store-signing-key"];
     signsWithTheCredential = assay.eq (lib.hasInfix "--sign-key-file %d/sign-key" signingSc.ExecStart) true;
 
     # Supervised and started at boot.

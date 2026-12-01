@@ -28,6 +28,13 @@
 #   ageRecipient — `ssh-to-age` of hostKey: the age recipient sops-nix decrypts as on that
 #                  host (features/security/sops). checks.<system>.sops-recipients proves the
 #                  conversion. Absent = the host gets no secrets (huginn, #340).
+#   storeKey     — public half of the host's Nix store signing key (#342, ADR-0007). The
+#                  secret half is `nix-store-signing-key` in secrets/hosts/<host>.json,
+#                  generated with `nix key generate-secret --key-name <host>-store-1` and
+#                  piped straight into sops. Every host with signing on trusts every
+#                  storeKey (features.hardening.storeSigning.publicKeys). Separate from
+#                  cacheKey on purpose: vcache re-signs whatever drakkar's store holds.
+#                  Rotating it means a new key name (-store-2), this line, and the secret.
 #   online       — false for a host that is out of reach for the long term. It keeps
 #                  its roles and its own config, but clients stop using it as a
 #                  remote builder or cache (`builders`, `binaryCaches`): Nix's build
@@ -82,6 +89,7 @@ let
       operatorKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAtviEPSAz5PlJ8K8mFzSQz/Y6WqzqrBA5PzXkhjZ2/y tom@drakkar";
       hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKjps300CEllTD8M5xCBDDlviK1uFiWrT+RvGWxupnGx";
       ageRecipient = "age1j3vhsezvppz4egxf3rde7ageyuyjf0kazcy0s2x4akqldqf6v44qh8xtn4";
+      storeKey = "drakkar-store-1:GGd3bIOilFTiTOqFY3awhcIXZbfWps5dXgxtR73z+xI=";
       builder = {
         maxJobs = 8;
         speedFactor = 2;
@@ -141,6 +149,7 @@ let
       operatorKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHaaBOy2a1WnlGy5B6WwEmVlf7s5VUgVIbsjdGZrsmK+ tom@mimir";
       hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPmAI+mn8+U+riF4SepsIDiBWVclRkyCiIPlfwWFlJny";
       ageRecipient = "age1sqw3582hsmkspeltykj0wc3xarc4x87vy6fyga9vfplyxhxu4gxs5lqn25";
+      storeKey = "mimir-store-1:/vIJYP5NsYaCA28n2Zj2x7tErQmn0j6KMqkNQb+W/CM=";
     };
     muninn = {
       # The STIG test host (GH-356): back on the tailnet over WiFi since 2026-11-26, deployed
@@ -167,6 +176,7 @@ let
       operatorKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAC/xRRyQ1Om1ChkxfeqfK8HjvAgzg1d+bfgU9ALxgYx tom@muninn";
       hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG7UmbMfwXcu312ys9BrqdB74Zw2HbgI1rNaB7jjvtoF";
       ageRecipient = "age1qazlj70esmky5ltfr98gzf0un7kzl85u8l7xkl9epy6926jrm3sqaj3f3s";
+      storeKey = "muninn-store-1:gdHIYkDbz52veT9nV+/pCGl+IkKwqAxtd2s4gp9I/ks=";
       builder = {
         maxJobs = 4;
         speedFactor = 1;
@@ -242,4 +252,7 @@ in {
 
   # Hosts that hold sops secrets (#340): those with an ageRecipient, alphabetical.
   sopsHosts = builtins.filter (name: hosts.${name} ? ageRecipient) (builtins.attrNames hosts);
+
+  # Public halves of the fleet's store signing keys (#342), in fleet order.
+  storeKeys = map (name: hosts.${name}.storeKey) (builtins.filter (name: hosts.${name} ? storeKey) order);
 }

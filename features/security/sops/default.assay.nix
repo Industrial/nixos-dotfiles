@@ -40,6 +40,17 @@ let
       users.users.tom.isNormalUser = true;
     }
   ];
+  # The store signing key (#342), with the real users module that declares storeSigning.
+  signingOn = host:
+    eval [
+      ../../nixos/users/default.nix
+      {
+        networking.hostName = host;
+        features.hardening.storeSigning.enable = true;
+      }
+    ];
+  signingOff = eval [../../nixos/users/default.nix {networking.hostName = "muninn";}];
+  refusesSigning = cfg: lib.any (m: lib.hasPrefix "features.hardening.storeSigning needs" m) (failed cfg);
   passwordUsers = cfg: lib.mapAttrs (_: u: u.hashedPasswordFile) (lib.filterAttrs (_: u: u.hashedPasswordFile != null) cfg.users.users);
   failed = cfg: map (a: a.message) (lib.filter (a: !a.assertion) cfg.assertions);
   refusesPassword = cfg: lib.any (m: lib.hasPrefix "features.security.sops.operatorPassword needs" m) (failed cfg);
@@ -81,4 +92,18 @@ in
     # The perl path: decrypted by an activation step that `users` waits for.
     passwordDecryptsBeforeUsers =
       assay.eq (lib.elem "setupSecretsForUsers" passwordFixture.system.activationScripts.users.deps) true;
+
+    # The store signing key (#342): inert while signing is off; on, refused where the key
+    # cannot arrive (huginn has no secrets file), and decrypted root 0400 from the host's
+    # own file, at the path nix.conf's fragment names, before that fragment is written.
+    signingKeyInertWhenOff = assay.eq (signingOff.sops.secrets ? nix-store-signing-key) false;
+    signingNeedsTheKey = assay.eq (map (h: refusesSigning (signingOn h)) ["muninn" "drakkar" "mimir" "huginn"]) [false false false true];
+    signingKeyAsDeclared = assay.eq (map (h: let
+      s = (signingOn h).sops.secrets.nix-store-signing-key;
+    in [s.owner s.mode s.path (baseNameOf s.sopsFile)]) ["muninn" "drakkar" "mimir"])
+    (map (h: ["root" "0400" "/run/secrets/nix-store-signing-key" "${h}.json"]) ["muninn" "drakkar" "mimir"]);
+    signingKeyIsTheConfiguredFile =
+      assay.eq (signingOn "muninn").features.hardening.storeSigning.secretKeyFile (signingOn "muninn").sops.secrets.nix-store-signing-key.path;
+    signingKeyRestartsTheDaemon =
+      assay.eq (signingOn "muninn").sops.secrets.nix-store-signing-key.restartUnits ["nix-daemon.service"];
   }
