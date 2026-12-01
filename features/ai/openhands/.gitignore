@@ -34,6 +34,8 @@
 .openhands/agent-canvas/bash_events/
 .openhands/agent-canvas/storage/
 .openhands/agent-canvas/workspaces/
+# The UI's workspace list: which local checkouts this host has opened.
+.openhands/workspaces.json
 .openhands/agent-canvas/tmux/
 .openhands/agent-canvas/logs/
 
@@ -46,6 +48,7 @@
 # --- lock files (fcntl targets, see persistence/store.py `_file_lock`) ---
 .openhands/.settings.lock
 .openhands/.secrets.lock
+.openhands/.workspaces.lock
 .openhands/agent-profiles/.agent-profiles.lock
 .openhands/profiles/.profiles.lock
 .openhands/meta-profiles/.meta-profiles.lock

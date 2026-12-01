@@ -17,7 +17,6 @@
 
 typescript/mikro-orm/entities	mikro-orm-entities
 typescript/mikro-orm/fundamentals	mikro-orm-fundamentals
-typescript/mikro-orm/idclear	mikro-orm-idclear
 typescript/mikro-orm/migrations	mikro-orm-migrations
 typescript/mikro-orm/persistence	mikro-orm-persistence
 typescript/mikro-orm/querying	mikro-orm-querying
