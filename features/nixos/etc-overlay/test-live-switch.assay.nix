@@ -50,8 +50,9 @@ in
     noSpecialisations = assay.eq (map (g: [g.base.specialisation g.withOverlay.specialisation]) all) (map (_: [{} {}]) all);
 
     # What each gate follows, read off the host: the facts that differ between hosts.
+    # No RSA key: drakkar runs features.network.ssh.modernOnly (#350).
     sshKeysFromHostKeys =
-      assay.eq drakkar.facts.sshKeys ["ssh/ssh_host_rsa_key" "ssh/ssh_host_ed25519_key" "ssh/ssh_host_mldsa44_ed25519_key"];
+      assay.eq drakkar.facts.sshKeys ["ssh/ssh_host_ed25519_key" "ssh/ssh_host_mldsa44_ed25519_key"];
     userDbPerHost = assay.eq (map (g: g.facts.userDb) all) ["userborn" "update-users-groups.pl" "update-users-groups.pl" "update-users-groups.pl"];
     networkManagerEverywhere = assay.eq (map (g: g.facts.networkmanager) all) [true true true true];
     # mimir (base-safe) and muninn (test-host, ADR-0008) carry the STIG identity watches, so
