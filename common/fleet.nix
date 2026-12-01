@@ -21,6 +21,13 @@
 #                  start and never leaves it; the public half is copied here so
 #                  clients trust it at eval time. null/absent = the host serves no
 #                  cache (yet), and clients leave it out.
+#   hostKey      — the host's /etc/ssh/ssh_host_ed25519_key.pub (type and key, no comment).
+#                  Read on the host as tom on 2026-12-01 and checked against ssh-keyscan
+#                  and the operator's known_hosts. Rotating the host key means updating
+#                  this line, ageRecipient, and re-keying the host's secrets (#340).
+#   ageRecipient — `ssh-to-age` of hostKey: the age recipient sops-nix decrypts as on that
+#                  host (features/security/sops). checks.<system>.sops-recipients proves the
+#                  conversion. Absent = the host gets no secrets (huginn, #340).
 #   online       — false for a host that is out of reach for the long term. It keeps
 #                  its roles and its own config, but clients stop using it as a
 #                  remote builder or cache (`builders`, `binaryCaches`): Nix's build
@@ -66,6 +73,8 @@ let
       # (`journalctl -u vcache`). Rotating that key means updating this line.
       cacheKey = "drakkar-vcache-1:WtADMHunhHX0O8Et3619eHQwtbl4EkFEfwrujjaYMv8=";
       operatorKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAtviEPSAz5PlJ8K8mFzSQz/Y6WqzqrBA5PzXkhjZ2/y tom@drakkar";
+      hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKjps300CEllTD8M5xCBDDlviK1uFiWrT+RvGWxupnGx";
+      ageRecipient = "age1j3vhsezvppz4egxf3rde7ageyuyjf0kazcy0s2x4akqldqf6v44qh8xtn4";
       builder = {
         maxJobs = 8;
         speedFactor = 2;
@@ -123,6 +132,8 @@ let
       deployDebounce = "2m";
       tailscaleIp = "100.103.79.41";
       operatorKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHaaBOy2a1WnlGy5B6WwEmVlf7s5VUgVIbsjdGZrsmK+ tom@mimir";
+      hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPmAI+mn8+U+riF4SepsIDiBWVclRkyCiIPlfwWFlJny";
+      ageRecipient = "age1sqw3582hsmkspeltykj0wc3xarc4x87vy6fyga9vfplyxhxu4gxs5lqn25";
     };
     muninn = {
       # Out of reach since 2026-11 (no WiFi, router full): no longer a builder for clients (GH-252).
@@ -143,6 +154,8 @@ let
       # vdeploy: vdeploy deploys this host instead of comin (#437), the test host first.
       roles = ["laptop" "work" "builder" "monitoring" "vdeploy"];
       operatorKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAC/xRRyQ1Om1ChkxfeqfK8HjvAgzg1d+bfgU9ALxgYx tom@muninn";
+      hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG7UmbMfwXcu312ys9BrqdB74Zw2HbgI1rNaB7jjvtoF";
+      ageRecipient = "age1qazlj70esmky5ltfr98gzf0un7kzl85u8l7xkl9epy6926jrm3sqaj3f3s";
       builder = {
         maxJobs = 4;
         speedFactor = 1;
@@ -212,4 +225,7 @@ in {
   nfsClients = builtins.filter (hasRole "nfs-client") nfsClientOrder;
 
   operatorKeys = builtins.filter (k: k != null) (map (name: hosts.${name}.operatorKey) (builtins.attrNames hosts));
+
+  # Hosts that hold sops secrets (#340): those with an ageRecipient, alphabetical.
+  sopsHosts = builtins.filter (name: hosts.${name} ? ageRecipient) (builtins.attrNames hosts);
 }
