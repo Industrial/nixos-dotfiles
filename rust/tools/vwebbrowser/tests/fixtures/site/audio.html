@@ -1,0 +1,20 @@
+<!doctype html>
+<!-- An audio fixture (#631): tone.wav (a 440 Hz sine, generated at build
+     time) looping. Its title is AUDIO-PAGE, then AUDIO-PLAYING once `playing`
+     fires (never in the VM: no sound card, so no sink to play to); a click
+     starts it if autoplay was refused. -->
+<html>
+<head><meta charset="utf-8"><title>AUDIO-PAGE</title></head>
+<body>
+<audio id="tone" src="tone.wav" loop autoplay></audio>
+<script>
+  const a = document.getElementById("tone");
+  a.addEventListener("playing", () => { document.title = "AUDIO-PLAYING"; });
+  a.addEventListener("error", () => { document.title = "FAIL-audio-" + (a.error ? a.error.code : "?"); });
+  const start = () => a.play().catch(() => {});
+  document.addEventListener("click", start);
+  document.addEventListener("visibilitychange", start);
+  start();
+</script>
+</body>
+</html>
