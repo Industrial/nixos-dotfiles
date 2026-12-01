@@ -1,0 +1,221 @@
+{
+  "schema": 1,
+  "hosts": {
+    "drakkar": [
+      {
+        "id": "stig.compliant",
+        "pass": null,
+        "value": 1
+      },
+      {
+        "id": "stig.cat1_open",
+        "pass": false,
+        "value": 10
+      },
+      {
+        "id": "nix.require_sigs",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "nix.operator_untrusted",
+        "pass": false,
+        "value": null
+      },
+      {
+        "id": "boot.secure_boot",
+        "pass": false,
+        "value": null
+      },
+      {
+        "id": "sops.in_use",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "sops.operator_password",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "ssh.modern_only",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "ssh.kex_pq_only",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "ssh.no_rsa_host_key",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "ssh.no_password_auth",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "ssh.no_root_login",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "firewall.enabled",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "exposure.unlisted",
+        "pass": true,
+        "value": 0
+      }
+    ],
+    "mimir": [
+      {
+        "id": "stig.compliant",
+        "pass": null,
+        "value": 67
+      },
+      {
+        "id": "stig.cat1_open",
+        "pass": false,
+        "value": 3
+      },
+      {
+        "id": "nix.require_sigs",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "nix.operator_untrusted",
+        "pass": false,
+        "value": null
+      },
+      {
+        "id": "boot.secure_boot",
+        "pass": false,
+        "value": null
+      },
+      {
+        "id": "sops.in_use",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "sops.operator_password",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "ssh.modern_only",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "ssh.kex_pq_only",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "ssh.no_rsa_host_key",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "ssh.no_password_auth",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "ssh.no_root_login",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "firewall.enabled",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "exposure.unlisted",
+        "pass": true,
+        "value": 0
+      }
+    ],
+    "muninn": [
+      {
+        "id": "stig.compliant",
+        "pass": null,
+        "value": 83
+      },
+      {
+        "id": "stig.cat1_open",
+        "pass": false,
+        "value": 2
+      },
+      {
+        "id": "nix.require_sigs",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "nix.operator_untrusted",
+        "pass": false,
+        "value": null
+      },
+      {
+        "id": "boot.secure_boot",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "sops.in_use",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "sops.operator_password",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "ssh.modern_only",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "ssh.kex_pq_only",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "ssh.no_rsa_host_key",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "ssh.no_password_auth",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "ssh.no_root_login",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "firewall.enabled",
+        "pass": true,
+        "value": null
+      },
+      {
+        "id": "exposure.unlisted",
+        "pass": true,
+        "value": 0
+      }
+    ]
+  }
+}
