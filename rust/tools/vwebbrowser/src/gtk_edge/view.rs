@@ -20,7 +20,7 @@ use webkit6::{
 
 use super::{Shared, failures, internal};
 use crate::pages::{self, Gate};
-use crate::ui::{FilterList, TabId, UiEvent, ViewConfig};
+use crate::ui::{FilterList, LinkTarget, TabId, UiEvent, ViewConfig};
 
 /// An event for a tab whose id may not be known yet.
 type Pending = Box<dyn FnOnce(TabId) -> UiEvent>;
@@ -738,6 +738,16 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
     // Every navigation passes the internal-pages gate (internal.rs).
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_decide_policy(move |view, decision, kind| {
+        // A middle-clicked link: a background child tab instead (#632).
+        if let Some(uri) = super::linkmenu::middle_clicked(decision, kind) {
+            decision.ignore();
+            t.emit(&s, move |tab| UiEvent::OpenLinkRequested {
+                tab,
+                uri,
+                target: LinkTarget::Child,
+            });
+            return true;
+        }
         let handled = internal::decide(view, &t, &s, decision, kind);
         if handled {
             return true;
@@ -747,6 +757,32 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
         super::cosmetic::decide(&s, decision, kind)
     });
     shared.tags.borrow_mut().insert(view.clone(), tag.clone());
+
+    // A link's context menu: our items above WebKit's own (#632).
+    let (t, s) = (tag.clone(), shared.clone());
+    view.connect_context_menu(move |_, menu, hit| {
+        let link = hit
+            .context_is_link()
+            .then(|| hit.link_uri())
+            .flatten()
+            .map(|u| u.to_string());
+        let home = homed(&t, &s);
+        let entries =
+            super::linkmenu::entries(link.as_deref(), &home.containers.borrow(), home.private);
+        if let Some(uri) = link {
+            let (t, s) = (t.clone(), Rc::clone(&s));
+            let open: Rc<dyn Fn(LinkTarget)> = Rc::new(move |target| {
+                let uri = uri.clone();
+                t.emit(&s, move |tab| UiEvent::OpenLinkRequested {
+                    tab,
+                    uri,
+                    target,
+                });
+            });
+            super::linkmenu::prepend(menu, entries, &open);
+        }
+        false
+    });
 
     // Camera, microphone, location, notifications, clipboard: held for the
     // program (permissions.rs); page notifications go to the desktop.

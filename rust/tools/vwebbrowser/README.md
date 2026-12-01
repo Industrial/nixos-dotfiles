@@ -87,7 +87,13 @@ in a tab of its own. The address bar takes a URL (`https`,
 host such as `example.org` or `localhost:8080` gets `https://`) or a search.
 
 Links that open a new window (`target=_blank`, `window.open`) open a **child
-tab** of the page that opened them, in the background. The sidebar shows the
+tab** of the page that opened them, in the background, and so does a
+middle-click on any web link. A link's right-click menu adds **Open Link in
+Child Tab**, **Open Link in Container** (one item per container, Default
+first, when containers are configured and the window is not private) and
+**Open Link in Private Window** (the private window that is open, else a new
+one) above WebKit's own items, which stay (Copy Link Address among them). A
+middle-click on a sidebar row closes that tab. The sidebar shows the
 tree. Drag a tab onto another to make it that tab's last child (with its own
 children), or between two to reorder; dropping below the rows makes it the
 last top-level tab, and a tab cannot go under its own descendants. Branches
