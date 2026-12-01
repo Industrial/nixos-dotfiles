@@ -217,14 +217,14 @@ row_of st id =
   depth = crate::tabtree::depth_of (&st.tree) id |> .unwrap_or 0
   has_children = !(crate::tabtree::children_of (&st.tree) id).is_empty ()
   crashed = matches!(info.state, NavState::Crashed { .. })
-  Some (TabRow { id, depth, title = info.title.clone (), uri = info.uri.clone (), loading = crate::nav::is_loading (&info.state), progress = crate::nav::progress_fraction (&info.state), crashed, has_children, collapsed = info.collapsed && has_children, unloaded = info.pending, container = info.container.clone (), audio = info.audio, muted = info.muted })
+  Some (TabRow { id, depth, title = info.title.clone (), uri = info.uri.clone (), loading = crate::nav::is_loading (&info.state), progress = crate::nav::progress_fraction (&info.state), crashed, has_children, collapsed = info.collapsed && has_children, unloaded = info.pending, container = info.container.clone (), audio = info.audio, muted = info.muted, pinned = crate::tabtree::is_pinned (&st.tree) id })
 
 -- One IdleTick: each tab's count of ticks in the background, and the tabs
 -- due to unload (more than `after` ticks; `after` 0: none, and no counts).
--- Only a loaded background tab counts on: the selected tab, an unloaded
--- one, one playing audio, loading, closing or asking for a permission
--- starts over. A due tab starts over too, so a page that declines is asked
--- again `after` ticks later.
+-- Only a loaded background tab counts on: the selected tab, a pinned one
+-- (never unloaded, #634), an unloaded one, one playing audio, loading,
+-- closing or asking for a permission starts over. A due tab starts over
+-- too, so a page that declines is asked again `after` ticks later.
 export idle_step : &State -> &BTreeMap<TabId, u64> -> u64 -> (BTreeMap<TabId, u64>, Vec<TabId>)
 idle_step st counts after =
   mut next = BTreeMap::new ()
@@ -243,7 +243,11 @@ idle_step st counts after =
   (next, due)
 
 counts_on : &State -> TabId -> &TabInfo -> bool
-counts_on st id info = !(shown_in_window st id) && !info.unloaded && !info.audio && info.closing.is_none () && info.asks.is_empty () && !crate::nav::is_loading (&info.state)
+counts_on st id info = !(shown_in_window st id) && !(pinned_anywhere st id) && !info.unloaded && !info.audio && info.closing.is_none () && info.asks.is_empty () && !crate::nav::is_loading (&info.state)
+
+-- Whether `id` is pinned in its window's tree (the current one or another).
+export pinned_anywhere : &State -> TabId -> bool
+pinned_anywhere st id = crate::tabtree::is_pinned (&st.tree) id || (st.others.values () |> .any (\w -> crate::tabtree::is_pinned (&w.tree) id))
 
 -- A new tab's place: under `parent` while it is open, else at the top level
 -- (a page whose opener closed meanwhile still gets its tab).
@@ -392,8 +396,8 @@ parked st = Win { tree = st.tree.clone (), selected = st.selected, private = st.
 
 session_tab : &State -> &Win -> u64 -> TabId -> Option<usize> -> SessionTab
 session_tab st win window id parent = case st.tabs.get (&id) of
-  Some info -> SessionTab { parent, url = info.uri.clone (), title = info.title.clone (), selected = win.selected == Some id, collapsed = info.collapsed && !(crate::tabtree::children_of (&win.tree) id).is_empty (), container = info.container.clone (), window }
-  None -> SessionTab { parent, url = String::new (), title = String::new (), selected = false, collapsed = false, container = String::new (), window }
+  Some info -> SessionTab { parent, url = info.uri.clone (), title = info.title.clone (), selected = win.selected == Some id, collapsed = info.collapsed && !(crate::tabtree::children_of (&win.tree) id).is_empty (), container = info.container.clone (), window, pinned = crate::tabtree::is_pinned (&win.tree) id }
+  None -> SessionTab { parent, url = String::new (), title = String::new (), selected = false, collapsed = false, container = String::new (), window, pinned = false }
 
 -- `saved` as the State (each saved window's tree rebuilt with fresh ids,
 -- after the last window's, one machine each from `machines`, in row order)
@@ -433,7 +437,9 @@ restored_window : &State -> Vec<(SessionTab, NavHandle)> -> bool -> (State, Vec<
 restored_window st rows select =
   parents = rows |> .iter |> .map (\r -> r.0.parent) |> .collect : Vec<Option<usize>>
   saved = rows |> .iter |> .map (\r -> r.0.clone ()) |> .collect : Vec<SessionTab>
-  (tree, ids) = crate::tabtree::from_rows_at (&parents) (crate::tabtree::next_of (&st.tree))
+  (built, ids) = crate::tabtree::from_rows_at (&parents) (crate::tabtree::next_of (&st.tree))
+  pins = ids.iter () |> .zip (saved.iter ()) |> .filter (\p -> p.1.pinned) |> .map (\p -> *p.0) |> .collect : Vec<TabId>
+  tree = crate::tabtree::pinned_all (&built) (&pins)
   at = if select
     crate::session::selected_of (&saved)
   else
@@ -652,6 +658,7 @@ rust """
           | E::RetryDue(t, _)
           | E::AudioChanged(t, _)
           | E::MuteToggled(t)
+          | E::PinToggled(t)
           | E::Unloaded(t)
           | E::UnloadDeclined(t) => Some(*t),
           E::LoadFailed { tab, .. }
@@ -1027,6 +1034,19 @@ mute_toggled id =
     ~crate::log::info::<TabsError>(format!("tab #{}: {}", id.id, if muted { "muted" } else { "unmuted" }));
     ~cmd(UiCmd::SetMuted { tab: id, muted });
     ~commit(with_info(&st, id, TabInfo { muted, ..info }));
+    Flow::Continue
+
+-- Ctrl+Shift+K or Pin / Unpin in the row's menu: the tab pinned (a
+-- top-level tab at the end of the pinned ones, its children kept) or
+-- unpinned (the first of the others), and the tree redrawn (#634).
+pin_toggled : TabId -> Effect<Flow, TabsError, TabsEnv>
+pin_toggled id =
+  effect!
+    let st = ~now();
+    let _ = info_of(&st, id)?;
+    let (tree, pinned) = crate::tabtree::toggle_pin(&st.tree, id).map_err(|_| TabsError::Stale(id))?;
+    ~crate::log::info::<TabsError>(format!("tab #{}: {}", id.id, if pinned { "pinned" } else { "unpinned" }));
+    ~commit(with_tree(&st, tree));
     Flow::Continue
 
 -- The window freed the tab's view: the tab keeps its address, title and
@@ -2906,6 +2926,7 @@ handle event = case event of
   UiEvent::IdleTick -> idle_tick ()
   UiEvent::AudioChanged id playing -> audio_changed id playing
   UiEvent::MuteToggled id -> mute_toggled id
+  UiEvent::PinToggled id -> pin_toggled id
   UiEvent::Unloaded id -> unloaded id
   UiEvent::UnloadDeclined id -> debug_on ("tab #{id.id}: its page stays loaded (form input, or no answer)")
   UiEvent::UserContentPoll -> (user_content_sent false).map (\_ -> Flow::Continue)
