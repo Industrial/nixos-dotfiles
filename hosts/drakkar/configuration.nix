@@ -81,6 +81,10 @@
   # after vci builds it, into /var/lib/vci/scan; a nightly re-scan of main. Advisory statuses.
   # Rollback (the one kept): `features.nix.vci.scan.enable = lib.mkForce false;`.
   features.nix.vci.scan.enable = true;
+  # vwatch (Voltaic, #348): DISA's Anduril NixOS STIG, OpenSSH and tracked upstreams watched
+  # daily; each change one finding in /var/lib/vwatch/findings and vwatch.prom. Issues stay
+  # off until vci's app can write them (#608). Rollback: lib.mkForce false.
+  features.security.vwatch.enable = true;
   # vhealth (Voltaic): the probes drakkar's features declare (vcache, node_exporter, sshd,
   # vverify's metrics), checked every minute into node_exporter; `vhealth check` (GH-180).
   features.nix.vhealth.enable = true;
