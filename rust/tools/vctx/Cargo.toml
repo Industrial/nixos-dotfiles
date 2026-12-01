@@ -1,0 +1,38 @@
+[package]
+name = "vctx"
+version = "0.1.0"
+edition = "2024"
+authors = ["Industrial <tom.wieland@gmail.com>"]
+description = "Policy-enforcing read, search, tree and glob for agents, as an MCP server over stdio (GH-355): the fleet's replacement for lean-ctx's read tools"
+license = "MIT"
+build = "build.rs"
+
+# Standalone crate: its own Cargo.lock for buildRustPackage, and no shared
+# rust/Cargo.lock with the other rust/tools/* in flight.
+[workspace]
+
+[dependencies]
+# One id_effect version per build (types do not unify): pinned exactly.
+id_effect = "=0.13.0"
+# The MCP wire (JSON-RPC 2.0, one message per line) and the audit log.
+serde_json = "1"
+# `search`: the pattern.
+regex = "1"
+# The policy's deny globs, and `glob`.
+globset = "0.4"
+# Walking a tree the way ripgrep does: .gitignore respected, hidden entries skipped.
+ignore = "0.4"
+
+# Voltaic as a library: build.rs compiles src/*.vlt into OUT_DIR. Pinned
+# exactly (never 0.2.0: it miscompiles).
+[build-dependencies]
+voltaic-driver = "=0.3.0"
+voltaic-diag = "=0.3.0"
+
+[lib]
+name = "vctx"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vctx"
+path = "src/main.rs"

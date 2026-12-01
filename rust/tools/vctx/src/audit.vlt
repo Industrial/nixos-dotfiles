@@ -1,0 +1,83 @@
+-- The audit log: one JSON line per tool call, with the tool, the decision and
+-- the paths it concerned. Never contents. The log lives under
+-- ~/.local/state/vctx, which the built-in policy denies, so no agent reads it
+-- through vctx.
+
+import std::fs::{OpenOptions, create_dir_all}
+import std::io::Write
+import std::os::unix::fs::OpenOptionsExt
+import std::path::Path
+import std::time::{SystemTime, UNIX_EPOCH}
+import serde_json::{Map, Value}
+
+-- One line: `{"ts":…,"tool":…,"decision":"served"|"refused"|"failed","paths":[…],"note":…}`.
+export line_of : u64 -> &str -> &str -> &[String] -> &str -> String
+line_of ts tool decision paths note =
+  mut m = Map::new ()
+  m.insert (.to_string "ts") (Value::from ts)
+  m.insert (.to_string "tool") (Value::from tool)
+  m.insert (.to_string "decision") (Value::from decision)
+  m.insert (.to_string "paths") (Value::Array (paths.iter () |> .map (\p -> Value::from (p.clone ())) |> .collect))
+  if !(note.is_empty ())
+    m.insert (.to_string "note") (Value::from note)
+  Value::Object m |> .to_string
+
+export now : u64
+now = SystemTime::now () |> .duration_since UNIX_EPOCH |> .map (\d -> d.as_secs ()) |> .unwrap_or 0
+
+-- Appends one line to `file` (mode 0600, directories created). A log that
+-- cannot be written is reported on stderr; the call itself still answers.
+export append : &str -> &str -> ()
+append file line =
+  p = Path::new file
+  if p.parent () is Some dir
+    create_dir_all dir |> .ok
+  opened = OpenOptions::new () |> .create true |> .append true |> .mode 384 |> .open p
+  case opened of
+    Ok f ->
+      mut out = f
+      text = "#{line}\n"
+      if out.write_all (text.as_bytes ()) is Err e
+        eprintln! \-> "vctx: audit log #{file}: #{e}"
+      ()
+    Err e ->
+      eprintln! \-> "vctx: audit log #{file}: #{e}"
+      ()
+  ()
+
+-- The audit log's path: VCTX_AUDIT, else $XDG_STATE_HOME/vctx/audit.jsonl, else ~/.local/state/vctx/audit.jsonl.
+export default_path : &str -> Option<String> -> Option<String> -> String
+default_path home explicit state =
+  case explicit of
+    Some p -> p
+    None -> case state of
+      Some s -> if s.is_empty ()
+        "#{home}/.local/state/vctx/audit.jsonl"
+      else
+        "#{s}/vctx/audit.jsonl"
+      None -> "#{home}/.local/state/vctx/audit.jsonl"
+
+test "a line holds the tool, the decision and the paths, and no contents"
+  l = line_of 7 "read" "refused" (&.to_vec ([.to_string "/h/.ssh/id_ed25519"])) "deny rule ~/.ssh/**"
+  v = serde_json::from_str (&l) |> .expect "json" : Value
+  assert_eq! \-> v["tool"] \-> "read"
+  assert_eq! \-> v["decision"] \-> "refused"
+  assert_eq! \-> v["paths"][0] \-> "/h/.ssh/id_ed25519"
+  assert_eq! \-> v["ts"] \-> 7
+  assert! \-> !(line_of 1 "tree" "served" (&Vec::new ()) "" |> .contains "note")
+
+test "append writes one line per call, readable only by the owner"
+  dir = std::env::temp_dir () |> .join ("vctx-audit-#{std::process::id ()}")
+  std::fs::remove_dir_all (&dir) |> .ok
+  file = dir.join "state/vctx/audit.jsonl" |> .to_string_lossy |> .to_string
+  append (&file) "{\"a\":1}"
+  append (&file) "{\"a\":2}"
+  text = std::fs::read_to_string (&file) |> .expect "log"
+  assert_eq! \-> text.lines () |> .count \-> 2
+  mode = std::fs::metadata (&file) |> .expect "meta" |> .permissions
+  assert_eq! \-> std::os::unix::fs::PermissionsExt::mode (&mode) & 511 \-> 384
+
+test "the default path follows VCTX_AUDIT, then XDG_STATE_HOME"
+  assert_eq! \-> default_path "/h" (Some (.to_string "/x/a.log")) None \-> "/x/a.log"
+  assert_eq! \-> default_path "/h" None (Some (.to_string "/s")) \-> "/s/vctx/audit.jsonl"
+  assert_eq! \-> default_path "/h" None None \-> "/h/.local/state/vctx/audit.jsonl"

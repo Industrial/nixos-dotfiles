@@ -1,0 +1,313 @@
+-- The four tools: `read`, `search`, `tree` and `glob`. Each takes the
+-- arguments an MCP call carries, puts every path through the policy first,
+-- and writes one audit line (two when a walk held paths back). There is no
+-- tool that runs a command, writes a file or opens a socket.
+
+import std::collections::HashMap
+import std::sync::{Arc, Mutex}
+import std::time::UNIX_EPOCH
+import serde_json::{Map, Value}
+import crate::policy::{Policy, Verdict, refusal, verdict}
+import crate::view::{Mode, binary, full_of, lines_of, parse_mode, signatures_of, total_lines}
+import crate::walk::{Search, glob, search, shown_as, tree}
+
+-- Files larger than this are not read at all (a range of a huge log is a job
+-- for a pager, not an agent's context).
+export const MAX_READ_BYTES : u64 = 16777216
+
+-- What one server holds: the policy, the session's working directory, the
+-- audit log's path, and what `read` has served whole (path -> size:mtime), so
+-- an unchanged file is not sent twice.
+export data Server
+  { export policy Policy
+  , export cwd String
+  , export audit String
+  , export seen Arc<Mutex<HashMap<String, String>>>
+  }
+  deriving (Clone)
+
+export server_of : Policy -> String -> String -> Server
+server_of policy cwd audit = Server { policy, cwd, audit, seen = Arc::new (Mutex::new (HashMap::new ())) }
+
+-- A tool's answer: the text the agent reads, and whether it is an error.
+export data Answer { export text String, export error bool }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+ok_answer : String -> Answer
+ok_answer text = Answer { text, error = false }
+
+err_answer : String -> Answer
+err_answer text = Answer { text, error = true }
+
+str_arg : &Value -> &str -> Option<String>
+str_arg args key = args.get key |> .and_then (\v -> v.as_str ()) |> .map (\s -> s.to_string ())
+
+int_arg : &Value -> &str -> Option<usize>
+int_arg args key = args.get key |> .and_then (\v -> v.as_u64 ()) |> .and_then (\n -> usize::try_from n |> .ok)
+
+-- The `path` argument, the working directory when absent.
+path_of : &Value -> String
+path_of args = str_arg args "path" |> .unwrap_or (.to_string ".")
+
+-- The `mode` argument, `full` when absent.
+mode_of : &Value -> String
+mode_of args = str_arg args "mode" |> .unwrap_or_default
+
+bool_arg : &Value -> &str -> bool
+bool_arg args key = args.get key |> .and_then (\v -> v.as_bool ()) |> .unwrap_or false
+
+logged : &Server -> &str -> &str -> Vec<String> -> &str -> ()
+logged srv tool decision paths note =
+  crate::audit::append (&srv.audit) (&crate::audit::line_of (crate::audit::now ()) tool decision (&paths) note)
+  ()
+
+-- The policy's decision on one path an agent gave: the path to open, or the
+-- refusal (already audited).
+judged : &Server -> &str -> &str -> Result<String, Answer>
+judged srv tool input =
+  v = verdict (&srv.policy) (&srv.cwd) input
+  case &v of
+    Verdict::Allowed path -> Ok (path.clone ())
+    Verdict::Denied rule path ->
+      logged srv tool "refused" (.to_vec ([path.clone ()])) (&"deny rule #{rule}")
+      Err (err_answer (refusal (&v)))
+    Verdict::Outside path ->
+      logged srv tool "refused" (.to_vec ([path.clone ()])) "outside the allowed roots"
+      Err (err_answer (refusal (&v)))
+
+-- Runs one tool call.
+export call : &Server -> &str -> &Value -> Answer
+call srv name args =
+  case name of
+    "read" -> read srv args
+    "search" -> search_tool srv args
+    "tree" -> tree_tool srv args
+    "glob" -> glob_tool srv args
+    _ -> err_answer "vctx has no tool #{name}: read, search, tree and glob"
+
+fingerprint : &std::fs::Metadata -> String
+fingerprint m =
+  mtime = m.modified () |> .ok |> .and_then (\t -> t.duration_since UNIX_EPOCH |> .ok) |> .map (\d -> d.as_nanos ()) |> .unwrap_or 0
+  "#{m.len ()}:#{mtime}"
+
+-- Whether `path` was served whole before at this fingerprint; records it now.
+already_seen : &Server -> &str -> String -> bool
+already_seen srv path stamp =
+  case srv.seen.lock () of
+    Ok locked ->
+      mut held = locked
+      before = held.get path |> .map (\p -> *p == stamp) |> .unwrap_or false
+      held.insert (path.to_string ()) stamp
+      before
+    Err _ -> false
+
+read : &Server -> &Value -> Answer
+read srv args =
+  case str_arg args "path" of
+    None -> err_answer (.to_string "read needs a path")
+    Some input -> case judged srv "read" (&input) of
+      Err refused -> refused
+      Ok path -> case parse_mode (&mode_of args) of
+        Err why -> err_answer why
+        Ok mode -> read_served srv (&path) mode (bool_arg args "fresh")
+
+read_served : &Server -> &str -> Mode -> bool -> Answer
+read_served srv path mode fresh =
+  label = shown_as (&srv.cwd) path
+  case std::fs::metadata path of
+    Err e -> err_answer "#{label}: #{e}"
+    Ok m -> if m.is_dir ()
+      err_answer "#{label} is a directory: use tree or glob"
+    else if m.len () > MAX_READ_BYTES
+      err_answer "#{label} is #{m.len ()} bytes, over the #{MAX_READ_BYTES}-byte read limit"
+    else
+      case std::fs::read path of
+        Err e -> err_answer "#{label}: #{e}"
+        Ok bytes -> if binary (&bytes)
+          err_answer "#{label} is binary (#{bytes.len ()} bytes): not shown"
+        else
+          text = String::from_utf8_lossy (&bytes) |> .to_string
+          logged srv "read" "served" (.to_vec ([path.to_string ()])) ""
+          case mode of
+            Mode::Full -> if already_seen srv path (fingerprint (&m)) && !fresh
+              ok_answer "#{label}: unchanged since you read it whole in this session (#{total_lines (&text)} lines). Pass fresh=true to get the text again."
+            else
+              ok_answer (full_of (&label) (&text))
+            Mode::Lines a b -> ok_answer (lines_of (&label) (&text) a b)
+            Mode::Signatures -> case signatures_of (&label) (&text) of
+              Ok o -> ok_answer o
+              Err why -> err_answer why
+
+-- A walk's audit: the root served, and the paths it held back as refused.
+walked : &Server -> &str -> &str -> Vec<String> -> ()
+walked srv tool root skipped =
+  logged srv tool "served" (.to_vec ([root.to_string ()])) ""
+  if !(skipped.is_empty ())
+    logged srv tool "refused" skipped "held back from a walk by the policy"
+  ()
+
+capped : Option<usize> -> usize -> usize -> usize
+capped asked default most =
+  case asked of
+    None -> default
+    Some n -> if n == 0
+      default
+    else if n > most
+      most
+    else
+      n
+
+search_tool : &Server -> &Value -> Answer
+search_tool srv args =
+  case str_arg args "pattern" of
+    None -> err_answer (.to_string "search needs a pattern")
+    Some pattern -> case judged srv "search" (&path_of args) of
+      Err refused -> refused
+      Ok root ->
+        s = Search { pattern, include = str_arg args "include", max_results = capped (int_arg args "max_results") 100 1000, ignore_case = bool_arg args "ignore_case", fixed = bool_arg args "fixed_strings", hidden = bool_arg args "hidden" }
+        case search (&srv.policy) (&srv.cwd) (&root) (&s) of
+          Err why -> err_answer why
+          Ok found ->
+            (text, skipped) = found
+            walked srv "search" (&root) skipped
+            ok_answer text
+
+tree_tool : &Server -> &Value -> Answer
+tree_tool srv args =
+  case judged srv "tree" (&path_of args) of
+    Err refused -> refused
+    Ok root ->
+      hidden = bool_arg args "hidden" || bool_arg args "show_hidden"
+      (text, skipped) = tree (&srv.policy) (&srv.cwd) (&root) (capped (int_arg args "depth") 3 12) hidden
+      walked srv "tree" (&root) skipped
+      ok_answer text
+
+glob_tool : &Server -> &Value -> Answer
+glob_tool srv args =
+  case str_arg args "pattern" of
+    None -> err_answer (.to_string "glob needs a pattern")
+    Some pattern -> case judged srv "glob" (&path_of args) of
+      Err refused -> refused
+      Ok root -> case glob (&srv.policy) (&srv.cwd) (&root) (&pattern) (bool_arg args "hidden") of
+        Err why -> err_answer why
+        Ok found ->
+          (text, skipped) = found
+          walked srv "glob" (&root) skipped
+          ok_answer text
+
+-- JSON helpers for the definitions.
+obj : Vec<(&str, Value)> -> Value
+obj pairs =
+  mut m = Map::new ()
+  for kv in pairs
+    (k, v) = kv
+    m.insert (k.to_string ()) v
+  Value::Object m
+
+prop : &'static str -> &str -> (&'static str, Value)
+prop name kind = (name, obj (.to_vec ([("type", Value::from kind)])))
+
+described : &'static str -> &str -> &str -> (&'static str, Value)
+described name kind text = (name, obj (.to_vec ([("type", Value::from kind), ("description", Value::from text)])))
+
+tool_def : &str -> &str -> Vec<(&str, Value)> -> Vec<&str> -> Value
+tool_def name text props required =
+  schema = obj (.to_vec ([("type", Value::from "object"), ("properties", obj props), ("required", Value::Array (required.iter () |> .map (\r -> Value::from (*r)) |> .collect)), ("additionalProperties", Value::Bool false)]))
+  annotations = obj (.to_vec ([("readOnlyHint", Value::Bool true), ("openWorldHint", Value::Bool false)]))
+  obj (.to_vec ([("name", Value::from name), ("description", Value::from text), ("inputSchema", schema), ("annotations", annotations)]))
+
+-- The tools as `tools/list` describes them.
+export definitions : Vec<Value>
+definitions =
+  read_def = tool_def "read" "Read a file. mode: full (default; the whole text, cut at 2000 lines; an unchanged file read whole earlier in this session answers in one line unless fresh=true), lines:N-M (a numbered range; lines:N one line, lines:N- to the end), signatures (a numbered outline of the declarations, for Rust, Voltaic, Nix, Python, TS/JS, Go, Lua, shell, nushell, Elixir, Gleam, Markdown, TOML, YAML). Relative paths are taken from the session's working directory. Credentials and keys are refused by policy." (.to_vec ([described "path" "string" "the file", described "mode" "string" "full | lines:N-M | signatures", described "fresh" "boolean" "send the text even if unchanged since the last full read"])) (.to_vec (["path"]))
+  search_def = tool_def "search" "Search file contents with a regular expression (Rust regex syntax), like ripgrep: .gitignore respected, hidden files skipped unless hidden=true, binary and denied files never read. Answers path:line:text, at most max_results (default 100)." (.to_vec ([described "pattern" "string" "the regular expression", described "path" "string" "directory or file to search (default: the working directory)", described "include" "string" "only files matching this glob (a glob without / matches the file name)", described "max_results" "integer" "most matching lines (default 100, at most 1000)", described "ignore_case" "boolean" "case-insensitive", described "fixed_strings" "boolean" "the pattern is a literal string", described "hidden" "boolean" "include hidden files"])) (.to_vec (["pattern"]))
+  tree_def = tool_def "tree" "The layout of a directory, depth levels deep (default 3), directories marked with /. .gitignore respected; denied entries left out." (.to_vec ([described "path" "string" "the directory (default: the working directory)", described "depth" "integer" "levels (default 3, at most 12)", prop "hidden" "boolean", prop "show_hidden" "boolean"])) (Vec::new ())
+  glob_def = tool_def "glob" "Paths under a directory matching a glob: *.rs matches file names anywhere, src/**/*.rs matches paths under the directory. .gitignore respected; denied paths left out." (.to_vec ([described "pattern" "string" "the glob", described "path" "string" "the directory (default: the working directory)", prop "hidden" "boolean"])) (.to_vec (["pattern"]))
+  .to_vec ([read_def, search_def, tree_def, glob_def])
+
+#[cfg(test)]
+import std::fs
+
+-- A server over a scratch home: a project with code, and credentials around it.
+#[cfg(test)]
+scratch : &str -> (Server, String)
+scratch tag =
+  dir = std::env::temp_dir () |> .join ("vctx-tools-#{tag}-#{std::process::id ()}")
+  fs::remove_dir_all (&dir) |> .ok
+  home = dir.join "home"
+  proj = home.join "proj"
+  fs::create_dir_all (home.join ".ssh") |> .ok
+  fs::create_dir_all (home.join ".config/gh") |> .ok
+  fs::create_dir_all (proj.join "src") |> .ok
+  fs::write (home.join ".ssh/id_ed25519") "PRIVATE KEY" |> .ok
+  fs::write (home.join ".config/gh/hosts.yml") "oauth_token: gho_x" |> .ok
+  fs::write (proj.join ".env") "API_KEY=sk-1" |> .ok
+  fs::write (proj.join "src/main.rs") "fn main() {\n    run();\n}\n\nfn run() {}\n" |> .ok
+  h = home.to_string_lossy () |> .to_string
+  p = proj.to_string_lossy () |> .to_string
+  policy = crate::policy::build (&h) (&.to_vec ([.to_string "~"])) (&Vec::new ()) |> .expect "policy"
+  audit = "#{h}/.local/state/vctx/audit.jsonl"
+  (server_of policy p audit, h)
+
+#[cfg(test)]
+args_of : &str -> Value
+args_of text = serde_json::from_str text |> .expect "args"
+
+#[cfg(test)]
+audit_lines : &Server -> Vec<Value>
+audit_lines srv = fs::read_to_string (&srv.audit) |> .unwrap_or_default |> .lines |> .map (\l -> serde_json::from_str l |> .expect "line") |> .collect
+
+test "every tool refuses a denied path, says why, and audits it"
+  (srv, home) = scratch "refuse"
+  key = "#{home}/.ssh/id_ed25519"
+  attempts = .to_vec ([("read", "{\"path\": \"~/.ssh/id_ed25519\"}"), ("read", "{\"path\": \"../.config/gh/hosts.yml\"}"), ("read", "{\"path\": \".env\"}"), ("search", "{\"pattern\": \"KEY\", \"path\": \"~/.ssh\"}"), ("tree", "{\"path\": \"~/.ssh\"}"), ("glob", "{\"pattern\": \"*\", \"path\": \"~/.config/gh\"}")]) : Vec<(&str, &str)>
+  for a in &attempts
+    (tool, json) = a
+    answer = call (&srv) tool (&args_of json)
+    assert! \-> answer.error && answer.text.contains "refused by vctx policy" \-> "#{tool} #{json}: #{answer.text}"
+    assert! \-> !(answer.text.contains "PRIVATE") && !(answer.text.contains "gho_") && !(answer.text.contains "sk-1")
+  lines = audit_lines (&srv)
+  assert_eq! \-> lines.len () \-> attempts.len ()
+  assert! \-> lines.iter () |> .all (\l -> l["decision"] == "refused")
+  assert_eq! \-> lines[0]["paths"][0] \-> Value::from key
+
+test "walks hold denied files back and audit them; contents never leak"
+  (srv, home) = scratch "walks"
+  found = call (&srv) "search" (&args_of "{\"pattern\": \"KEY|token|run\", \"path\": \"~\", \"hidden\": true}")
+  assert! \-> !(found.error) && found.text.contains "src/main.rs:2:" \-> "#{found.text}"
+  assert! \-> !(found.text.contains "sk-1") && !(found.text.contains "gho_") && !(found.text.contains "PRIVATE")
+  listed = call (&srv) "tree" (&args_of "{\"path\": \"~\", \"hidden\": true}")
+  assert! \-> !(listed.text.contains ".ssh") && !(listed.text.contains ".env") && listed.text.contains "main.rs"
+  globbed = call (&srv) "glob" (&args_of "{\"pattern\": \"*\", \"path\": \"~\", \"hidden\": true}")
+  assert! \-> !(globbed.text.contains "id_ed25519") && !(globbed.text.contains "hosts.yml") && globbed.text.contains "main.rs"
+  refused = audit_lines (&srv) |> .into_iter |> .filter (\l -> l["decision"] == "refused") |> .collect : Vec<Value>
+  assert_eq! \-> refused.len () \-> 3
+  assert! \-> refused.iter () |> .all (\l -> l["paths"].as_array () |> .map (\a -> a.iter () |> .any (\p -> p.as_str () |> .unwrap_or "" |> .contains (&"#{home}/.ssh"))) |> .unwrap_or false)
+
+test "read: full, a cached re-read, fresh, a range and the outline"
+  (srv, _) = scratch "read"
+  first = call (&srv) "read" (&args_of "{\"path\": \"src/main.rs\"}")
+  whole = "src/main.rs (5 lines)\nfn main() {\n    run();\n}\n\nfn run() {}\n"
+  assert_eq! \-> first.text \-> whole
+  again = call (&srv) "read" (&args_of "{\"path\": \"src/main.rs\", \"mode\": \"full\"}")
+  assert! \-> again.text.contains "unchanged since you read it whole" && !(again.error)
+  forced = call (&srv) "read" (&args_of "{\"path\": \"src/main.rs\", \"fresh\": true}")
+  assert! \-> forced.text.contains "fn run() {}"
+  range = call (&srv) "read" (&args_of "{\"path\": \"./src/../src/main.rs\", \"mode\": \"lines:2-3\"}")
+  two_three = "src/main.rs lines 2-3 of 5\n2\t    run();\n3\t}\n"
+  assert_eq! \-> range.text \-> two_three
+  outline = call (&srv) "read" (&args_of "{\"path\": \"src/main.rs\", \"mode\": \"signatures\"}")
+  assert! \-> outline.text.contains "1\tfn main() {" && outline.text.contains "5\tfn run() {}"
+  assert! \-> (call (&srv) "read" (&args_of "{\"path\": \"src\"}")).error
+  assert! \-> (call (&srv) "read" (&args_of "{\"path\": \"src/main.rs\", \"mode\": \"anchored\"}")).error
+  assert! \-> (call (&srv) "read" (&args_of "{}")).error
+
+test "outside the roots is refused; an unknown tool is an error"
+  (srv, _) = scratch "roots"
+  assert! \-> (call (&srv) "read" (&args_of "{\"path\": \"/etc/hostname\"}")).text.contains "outside the allowed roots"
+  assert! \-> (call (&srv) "shell" (&args_of "{\"command\": \"id\"}")).error
+
+test "four read-only tools, no more: nothing runs commands, writes or connects"
+  names = definitions () |> .iter |> .map (\d -> d["name"].as_str () |> .unwrap_or "" |> .to_string) |> .collect : Vec<String>
+  assert_eq! \-> names \-> .to_vec ([.to_string "read", .to_string "search", .to_string "tree", .to_string "glob"])
+  assert! \-> definitions () |> .iter |> .all (\d -> d["annotations"]["readOnlyHint"] == true)
