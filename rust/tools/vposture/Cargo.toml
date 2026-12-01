@@ -1,0 +1,34 @@
+[package]
+name = "vposture"
+version = "0.1.0"
+edition = "2024"
+authors = ["Industrial <tom.wieland@gmail.com>"]
+description = "Per-host security scorecard: declared posture from the evaluated config, observed posture on the host, a never-regress gate and an exposure allowlist (GH-347, GH-351)"
+license = "MIT"
+build = "build.rs"
+
+# Standalone crate: its own Cargo.lock for buildRustPackage, and no shared
+# rust/Cargo.lock with the other rust/tools/* in flight.
+[workspace]
+
+[dependencies]
+# One id_effect version per build (types do not unify): pinned exactly.
+id_effect = "=0.13.0"
+id_effect_cli = "=0.13.0"
+# The facts, the scorecard, the baseline, ssh-audit's and vci's JSON.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Voltaic as a library: build.rs compiles src/*.vlt into OUT_DIR. Pinned
+# exactly (never 0.2.0: it miscompiles).
+[build-dependencies]
+voltaic-driver = "=0.3.0"
+voltaic-diag = "=0.3.0"
+
+[lib]
+name = "vposture"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vposture"
+path = "src/main.rs"

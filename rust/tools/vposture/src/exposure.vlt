@@ -1,0 +1,210 @@
+-- The exposure inventory (GH-351): what listens, and whether the host's
+-- allowlist (common/fleet.nix, through lib/posture.nix) names it. Pure, but
+-- for nothing: the live half hands in the text of /proc/net/* and /etc/passwd.
+--
+-- A socket is listening when it is TCP in LISTEN, or UDP and unconnected.
+-- /proc/net gives its address, port and owning uid to any user, so the check
+-- needs no privilege; the owning process is not read.
+--
+-- Every socket is classed by its address (`bind`):
+--
+--   loopback    127/8, ::1: recorded, never judged
+--   wildcard    0.0.0.0, ::: every interface
+--   tailnet     100.64/10, fd7a:115c:a1e0::/48 (Tailscale)
+--   link-local  169.254/16, fe80::/10
+--   multicast   224/4, ff00::/8
+--   lan         anything else
+--
+-- An allowlist entry names a protocol (tcp, udp or any), a port range, and
+-- optionally a bind class and a user; it carries the owning feature and the
+-- reason. A non-loopback socket that matches no entry is unlisted.
+
+import std::collections::BTreeMap
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+export data Entry { export proto String, export ports Vec<u16>, #[serde(default = "any")] export bind String, #[serde(default)] export user Option<String>, export owner String, export reason String }
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+export data Socket { export proto String, export addr String, export port u16, export bind String, export user String }
+
+any : String
+any = .to_string "any"
+
+rust """
+  /// The address and port of a /proc/net endpoint (`0100007F:0016`, or 32 hex
+  /// digits for IPv6), in the kernel's host-order words. An IPv4-mapped IPv6
+  /// address is written as IPv4.
+  pub fn endpoint_of(field: &str) -> Option<(std::net::IpAddr, u16)> {
+      let (addr, port) = field.split_once(':')?;
+      let port = u16::from_str_radix(port, 16).ok()?;
+      let ip = match addr.len() {
+          8 => std::net::IpAddr::V4(std::net::Ipv4Addr::from(u32::from_str_radix(addr, 16).ok()?.to_le_bytes())),
+          32 => {
+              let mut bytes = [0u8; 16];
+              for (i, chunk) in bytes.chunks_mut(4).enumerate() {
+                  let word = u32::from_str_radix(addr.get(i * 8..i * 8 + 8)?, 16).ok()?;
+                  chunk.copy_from_slice(&word.to_le_bytes());
+              }
+              let v6 = std::net::Ipv6Addr::from(bytes);
+              match v6.to_ipv4_mapped() {
+                  Some(v4) => std::net::IpAddr::V4(v4),
+                  None => std::net::IpAddr::V6(v6),
+              }
+          }
+          _ => return None,
+      };
+      Some((ip, port))
+  }
+
+  /// The address's class (see the header).
+  pub fn bind_of(ip: &std::net::IpAddr) -> &'static str {
+      match ip {
+          std::net::IpAddr::V4(a) => {
+              let o = a.octets();
+              if a.is_loopback() {
+                  "loopback"
+              } else if a.is_unspecified() {
+                  "wildcard"
+              } else if o[0] == 100 && (64..128).contains(&o[1]) {
+                  "tailnet"
+              } else if a.is_link_local() {
+                  "link-local"
+              } else if a.is_multicast() {
+                  "multicast"
+              } else {
+                  "lan"
+              }
+          }
+          std::net::IpAddr::V6(a) => {
+              let s = a.segments();
+              if a.is_loopback() {
+                  "loopback"
+              } else if a.is_unspecified() {
+                  "wildcard"
+              } else if s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0 {
+                  "tailnet"
+              } else if a.is_unicast_link_local() {
+                  "link-local"
+              } else if a.is_multicast() {
+                  "multicast"
+              } else {
+                  "lan"
+              }
+          }
+      }
+  }
+"""
+
+-- uid → name, from /etc/passwd.
+export users_of : &str -> BTreeMap<u32, String>
+users_of passwd =
+  mut m = BTreeMap::new ()
+  for line in passwd.lines ()
+    f = line.split ':' |> .collect : Vec<&str>
+    if f.len () > 2
+      if (f[2].parse () : Result<u32, std::num::ParseIntError>) is Ok uid
+        m.insert uid (f[0].to_string ())
+  m
+
+unconnected : &str -> bool
+unconnected remote = remote.chars () |> .all (\c -> c == '0' || c == ':')
+
+-- The listening sockets in one /proc/net/{tcp,tcp6,udp,udp6} table.
+export sockets_of : &str -> &str -> &BTreeMap<u32, String> -> Vec<Socket>
+sockets_of proto table users =
+  mut out = Vec::new () : Vec<Socket>
+  for line in table.lines () |> .skip 1
+    cols = line.split_whitespace () |> .collect : Vec<&str>
+    if cols.len () > 7
+      listening = if proto == "tcp"
+        cols[3] == "0A"
+      else
+        unconnected (cols[2])
+      if listening
+        if endpoint_of (cols[1]) is Some (ip, port)
+          uid = (cols[7].parse () : Result<u32, std::num::ParseIntError>) |> .ok
+          user = uid |> .and_then (\u -> users.get (&u) |> .cloned) |> .or_else (\-> uid |> .map (\u -> u.to_string ())) |> .unwrap_or_default
+          out.push (Socket { proto = proto.to_string (), addr = ip.to_string (), port, bind = (bind_of (&ip)).to_string (), user })
+  out
+
+-- Sorted, one of each (a daemon may bind the same address many times).
+export distinct : Vec<Socket> -> Vec<Socket>
+distinct sockets =
+  mut s = sockets
+  s.sort ()
+  s.dedup ()
+  s
+
+lo_of : &Entry -> u16
+lo_of e = e.ports.first () |> .copied |> .unwrap_or 0
+
+hi_of : &Entry -> u16
+hi_of e = e.ports.last () |> .copied |> .unwrap_or 0
+
+proto_ok : &Entry -> &str -> bool
+proto_ok e proto = e.proto == "any" || e.proto == proto
+
+-- Whether the entry names this socket: protocol, port, bind class, user.
+export matches : &Entry -> &Socket -> bool
+matches e s =
+  bind_ok = e.bind == "any" || e.bind == s.bind
+  user_ok = case &e.user of
+    Some u -> *u == s.user
+    None -> true
+  proto_ok e (&s.proto) && s.port >= lo_of e && s.port <= hi_of e && bind_ok && user_ok
+
+-- The non-loopback sockets no entry names.
+export unlisted : &[Entry] -> &[Socket] -> Vec<Socket>
+unlisted entries sockets = sockets.iter () |> .filter (\s -> s.bind != "loopback" && !(entries.iter () |> .any (\e -> matches e s))) |> .cloned |> .collect
+
+-- Whether an entry covers a declared opening or listener (protocol and the
+-- whole port range; the bind class and user are the observed half's).
+export covers : &Entry -> &str -> u16 -> u16 -> bool
+covers e proto from to = proto_ok e proto && lo_of e <= from && to <= hi_of e
+
+-- How a declared range reads in a finding: `tcp/22` or `udp/21115-21119`.
+export range_text : &str -> u16 -> u16 -> String
+range_text proto from to =
+  if from == to
+    "#{proto}/#{from}"
+  else
+    "#{proto}/#{from}-#{to}"
+
+#[cfg(test)]
+entry : &str -> u16 -> u16 -> &str -> Option<&str> -> Entry
+entry proto lo hi bind user = Entry { proto = proto.to_string (), ports = .to_vec ([lo, hi]), bind = bind.to_string (), user = user |> .map (\u -> u.to_string ()), owner = .to_string "o", reason = .to_string "r" }
+
+#[cfg(test)]
+const TCP : &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1 0000000000000000 100 0 0 10 0\n   1: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 2 1 0000000000000000 100 0 0 10 0\n   2: 2BB85B64:D010 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 3 1 0000000000000000 100 0 0 10 0\n   3: 6D08A8C0:0016 0108A8C0:C350 01 00000000:00000000 00:00000000 00000000     0        0 4 1 0000000000000000 100 0 0 10 0\n"
+
+#[cfg(test)]
+const UDP6 : &str = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n  0: 00000000000000000000000000000000:A2A9 00000000000000000000000000000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 5 2 0000000000000000 0\n  1: 0000000000000000FFFF00000100007F:0303 00000000000000000000000000000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 6 2 0000000000000000 0\n  2: 000080FE0000000012EA24F112EA2FC8:0222 00000000000000000000000000000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 7 2 0000000000000000 0\n"
+
+test "listening TCP and unconnected UDP, with addresses, classes and owners"
+  users = users_of "root:x:0:0::/root:/bin/sh\ntom:x:1000:100::/home/tom:/bin/sh\n"
+  t = sockets_of "tcp" TCP (&users)
+  got = t.iter () |> .map (\s -> "#{s.addr}:#{s.port} #{s.bind} #{s.user}") |> .collect : Vec<String>
+  assert_eq! \-> got \-> .to_vec ([.to_string "127.0.0.1:8080 loopback tom", .to_string "0.0.0.0:22 wildcard root", .to_string "100.91.184.43:53264 tailnet root"])
+  u = sockets_of "udp" UDP6 (&users)
+  got6 = u.iter () |> .map (\s -> "#{s.addr}:#{s.port} #{s.bind}") |> .collect : Vec<String>
+  assert_eq! \-> got6 \-> .to_vec ([.to_string ":::41641 wildcard", .to_string "127.0.0.1:771 loopback", .to_string "fe80::f124:ea12:c82f:ea12:546 link-local"])
+
+test "an entry matches by protocol, range, bind class and user; loopback is never unlisted"
+  users = users_of "root:x:0:0::/root:/bin/sh\ntom:x:1000:100::/home/tom:/bin/sh\n"
+  socks = sockets_of "tcp" TCP (&users)
+  ssh = entry "tcp" 22 22 "any" None
+  assert_eq! \-> unlisted (std::slice::from_ref (&ssh)) (&socks) |> .len \-> 1
+  peer = entry "tcp" 1024 65535 "tailnet" (Some "root")
+  assert! \-> unlisted (&[ssh.clone (), peer]) (&socks) |> .is_empty
+  -- The same range for another user, or another bind class, does not match.
+  assert_eq! \-> unlisted (&[ssh.clone (), entry "tcp" 1024 65535 "tailnet" (Some "tom")]) (&socks) |> .len \-> 1
+  assert_eq! \-> unlisted (&[ssh, entry "any" 1024 65535 "lan" None]) (&socks) |> .len \-> 1
+
+test "a declared range is covered only whole"
+  e = entry "tcp" 21115 21119 "any" None
+  assert! \-> covers (&e) "tcp" 21115 21119 && !(covers (&e) "tcp" 21114 21119) && !(covers (&e) "udp" 21116 21116)
+  assert_eq! \-> (range_text "tcp" 22 22, range_text "udp" 1 2) \-> (.to_string "tcp/22", .to_string "udp/1-2")
+
+test "an entry without a bind class reads as any"
+  e = serde_json::from_str "{\"proto\":\"tcp\",\"ports\":[22,22],\"owner\":\"o\",\"reason\":\"r\"}" |> .ok : Option<Entry>
+  assert_eq! \-> e |> .map (\e -> e.bind) \-> Some (.to_string "any")

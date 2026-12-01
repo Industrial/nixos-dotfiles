@@ -1,0 +1,237 @@
+-- The observed half (GH-347, GH-351): the running host, read as vposture's
+-- own unprivileged user. Each source is a Result, so one failing never stops
+-- the others; `vposture_source_up{source}` says which were read.
+--
+--   sockets      /proc/net/{tcp,tcp6,udp,udp6} and /etc/passwd (exposure.vlt)
+--   secureboot   the SecureBoot and SetupMode EFI variables (mode 0644 in efivarfs)
+--   tpm          /sys/class/tpm/tpm0/tpm_version_major
+--   cmdline      /proc/cmdline against the kernel parameters the facts declare:
+--                a declared parameter missing is the "pending reboot" case
+--   ssh_audit    `ssh-audit -j` against the host's own sshd over loopback (#350):
+--                the key exchanges, the host key types, its CVEs, its version
+--   cve          vci's summary.json (schema 1, #345) for this host, where the
+--                host can read one (drakkar, the scan host)
+--
+-- Generation age and the deploy lag are vexporter's (vexporter_on_main,
+-- vexporter_deploy_lag_seconds, vexporter_reboot_pending): not measured again.
+
+import std::fs
+import std::path::Path
+import std::process::{Command, Stdio}
+import serde_json::Value
+import crate::check::{Check, fewer, flag, info, unknown}
+import crate::declared::PQ_KEX
+import crate::exposure::{Socket, distinct, sockets_of, users_of}
+
+-- The EFI global variable GUID.
+export const EFI_GLOBAL : &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
+
+export data Paths { export root String, export ssh_audit Option<String>, export ssh_port u16, export cve_summary Option<String> }
+  deriving (Debug, Clone)
+
+export data Readings
+  { export sockets Result<Vec<Socket>, String>
+  , export secure_boot Result<(bool, bool), String>
+  , export tpm Result<Option<i64>, String>
+  , export cmdline Result<String, String>
+  , export ssh_audit Result<Value, String>
+  , export cve Result<Option<Value>, String>
+  }
+  deriving (Debug, Clone)
+
+-- An efivarfs file: four attribute bytes, then the value.
+export efi_flag : &[u8] -> Option<bool>
+efi_flag bytes = bytes.get 4 |> .map (\b -> *b == 1)
+
+-- The declared parameters the running kernel did not boot with.
+export missing_params : &str -> &[String] -> Vec<String>
+missing_params cmdline declared =
+  have = cmdline.split_whitespace () |> .collect : Vec<&str>
+  declared.iter () |> .filter (\p -> !(have.contains (&p.as_str ()))) |> .cloned |> .collect
+
+algorithms : &Value -> &str -> Vec<String>
+algorithms v key = v.get key |> .and_then (\a -> a.as_array ()) |> .map (\a -> a.iter () |> .filter_map (\x -> x.get "algorithm" |> .and_then (\s -> s.as_str ()) |> .map (\s -> s.to_string ())) |> .collect) |> .unwrap_or_default
+
+fails : &Value -> &str -> usize
+fails v key = v.get key |> .and_then (\a -> a.as_array ()) |> .map (\a -> a.iter () |> .filter (\x -> x.get "notes" |> .and_then (\n -> n.get "fail") |> .is_some) |> .count) |> .unwrap_or 0
+
+-- A pseudo-algorithm (RFC 8308's ext-info, the strict-kex marker), not an exchange.
+pseudo : &str -> bool
+pseudo k = k.starts_with "ext-info-" || k.starts_with "kex-strict-"
+
+count : usize -> i64
+count n = i64::try_from n |> .unwrap_or i64::MAX
+
+-- ssh-audit's JSON, judged (#350's expectation: only mlkem768 and sntrup761
+-- exchanges, no RSA host key).
+export audit_checks : &Value -> Vec<Check>
+audit_checks v =
+  kex = algorithms v "kex" |> .into_iter |> .filter (\k -> !(pseudo (&k))) |> .collect : Vec<String>
+  keys = algorithms v "key"
+  cves = v.get "cves" |> .and_then (\c -> c.as_array ()) |> .map (\c -> c.len ()) |> .unwrap_or 0
+  software = v.get "banner" |> .and_then (\b -> b.get "software") |> .and_then (\s -> s.as_str ()) |> .unwrap_or "unknown"
+  -- Key algorithms are left out: ssh-audit fails mldsa44-ed25519 as unknown.
+  failing = fails v "kex" + fails v "enc" + fails v "mac"
+  pq = !(kex.is_empty ()) && (kex.iter () |> .all (\k -> PQ_KEX.contains (&k.as_str ())))
+  .to_vec ([flag "ssh_audit.kex_pq_only" pq (kex.join ", "), flag "ssh_audit.no_rsa_host_key" (!(keys.iter () |> .any (\k -> k.contains "rsa"))) (keys.join ", "), fewer "ssh_audit.cves" (count cves) (.to_string "CVEs ssh-audit knows for the server's version"), fewer "ssh_audit.failures" (count failing) (.to_string "kex, cipher and MAC algorithms ssh-audit fails"), info "ssh_audit.version" None (software.to_string ())])
+
+band : &Value -> &str -> i64
+band v name = v.get "counts" |> .and_then (\c -> c.get name) |> .and_then (\n -> n.as_i64 ()) |> .unwrap_or 0
+
+-- vci's summary.json (schema 1): findings not allowlisted, by band, and KEV.
+export cve_checks : &Value -> Vec<Check>
+cve_checks v =
+  result = v.get "result" |> .and_then (\r -> r.as_str ()) |> .unwrap_or "unknown"
+  sha = v.get "sha" |> .and_then (\r -> r.as_str ()) |> .unwrap_or "?"
+  kev = v.get "kev" |> .and_then (\n -> n.as_i64 ()) |> .unwrap_or 0
+  at = "vci scan of #{sha}: #{result}"
+  .to_vec ([fewer "cve.critical" (band v "critical") (at.clone ()), fewer "cve.high" (band v "high") (at.clone ()), fewer "cve.kev" kev at, info "cve.medium" (Some (band v "medium")) (String::new ())])
+
+-- Every observed check from the readings and the declared kernel parameters.
+export observed_checks : &Readings -> &[String] -> i64 -> Vec<Check>
+observed_checks r params unlisted =
+  mut out = Vec::new () : Vec<Check>
+  case &r.secure_boot of
+    Ok (on, setup) ->
+      out.push (flag "secureboot.enabled" (*on) (.to_string "the SecureBoot EFI variable"))
+      out.push (flag "secureboot.keys_enrolled" (!(*setup)) (.to_string "platform key enrolled (SetupMode 0)"))
+    Err why ->
+      out.push (unknown "secureboot.enabled" (why.clone ()))
+  case &r.tpm of
+    Ok v ->
+      version = v.map (\n -> n.to_string ()) |> .unwrap_or_default
+      out.push (flag "tpm.present" (*v == Some 2) "TPM version #{version}")
+    Err why ->
+      out.push (unknown "tpm.present" (why.clone ()))
+  case &r.cmdline of
+    Ok text ->
+      missing = missing_params text params
+      gone = missing.join " "
+      out.push (fewer "kernel.cmdline_missing" (count (missing.len ())) "declared, not booted (pending reboot): #{gone}")
+    Err why ->
+      out.push (unknown "kernel.cmdline_missing" (why.clone ()))
+  case &r.ssh_audit of
+    Ok v ->
+      out.extend (audit_checks v)
+    Err why ->
+      out.push (unknown "ssh_audit.kex_pq_only" (why.clone ()))
+  if &r.cve is Ok (Some v)
+    out.extend (cve_checks v)
+  if r.sockets.is_ok ()
+    out.push (fewer "exposure.unlisted" unlisted (.to_string "non-loopback listening sockets no allowlist entry names"))
+  else
+    out.push (unknown "exposure.unlisted" (.to_string "the socket tables were not read"))
+  out
+
+-- The live readings. `root` prefixes /proc, /sys and /etc (tests use a tree).
+
+at : &str -> &str -> std::path::PathBuf
+at root p = Path::new root |> .join (p.trim_start_matches '/')
+
+read : &str -> &str -> Result<String, String>
+read root p =
+  file = at root p
+  fs::read_to_string (&file) |> .map_err (\e -> "#{file.display ()}: #{e}")
+
+export sockets_now : &str -> Result<Vec<Socket>, String>
+sockets_now root =
+  passwd = read root "/etc/passwd" |> .unwrap_or_default
+  users = users_of (&passwd)
+  mut all = Vec::new () : Vec<Socket>
+  mut read_any = false
+  for pair in [("tcp", "/proc/net/tcp"), ("tcp", "/proc/net/tcp6"), ("udp", "/proc/net/udp"), ("udp", "/proc/net/udp6")]
+    (proto, file) = pair
+    if (read root file) is Ok text
+      read_any := true
+      all.extend (sockets_of proto (&text) (&users))
+  if read_any
+    Ok (distinct all)
+  else
+    Err (.to_string "no /proc/net table was readable")
+
+efi : &str -> &str -> Result<bool, String>
+efi root name =
+  file = at root (&"/sys/firmware/efi/efivars/#{name}-#{EFI_GLOBAL}")
+  bytes = (fs::read (&file) |> .map_err (\e -> "#{file.display ()}: #{e}"))?
+  efi_flag (&bytes) |> .ok_or ("#{file.display ()}: too short")
+
+export secure_boot_now : &str -> Result<(bool, bool), String>
+secure_boot_now root =
+  on = (efi root "SecureBoot")?
+  setup = (efi root "SetupMode")?
+  Ok (on, setup)
+
+export tpm_now : &str -> Result<Option<i64>, String>
+tpm_now root =
+  if !(at root "/sys/class/tpm/tpm0" |> .exists)
+    return Ok None
+  v = (read root "/sys/class/tpm/tpm0/tpm_version_major")?
+  Ok ((v.trim ().parse () : Result<i64, std::num::ParseIntError>) |> .ok)
+
+-- ssh-audit exits non-zero whenever it warns; its JSON is the answer.
+export ssh_audit_now : &Option<String> -> u16 -> Result<Value, String>
+ssh_audit_now program port =
+  case program of
+    None -> Err (.to_string "no ssh-audit given")
+    Some p ->
+      out = (Command::new p |> .args (["-j", "-n", "-t", "10", "-p", &port.to_string (), "127.0.0.1"]) |> .stdin (Stdio::null ()) |> .stderr (Stdio::null ()) |> .output () |> .map_err (\e -> "#{p}: #{e}"))?
+      serde_json::from_slice (&out.stdout) |> .map_err (\e -> "ssh-audit's output: #{e}")
+
+export cve_now : &Option<String> -> Result<Option<Value>, String>
+cve_now file =
+  case file of
+    None -> Ok None
+    Some f ->
+      text = (fs::read_to_string f |> .map_err (\e -> "#{f}: #{e}"))?
+      (serde_json::from_str (&text) |> .map_err (\e -> "#{f}: #{e}")) |> .map Some
+
+export read_all : &Paths -> Readings
+read_all p = Readings { sockets = sockets_now (&p.root), secure_boot = secure_boot_now (&p.root), tpm = tpm_now (&p.root), cmdline = read (&p.root) "/proc/cmdline", ssh_audit = ssh_audit_now (&p.ssh_audit) p.ssh_port, cve = cve_now (&p.cve_summary) }
+
+export sources_of : &Readings -> Vec<(String, bool)>
+sources_of r = .to_vec ([(.to_string "sockets", r.sockets.is_ok ()), (.to_string "secureboot", r.secure_boot.is_ok ()), (.to_string "tpm", r.tpm.is_ok ()), (.to_string "cmdline", r.cmdline.is_ok ()), (.to_string "ssh_audit", r.ssh_audit.is_ok ()), (.to_string "cve", r.cve.is_ok ())])
+
+#[cfg(test)]
+by_id : &[Check] -> &str -> Check
+by_id checks id = checks.iter () |> .find (\c -> c.id == id) |> .cloned |> .expect id
+
+#[cfg(test)]
+const AUDIT : &str = "{\"banner\":{\"software\":\"OpenSSH_10.6\"},\"cves\":[],\"kex\":[{\"algorithm\":\"mlkem768x25519-sha256\",\"notes\":{\"info\":[]}},{\"algorithm\":\"sntrup761x25519-sha512\",\"notes\":{}},{\"algorithm\":\"ext-info-s\",\"notes\":{}},{\"algorithm\":\"kex-strict-s-v00@openssh.com\",\"notes\":{}}],\"key\":[{\"algorithm\":\"ssh-ed25519\",\"notes\":{}},{\"algorithm\":\"ssh-mldsa44-ed25519\",\"notes\":{\"fail\":[\"using unknown algorithm\"]}}],\"enc\":[{\"algorithm\":\"aes256-ctr\",\"notes\":{}}],\"mac\":[{\"algorithm\":\"hmac-sha2-512\",\"notes\":{\"warn\":[\"using encrypt-and-MAC mode\"]}}]}"
+
+test "ssh-audit's JSON: post-quantum only, no RSA, the pseudo-algorithms and the unknown mldsa key ignored"
+  v = serde_json::from_str AUDIT |> .expect "json" : Value
+  c = audit_checks (&v)
+  assert_eq! \-> ((by_id (&c) "ssh_audit.kex_pq_only").pass, (by_id (&c) "ssh_audit.no_rsa_host_key").pass, (by_id (&c) "ssh_audit.failures").value) \-> (Some true, Some true, Some 0)
+  assert_eq! \-> (by_id (&c) "ssh_audit.version").detail \-> "OpenSSH_10.6"
+  classical = serde_json::from_str "{\"kex\":[{\"algorithm\":\"curve25519-sha256\",\"notes\":{}}],\"key\":[{\"algorithm\":\"rsa-sha2-512\",\"notes\":{}}],\"cves\":[{}]}" |> .expect "json" : Value
+  d = audit_checks (&classical)
+  assert_eq! \-> ((by_id (&d) "ssh_audit.kex_pq_only").pass, (by_id (&d) "ssh_audit.no_rsa_host_key").pass, (by_id (&d) "ssh_audit.cves").value) \-> (Some false, Some false, Some 1)
+
+test "the kernel command line against the declared parameters"
+  assert_eq! \-> missing_params "init=/x audit=1 apparmor=1" (&[.to_string "audit=1", .to_string "kernel.sysrq=0"]) \-> .to_vec ([.to_string "kernel.sysrq=0"])
+
+test "vci's summary: the bands and KEV"
+  v = serde_json::from_str "{\"schema\":1,\"sha\":\"abc\",\"result\":\"pass\",\"counts\":{\"critical\":1,\"high\":4,\"medium\":9,\"low\":0,\"unknown\":2},\"kev\":0}" |> .expect "json" : Value
+  c = cve_checks (&v)
+  assert_eq! \-> ((by_id (&c) "cve.critical").value, (by_id (&c) "cve.high").value, (by_id (&c) "cve.kev").pass) \-> (Some 1, Some 4, Some true)
+
+test "EFI variables: the value byte after four attribute bytes"
+  assert_eq! \-> (efi_flag (&[6, 0, 0, 0, 1]), efi_flag (&[6, 0, 0, 0, 0]), efi_flag (&[6])) \-> (Some true, Some false, None)
+
+test "the live readings from a tree, one source failing without stopping the rest"
+  d = std::env::temp_dir () |> .join ("vposture-tree-#{std::process::id ()}")
+  fs::remove_dir_all (&d) |> .ok
+  fs::create_dir_all (d.join "proc/net") |> .ok
+  fs::create_dir_all (d.join "etc") |> .ok
+  fs::write (d.join "proc/net/tcp") "  sl local rem st\n   0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 2 1\n" |> .ok
+  fs::write (d.join "proc/cmdline") "audit=1\n" |> .ok
+  fs::write (d.join "etc/passwd") "root:x:0:0::/root:/bin/sh\n" |> .ok
+  p = Paths { root = d.to_string_lossy () |> .to_string, ssh_audit = None, ssh_port = 22, cve_summary = None }
+  r = read_all (&p)
+  assert_eq! \-> r.sockets |> .clone |> .map (\s -> s.len ()) \-> Ok 1
+  assert! \-> r.secure_boot.is_err () && r.ssh_audit.is_err ()
+  assert_eq! \-> r.tpm \-> Ok None
+  c = observed_checks (&r) (&[.to_string "audit=1"]) 0
+  assert_eq! \-> (by_id (&c) "kernel.cmdline_missing").pass \-> Some true
+  assert_eq! \-> (by_id (&c) "secureboot.enabled").pass \-> None
+  fs::remove_dir_all (&d) |> .ok

@@ -1,0 +1,155 @@
+-- The declared half (GH-347): the facts lib/posture.nix reads from a host's
+-- evaluated configuration (`nix eval --json .#postureFacts.<host>`), scored.
+-- Pure. The same function scores the facts in CI and on the host (the feature
+-- renders the same document into the store), so both say the same thing.
+
+import crate::check::{Check, flag, fewer, info, more, unknown}
+import crate::exposure::{Entry, covers, range_text}
+
+export const FACTS_SCHEMA : u64 = 1
+
+-- Hybrid post-quantum key exchanges (#350, features/network/ssh/modern.nix).
+export const PQ_KEX : [&str; 3] = ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com"]
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+export data Stig { export profile String, export total i64, export compliant i64, export cat_one_open Vec<String>, export pending_reboot i64 }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+export data NixFacts { export require_sigs bool, export operator String, export trusted_users Vec<String>, export operator_trusted bool }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+export data Boot { export secure_boot bool, export kernel_params Vec<String> }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+export data Sops { export secrets i64, export operator_password bool, export sops_host bool }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+export data Ssh { export enable bool, export modern_only bool, export kex Option<Vec<String>>, export ciphers Option<Vec<String>>, export macs Option<Vec<String>>, export host_key_types Vec<String>, export password_authentication bool, export permit_root_login String, export ports Vec<u16> }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+export data Opening { export proto String, export from u16, export to u16, export interface String }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+export data Firewall { export enable bool, export trusted_interfaces Vec<String>, export open Vec<Opening> }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+export data Listener { export proto String, export from u16, export to u16, export service String, export bind String }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+export data Input { export name String, export last_modified Option<i64> }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+export data Facts { export schema u64, export host String, export stig Option<Stig>, export nix NixFacts, export boot Boot, export sops Sops, export ssh Ssh, export firewall Firewall, #[serde(default)] export listeners Vec<Listener>, #[serde(default)] export exposure Vec<Entry>, #[serde(default)] export inputs Vec<Input> }
+
+export facts_of : &str -> Result<Facts, String>
+facts_of text =
+  f = (serde_json::from_str text |> .map_err (\e -> "the facts are not schema #{FACTS_SCHEMA}: #{e}"))? : Facts
+  if f.schema != FACTS_SCHEMA
+    return Err "the facts are schema #{f.schema}; this vposture reads #{FACTS_SCHEMA}"
+  Ok f
+
+count : usize -> i64
+count n = i64::try_from n |> .unwrap_or i64::MAX
+
+-- Only hybrid post-quantum exchanges, pinned. Unpinned is OpenSSH's default
+-- list, which still offers classical ones.
+export kex_pq_only : &Option<Vec<String>> -> bool
+kex_pq_only kex =
+  case kex of
+    Some list -> !(list.is_empty ()) && (list.iter () |> .all (\k -> PQ_KEX.contains (&k.as_str ())))
+    None -> false
+
+-- The declared openings and listeners no allowlist entry covers.
+export unlisted_declared : &Facts -> Vec<String>
+unlisted_declared f =
+  mut out = Vec::new () : Vec<String>
+  for o in &f.firewall.open
+    if !(f.exposure.iter () |> .any (\e -> covers e (&o.proto) o.from o.to))
+      out.push "#{range_text (&o.proto) o.from o.to} (firewall, #{o.interface})"
+  for l in &f.listeners
+    if !(f.exposure.iter () |> .any (\e -> covers e (&l.proto) l.from l.to))
+      out.push "#{range_text (&l.proto) l.from l.to} (#{l.service}, #{l.bind})"
+  out.sort ()
+  out.dedup ()
+  out
+
+-- The oldest flake.lock input's age in whole days at `now`, and its name.
+export oldest_input : &[Input] -> u64 -> Option<(String, i64)>
+oldest_input inputs now =
+  n = i64::try_from now |> .unwrap_or i64::MAX
+  oldest = inputs.iter () |> .filter_map (\i -> i.last_modified |> .map (\t -> (i.name.clone (), t))) |> .min_by_key (\p -> p.1)
+  oldest |> .map (\p -> (p.0, (n - p.1).max 0 / 86400))
+
+listed : &[String] -> String
+listed xs = xs.join ", "
+
+-- Every declared check, in a fixed order.
+export declared_checks : &Facts -> u64 -> Vec<Check>
+declared_checks f now =
+  mut out = Vec::new () : Vec<Check>
+  case &f.stig of
+    Some s ->
+      out.push (more "stig.compliant" s.compliant "#{s.compliant} of #{s.total} compliant, profile #{s.profile}")
+      out.push (fewer "stig.cat1_open" (count (s.cat_one_open.len ())) (listed (&s.cat_one_open)))
+      out.push (info "stig.pending_reboot" (Some s.pending_reboot) (.to_string "configured, in effect after a reboot"))
+    None ->
+      out.push (unknown "stig.compliant" (.to_string "no STIG report for this host"))
+  out.push (flag "nix.require_sigs" f.nix.require_sigs (.to_string "nix.settings.require-sigs"))
+  out.push (flag "nix.operator_untrusted" (!f.nix.operator_trusted) "trusted-users: #{listed (&f.nix.trusted_users)}")
+  out.push (flag "boot.secure_boot" f.boot.secure_boot (.to_string "features.hardening.secureBoot.enable (lanzaboote)"))
+  out.push (flag "sops.in_use" (f.sops.secrets > 0) "#{f.sops.secrets} secrets declared")
+  out.push (flag "sops.operator_password" f.sops.operator_password (.to_string "features.security.sops.operatorPassword.enable"))
+  out.push (flag "ssh.modern_only" f.ssh.modern_only (.to_string "features.network.ssh.modernOnly"))
+  kex = case &f.ssh.kex of
+    Some k -> listed k
+    None -> .to_string "unpinned (OpenSSH's defaults)"
+  out.push (flag "ssh.kex_pq_only" (kex_pq_only (&f.ssh.kex)) kex)
+  out.push (flag "ssh.no_rsa_host_key" (!(f.ssh.host_key_types.iter () |> .any (\t -> t == "rsa"))) (listed (&f.ssh.host_key_types)))
+  out.push (flag "ssh.no_password_auth" (!f.ssh.password_authentication) (.to_string "PasswordAuthentication"))
+  out.push (flag "ssh.no_root_login" (f.ssh.permit_root_login == "no") "PermitRootLogin #{f.ssh.permit_root_login}")
+  out.push (flag "firewall.enabled" f.firewall.enable (.to_string "networking.firewall.enable"))
+  unlisted = unlisted_declared f
+  out.push (fewer "exposure.unlisted" (count (unlisted.len ())) (listed (&unlisted)))
+  -- A trusted interface admits every listener, whatever the port lists say:
+  -- which is why the listeners are judged above, not only the openings.
+  trusted = f.firewall.trusted_interfaces.iter () |> .filter (\i -> *i != "lo") |> .cloned |> .collect : Vec<String>
+  out.push (info "exposure.trusted_interfaces" (Some (count (trusted.len ()))) "every listener is reachable on: #{listed (&trusted)}")
+  if oldest_input (&f.inputs) now is Some (name, days)
+    out.push (info "inputs.oldest_age_days" (Some days) "flake.lock input #{name}")
+  out
+
+#[cfg(test)]
+export const SAMPLE : &str = "{\"schema\":1,\"host\":\"h\",\"stig\":{\"profile\":\"base-safe\",\"total\":103,\"compliant\":80,\"catOneOpen\":[],\"pendingReboot\":2},\"nix\":{\"requireSigs\":true,\"operator\":\"tom\",\"trustedUsers\":[\"root\",\"@wheel\"],\"operatorTrusted\":true},\"boot\":{\"secureBoot\":false,\"kernelParams\":[\"audit=1\"]},\"sops\":{\"secrets\":2,\"operatorPassword\":true,\"sopsHost\":true},\"ssh\":{\"enable\":true,\"modernOnly\":true,\"kex\":[\"mlkem768x25519-sha256\",\"sntrup761x25519-sha512\"],\"ciphers\":null,\"macs\":null,\"hostKeyTypes\":[\"ed25519\"],\"passwordAuthentication\":false,\"permitRootLogin\":\"no\",\"ports\":[22]},\"firewall\":{\"enable\":true,\"trustedInterfaces\":[\"tailscale0\",\"lo\"],\"open\":[{\"proto\":\"tcp\",\"from\":22,\"to\":22,\"interface\":\"any\"}]},\"listeners\":[{\"proto\":\"tcp\",\"from\":22,\"to\":22,\"service\":\"sshd\",\"bind\":\"wildcard\"},{\"proto\":\"tcp\",\"from\":3000,\"to\":3000,\"service\":\"grafana\",\"bind\":\"wildcard\"}],\"exposure\":[{\"proto\":\"tcp\",\"ports\":[22,22],\"bind\":\"any\",\"user\":null,\"owner\":\"features/network/ssh\",\"reason\":\"operator ssh\"}],\"inputs\":[{\"name\":\"nixpkgs\",\"lastModified\":0},{\"name\":\"x\",\"lastModified\":86400}]}"
+
+#[cfg(test)]
+by_id : &[Check] -> &str -> Check
+by_id checks id = checks.iter () |> .find (\c -> c.id == id) |> .cloned |> .expect id
+
+test "the facts are scored: each control, the exposure and the inputs"
+  f = facts_of SAMPLE |> .expect "facts"
+  c = declared_checks (&f) 864000
+  assert_eq! \-> (by_id (&c) "stig.compliant").value \-> Some 80
+  assert_eq! \-> (by_id (&c) "stig.cat1_open").pass \-> Some true
+  assert_eq! \-> (by_id (&c) "nix.operator_untrusted").pass \-> Some false
+  assert_eq! \-> (by_id (&c) "ssh.kex_pq_only").pass \-> Some true
+  assert_eq! \-> (by_id (&c) "ssh.no_rsa_host_key").pass \-> Some true
+  -- grafana listens on every interface and no entry names it.
+  u = by_id (&c) "exposure.unlisted"
+  assert_eq! \-> (u.value, u.detail) \-> (Some 1, .to_string "tcp/3000 (grafana, wildcard)")
+  assert_eq! \-> (by_id (&c) "exposure.trusted_interfaces").detail \-> "every listener is reachable on: tailscale0"
+  i = by_id (&c) "inputs.oldest_age_days"
+  assert_eq! \-> (i.value, i.gated) \-> (Some 10, false)
+
+test "an unpinned or classical key exchange is not post-quantum only"
+  assert! \-> !(kex_pq_only (&None))
+  assert! \-> !(kex_pq_only (&Some (.to_vec ([.to_string "mlkem768x25519-sha256", .to_string "curve25519-sha256"]))))
+
+test "facts of another schema are refused"
+  assert! \-> facts_of "{\"schema\":2}" |> .is_err
