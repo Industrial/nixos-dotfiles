@@ -178,6 +178,19 @@ Found while classifying; each needs a decision before the relevant control is im
 | `V-268152` | `features/cli/*` nix tooling | Restricting the nix daemon to `root` + `@wheel` breaks nix for any non-wheel user |
 | `V-268168` | everything | FIPS mode on NixOS is partial; treat as the last control to attempt, if ever |
 
+### Recorded deviation: SSH crypto on mimir and muninn (#350)
+
+`V-268089` (Ciphers `aes256-ctr aes192-ctr aes128-ctr`) and `V-268157` (MACs
+`hmac-sha2-512 hmac-sha2-256`) apply wherever `base-safe` does: mimir, and muninn through its
+`test-host` profile. They stay as the controls set them. That excludes the AEAD ciphers
+(chacha20-poly1305, AES-GCM) and the encrypt-then-MAC MACs the other hosts use, which is a
+conformance choice (ADR-0004), not a strength one. No control sets `KexAlgorithms`, so the
+post-quantum exchange is **not** excluded: with `features.network.ssh.modernOnly` these hosts
+offer the hybrid exchanges only, ML-KEM-768 first, next to the STIG cipher and MAC lists.
+`checks.ssh-pq-vm` proves the two together on a `base-safe` node.
+
+
+
 ## Open questions for review
 
 1. `V-268144` (encryption at rest, CAT I) needs a per-host answer — the four `hosts/*/disko.nix`
