@@ -680,7 +680,8 @@ rust """
           | E::HintsFound { tab, .. }
           | E::HintKey { tab, .. }
           | E::MoveToWindowRequested { tab, .. }
-          | E::OpenLinkRequested { tab, .. } => Some(*tab),
+          | E::OpenLinkRequested { tab, .. }
+          | E::BrowsingDataCleared { tab, .. } => Some(*tab),
           E::ChildRequested { parent, .. } => Some(*parent),
           _ => None,
       }
@@ -2380,6 +2381,8 @@ page_html uri = case crate::pages::page_of (&uri) of
     import_page (uri.clone ())
   else if page == crate::cheatsheet::PAGE
     shortcuts_page ()
+  else if page == crate::cleardata::PAGE
+    succeed (crate::cleardata::page (&uri))
   else
     succeed (crate::pages::not_found (&uri))
   None -> succeed (crate::pages::not_found (&uri))
@@ -2437,8 +2440,66 @@ acted tab action =
     user_content_action tab action
   else if action.page == crate::import::PAGE
     import_action tab action
+  else if action.page == crate::cleardata::PAGE
+    clear_action tab action
   else
     warn_on ("tab #{tab.id}: no internal page offers the action #{action.page}/#{action.verb}")
+
+-- Clear browsing data (cleardata.vlt, #636): vwb:clear's form. The store's
+-- part (history, the downloads list, remembered permissions) goes here,
+-- WebKit's (cookies and site data, cache) in the edge on every session;
+-- then the tab shows the form again with what was cleared. The open tabs,
+-- the saved session and the bookmarks are untouched.
+clear_action : TabId -> crate::pages::Action -> Effect<Flow, TabsError, TabsEnv>
+clear_action tab action = case crate::cleardata::choice_of (&action) of
+  Some picked -> clear_data tab picked.0 picked.1
+  None -> to_tab tab (UiCmd::Navigate tab (.to_string crate::cleardata::NOTHING_ADDRESS))
+
+clear_data : TabId -> crate::cleardata::Range -> crate::cleardata::Kinds -> Effect<Flow, TabsError, TabsEnv>
+clear_data tab range kinds =
+  effect!
+    let clock = ~crate::cleardata::clock::<TabsError>();
+    let since = crate::cleardata::since_of(range, clock.0, clock.1);
+    let gone = ~crate::cleardata::removed::<TabsError>(kinds, since);
+    ~downloads_dropped(kinds.downloads, gone);
+    ~refresh_page(crate::history::PAGE);
+    ~refresh_downloads();
+    ~crate::log::info::<TabsError>(crate::cleardata::note(range, &kinds));
+    ~webkit_cleared(tab, range, kinds, crate::cleardata::span_of(range, since, clock.0))
+
+downloads_dropped : bool -> Vec<u64> -> Effect<(), TabsError, TabsEnv>
+downloads_dropped on ids =
+  if on
+    rows_dropped ids
+  else
+    succeed (())
+
+rows_dropped : Vec<u64> -> Effect<(), TabsError, TabsEnv>
+rows_dropped ids =
+  effect!
+    ~crate::downloads::dropped::<TabsError>(ids)
+
+-- WebKit's kinds go to the edge, which answers BrowsingDataCleared; with
+-- none, the tab shows the result at once.
+webkit_cleared : TabId -> crate::cleardata::Range -> crate::cleardata::Kinds -> u64 -> Effect<Flow, TabsError, TabsEnv>
+webkit_cleared tab range kinds span =
+  if kinds.cookies || kinds.cache
+    sent (UiCmd::ClearBrowsingData { tab, cookies = kinds.cookies, cache = kinds.cache, span, done = crate::cleardata::result_address range (&kinds) false })
+  else
+    to_tab tab (UiCmd::Navigate tab (crate::cleardata::result_address range (&kinds) false))
+
+-- The edge cleared WebKit's part: the tab shows the result (a failure is
+-- logged and said there).
+data_cleared : TabId -> String -> Option<String> -> Effect<Flow, TabsError, TabsEnv>
+data_cleared tab done error = case error of
+  None -> to_tab tab (UiCmd::Navigate tab done)
+  Some why -> data_not_cleared tab done why
+
+data_not_cleared : TabId -> String -> String -> Effect<Flow, TabsError, TabsEnv>
+data_not_cleared tab done why =
+  effect!
+    ~crate::log::warn::<TabsError>(format!("browsing data: not all of WebKit's data was cleared: {}", why));
+    ~to_tab(tab, UiCmd::Navigate(tab, [done.as_str(), "&failed=1"].concat()))
 
 -- Import (import.vlt).
 
@@ -2953,6 +3014,8 @@ handle event = case event of
   UiEvent::DownloadsRequested -> show_downloads ()
   UiEvent::HistoryRequested -> show_page crate::history::PAGE
   UiEvent::ShortcutsRequested -> show_page crate::cheatsheet::PAGE
+  UiEvent::ClearDataRequested -> show_page crate::cleardata::PAGE
+  UiEvent::BrowsingDataCleared { tab, done, error } -> data_cleared tab done error
   UiEvent::DownloadStarted { key, uri, private } -> downloaded (crate::downloads::started key uri private) true
   UiEvent::DownloadDestination { key, suggested } -> download_destination key suggested
   UiEvent::DownloadCreated { key, path } -> downloaded (crate::downloads::created key path) true

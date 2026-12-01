@@ -1201,6 +1201,79 @@ test "Ctrl+H opens vwb:history; a search loads the page for its query in the tab
   assert! \-> answers[0].1.contains "<title>History: rust (0)</title>"
   assert_eq! \-> selects (&r) |> .last |> .copied \-> Some (t)
 
+-- Clear browsing data (cleardata.vlt, #636).
+
+-- 2026-01-01T13:00:00Z, and that day's midnight.
+#[cfg(test)]
+const CLOCK_NOW : i64 = 1767272400
+
+#[cfg(test)]
+const CLOCK_MIDNIGHT : i64 = 1767225600
+
+#[cfg(test)]
+clocked : Vec<SqlRow> -> id_effect_sql::TestSqlClient
+clocked downloads =
+  sql = id_effect_sql::TestSqlClient::new ()
+  sql.script_query crate::cleardata::CLOCK_SQL (.to_vec ([SqlRow::from_pairs (.to_vec ([("now", SqlValue::I64 CLOCK_NOW), ("midnight", SqlValue::I64 CLOCK_MIDNIGHT)]))]))
+  sql.script_query crate::cleardata::DOWNLOADS_SQL downloads
+  sql
+
+#[cfg(test)]
+clear_at : TabId -> &str -> UiEvent
+clear_at t args = UiEvent::InternalAction { tab = t, uri = "vwb-action:clear/clear?#{args}" }
+
+#[cfg(test)]
+clears_sent : &Run -> Vec<UiCmd>
+clears_sent r = r.sent |> .iter |> .filter (\c -> matches!(c, UiCmd::ClearBrowsingData { .. })) |> .cloned |> .collect
+
+test "Ctrl+Shift+Delete opens vwb:clear; the last hour with every box clears the store from an hour ago and WebKit's last 3600 s on every session, then shows the result"
+  t = tab 2
+  page = s "vwb:clear"
+  every = s "range=hour&history=on&cookies=on&cache=on&downloads=on&permissions=on"
+  all = crate::cleardata::Kinds { history = true, cookies = true, cache = true, downloads = true, permissions = true }
+  done = crate::cleardata::result_address crate::cleardata::Range::Hour (&all) false
+  events = .to_vec ([UiEvent::ClearDataRequested, UiEvent::UriChanged t (page.clone ()), UiEvent::InternalPageRequested { tab = t, request = 1, uri = page.clone () }, clear_at t (&every), UiEvent::BrowsingDataCleared { tab = t, done = done.clone (), error = None }, UiEvent::WindowClosed])
+  r = ran_on (scenario events) (clocked (.to_vec ([SqlRow::from_pairs (.to_vec ([("id", SqlValue::I64 7)]))])))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::OpenTab { id = t, url = page.clone (), load = true, container = String::new () }))
+  answers = r.sent |> .iter |> .filter_map response_of |> .collect : Vec<(u64, String)>
+  assert! \-> answers[0].1.contains "<title>Clear browsing data</title>"
+  since = vec![SqlValue::I64(CLOCK_NOW - 3600)]
+  assert_eq! \-> executed (&r) crate::cleardata::HISTORY_SQL \-> vec![since.clone ()]
+  assert_eq! \-> executed (&r) crate::cleardata::PERMISSIONS_SQL \-> vec![since.clone ()]
+  assert! \-> query_texts (&r) |> .iter |> .any (\q -> q.0 == crate::cleardata::DOWNLOADS_SQL && q.1 == since)
+  assert_eq! \-> clears_sent (&r) \-> .to_vec ([UiCmd::ClearBrowsingData { tab = t, cookies = true, cache = true, span = 3600, done = done.clone () }])
+  assert! \-> r.sent.contains (&(UiCmd::Navigate t (done.clone ())))
+  assert! \-> logged (&r) "Cleared browsing history, cookies and site data, cached images and files, the downloads list and remembered site permissions from the last hour."
+  -- bookmarks and the saved session's pins are never touched
+  assert! \-> !(r.sql.recorded_executes () |> .iter |> .any (\e -> e.0.contains "bookmarks" || e.0.contains "folders"))
+
+test "today reaches back to local midnight, the last 7 days a week, everything to 0; with no WebKit kind the result shows at once; no kind ticked asks again"
+  t = tab 2
+  page = s "vwb:clear"
+  history = crate::cleardata::Kinds { history = true, ...crate::cleardata::Kinds::default () }
+  cache = crate::cleardata::Kinds { cache = true, ...crate::cleardata::Kinds::default () }
+  cookies = crate::cleardata::Kinds { cookies = true, ...crate::cleardata::Kinds::default () }
+  events = .to_vec ([UiEvent::ClearDataRequested, UiEvent::UriChanged t (page.clone ()), clear_at t "range=today&history=on", clear_at t "range=week&cache=on", clear_at t "range=all&cookies=on", clear_at t "range=hour", UiEvent::WindowClosed])
+  r = ran_on (scenario events) (clocked (Vec::new ()))
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> executed (&r) crate::cleardata::HISTORY_SQL \-> vec![vec![SqlValue::I64(CLOCK_MIDNIGHT)]]
+  assert! \-> executed (&r) crate::cleardata::PERMISSIONS_SQL |> .is_empty
+  assert! \-> !(query_texts (&r) |> .iter |> .any (\q -> q.0 == crate::cleardata::DOWNLOADS_SQL))
+  assert! \-> r.sent.contains (&(UiCmd::Navigate t (crate::cleardata::result_address crate::cleardata::Range::Today (&history) false)))
+  assert_eq! \-> clears_sent (&r) \-> .to_vec ([UiCmd::ClearBrowsingData { tab = t, cookies = false, cache = true, span = 604800, done = crate::cleardata::result_address crate::cleardata::Range::Week (&cache) false }, UiCmd::ClearBrowsingData { tab = t, cookies = true, cache = false, span = 0, done = crate::cleardata::result_address crate::cleardata::Range::All (&cookies) false }])
+  assert! \-> r.sent.contains (&(UiCmd::Navigate t (s crate::cleardata::NOTHING_ADDRESS)))
+
+test "a clear WebKit did not finish shows the result as not all cleared, and the log says why"
+  t = tab 2
+  page = s "vwb:clear"
+  done = s "vwb:clear?done=1&range=hour&cookies=on"
+  events = .to_vec ([UiEvent::ClearDataRequested, UiEvent::UriChanged t (page.clone ()), UiEvent::BrowsingDataCleared { tab = t, done = done.clone (), error = Some (s "the disk is gone") }, UiEvent::WindowClosed])
+  r = ran (scenario events)
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::Navigate t (s "vwb:clear?done=1&range=hour&cookies=on&failed=1")))
+  assert! \-> logged (&r) "not all of WebKit's data was cleared: the disk is gone"
+
 -- Bookmarks (bookmarks.vlt).
 
 #[cfg(test)]

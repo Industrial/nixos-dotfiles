@@ -364,6 +364,84 @@ fn cleared_except(
     );
 }
 
+/// What Clear browsing data (#636) removes in WebKit: `cookies` is the
+/// cookies and every kind of site data (storage, databases, service
+/// workers, HSTS, ...), `cache` the memory and disk caches.
+pub(super) fn data_types(cookies: bool, cache: bool) -> WebsiteDataTypes {
+    let caches = WebsiteDataTypes::MEMORY_CACHE | WebsiteDataTypes::DISK_CACHE;
+    let mut types = WebsiteDataTypes::empty();
+    if cookies {
+        types |= WebsiteDataTypes::ALL - caches;
+    }
+    if cache {
+        types |= caches;
+    }
+    types
+}
+
+/// ClearBrowsingData: `types` changed in the last `span` seconds (0: all
+/// of it) removed from every session; answered with one
+/// BrowsingDataCleared for `tab` (carrying `done`) once all have answered,
+/// with the first error.
+pub(super) fn clear_span(
+    shared: &Rc<Shared>,
+    sessions: Vec<NetworkSession>,
+    types: WebsiteDataTypes,
+    span: u64,
+    tab: TabId,
+    done: String,
+) {
+    struct Tally {
+        left: usize,
+        error: Option<String>,
+        done: String,
+    }
+    let managers: Vec<WebsiteDataManager> = sessions
+        .iter()
+        .filter_map(|s| s.website_data_manager())
+        .collect();
+    if managers.is_empty() || types.is_empty() {
+        shared.outbox.emit(UiEvent::BrowsingDataCleared {
+            tab,
+            done,
+            error: None,
+        });
+        return;
+    }
+    let tally = Rc::new(RefCell::new(Tally {
+        left: managers.len(),
+        error: None,
+        done,
+    }));
+    let timespan =
+        glib::TimeSpan::from_seconds(i64::try_from(span).unwrap_or(i64::MAX / 1_000_000));
+    for manager in managers {
+        // WebKit calls back on this (the GTK) thread; the guard makes the
+        // Rc-holding closure Send as the binding asks.
+        let guard = glib::thread_guard::ThreadGuard::new((Rc::clone(shared), Rc::clone(&tally)));
+        manager.clear(
+            types,
+            timespan,
+            None::<&gtk::gio::Cancellable>,
+            move |result| {
+                let (s, t) = guard.get_ref();
+                let mut t = t.borrow_mut();
+                t.left -= 1;
+                if t.error.is_none() {
+                    t.error = result.err().map(|e| e.to_string());
+                }
+                if t.left == 0 {
+                    s.outbox.emit(UiEvent::BrowsingDataCleared {
+                        tab,
+                        done: std::mem::take(&mut t.done),
+                        error: t.error.take(),
+                    });
+                }
+            },
+        );
+    }
+}
+
 type Removed = Box<dyn FnOnce(Result<(), glib::Error>)>;
 
 /// webkit_website_data_manager_remove, which webkit6 0.6 does not bind
@@ -425,6 +503,20 @@ fn remove(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_browsing_data_splits_cookies_and_site_data_from_the_caches() {
+        let caches = WebsiteDataTypes::MEMORY_CACHE | WebsiteDataTypes::DISK_CACHE;
+        assert_eq!(data_types(false, false), WebsiteDataTypes::empty());
+        assert_eq!(data_types(false, true), caches);
+        let site = data_types(true, false);
+        assert!(site.contains(WebsiteDataTypes::COOKIES | WebsiteDataTypes::LOCAL_STORAGE));
+        assert!(site.contains(
+            WebsiteDataTypes::INDEXEDDB_DATABASES | WebsiteDataTypes::SERVICE_WORKER_REGISTRATIONS
+        ));
+        assert!(!site.intersects(caches));
+        assert_eq!(data_types(true, true), WebsiteDataTypes::ALL);
+    }
 
     #[test]
     fn a_record_belongs_to_its_site_and_the_sites_under_it_only() {

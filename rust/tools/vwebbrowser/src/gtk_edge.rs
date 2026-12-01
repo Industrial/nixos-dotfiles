@@ -756,14 +756,23 @@ fn command_in(reg: &mut Registry, at: WindowId, cmd: UiCmd) {
         UiCmd::ClearOnExit(keep) => {
             // Every container's jar: Default, each configured one, and any
             // other one a tab used this run.
-            let mut keys: Vec<String> = std::iter::once(String::new())
-                .chain(shared.containers.borrow().iter().map(|c| c.key.clone()))
-                .chain(reg.sessions.keys().cloned())
-                .collect();
-            keys.sort();
-            keys.dedup();
+            let keys = every_session(&shared, reg);
             let sessions = keys.iter().map(|k| session(reg, k)).collect();
             sitepanel::clear_except(&shared, sessions, keep)
+        }
+        UiCmd::ClearBrowsingData {
+            tab,
+            cookies,
+            cache,
+            span,
+            done,
+        } => {
+            // Every session, as for ClearOnExit; the private one too when
+            // a private window has it open.
+            let keys = every_session(&shared, reg);
+            let sessions = keys.iter().map(|k| session(reg, k)).collect();
+            let types = sitepanel::data_types(cookies, cache);
+            sitepanel::clear_span(&shared, sessions, types, span, tab, done)
         }
         UiCmd::SetContainers(list) => {
             shared
@@ -865,6 +874,19 @@ fn unload_answered(reg: &mut Registry, tab: TabId, probed: Option<WebView>, clea
     reg.progress.remove(&tab);
     shared.history.borrow_mut().remove(&tab);
     shared.outbox.emit(UiEvent::Unloaded(tab));
+}
+
+/// The keys of every network session there is or may be: Default, each
+/// configured container's, and any other one a tab used this run (the
+/// private one while it is open).
+fn every_session(shared: &Shared, reg: &Registry) -> Vec<String> {
+    let mut keys: Vec<String> = std::iter::once(String::new())
+        .chain(shared.containers.borrow().iter().map(|c| c.key.clone()))
+        .chain(reg.sessions.keys().cloned())
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
 }
 
 /// The network session of the container `key` ("" Default; ui::PRIVATE the
