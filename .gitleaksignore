@@ -1,0 +1,76 @@
+# Historical gitleaks findings, triaged 2026-12-01 (#346). None protects a live service.
+# - Skill docs (claude-code/.claude, hermes-agent/skills): Docker anti-pattern examples and
+#   Playwright mock tokens.
+# - Third-party WoW addon code (Auctionator, Details, Enchantrix): addon identifiers, not keys.
+# - features/network/ssh: a comment about ciphers. features/nixos/networking/dns.nix: public
+#   minisign keys of DNS resolvers.
+# - features/monitoring/grafana: secret_key is Grafana's public built-in default (a weakness,
+#   tracked to move into sops after #340, not a leak).
+# - Real values, but dead (history only; services removed): homarr SECRET_ENCRYPTION_KEY /
+#   AUTH_SECRET / CRON_JOB_API_KEY (homarr replaced by homepage-dashboard), its board's Prowlarr
+#   apiKey (Prowlarr not running on any host), litellm master/salt key in a removed comment
+#   (litellm enabled nowhere), a GNOME dconf portal restore token. Checked 2026-12-01.
+# Fingerprints pin these exact findings; any new finding still fails.
+2be3573b0dd0d8484582f6990bceafbec5c73d6a:features/network/ssh/default.nix:generic-api-key:4
+d76dde4984cbb8af240db68ef0f205686d168ff9:features/games/wow-classic/Interface/AddOns/Enchantrix-Barker/EnchantrixBarker.lua:generic-api-key:499
+221ebcdcf37ae61caf6f14794c52f6fa917bfc18:features/games/wow-classic/Interface/AddOns/Details/frames/window_mythickeys.lua:generic-api-key:10
+0f1cb3b6fc84f4bfdeceb8f14ea30db1a3e9a78f:features/games/wow-forever/Interface/AddOns/Auctionator/Source/Config/Main.lua:generic-api-key:24
+0f1cb3b6fc84f4bfdeceb8f14ea30db1a3e9a78f:features/games/wow-forever/Interface/AddOns/Details/frames/window_api.lua:generic-api-key:27
+0f1cb3b6fc84f4bfdeceb8f14ea30db1a3e9a78f:features/games/wow-forever/Interface/AddOns/Details/frames/window_api.lua:generic-api-key:28
+0f1cb3b6fc84f4bfdeceb8f14ea30db1a3e9a78f:features/games/wow-forever/Interface/AddOns/Details/core/windows.lua:generic-api-key:1532
+0f1cb3b6fc84f4bfdeceb8f14ea30db1a3e9a78f:features/games/wow-forever/Interface/AddOns/Details/core/windows.lua:generic-api-key:1533
+0f1cb3b6fc84f4bfdeceb8f14ea30db1a3e9a78f:features/games/wow-forever/Interface/AddOns/Details/frames/window_mythickeys.lua:generic-api-key:10
+b5c120838750cdb3f52f231aced94c30df10b768:features/games/wow-classic/Interface/AddOns/Auctionator/Source/Config/Main.lua:generic-api-key:24
+b5c120838750cdb3f52f231aced94c30df10b768:features/games/wow-classic/Interface/AddOns/Details/frames/window_api.lua:generic-api-key:27
+b5c120838750cdb3f52f231aced94c30df10b768:features/games/wow-classic/Interface/AddOns/Details/frames/window_api.lua:generic-api-key:28
+b5c120838750cdb3f52f231aced94c30df10b768:features/games/wow-classic/Interface/AddOns/Details/core/windows.lua:generic-api-key:1532
+b5c120838750cdb3f52f231aced94c30df10b768:features/games/wow-classic/Interface/AddOns/Details/core/windows.lua:generic-api-key:1533
+1747cb9d70f8d2987ccbd27d4e07a16fc2cbe99e:features/ai/claude-code/.claude/skill-library/docker-errors-build/references/anti-patterns.md:generic-api-key:145
+1747cb9d70f8d2987ccbd27d4e07a16fc2cbe99e:features/ai/claude-code/.claude/skill-library/docker-core-security/references/anti-patterns.md:generic-api-key:46
+1747cb9d70f8d2987ccbd27d4e07a16fc2cbe99e:features/ai/claude-code/.claude/skill-library/docker-agents-review/references/anti-patterns.md:generic-api-key:59
+1747cb9d70f8d2987ccbd27d4e07a16fc2cbe99e:features/ai/claude-code/.claude/skill-library/docker-impl-build-optimization/references/anti-patterns.md:generic-api-key:255
+1747cb9d70f8d2987ccbd27d4e07a16fc2cbe99e:features/ai/claude-code/.claude/skill-library/docker-agents-generator/references/anti-patterns.md:generic-api-key:127
+1747cb9d70f8d2987ccbd27d4e07a16fc2cbe99e:features/ai/claude-code/.claude/skill-library/docker-syntax-buildkit/references/anti-patterns.md:generic-api-key:99
+1747cb9d70f8d2987ccbd27d4e07a16fc2cbe99e:features/ai/claude-code/.claude/skill-library/docker-syntax-dockerfile/references/anti-patterns.md:generic-api-key:36
+1747cb9d70f8d2987ccbd27d4e07a16fc2cbe99e:features/ai/claude-code/.claude/skill-library/playwright-core/configuration.md:generic-api-key:529
+1747cb9d70f8d2987ccbd27d4e07a16fc2cbe99e:features/ai/claude-code/.claude/skill-library/playwright-core/third-party-integrations.md:generic-api-key:489
+1747cb9d70f8d2987ccbd27d4e07a16fc2cbe99e:features/ai/claude-code/.claude/skill-library/playwright-core/third-party-integrations.md:generic-api-key:490
+1747cb9d70f8d2987ccbd27d4e07a16fc2cbe99e:features/ai/claude-code/.claude/skills/playwright-skill/core/configuration.md:generic-api-key:529
+1747cb9d70f8d2987ccbd27d4e07a16fc2cbe99e:features/ai/claude-code/.claude/skills/playwright-skill/core/third-party-integrations.md:generic-api-key:489
+1747cb9d70f8d2987ccbd27d4e07a16fc2cbe99e:features/ai/claude-code/.claude/skills/playwright-skill/core/third-party-integrations.md:generic-api-key:490
+cad0d3e72e2933873e2c9a80b16f4946a26983c6:features/media/homarr/board.json:generic-api-key:8
+cad0d3e72e2933873e2c9a80b16f4946a26983c6:features/media/homarr/default.assay.nix:generic-api-key:43
+64c185db33d07e796e37625a85b372f89f1e8286:features/media/homarr/default.nix:generic-api-key:16
+38c227405aef5b8ab837a3ff8addfe599b201d11:features/media/homarr/default.nix:generic-api-key:27
+38c227405aef5b8ab837a3ff8addfe599b201d11:features/media/homarr/default.nix:generic-api-key:29
+38c227405aef5b8ab837a3ff8addfe599b201d11:features/media/homarr/default.nix:generic-api-key:32
+1d5c0c53d4b625bbb7b07d9cacd0a6fd260cc2b7:features/media/homarr/default.nix:generic-api-key:48
+ef4de767b8b06d5e6f6e16bd54a4824df7da274f:features/media/homarr/default.nix:generic-api-key:13
+76d7ca457f099627ad5ea0973289735456ad781f:features/monitoring/grafana/default.nix:generic-api-key:12
+53ef721541e99de52f23983a0ce82f1b378b6371:features/ai/hermes-agent/skills/docker/docker-agents-generator/references/anti-patterns.md:generic-api-key:127
+53ef721541e99de52f23983a0ce82f1b378b6371:features/ai/hermes-agent/skills/docker/docker-agents-review/references/anti-patterns.md:generic-api-key:59
+53ef721541e99de52f23983a0ce82f1b378b6371:features/ai/hermes-agent/skills/docker/docker-core-security/references/anti-patterns.md:generic-api-key:46
+53ef721541e99de52f23983a0ce82f1b378b6371:features/ai/hermes-agent/skills/docker/docker-errors-build/references/anti-patterns.md:generic-api-key:145
+53ef721541e99de52f23983a0ce82f1b378b6371:features/ai/hermes-agent/skills/docker/docker-impl-build-optimization/references/anti-patterns.md:generic-api-key:255
+53ef721541e99de52f23983a0ce82f1b378b6371:features/ai/hermes-agent/skills/docker/docker-syntax-buildkit/references/anti-patterns.md:generic-api-key:99
+53ef721541e99de52f23983a0ce82f1b378b6371:features/ai/hermes-agent/skills/docker/docker-syntax-dockerfile/references/anti-patterns.md:generic-api-key:36
+53ef721541e99de52f23983a0ce82f1b378b6371:features/ai/hermes-agent/skills/playwright/playwright-skill/core/configuration.md:generic-api-key:529
+53ef721541e99de52f23983a0ce82f1b378b6371:features/ai/hermes-agent/skills/playwright/playwright-skill/core/third-party-integrations.md:generic-api-key:489
+53ef721541e99de52f23983a0ce82f1b378b6371:features/ai/hermes-agent/skills/playwright/playwright-skill/core/third-party-integrations.md:generic-api-key:490
+32b8fc0fecfd87511e937cc2f35546bde51b334e:features/ai/hermes-agent/skills/docker/docker-core-security/references/anti-patterns.md:generic-api-key:46
+32b8fc0fecfd87511e937cc2f35546bde51b334e:features/ai/hermes-agent/skills/docker/docker-agents-review/references/anti-patterns.md:generic-api-key:59
+32b8fc0fecfd87511e937cc2f35546bde51b334e:features/ai/hermes-agent/skills/docker/docker-agents-generator/references/anti-patterns.md:generic-api-key:127
+32b8fc0fecfd87511e937cc2f35546bde51b334e:features/ai/hermes-agent/skills/docker/docker-errors-build/references/anti-patterns.md:generic-api-key:145
+32b8fc0fecfd87511e937cc2f35546bde51b334e:features/ai/hermes-agent/skills/docker/docker-impl-build-optimization/references/anti-patterns.md:generic-api-key:255
+32b8fc0fecfd87511e937cc2f35546bde51b334e:features/ai/hermes-agent/skills/docker/docker-syntax-buildkit/references/anti-patterns.md:generic-api-key:99
+32b8fc0fecfd87511e937cc2f35546bde51b334e:features/ai/hermes-agent/skills/docker/docker-syntax-dockerfile/references/anti-patterns.md:generic-api-key:36
+32b8fc0fecfd87511e937cc2f35546bde51b334e:features/ai/hermes-agent/skills/playwright/playwright-skill/core/configuration.md:generic-api-key:529
+32b8fc0fecfd87511e937cc2f35546bde51b334e:features/ai/hermes-agent/skills/playwright/playwright-skill/core/third-party-integrations.md:generic-api-key:489
+32b8fc0fecfd87511e937cc2f35546bde51b334e:features/ai/hermes-agent/skills/playwright/playwright-skill/core/third-party-integrations.md:generic-api-key:490
+cdd95d667145b819221d15c9232d0f5aba9bf27a:features/ai/litellm/default.nix:generic-api-key:21
+cdd95d667145b819221d15c9232d0f5aba9bf27a:features/ai/litellm/default.nix:generic-api-key:23
+d19fa8c867239b50bc4c30b85028b99134166fa7:features/nixos/networking/dns.nix:generic-api-key:46
+bdc4c46b8f495731ebabd08b3497a8154280bda2:features/window-manager/gnome/dconf/dump.conf:generic-api-key:802
+3b775c7daeaaced62e613bad4834d4836ed82ae9:features/nixos/networking/dns.nix:generic-api-key:37
+8bdafef933e41e5cc31de9e4fab70a9546fde7c5:features/nixos/networking/dns.nix:generic-api-key:21
+b5559a48e18a03a092fa68072bea08238ef54ce3:features/window-manager/gnome/dconf/dump.conf:generic-api-key:556
