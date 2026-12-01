@@ -151,6 +151,7 @@ work.
 | Ctrl+D | Bookmark the page, or edit its bookmark (the star does the same) |
 | Ctrl+Shift+O | Bookmarks (`vwb:bookmarks`) |
 | Ctrl+J | Downloads (`vwb:downloads`) |
+| Ctrl+Shift+Delete | Clear browsing data: history, cookies and site data, cache, the downloads list or permissions, by time range (`vwb:clear`) |
 | Ctrl+F | Find in page (Enter: next, Shift+Enter: previous, Escape closes) |
 | F3 | Next match (opens the find bar when it is closed) |
 | Shift+F3 | Previous match |
@@ -212,7 +213,7 @@ The actions, in the table's order: `new_tab`, `close_tab`,
 `next_tab`, `prev_tab`, `select_tab_1`, `select_tab_2`, `select_tab_3`,
 `select_tab_4`, `select_tab_5`, `select_tab_6`, `select_tab_7`,
 `select_tab_8`, `select_last`, `mute`, `pin`, `history`, `bookmark`, `bookmarks`,
-`downloads`, `find`, `find_next`, `find_prev`, `zoom_in`, `zoom_out`,
+`downloads`, `clear_data`, `find`, `find_next`, `find_prev`, `zoom_in`, `zoom_out`,
 `zoom_reset`, `print`, `source`, `reader`, `download_page`,
 `open_externally`, `site_panel`, `fullscreen`, `inspector`,
 `escape`, `allow`, `deny`, `remember`, `palette`, `tab_search`, `shortcuts`, `hints`, `hints_child`.
@@ -756,7 +757,7 @@ script world, out of the page's scripts' reach.
 
 The browser's own pages use the `vwb:` scheme (`vwb:downloads`,
 `vwb:history`, `vwb:bookmarks`, `vwb:source?tab=N`, `vwb:settings`,
-`vwb:scripts`, `vwb:import`, `vwb:shortcuts`). Their links and forms to actions use
+`vwb:scripts`, `vwb:import`, `vwb:shortcuts`, `vwb:clear`). Their links and forms to actions use
 `vwb-action:<page>/<verb>?<args>` (`src/pages.vlt`). A web page cannot open,
 frame or read a `vwb:` page, and cannot follow a `vwb-action:` link: every
 navigation passes a gate in WebKit's `decide-policy`, and the scheme is
@@ -853,6 +854,31 @@ site settings and the session are the browser's own SQLite store, so they
 stay. Exit waits at most 5 s for WebKit (an id_effect timeout). Past that,
 or if the clear fails, the log says so and the browser exits normally. If
 the store cannot list the kept sites, nothing is cleared (logged).
+
+## Clear browsing data
+
+Ctrl+Shift+Delete (also in the command palette, and linked from
+`vwb:history` and `vwb:settings`) opens `vwb:clear`: a time range (the last
+hour, today since local midnight, the last 7 days, or everything) and what
+to clear:
+
+- **Browsing history**: the visits from then on (`visits`).
+- **Cookies and site data**: WebKit's cookies, local storage, IndexedDB,
+  service workers, HSTS records and the rest, changed from then on.
+- **Cached images and files**: WebKit's memory and disk caches.
+- **The downloads list**: the rows of downloads started from then on that
+  are not still running. The downloaded files stay where they are.
+- **Remembered site permissions**: the allow and deny answers of the sites
+  whose settings changed from then on. Their other settings (zoom,
+  JavaScript, blocking) stay.
+
+Cookies, site data and the cache are cleared in every network session at
+once: the Default container, each container's, and the private windows'
+when one is open. Bookmarks, settings, the saved session (pinned tabs
+included) and the open tabs are never touched, and the open tabs keep
+working. The page then says what was cleared (or, if WebKit could not
+finish, that not everything was, with the reason in the log). The browser
+keeps no passwords, so there are none to clear.
 
 ## Error pages and sign-in
 

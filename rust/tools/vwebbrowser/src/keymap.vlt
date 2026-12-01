@@ -50,6 +50,7 @@ export data Action
   | Pin
   | History
   | Downloads
+  | ClearData
   | Bookmark
   | Bookmarks
   | ZoomIn
@@ -141,6 +142,7 @@ bindings =
   out.push (page_first Action::Bookmark (.to_vec ([with_ctrl "d"])) "Bookmark the page, or edit its bookmark (the star does the same)")
   out.push (page_first Action::Bookmarks (.to_vec ([with_ctrl_shift "o"])) "Bookmarks (`vwb:bookmarks`)")
   out.push (page_first Action::Downloads (.to_vec ([with_ctrl "j"])) "Downloads (`vwb:downloads`)")
+  out.push (reserved Action::ClearData (.to_vec ([with_ctrl_shift "Delete"])) "Clear browsing data: history, cookies and site data, cache, the downloads list or permissions, by time range (`vwb:clear`)")
   out.push (reserved Action::Find (.to_vec ([with_ctrl "f"])) "Find in page (Enter: next, Shift+Enter: previous, Escape closes)")
   out.push (reserved Action::FindNext (.to_vec ([bare "F3"])) "Next match (opens the find bar when it is closed)")
   out.push (reserved Action::FindPrev (.to_vec ([with_shift "F3"])) "Previous match")
@@ -492,6 +494,7 @@ test "the palette is ours before the page's; f / Shift+F go to the page first, s
   assert_eq! \-> keys_of Action::Shortcuts \-> Some ((.to_vec ([.to_string "Ctrl+?"]), Phase::Capture))
   assert_eq! \-> keys_of Action::Mute \-> Some ((.to_vec ([.to_string "Ctrl+M"]), Phase::Capture))
   assert_eq! \-> keys_of Action::Pin \-> Some ((.to_vec ([.to_string "Ctrl+Shift+K"]), Phase::Capture))
+  assert_eq! \-> keys_of Action::ClearData \-> Some ((.to_vec ([.to_string "Ctrl+Shift+Delete"]), Phase::Capture))
   assert_eq! \-> keys_of Action::Hints \-> Some ((.to_vec ([.to_string "F"]), Phase::Bubble))
   assert_eq! \-> keys_of Action::HintsChild \-> Some ((.to_vec ([.to_string "Shift+F"]), Phase::Bubble))
 

@@ -1143,6 +1143,7 @@ fn act(s: &Shared, action: Action) -> bool {
         Action::History => s.outbox.emit(UiEvent::HistoryRequested),
         Action::Shortcuts => s.outbox.emit(UiEvent::ShortcutsRequested),
         Action::Downloads => s.outbox.emit(UiEvent::DownloadsRequested),
+        Action::ClearData => s.outbox.emit(UiEvent::ClearDataRequested),
         Action::Bookmark => s.emit_for_selected(UiEvent::BookmarkRequested),
         Action::Bookmarks => s.outbox.emit(UiEvent::BookmarksRequested),
         // Zoom and view source go through the program, the other page
