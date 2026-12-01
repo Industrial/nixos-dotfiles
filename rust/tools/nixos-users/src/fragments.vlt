@@ -46,6 +46,13 @@ vexporter _ out =
   define out (&GROUPS) NORMAL (named "vexporter" (Group::default ()))
   Ok ()
 
+-- features/monitoring/vposture
+vposture : &View -> &mut Out -> Result<(), EvalError>
+vposture _ out =
+  define out (&USERS) NORMAL (named "vposture" (system_user "vposture" "vposture, the host's security scorecard"))
+  define out (&GROUPS) NORMAL (named "vposture" (Group::default ()))
+  Ok ()
+
 -- features/monitoring/textfile-collector
 textfile_collector : &View -> &mut Out -> Result<(), EvalError>
 textfile_collector _ out =
@@ -160,6 +167,7 @@ fragments =
     fragment("vci-token", "features/nix/vci", vec![USERS.path], vci_token),
     fragment("vexporter", "features/monitoring/vexporter", both.clone(), vexporter),
     fragment("vhealth", "features/nix/vhealth", both.clone(), vhealth),
+    fragment("vposture", "features/monitoring/vposture", both.clone(), vposture),
     fragment("vpush", "features/nix/vpush", both.clone(), vpush),
     fragment("vwatch", "features/security/vwatch", both, vwatch),
   ]

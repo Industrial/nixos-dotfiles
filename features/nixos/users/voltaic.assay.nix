@@ -38,6 +38,15 @@ let
       };
       groups.vexporter = {};
     };
+    # Added with the feature (#347), not moved: there was no Nix before it.
+    vposture = {
+      users.vposture = {
+        isSystemUser = true;
+        group = "vposture";
+        description = "vposture, the host's security scorecard";
+      };
+      groups.vposture = {};
+    };
     vci = {
       users.vci = {
         isSystemUser = true;
