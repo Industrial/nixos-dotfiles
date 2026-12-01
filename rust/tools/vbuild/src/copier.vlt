@@ -92,10 +92,14 @@ copy_from_args store paths =
   args.extend paths
   args
 
--- All outputs of the derivation: `<drv>^*`.
+-- All outputs of the derivation: `<drv>^*`. The derivation is read from this
+-- host's store (`--eval-store auto`), so Nix copies the .drv closure (input
+-- derivations included) to the builder first. A builder that does not trust
+-- the connecting user builds with BuildPathsWithResults, which needs every input
+-- .drv there (#342); a trusted one would have taken a BasicDerivation instead.
 export build_args : &str -> &str -> Vec<String>
 build_args store drv =
-  mut args = strings (&["build", "--store", store, "--no-link", "--print-build-logs"])
+  mut args = strings (&["build", "--store", store, "--eval-store", "auto", "--no-link", "--print-build-logs"])
   args.push ("#{drv}^*")
   args
 
@@ -170,6 +174,7 @@ test "nix copy to the builder, with and without substitution"
 test "the remote build asks for every output"
   got = build_args "ssh-ng://tom@b" "/nix/store/x.drv"
   assert_eq! \-> got.last () \-> Some (&.to_string "/nix/store/x.drv^*")
+  assert! \-> got.contains (&.to_string "--eval-store")
 
 test "releasing output locks removes them and tolerates missing ones"
   dir = std::env::temp_dir () |> .join ("vbuild-locks-#{std::process::id ()}")

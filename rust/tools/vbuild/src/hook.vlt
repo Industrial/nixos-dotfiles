@@ -294,8 +294,10 @@ accepted hook req facts m =
 remote_build : Arc<Hook> -> Request -> DrvFacts -> Machine -> (Vec<String>, Vec<String>) -> Effect<(), HookError, HNil>
 remote_build hook req facts m io =
   (inputs, wanted) = io
-  mut send = inputs
-  send.push (req.drv_path.clone ())
+  -- The input paths only. The .drv goes with the remote build (`--eval-store
+  -- auto`, copier.vlt), which copies its whole closure: pushed alone, a .drv
+  -- whose input derivations the builder lacks is refused (#342).
+  send = inputs
   outputs = wanted_paths (&facts) (&wanted)
   copier = hook.copier.clone ()
   copier2 = hook.copier.clone ()
@@ -316,7 +318,8 @@ reported log e =
 to_log : Option<Arc<std::fs::File>> -> HookError -> Effect<(), HookError, HNil>
 to_log log e =
   if &log is Some f
-    _ = (&**f).write_all ((format! \-> "vbuild: {e}\n") |> .as_bytes)
+    line = "vbuild: #{e}\n"
+    _ = (&**f).write_all (line.as_bytes ())
   fail e
 
 -- A scripted channel, for tests: the requests to hand out, and every reply.
@@ -489,7 +492,7 @@ test "a build that needs a feature lands on the builder that has it, inputs out 
   (replies, calls, ok) = run_hook (.to_string "accept") (.to_vec ([request (drv_path.clone ()) (&["kvm"])])) (.to_vec ([(.to_string "ssh://tom@plain", up 0.0), (.to_string "ssh://tom@kvm", up 3.0)]))
   assert! \-> ok
   assert_eq! \-> replies \-> .to_vec ([.to_string "# accept\nssh://tom@kvm\n"])
-  assert_eq! \-> calls \-> .to_vec (["to ssh://tom@kvm /nix/store/sfvyavxai6qvzmv9p9x6mp4wwdz4v41m-in #{drv_path}", "build ssh://tom@kvm #{drv_path}", .to_string "from ssh://tom@kvm /nix/store/sfvyavxai6qvzmv9p9x6mp4wwdz4v41m-x"])
+  assert_eq! \-> calls \-> .to_vec ([.to_string "to ssh://tom@kvm /nix/store/sfvyavxai6qvzmv9p9x6mp4wwdz4v41m-in", "build ssh://tom@kvm #{drv_path}", .to_string "from ssh://tom@kvm /nix/store/sfvyavxai6qvzmv9p9x6mp4wwdz4v41m-x"])
 
 test "every builder down: decline at once and keep serving, then end"
   dir = scratch "drv-down"
