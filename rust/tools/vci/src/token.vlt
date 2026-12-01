@@ -35,7 +35,7 @@ import crate::cli::DEFAULT_SLUG
 import crate::common::{VciError, lifted}
 import crate::common::VciError::{Token, Usage}
 
-export const USAGE : &str = "usage: vci-token --app-id ID --key-file FILE --out FILE [--repo-slug OWNER/REPO] [--every DURATION] [--once] [--api URL] [--curl PROG] [--openssl PROG]"
+export const USAGE : &str = "usage: vci-token --app-id ID --key-file FILE --out FILE [--repo-slug OWNER/REPO] [--every DURATION] [--once] [--api URL] [--curl PROG] [--openssl PROG] [--issues]"
 
 -- The JWT header: always RS256.
 export const HEADER : &str = "{\"alg\":\"RS256\",\"typ\":\"JWT\"}"
@@ -78,12 +78,15 @@ unsigned_of app now =
   claims = claims_of app now
   "#{b64url (HEADER.as_bytes ())}.#{b64url (claims.as_bytes ())}"
 
--- The token request: this one repository, commit statuses only.
-export request_body : &str -> String
-request_body slug =
+-- The token request: this one repository, commit statuses only, and issues
+-- (#345: the nightly CVE issue per host) when `issues`.
+export request_body : &str -> bool -> String
+request_body slug issues =
   name = slug.rsplit '/' |> .next |> .unwrap_or slug
   mut perms = serde_json::Map::new ()
   perms.insert (.to_string "statuses") (serde_json::Value::from "write")
+  if issues
+    perms.insert (.to_string "issues") (serde_json::Value::from "write")
   mut m = serde_json::Map::new ()
   m.insert (.to_string "repositories") (serde_json::Value::from (.to_vec ([name.to_string ()])))
   m.insert (.to_string "permissions") (serde_json::Value::Object perms)
@@ -99,6 +102,7 @@ export data Minter
   , export curl String
   , export openssl String
   , export out String
+  , export issues bool
   }
   deriving (Debug, Clone, PartialEq, Eq)
 
@@ -156,7 +160,7 @@ installation_of m jwt =
 export token_of : &Minter -> &str -> u64 -> Result<(String, String), VciError>
 token_of m jwt id =
   url = "#{m.api}/app/installations/#{id}/access_tokens"
-  v = (called m jwt (Some (request_body (&m.repo_slug))) (&url))?
+  v = (called m jwt (Some (request_body (&m.repo_slug) m.issues)) (&url))?
   token = (v.get "token" |> .and_then (\x -> x.as_str ()) |> .map (\s -> s.to_string ()) |> .ok_or (Token ("#{url}: no token")))?
   expires = v.get "expires_at" |> .and_then (\x -> x.as_str ()) |> .map (\s -> s.to_string ()) |> .unwrap_or_default
   Ok ((token, expires))
@@ -203,7 +207,7 @@ value v flag =
 
 export parse_args : &[String] -> Result<Options, String>
 parse_args args =
-  mut m = Minter { app_id = String::new (), key_file = String::new (), repo_slug = DEFAULT_SLUG.to_string (), api = .to_string "https://api.github.com", curl = .to_string "curl", openssl = .to_string "openssl", out = String::new () }
+  mut m = Minter { app_id = String::new (), key_file = String::new (), repo_slug = DEFAULT_SLUG.to_string (), api = .to_string "https://api.github.com", curl = .to_string "curl", openssl = .to_string "openssl", out = String::new (), issues = false }
   mut every = DEFAULT_EVERY
   mut once = false
   mut help = false
@@ -227,6 +231,8 @@ parse_args args =
       "--every" ->
         v = (value (it.next ()) "--every")?
         every := (parse_duration (&v) |> .filter (\n -> *n > 0) |> .ok_or ("--every: not a positive duration: #{v}"))?
+      "--issues" ->
+        m.issues := true
       "--once" ->
         once := true
       "-h" ->
@@ -292,7 +298,11 @@ test "the claims name the app, a minute back and nine minutes ahead"
 
 test "the token asked for is this repository's, commit statuses only"
   want = "{\"permissions\":{\"statuses\":\"write\"},\"repositories\":[\"nixos-dotfiles\"]}"
-  assert_eq! \-> request_body "Industrial/nixos-dotfiles" \-> want
+  assert_eq! \-> request_body "Industrial/nixos-dotfiles" false \-> want
+  with_issues = "{\"permissions\":{\"issues\":\"write\",\"statuses\":\"write\"},\"repositories\":[\"nixos-dotfiles\"]}"
+  assert_eq! \-> request_body "Industrial/nixos-dotfiles" true \-> with_issues
+  i = parse_args (&strs (&["--app-id", "1", "--key-file", "/k", "--out", "/o", "--issues"])) |> .expect "options"
+  assert! \-> i.minter.issues
 
 test "the command line needs the app, the key and the output; the rest defaults"
   o = parse_args (&strs (&["--app-id", "5886494", "--key-file", "/run/credentials/vci-token.service/app-key", "--out", "/run/vci-token/token"])) |> .expect "options"
@@ -315,7 +325,7 @@ world name curl_exit =
   curl = "#!/bin/sh\necho \"$*\" >> #{root}/argv.log\ncat >> #{root}/stdin.log\nfor a; do last=$a; done\ncase \"$last\" in\n  *access_tokens) echo '{\"token\":\"ghs_minted\",\"expires_at\":\"2026-11-23T13:00:00Z\"}' ;;\n  *installation) echo '{\"id\":42}' ;;\nesac\nexit #{curl_exit}\n"
   std::fs::write ("#{root}/curl") curl |> .expect "curl"
   run (&cmd "chmod" (strs (&["+x", "#{root}/openssl" |> .as_str, "#{root}/curl" |> .as_str]))) |> .expect "chmod"
-  Minter { app_id = .to_string "5886494", key_file = "#{root}/key.pem", repo_slug = .to_string "o/r", api = .to_string "https://api.example", curl = "#{root}/curl", openssl = "#{root}/openssl", out = "#{root}/token" }
+  Minter { app_id = .to_string "5886494", key_file = "#{root}/key.pem", repo_slug = .to_string "o/r", api = .to_string "https://api.example", curl = "#{root}/curl", openssl = "#{root}/openssl", out = "#{root}/token", issues = false }
 
 #[cfg(test)]
 dir_of : &Minter -> String

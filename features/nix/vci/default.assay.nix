@@ -58,6 +58,31 @@ let
   scanHas = s: lib.hasInfix s scanExec;
   deployed = builtins.filter (h: builtins.elem h fleet.order) (fleet.withRole "vdeploy");
   pathNames = svc': map (p: p.pname or p.name or "") svc'.path;
+  # The nightly's issues (#345): off by default; on, with the app key, vci files and the
+  # minter asks for "issues: write" too.
+  withIssues = nixos.eval {
+    modules = [
+      ./default.nix
+      {
+        features.nix.vci.scan = {
+          enable = true;
+          issues = true;
+        };
+        features.nix.vci.statusApp.privateKeyFile = "/k";
+      }
+    ];
+  };
+  issuesNoToken = nixos.eval {
+    modules = [
+      ./default.nix
+      {
+        features.nix.vci.scan = {
+          enable = true;
+          issues = true;
+        };
+      }
+    ];
+  };
   withOsv = nixos.eval {
     modules = [
       ./default.nix
@@ -142,4 +167,8 @@ in
     osvOffByDefault = assay.eq [(scanHas "--scan-osv") (lib.hasInfix "--scan-osv" withOsv.systemd.services.vci.serviceConfig.ExecStart)] [false true];
     # The scan changes nothing else about the unit: same user, sandbox and writable paths.
     scanSameSandbox = assay.eq [scanned.systemd.services.vci.serviceConfig.User scanned.systemd.services.vci.serviceConfig.ProtectSystem (lib.sort lib.lessThan scanned.systemd.services.vci.serviceConfig.ReadWritePaths)] ["vci" "strict" ["/var/lib/prometheus-node-exporter-text" "/var/lib/vci"]];
+    # The nightly re-scan's issues (#345): off by default, and never asked for in the token.
+    issuesOffByDefault = assay.eq [plain.features.nix.vci.scan.issues (scanHas "--scan-issues") (lib.hasInfix "--issues" minterExec)] [false false false];
+    issuesOnAskTheToken = assay.eq [(lib.hasInfix "--scan-issues" withIssues.systemd.services.vci.serviceConfig.ExecStart) (lib.hasInfix "--issues" withIssues.systemd.services.vci-token.serviceConfig.ExecStart)] [true true];
+    issuesNeedAToken = assay.eq [(failed withIssues) (builtins.length (failed issuesNoToken))] [[] 1];
   }

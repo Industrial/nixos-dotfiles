@@ -15,7 +15,7 @@
 -- or timers of vci's own.
 
 import std::time::Duration
-import id_effect::{Effect, HNil, Never, Schedule, succeed}
+import id_effect::{Effect, HNil, Never, Schedule, Semaphore, effect, succeed}
 import vdeploy::common::{now_secs, tail_lines}
 import crate::caps::Caps
 import crate::common::VciError
@@ -23,7 +23,7 @@ import crate::refs::{Target, next_of, root_of, short, stale_roots}
 import crate::report::{Built, Summary, line_of, status_of}
 import nix_store_core::veval::{Key, Record}
 import std::collections::BTreeSet
-import crate::scan::{Allow, Baseline, Finding, Scanned, active, cve_status_of, date_of, judged, scan_line, verdict_of}
+import crate::scan::{Allow, Baseline, Finding, Scanned, active, cve_status_of, date_of, judged, nightly_due, nightly_note, scan_line, verdict_of}
 
 -- `scan_hosts`: the hosts whose built toplevel is scanned for CVEs (#345);
 -- empty, nothing is scanned.
@@ -220,7 +220,7 @@ scan_settled eff = eff |> .map (\p -> Ok p) |> .catch (\e -> succeed (Err e))
 -- One host's scan: a pending `vci/cve/<host>` status, the scanner, main's
 -- baseline, the verdict, summary.json, then the status with the verdict
 -- (statuses are a no-op without a token).
-export scan_one : Caps -> Target -> String -> String -> Option<BTreeSet<String>> -> Result<Vec<Allow>, String> -> Effect<(), Never, HNil>
+export scan_one : Caps -> Target -> String -> String -> Option<BTreeSet<String>> -> Result<Vec<Allow>, String> -> Effect<Scanned, Never, HNil>
 scan_one caps t host out kev allow =
   c = caps.clone ()
   h2 = host.clone ()
@@ -229,7 +229,7 @@ scan_one caps t host out kev allow =
   pending |> .flat_map (move \_ -> scan_settled run) |> .flat_map (move \r -> c.scan.0.baseline h2 |> .flat_map (move \base -> recorded_scan c t host out kev allow r base))
 
 #[allow(clippy::too_many_arguments)]
-recorded_scan : Caps -> Target -> String -> String -> Option<BTreeSet<String>> -> Result<Vec<Allow>, String> -> Result<(Vec<Finding>, u64), (String, u64)> -> Option<Baseline> -> Effect<(), Never, HNil>
+recorded_scan : Caps -> Target -> String -> String -> Option<BTreeSet<String>> -> Result<Vec<Allow>, String> -> Result<(Vec<Finding>, u64), (String, u64)> -> Option<Baseline> -> Effect<Scanned, Never, HNil>
 recorded_scan caps t host out kev allow r base =
   s = scanned_of (&t) (&host) (&out) (&kev) (&allow) r base (now_secs ())
   eprintln! \-> "#{scan_line (&s)}"
@@ -237,7 +237,8 @@ recorded_scan caps t host out kev allow r base =
   status = caps.status.clone ()
   sha = s.sha.clone ()
   context = "cve/#{s.host}"
-  caps.scan.0.save s |> .flat_map (move \_ -> status.0.post sha context (state.to_string ()) description)
+  kept = s.clone ()
+  caps.scan.0.save s |> .flat_map (move \_ -> status.0.post sha context (state.to_string ()) description) |> .map (move \_ -> kept)
 
 -- A scan's record from what was found and known (pure): the allowlist
 -- entries in force today, KEV, main's baseline, the verdict.
@@ -329,12 +330,121 @@ gated caps s why =
       c = caps.clone ()
       listed caps |> .flat_map (move \ts -> fetched c s ts) |> .catch warned
 
--- The daemon: the step on a spaced Schedule.
+-- ---------------------------------------------------------------- the nightly re-scan (#345)
+
+-- How often the nightly checks whether it is due. The day itself is
+-- `NIGHTLY_SECS`, counted from when it last ran (kept on disk), so a restart
+-- never re-scans early.
+export const NIGHTLY_CHECK_SECS : u64 = 3600
+
+-- The nightly re-scan: when a day has passed since the last one and the host
+-- is not busy, main's root of each scanned host is scanned again with
+-- refreshed databases. Findings that the previous scan of main did not have
+-- (a CVE published since, a database that learned more) go to the host's
+-- issue. With no scan hosts it does nothing.
+export nightly : Caps -> Settings -> Effect<(), Never, HNil>
+nightly caps s =
+  if s.scan_hosts.is_empty ()
+    succeed (())
+  else
+    c = caps.clone ()
+    caps.scan.0.nightly_at () |> .flat_map (move \last -> nightly_if c s last (now_secs ()))
+
+nightly_if : Caps -> Settings -> u64 -> u64 -> Effect<(), Never, HNil>
+nightly_if caps s last now =
+  if !(nightly_due last now)
+    succeed (())
+  else
+    c = caps.clone ()
+    caps.gate.0.busy () |> .flat_map (move \why -> nightly_now c s now why)
+
+nightly_now : Caps -> Settings -> u64 -> Option<String> -> Effect<(), Never, HNil>
+nightly_now caps s now why =
+  case why of
+    Some reason ->
+      eprintln! \-> "vci: nightly: waiting: #{reason}"
+      succeed (())
+    None ->
+      eprintln! \-> "vci: nightly: re-scanning main for #{s.scan_hosts.join ", "}"
+      c = caps.clone ()
+      done = caps.scan.clone ()
+      hosts = s.scan_hosts.clone ()
+      kev_now caps |> .flat_map (move \kev -> rescans_from c hosts kev) |> .flat_map (move \_ -> done.0.mark_nightly now)
+
+rescans_from : Caps -> Vec<String> -> Option<BTreeSet<String>> -> Effect<(), Never, HNil>
+rescans_from caps hosts kev =
+  case hosts.split_first () of
+    None -> succeed (())
+    Some (h, tail) ->
+      c = caps.clone ()
+      k2 = kev.clone ()
+      more = tail.to_vec ()
+      rescan_one caps (h.clone ()) kev |> .flat_map (move \_ -> rescans_from c more k2)
+
+main_target : Target
+main_target = Target { name = .to_string "main", sha = String::new (), number = None }
+
+rescan_one : Caps -> String -> Option<BTreeSet<String>> -> Effect<(), Never, HNil>
+rescan_one caps host kev =
+  c = caps.clone ()
+  c2 = caps.clone ()
+  h2 = host.clone ()
+  caps.store.0.root_target (root_of (&main_target ()) (&host)) |> .flat_map (move \root -> c.scan.0.baseline h2 |> .flat_map (move \base -> rescan_at c2 host kev root base))
+
+-- main's root is re-scanned at the commit of its last scan, when that scan
+-- is of this root. A root that moved past its last scan (a scan that failed
+-- since) is left to the next scan of main.
+rescan_at : Caps -> String -> Option<BTreeSet<String>> -> Option<String> -> Option<Baseline> -> Effect<(), Never, HNil>
+rescan_at caps host kev root base =
+  case (root, base) of
+    (Some out, Some b) ->
+      if out != b.out
+        eprintln! \-> "vci: nightly: main's root of #{host} moved past its last scan; the next scan of main covers it"
+        succeed (())
+      else
+        c = caps.clone ()
+        c2 = caps.clone ()
+        t = Target { name = .to_string "main", sha = b.sha.clone (), number = None }
+        caps.scan.0.allowlist (b.sha.clone ()) |> .flat_map (move \allow -> scan_one c t host out kev allow) |> .flat_map (move \s -> issued c2 s)
+    _ ->
+      eprintln! \-> "vci: nightly: no scan of main for #{host} yet"
+      succeed (())
+
+-- The note for the host's issue, when there is something new.
+issued : Caps -> Scanned -> Effect<(), Never, HNil>
+issued caps s =
+  case nightly_note (&s) of
+    None -> succeed (())
+    Some note -> caps.issues.0.file (s.host.clone ()) note |> .map (\_ -> ())
+
+-- Two effects that never end, side by side: `a` on this fiber, `b` forked.
+beside : Effect<(), Never, HNil> -> Effect<(), Never, HNil> -> Effect<(), Never, HNil>
+beside a b =
+  effect!
+    let night = ~b.fork();
+    ~a;
+    ~night.join::<HNil>()
+
+-- The daemon: the step on a spaced Schedule and, with scan hosts, the
+-- nightly's hourly check beside it. They share one permit, so a re-scan
+-- never runs beside a step's evaluation or build (vci's memory cap holds one
+-- of them at a time).
 export daemon : Caps -> Settings -> Effect<(), Never, HNil>
 daemon caps s =
   eprintln! \-> "vci: building #{s.hosts.join ", "} for main and open PRs, listing every #{s.interval}s"
   every = Schedule::spaced (Duration::from_secs s.interval)
-  Effect::repeat (move \-> step (caps.clone ()) (s.clone ())) every |> .map (\_ -> ())
+  one = Semaphore::new 1
+  with_scan = !s.scan_hosts.is_empty ()
+  c2 = caps.clone ()
+  s2 = s.clone ()
+  one2 = one.clone ()
+  steps = Effect::repeat (move \-> one.with_permit (step (caps.clone ()) (s.clone ()))) every |> .map (\_ -> ())
+  if with_scan
+    hourly = Schedule::spaced (Duration::from_secs NIGHTLY_CHECK_SECS)
+    nights = Effect::repeat (move \-> one2.with_permit (nightly (c2.clone ()) (s2.clone ()))) hourly |> .map (\_ -> ())
+    beside steps nights
+  else
+    steps
 
 #[cfg(test)]
 import crate::caps::{Scripted, scripted_caps, snapshot}
@@ -580,3 +690,64 @@ test "every scanned host gets a vci/cve status: pending, then its verdict"
   assert_eq! \-> cve.len () \-> 4
   assert! \-> cve[0].contains "cve/mimir pending: scanning main" && cve[1].contains "cve/mimir error: incomplete: no scan of main yet"
   assert! \-> cve[2].contains "cve/mimir pending: scanning pull/7" && cve[3].contains "cve/mimir failure: 1 new critical/KEV vs main: CVE-NEW (zlib)"
+
+#[cfg(test)]
+nightly_run : &Scripted -> ()
+nightly_run w =
+  id_effect::testing::run_test (nightly (scripted_caps (w.clone ())) (scanning ())) |> .into_result |> .ok
+  ()
+
+#[cfg(test)]
+filed : &Scripted -> Vec<(String, String)>
+filed w = snapshot (&w.filed)
+
+#[cfg(test)]
+fresh_day : Scripted -> Scripted
+fresh_day w = Scripted { nightlies = std::sync::Arc::new (std::sync::Mutex::new (Vec::new ())), ...w }
+
+test "the nightly re-scans main's root once a day and files what is new as the host's issue"
+  w = Scripted { main = main_at 'a', findings = .to_vec ([crit "CVE-OLD" "glibc"]), ...Scripted::default () }
+  scan_stepped (&w)
+  later = Scripted { findings = .to_vec ([crit "CVE-OLD" "glibc", crit "CVE-NEW" "zlib"]), ...w.clone () }
+  nightly_run (&later)
+  -- main's root, at main's commit, scanned again; the new finding filed for mimir.
+  rescans = snapshot (&w.scans) |> .into_iter |> .filter (\s -> s.sha == sha 'a') |> .count
+  assert_eq! \-> rescans \-> 2
+  f = filed (&w)
+  assert_eq! \-> f.len () \-> 1
+  assert! \-> f[0].0 == "mimir" && f[0].1.contains "CVE-NEW" && !(f[0].1.contains "CVE-OLD")
+  assert_eq! \-> snapshot (&w.nightlies) |> .len \-> 1
+  -- Not due again within the day: nothing is scanned.
+  nightly_run (&later)
+  assert_eq! \-> snapshot (&w.scans) |> .len \-> 2
+  -- A day on, nothing new: scanned, nothing filed.
+  nightly_run (&fresh_day (later.clone ()))
+  assert_eq! \-> snapshot (&w.scans) |> .len \-> 3
+  assert_eq! \-> filed (&w) |> .len \-> 1
+
+test "a forge that is down loses no note: it goes out with the next one"
+  w = Scripted { main = main_at 'a', findings = .to_vec ([crit "CVE-OLD" "glibc"]), ...Scripted::default () }
+  scan_stepped (&w)
+  down = Scripted { findings = .to_vec ([crit "CVE-OLD" "glibc", crit "CVE-ONE" "zlib"]), issues_down = true, ...w.clone () }
+  nightly_run (&down)
+  assert! \-> filed (&w) |> .is_empty
+  assert_eq! \-> snapshot (&w.unfiled) |> .len \-> 1
+  -- Still marked done: the day's re-scan ran.
+  assert_eq! \-> snapshot (&w.nightlies) |> .len \-> 1
+  up = Scripted { findings = .to_vec ([crit "CVE-OLD" "glibc", crit "CVE-ONE" "zlib", crit "CVE-TWO" "curl"]), issues_down = false, ...fresh_day (w.clone ()) }
+  nightly_run (&up)
+  f = filed (&w)
+  assert_eq! \-> f.len () \-> 1
+  assert! \-> f[0].1.contains "CVE-ONE" && f[0].1.contains "CVE-TWO" && f[0].1.contains "---"
+  assert! \-> snapshot (&w.unfiled) |> .is_empty
+
+test "a busy host, or no scan of main yet: the nightly waits, or skips the host"
+  w = Scripted { main = main_at 'a', findings = .to_vec ([crit "CVE-OLD" "glibc"]), ...Scripted::default () }
+  scan_stepped (&w)
+  busy = Scripted { busy = Some (.to_string "a switch is in progress"), findings = .to_vec ([crit "CVE-NEW" "zlib"]), ...w.clone () }
+  nightly_run (&busy)
+  assert_eq! \-> (snapshot (&w.scans) |> .len, snapshot (&w.nightlies) |> .len) \-> (1, 0)
+  empty = Scripted { main = main_at 'b', ...Scripted::default () }
+  nightly_run (&empty)
+  assert! \-> snapshot (&empty.scans) |> .is_empty
+  assert_eq! \-> snapshot (&empty.nightlies) |> .len \-> 1

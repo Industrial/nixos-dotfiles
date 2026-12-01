@@ -38,7 +38,7 @@ import crate::report::{Built, Summary, metrics, record_json, record_of}
 import crate::gate::{Limits, available_of, busy_of, load_of}
 import nix_store_core::veval::{Key, Record, file_name, key_of, lock_spec, render, tree_spec}
 import std::collections::BTreeSet
-import crate::scan::{ALLOWLIST_PATH, Allow, Baseline, Finding, Scanned, Tally, allowlist_of, baseline_of, findings_of, kev_of, scan_metrics, summary_json, tally_json, tally_of, tally_of_line}
+import crate::scan::{ALLOWLIST_PATH, ISSUE_LABEL, Allow, Baseline, Finding, Scanned, Tally, issue_number_of, issue_title, queued, allowlist_of, baseline_of, findings_of, kev_of, scan_metrics, summary_json, tally_json, tally_of, tally_of_line}
 
 export class Forge_
   main : &self -> Effect<Option<Target>, VciError, HNil>
@@ -75,6 +75,8 @@ export class Scan
   baseline : &self -> String -> Effect<Option<Baseline>, Never, HNil>
   save : &self -> Scanned -> Effect<(), Never, HNil>
   prune : &self -> Effect<(), Never, HNil>
+  nightly_at : &self -> Effect<u64, Never, HNil>
+  mark_nightly : &self -> u64 -> Effect<(), Never, HNil>
 
 
 -- Whether the host is too busy for a step now (gate.vlt), and why.
@@ -112,8 +114,20 @@ export newtype ScanTool = ScanTool (export Arc<dyn Scan + Send + Sync>)
 instance Clone ScanTool
   clone : &self -> Self
   clone self = ScanTool (Arc::clone (&self.0))
+
+-- The nightly re-scan's issues (#345): one open issue per host, labelled
+-- `security`, opened once and commented on after that. `file` answers
+-- whether the note went out.
+export class Issues
+  file : &self -> String -> String -> Effect<bool, Never, HNil>
+
+export newtype IssuesTool = IssuesTool (export Arc<dyn Issues + Send + Sync>)
+
+instance Clone IssuesTool
+  clone : &self -> Self
+  clone self = IssuesTool (Arc::clone (&self.0))
 -- Everything vci needs, wired once at the edge.
-export data Caps { export forge ForgeTool, export nix NixTool, export store StoreTool, export ledger LedgerTool, export status StatusTool, export gate GateTool, export evals EvalsTool, export scan ScanTool }
+export data Caps { export forge ForgeTool, export nix NixTool, export store StoreTool, export ledger LedgerTool, export status StatusTool, export gate GateTool, export evals EvalsTool, export scan ScanTool, export issues IssuesTool }
   deriving (Clone)
 
 -- ---------------------------------------------------------------- live
@@ -641,6 +655,106 @@ instance Scan LiveScan
   prune self =
     state = self.state.clone ()
     suspend (move \-> scans_pruned state)
+  nightly_at : &self -> Effect<u64, Never, HNil>
+  nightly_at self =
+    file = nightly_file (&self.state)
+    suspend (move \-> succeed (fs::read_to_string (&file) |> .ok |> .and_then (\t -> t.trim ().parse () |> .ok) |> .unwrap_or 0))
+  mark_nightly : &self -> u64 -> Effect<(), Never, HNil>
+  mark_nightly self at =
+    file = nightly_file (&self.state)
+    suspend (move \-> marked_nightly file at)
+
+-- When the nightly re-scan last ran (Unix seconds), so a restart does not
+-- re-scan before a day has passed.
+export nightly_file : &str -> std::path::PathBuf
+nightly_file state = Path::new (&scan_root state) |> .join "nightly.at"
+
+marked_nightly : std::path::PathBuf -> u64 -> Effect<(), Never, HNil>
+marked_nightly file at =
+  dir = file.parent () |> .map (\d -> d.to_path_buf ()) |> .unwrap_or_default
+  written_at = fs::create_dir_all (&dir) |> .and_then (\_ -> write_atomic (&file) (&"#{at}\n"))
+  if written_at is Err e
+    eprintln! \-> "vci: nightly: writing #{file.display ()}: #{e}"
+  succeed (())
+
+-- ---------------------------------------------------------------- issues
+
+-- Live Issues (#345): GitHub's issues API through curl, with the token file
+-- vci posts statuses with (minted with `issues: write` when the scan's
+-- issues are on). Without a token file it is off: nothing is filed or kept.
+-- A note that could not be filed is kept in `<state>/scan/unfiled-<host>.md`
+-- and goes out with the next one, so a forge that is down loses nothing.
+export data LiveIssues { export curl String, export api String, export repo_slug String, export token_file Option<String>, export state String }
+  deriving (Debug, Clone)
+
+export unfiled_file : &str -> &str -> std::path::PathBuf
+unfiled_file state host = Path::new (&scan_root state) |> .join ("unfiled-#{host}.md")
+
+-- One GitHub API call; the token to curl's stdin as a header, never argv.
+gh_call : &LiveIssues -> &str -> &str -> &str -> Option<String> -> Result<String, String>
+gh_call s token method url body =
+  mut args = strs (&["--silent", "--show-error", "--fail", "--location", "--max-time", "60", "--header", "@-", "--header", "Accept: application/vnd.github+json", "--header", "User-Agent: vci", "--request", method])
+  if &body is Some b
+    args.push (.to_string "--data-binary")
+    args.push (b.clone ())
+  args.push (url.to_string ())
+  mut child = (Command::new (&s.curl) |> .args (&args) |> .stdin (Stdio::piped ()) |> .stdout (Stdio::piped ()) |> .stderr (Stdio::piped ()) |> .spawn () |> .map_err (\e -> "running #{s.curl}: #{e}"))?
+  (fed (child.stdin.take ()) token)?
+  out = (child.wait_with_output () |> .map_err (\e -> "waiting for curl: #{e}"))?
+  if out.status.success ()
+    Ok (String::from_utf8_lossy (&out.stdout) |> .to_string)
+  else
+    Err "#{method} #{url}: curl failed (#{out.status}): #{tail_lines (&String::from_utf8_lossy (&out.stderr)) 3}"
+
+-- The JSON of a new issue, or of a comment (no title).
+export issue_json : Option<&str> -> &str -> String
+issue_json title body =
+  mut m = serde_json::Map::new ()
+  if title is Some t
+    m.insert (.to_string "title") (serde_json::Value::from t)
+    m.insert (.to_string "labels") (serde_json::Value::from (.to_vec ([ISSUE_LABEL.to_string ()])))
+  m.insert (.to_string "body") (serde_json::Value::from body)
+  serde_json::Value::Object m |> .to_string
+
+-- The note on the host's open issue, or a new issue with it.
+filed_now : &LiveIssues -> &str -> &str -> &str -> Result<(), String>
+filed_now s file host text =
+  token = (fs::read_to_string file |> .map_err (\e -> "reading the token file #{file}: #{e}"))?
+  title = issue_title host
+  base = "#{s.api}/repos/#{s.repo_slug}/issues"
+  listed = (gh_call s (&token) "GET" (&"#{base}?state=open&labels=#{ISSUE_LABEL}&per_page=100") None)?
+  number = (issue_number_of (&listed) (&title))?
+  case number of
+    Some n -> gh_call s (&token) "POST" (&"#{base}/#{n}/comments") (Some (issue_json None text)) |> .map (\_ -> ())
+    None -> gh_call s (&token) "POST" (&base) (Some (issue_json (Some (&title)) text)) |> .map (\_ -> ())
+
+issues_filed : LiveIssues -> String -> String -> Effect<bool, Never, HNil>
+issues_filed s host note =
+  case &s.token_file of
+    None ->
+      eprintln! \-> "vci: nightly: issues are off; the new findings on #{host} are in its summary.json"
+      succeed false
+    Some file ->
+      keep = unfiled_file (&s.state) (&host)
+      earlier = fs::read_to_string (&keep) |> .unwrap_or_default
+      text = queued (&earlier) (&note)
+      case filed_now (&s) file (&host) (&text) of
+        Ok _ ->
+          fs::remove_file (&keep) |> .ok
+          eprintln! \-> "vci: nightly: filed the new findings on #{host}"
+          succeed true
+        Err e ->
+          kept = fs::create_dir_all (scan_root (&s.state)) |> .and_then (\_ -> write_atomic (&keep) (&text))
+          if kept is Err w
+            eprintln! \-> "vci: nightly: keeping the note for #{host} in #{keep.display ()}: #{w}"
+          eprintln! \-> "vci: nightly: filing the issue for #{host}: #{e}; kept for the next note"
+          succeed false
+
+instance Issues LiveIssues
+  file : &self -> String -> String -> Effect<bool, Never, HNil>
+  file self host note =
+    s = self.clone ()
+    suspend (move \-> issues_filed s host note)
 
 -- The live capabilities.
 export data Wiring
@@ -660,6 +774,7 @@ export data Wiring
   , export systemctl String
   , export limits Limits
   , export scan LiveScan
+  , export issues LiveIssues
   }
   deriving (Debug, Clone)
 
@@ -680,7 +795,8 @@ live w =
   gate = GateTool (Arc::new (LiveGate { systemctl = w.systemctl.clone (), limits = w.limits.clone () }))
   evals = EvalsTool (Arc::new (LiveEvals { git = w.git.clone (), nix = w.nix.clone (), repo = w.repo.clone (), dir = veval_dir (&w.state) }))
   scan = ScanTool (Arc::new (w.scan.clone ()))
-  Caps { forge, nix, store, ledger, status, gate, evals, scan }
+  issues = IssuesTool (Arc::new (w.issues.clone ()))
+  Caps { forge, nix, store, ledger, status, gate, evals, scan, issues }
 
 -- ---------------------------------------------------------------- scripted
 
@@ -709,6 +825,11 @@ export data Scripted
   , export allow Vec<Allow>
   , export allow_broken bool
   , export scans Arc<Mutex<Vec<Scanned>>>
+  , export issues_down bool
+  , export filed Arc<Mutex<Vec<(String, String)>>>
+  , export unfiled Arc<Mutex<Vec<(String, String)>>>
+  , export nightlies Arc<Mutex<Vec<u64>>>
+  , export last_nightly u64
   }
   deriving (Clone, Default)
 
@@ -858,7 +979,7 @@ instance Scan Scripted
   baseline : &self -> String -> Effect<Option<Baseline>, Never, HNil>
   baseline self host =
     latest = snapshot (&self.scans) |> .into_iter |> .rfind (\s -> s.target == "main" && s.host == host && s.result != "scan-failed")
-    succeed (latest |> .map (\s -> Baseline { sha = s.sha.clone (), keys = scripted_keys (&s) }))
+    succeed (latest |> .map (\s -> Baseline { sha = s.sha.clone (), out = s.out.clone (), keys = scripted_keys (&s) }))
   save : &self -> Scanned -> Effect<(), Never, HNil>
   save self r =
     noted (&self.log) ("scanned #{crate::refs::short (&r.sha)} #{r.host} #{r.result}")
@@ -868,6 +989,37 @@ instance Scan Scripted
     succeed (())
   prune : &self -> Effect<(), Never, HNil>
   prune self = succeed (())
+  nightly_at : &self -> Effect<u64, Never, HNil>
+  nightly_at self = succeed (snapshot (&self.nightlies) |> .last |> .copied |> .unwrap_or self.last_nightly)
+  mark_nightly : &self -> u64 -> Effect<(), Never, HNil>
+  mark_nightly self at =
+    noted (&self.log) ("nightly done #{at}")
+    if self.nightlies.lock () is Ok held
+      mut v = held
+      v.push at
+    succeed (())
+
+-- Scripted issues: filed into `filed` as (host, text), or, with
+-- `issues_down`, kept in `unfiled` for the next note.
+instance Issues Scripted
+  file : &self -> String -> String -> Effect<bool, Never, HNil>
+  file self host note =
+    earlier = snapshot (&self.unfiled) |> .into_iter |> .rfind (\u -> u.0 == host) |> .map (\u -> u.1) |> .unwrap_or_default
+    text = queued (&earlier) (&note)
+    if self.unfiled.lock () is Ok held
+      mut v = held
+      v.retain (\u -> u.0 != host)
+      if self.issues_down
+        v.push ((host.clone (), text.clone ()))
+    if self.issues_down
+      noted (&self.log) ("issue down #{host}")
+      succeed false
+    else
+      noted (&self.log) ("issue #{host}")
+      if self.filed.lock () is Ok held
+        mut v = held
+        v.push ((host, text))
+      succeed true
 
 scripted_keys : &Scanned -> BTreeSet<(String, String)>
 scripted_keys s = s.marks.iter () |> .map (\m -> crate::scan::key_of (&m.finding)) |> .collect
@@ -875,7 +1027,7 @@ scripted_keys s = s.marks.iter () |> .map (\m -> crate::scan::key_of (&m.finding
 export scripted_caps : Scripted -> Caps
 scripted_caps w =
   a = Arc::new w
-  Caps { forge = ForgeTool (a.clone ()), nix = NixTool (a.clone ()), store = StoreTool (a.clone ()), ledger = LedgerTool (a.clone ()), status = StatusTool (a.clone ()), gate = GateTool (a.clone ()), evals = EvalsTool (a.clone ()), scan = ScanTool a }
+  Caps { forge = ForgeTool (a.clone ()), nix = NixTool (a.clone ()), store = StoreTool (a.clone ()), ledger = LedgerTool (a.clone ()), status = StatusTool (a.clone ()), gate = GateTool (a.clone ()), evals = EvalsTool (a.clone ()), scan = ScanTool (a.clone ()), issues = IssuesTool a }
 
 test "a status body is GitHub's, and posting without a token file does nothing"
   body = status_body "success" "built in 3s" "vci/drakkar"
@@ -967,4 +1119,25 @@ test "scan files: summary.json per commit, main's baseline, old commits pruned"
   assert_eq! \-> pruned_scans (&root) (now_secs ()) \-> 0
   assert_eq! \-> pruned_scans (&root) (now_secs () + SCAN_RETAIN_SECS + 60) \-> 3
   assert! \-> baseline_file (&state) "mimir" |> .exists
+  fs::remove_dir_all (&dir) |> .ok
+
+test "live issues: off without a token; a forge that cannot be reached keeps the note on disk"
+  dir = std::env::temp_dir () |> .join ("vci-issues-#{std::process::id ()}")
+  fs::remove_dir_all (&dir) |> .ok
+  state = dir.to_string_lossy () |> .to_string
+  fs::create_dir_all (&dir) |> .ok
+  token = dir.join "token"
+  fs::write (&token) "t0ken" |> .ok
+  off = LiveIssues { curl = .to_string "/nonexistent/curl", api = .to_string "https://api.github.com", repo_slug = .to_string "I/d", token_file = None, state = state.clone () }
+  assert_eq! \-> id_effect::testing::run_test (issues_filed off (.to_string "mimir") (.to_string "note")) |> .into_result |> .ok \-> Some false
+  assert! \-> !(unfiled_file (&state) "mimir" |> .exists)
+  on = LiveIssues { token_file = Some (token.to_string_lossy () |> .to_string), ...LiveIssues { curl = .to_string "/nonexistent/curl", api = .to_string "https://api.github.com", repo_slug = .to_string "I/d", token_file = None, state = state.clone () } }
+  assert_eq! \-> id_effect::testing::run_test (issues_filed (on.clone ()) (.to_string "mimir") (.to_string "first")) |> .into_result |> .ok \-> Some false
+  id_effect::testing::run_test (issues_filed on (.to_string "mimir") (.to_string "second")) |> .into_result |> .ok
+  kept = fs::read_to_string (unfiled_file (&state) "mimir") |> .unwrap_or_default
+  assert! \-> kept.contains "first" && kept.contains "second" && !(kept.contains "t0ken")
+  -- A new issue carries the title and the label; a comment only the text.
+  new = issue_json (Some "vci: new CVE findings on mimir") "x"
+  assert! \-> new.contains "\"labels\":[\"security\"]" && new.contains "\"title\""
+  assert! \-> !(issue_json None "x" |> .contains "title")
   fs::remove_dir_all (&dir) |> .ok

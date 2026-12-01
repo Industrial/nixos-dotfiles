@@ -6,12 +6,14 @@
 --       [--status-token-file FILE] [--api URL] [--git PROG] [--curl PROG]
 --       [--nix PROG] [--db FILE] [--systemctl PROG] [--max-load N] [--min-free-memory SIZE]
 --       [--own-host NAME] [--scan-host NAME...] [--sbomnix PROG] [--vulnxscan PROG]
---       [--kev-url URL] [--scan-osv]
+--       [--kev-url URL] [--scan-osv] [--scan-issues]
 --
 -- `--scan-host` (repeatable; #345) scans that host's built toplevel for CVEs
 -- after the commit is built: sbomnix and vulnxscan, CISA's KEV feed from
 -- `--kev-url`. osv.dev is not asked unless `--scan-osv` (ADR-0011). Without
--- a `--scan-host`, nothing is scanned.
+-- a `--scan-host`, nothing is scanned. `--scan-issues` files the nightly
+-- re-scan's new findings as one issue per host, with the token of
+-- `--status-token-file` (it needs `issues: write`).
 --
 -- `--own-host` names the host vci runs on (GH-287). When it is one of the
 -- `--host`s, it is evaluated and built first, then the rest in the order
@@ -22,7 +24,7 @@ import vdeploy::cli::parse_duration
 import crate::gate::{DEFAULT_MIN_FREE, size_parsed}
 import crate::scan::KEV_URL
 
-export const USAGE : &str = "usage: vci --host NAME [--host NAME...] [--once] [--url URL] [--branch NAME] [--pulls-url URL | --no-pulls] [--repo-slug OWNER/REPO] [--repo DIR] [--state-dir DIR] [--textfile-dir DIR] [--interval DURATION] [--status-token-file FILE] [--api URL] [--git PROG] [--curl PROG] [--nix PROG] [--db FILE] [--systemctl PROG] [--max-load N] [--min-free-memory SIZE] [--own-host NAME] [--scan-host NAME...] [--sbomnix PROG] [--vulnxscan PROG] [--kev-url URL] [--scan-osv]"
+export const USAGE : &str = "usage: vci --host NAME [--host NAME...] [--once] [--url URL] [--branch NAME] [--pulls-url URL | --no-pulls] [--repo-slug OWNER/REPO] [--repo DIR] [--state-dir DIR] [--textfile-dir DIR] [--interval DURATION] [--status-token-file FILE] [--api URL] [--git PROG] [--curl PROG] [--nix PROG] [--db FILE] [--systemctl PROG] [--max-load N] [--min-free-memory SIZE] [--own-host NAME] [--scan-host NAME...] [--sbomnix PROG] [--vulnxscan PROG] [--kev-url URL] [--scan-osv] [--scan-issues]"
 
 export const DEFAULT_SLUG : &str = "Industrial/nixos-dotfiles"
 
@@ -52,6 +54,7 @@ export data Options
   , export vulnxscan String
   , export kev_url String
   , export scan_osv bool
+  , export scan_issues bool
   , export help bool
   }
   deriving (Debug, Clone, PartialEq)
@@ -61,7 +64,7 @@ export pulls_url_of : &str -> &str -> String
 pulls_url_of api slug = "#{api}/repos/#{slug}/pulls?state=open&per_page=100"
 
 export defaults : Options
-defaults = Options { hosts = Vec::new (), once = false, url = "https://github.com/#{DEFAULT_SLUG}.git", branch = .to_string "main", pulls_url = Some (pulls_url_of "https://api.github.com" DEFAULT_SLUG), repo_slug = DEFAULT_SLUG.to_string (), repo = .to_string "/var/lib/vci/repo", state_dir = .to_string "/var/lib/vci", textfile_dir = None, interval = 120, token_file = None, api = .to_string "https://api.github.com", git = .to_string "git", curl = .to_string "curl", nix = .to_string "nix", db = (vdeploy::cli::defaults ()).db, systemctl = .to_string "systemctl", max_load = None, min_free = DEFAULT_MIN_FREE, own_host = None, scan_hosts = Vec::new (), sbomnix = .to_string "sbomnix", vulnxscan = .to_string "vulnxscan", kev_url = KEV_URL.to_string (), scan_osv = false, help = false }
+defaults = Options { hosts = Vec::new (), once = false, url = "https://github.com/#{DEFAULT_SLUG}.git", branch = .to_string "main", pulls_url = Some (pulls_url_of "https://api.github.com" DEFAULT_SLUG), repo_slug = DEFAULT_SLUG.to_string (), repo = .to_string "/var/lib/vci/repo", state_dir = .to_string "/var/lib/vci", textfile_dir = None, interval = 120, token_file = None, api = .to_string "https://api.github.com", git = .to_string "git", curl = .to_string "curl", nix = .to_string "nix", db = (vdeploy::cli::defaults ()).db, systemctl = .to_string "systemctl", max_load = None, min_free = DEFAULT_MIN_FREE, own_host = None, scan_hosts = Vec::new (), sbomnix = .to_string "sbomnix", vulnxscan = .to_string "vulnxscan", kev_url = KEV_URL.to_string (), scan_osv = false, scan_issues = false, help = false }
 
 value : Option<&String> -> &str -> Result<String, String>
 value v flag =
@@ -134,6 +137,8 @@ parse_args args =
         o.vulnxscan := (value (it.next ()) "--vulnxscan")?
       "--kev-url" ->
         o.kev_url := (value (it.next ()) "--kev-url")?
+      "--scan-issues" ->
+        o.scan_issues := true
       "--scan-osv" ->
         o.scan_osv := true
       "-h" ->
@@ -198,3 +203,7 @@ test "the CVE scan (#345): off without --scan-host; its tools and feed read"
   o = parse_args (&args (&["--host", "a", "--host", "b", "--scan-host", "b", "--sbomnix", "/s/sbomnix", "--vulnxscan", "/s/vulnxscan", "--kev-url", "file:///srv/kev.json", "--scan-osv"])) |> .expect "options"
   assert_eq! \-> (o.scan_hosts.clone (), o.sbomnix.as_str (), o.vulnxscan.as_str (), o.kev_url.as_str (), o.scan_osv) \-> (args (&["b"]), "/s/sbomnix", "/s/vulnxscan", "file:///srv/kev.json", true)
   assert_eq! \-> parse_args (&args (&["--host", "h", "--scan-host"])) \-> Err (.to_string "--scan-host needs a value")
+
+test "--scan-issues: off by default, read when given"
+  assert! \-> parse_args (&args (&["--host", "h"])) |> .map (\o -> !o.scan_issues) |> .unwrap_or false
+  assert! \-> parse_args (&args (&["--host", "h", "--scan-issues"])) |> .map (\o -> o.scan_issues) |> .unwrap_or false
