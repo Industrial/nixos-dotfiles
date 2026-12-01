@@ -86,7 +86,7 @@ CLASSIFICATION = {
     "V-268174": (D, FULL, "Disables accounts after 35 days of inactivity — a seldom-used host locks its own account out"),
     # --- ssh / transport crypto ---
     "V-268088": (Z, BASE, "`services.openssh.logLevel = \"VERBOSE\"`"),
-    "V-268089": (Z, BASE, "Restricts SSH ciphers/MACs/KEX to the approved set; modern clients unaffected"),
+    "V-268089": (Z, BASE, "Restricts SSH ciphers and MACs to the approved set (not KEX: see the recorded deviation below); modern clients unaffected"),
     "V-268137": (Z, BASE, "`services.openssh.permitRootLogin = \"no\"`"),
     "V-268142": (Z, BASE, "ClientAliveInterval/CountMax so dead SSH sessions close after 10 minutes"),
     "V-268143": (Z, BASE, "Terminates unresponsive SSH connections"),
@@ -115,7 +115,7 @@ CLASSIFICATION = {
     "V-268134": (D, FULL, "15-character minimum invalidates any shorter existing password at next change"),
     "V-268178": (D, FULL, "Cached authenticators expire after one day — offline/suspended-laptop logins start failing"),
     # --- root / sudo / users ---
-    "V-268138": (D, FULL, "`users.mutableUsers = false` — passwords must be declared in Nix; `passwd` stops working"),
+    "V-268138": (D, FULL, "`users.mutableUsers = false` — passwords must be declared in Nix; `passwd` stops working. Excluded on muninn by the owner's decision (2026-12-01) although the operator's hash is now in sops (#341); root logon is closed by a locked root password and `PermitRootLogin no`"),
     "V-268155": (D, FULL, "Reauthentication required for privilege escalation; any NOPASSWD sudo rule has to go"),
     # Reclassified 2026-10-28: evaluated drakkar and security.sudo.wheelNeedsPassword is
     # already true on the fleet, so requiring it costs nothing.
@@ -139,7 +139,7 @@ CLASSIFICATION = {
     # --- supply chain / software installation ---
     "V-268152": (D, FULL, "`nix.settings.allowed-users = [ \"root\" \"@wheel\" ]` — any non-wheel user loses the nix daemon"),
     "V-268154": (Z, BASE, "`nix.settings.require-sigs = true` — already the nixpkgs default"),
-    "V-268153": (D, FULL, "Notification on unauthorised baseline change; needs a destination and conflicts with comin's own change flow"),
+    "V-268153": (D, FULL, "Notification on unauthorised baseline change; needs a destination and an integrity monitor that reports (vfim #375, valert #381). vverify checks the store weekly on muninn but notifies nobody"),
     # --- misc ---
     "V-268131": (Z, BASE, "telnet package absent — nothing in this repo installs it"),
     "V-268173": (Z, BASE, "`security.apparmor.enable` — already on via features/security/apparmor"),
@@ -252,7 +252,7 @@ lines += [
     "| `V-268147` | `features/nixos/bluetooth` (imported by `profiles/base.nix`) | STIG disables Bluetooth; the profile enables it |",
     "| `V-268086` | Hyprland / `features/window-manager` | Fix text assumes GDM + GNOME dconf paths; this fleet has no GNOME session |",
     "| `V-268139` | `features/security/yubikey` | usbguard blocks unknown USB devices, including the YubiKey it would authenticate with |",
-    "| `V-268153` | `features/fleet/comin` | Control wants notification on unauthorised baseline change; comin's whole job is applying baseline changes |",
+    "| `V-268153` | `features/nix/vdeploy` (comin before #437) | Control wants notification on unauthorised baseline change; the deployer's whole job is applying baseline changes |",
     "| `V-268152` | `features/cli/*` nix tooling | Restricting the nix daemon to `root` + `@wheel` breaks nix for any non-wheel user |",
     "| `V-268168` | everything | FIPS mode on NixOS is partial; treat as the last control to attempt, if ever |",
     "",

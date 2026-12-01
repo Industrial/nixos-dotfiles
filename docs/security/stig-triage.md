@@ -53,7 +53,7 @@ its check passes and nothing enforces a minimum password age.
 | `V-268086` | CAT II | NixOS must initiate a session lock after a 10-minute period of inactivity for graphical user logon. | `disruptive` | `full` | Forces a 10-minute idle screen lock via logind and a locked dconf key; the fix text assumes GDM/GNOME, which muninn runs and the Hyprland hosts do not |
 | `V-268087` | CAT II | NixOS must provide the capability for users to directly initiate a session lock for all connection types. | `zero-cost` | `base` | Only requires that a user-initiated lock exists |
 | `V-268088` | CAT II | NixOS must monitor remote access methods. | `zero-cost` | `base` | `services.openssh.logLevel = "VERBOSE"` |
-| `V-268089` | CAT I | NixOS must implement DoW-approved encryption to protect the confidentiality of remote access sessions. | `zero-cost` | `base` | Restricts SSH ciphers/MACs/KEX to the approved set; modern clients unaffected |
+| `V-268089` | CAT I | NixOS must implement DoW-approved encryption to protect the confidentiality of remote access sessions. | `zero-cost` | `base` | Restricts SSH ciphers and MACs to the approved set (not KEX: see the recorded deviation below); modern clients unaffected |
 | `V-268090` | CAT II | The NixOS audit package must be installed. | `zero-cost` | `base` | Installs the audit package |
 | `V-268091` | CAT II | NixOS must generate audit records for all usage of privileged commands. | `zero-cost` | `base` | Audit rule: all privileged-command usage |
 | `V-268092` | CAT II | NixOS must enable auditing of processes that start prior to the audit daemon. | `zero-cost` | `base` | `audit=1` kernel param so pre-daemon processes are captured |
@@ -102,7 +102,7 @@ its check passes and nothing enforces a minimum password age.
 | `V-268135` | CAT II | NixOS must uniquely identify and must authenticate organizational users (or processes acting on behalf of organizational users). | `disruptive` | `full` | Unique identification and authentication of organizational users — requires an identity source |
 | `V-268136` | CAT II | NixOS must use multifactor authentication for network access to privileged accounts. | `disruptive` | `full` | MFA for network access to privileged accounts; features/security/yubikey is the plausible basis |
 | `V-268137` | CAT II | NixOS must not allow direct login to the root account via SSH. | `zero-cost` | `base` | `services.openssh.permitRootLogin = "no"` |
-| `V-268138` | CAT II | NixOS must not allow direct login to the root account. | `disruptive` | `full` | `users.mutableUsers = false` — passwords must be declared in Nix; `passwd` stops working |
+| `V-268138` | CAT II | NixOS must not allow direct login to the root account. | `disruptive` | `full` | `users.mutableUsers = false` — passwords must be declared in Nix; `passwd` stops working. Excluded on muninn by the owner's decision (2026-12-01) although the operator's hash is now in sops (#341); root logon is closed by a locked root password and `PermitRootLogin no` |
 | `V-268139` | CAT II | NixOS must enable USBguard. | `disruptive` | `full` | `services.usbguard.enable` blocks unknown USB devices until authorised — new keyboards, drives and YubiKeys are dead on insert |
 | `V-268140` | CAT II | A sticky bit must be set on all NixOS public directories to prevent unauthorized and unintended information transferred via shared system resources. | `zero-cost` | `base` | Sticky bit on world-writable directories |
 | `V-268141` | CAT II | NixOS must manage excess capacity, bandwidth, or other redundancy to limit the effects of information flooding types of denial-of-service (DoS) attacks. | `zero-cost` | `base` | `net.ipv4.tcp_syncookies = 1`; title says flooding/capacity, check tests only this sysctl |
@@ -117,7 +117,7 @@ its check passes and nothing enforces a minimum password age.
 | `V-268150` | CAT II | NixOS must synchronize internal information system clocks to the authoritative time source when the time difference is greater than one second. | `zero-cost` | `base` | Step the clock when drift exceeds one second |
 | `V-268151` | CAT II | NixOS must have time synchronization enabled. | `zero-cost` | `base` | `services.timesyncd.enable = true` |
 | `V-268152` | CAT II | NixOS must prohibit user installation of system software without explicit privileged status. | `disruptive` | `full` | `nix.settings.allowed-users = [ "root" "@wheel" ]` — any non-wheel user loses the nix daemon |
-| `V-268153` | CAT II | NixOS must notify designated personnel if baseline configurations are changed in an unauthorized manner. | `disruptive` | `full` | Notification on unauthorised baseline change; needs a destination and conflicts with comin's own change flow |
+| `V-268153` | CAT II | NixOS must notify designated personnel if baseline configurations are changed in an unauthorized manner. | `disruptive` | `full` | Notification on unauthorised baseline change; needs a destination and an integrity monitor that reports (vfim #375, valert #381). vverify checks the store weekly on muninn but notifies nobody |
 | `V-268154` | CAT I | NixOS must prevent the installation of patches, service packs, device drivers, or operating system components without verification they have been digitally signed using a certificate that is recognized and approved by the organization. | `zero-cost` | `base` | `nix.settings.require-sigs = true` — already the nixpkgs default |
 | `V-268155` | CAT II | NixOS must require users to reauthenticate for privilege escalation. | `disruptive` | `full` | Reauthentication required for privilege escalation; any NOPASSWD sudo rule has to go |
 | `V-268156` | CAT II | NixOS must require users to reauthenticate when changing roles. | `zero-cost` | `base` | `security.sudo.wheelNeedsPassword = true` — already the evaluated value on all four hosts |
@@ -174,7 +174,7 @@ Found while classifying; each needs a decision before the relevant control is im
 | `V-268147` | `features/nixos/bluetooth` (imported by `profiles/base.nix`) | STIG disables Bluetooth; the profile enables it |
 | `V-268086` | Hyprland / `features/window-manager` | Fix text assumes GDM + GNOME dconf paths; this fleet has no GNOME session |
 | `V-268139` | `features/security/yubikey` | usbguard blocks unknown USB devices, including the YubiKey it would authenticate with |
-| `V-268153` | `features/fleet/comin` | Control wants notification on unauthorised baseline change; comin's whole job is applying baseline changes |
+| `V-268153` | `features/nix/vdeploy` (comin before #437) | Control wants notification on unauthorised baseline change; the deployer's whole job is applying baseline changes |
 | `V-268152` | `features/cli/*` nix tooling | Restricting the nix daemon to `root` + `@wheel` breaks nix for any non-wheel user |
 | `V-268168` | everything | FIPS mode on NixOS is partial; treat as the last control to attempt, if ever |
 
