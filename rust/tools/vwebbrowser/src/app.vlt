@@ -671,6 +671,17 @@ keymaps r = r.sent |> .iter |> .filter_map (\c -> case c of
 keys_for : &[crate::keymap::Binding] -> crate::keymap::Action -> Vec<String>
 keys_for table a = table |> .iter |> .find (\b -> b.action == a) |> .map (\b -> b.keys |> .iter |> .map (\c -> crate::keymap::label c) |> .collect) |> .unwrap_or_default
 
+test "shortcuts: Ctrl+? opens vwb:shortcuts, which shows a remapped key's new binding (#630)"
+  asked = UiEvent::InternalPageRequested { tab = tab 2, request = 9, uri = s "vwb:shortcuts" }
+  r = ran_tabs (scenario (.to_vec ([UiEvent::ShortcutsRequested, asked, UiEvent::WindowClosed]))) (id_effect_sql::TestSqlClient::new ()) (keyed (.to_vec ([("new_tab", "Ctrl+Y")])))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent |> .iter |> .any (\c -> matches! (c, UiCmd::OpenTab { url, .. } if url == "vwb:shortcuts"))
+  answers = r.sent |> .iter |> .filter_map response_of |> .collect : Vec<(u64, String)>
+  assert_eq! \-> answers.len () \-> 1
+  assert! \-> answers[0].1.contains "<title>Shortcuts</title>"
+  assert! \-> answers[0].1.contains "<kbd>Ctrl+Y</kbd>"
+  assert! \-> !answers[0].1.contains "<kbd>Ctrl+T</kbd>"
+
 test "keymap: no [keys], no SetKeymap (the window keeps its defaults)"
   r = ran (scenario (.to_vec ([UiEvent::WindowClosed])))
   assert! \-> keymaps (&r) |> .is_empty

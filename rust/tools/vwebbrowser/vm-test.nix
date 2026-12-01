@@ -58,6 +58,9 @@
 # reader view for ..."); article.html is, so its button shows, and
 # Ctrl+Alt+R opens vwb:reader?tab=N, titled "Reader: ARTICLE-1".
 #
+# Shortcut cheat sheet (src/cheatsheet.vlt, #630): Ctrl+? (Ctrl+Shift+/)
+# opens vwb:shortcuts, titled "Shortcuts".
+#
 # Error pages and sign-in (src/errorpages.vlt): flaky.html drops the
 # connection until the test creates /var/lib/vwb-up, so its first load shows
 # the failure page ("Can't reach site.test") and Retry loads it. untrusted.test
@@ -616,6 +619,16 @@ in
           wait_title("Reader: ARTICLE-1")
           client.screenshot("reader")
           close_and_wait("Reader:")
+
+      with subtest("Ctrl+? opens the shortcut cheat sheet, vwb:shortcuts (#630)"):
+          as_alice_sql("delete from session_tabs")
+          client.succeed(as_alice("${launch} https://${host}/bookmark.html >/dev/null 2>&1 &"))
+          wait_title("BM-1")
+          # Ctrl+? is Ctrl+Shift+/ on the VM's US keyboard.
+          key("ctrl+shift+slash")
+          wait_title("Shortcuts")
+          client.screenshot("shortcuts")
+          close_and_wait("Shortcuts")
 
       # RESEARCH 1 of #507: WebKitGTK 2.54 shows a PDF itself (its built-in
       # PDF.js); were it a download instead, doc.pdf would land in Downloads.

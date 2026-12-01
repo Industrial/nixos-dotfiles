@@ -2274,9 +2274,18 @@ page_html uri = case crate::pages::page_of (&uri) of
     user_content_page ()
   else if page == crate::import::PAGE
     import_page (uri.clone ())
+  else if page == crate::cheatsheet::PAGE
+    shortcuts_page ()
   else
     succeed (crate::pages::not_found (&uri))
   None -> succeed (crate::pages::not_found (&uri))
+
+-- vwb:shortcuts (cheatsheet.vlt): the keymap in effect, remaps included.
+shortcuts_page : Effect<String, TabsError, TabsEnv>
+shortcuts_page =
+  effect!
+    let settings = ~live_settings();
+    crate::cheatsheet::shown(&settings.keys)
 
 downloads_page : Effect<String, TabsError, TabsEnv>
 downloads_page =
@@ -2473,6 +2482,7 @@ settings_saved args =
     ~keymap_rekeyed(rekeyed);
     ~containers_changed(recontained);
     ~refresh_page(crate::settingspage::PAGE);
+    ~refresh_page(crate::cheatsheet::PAGE);
     Flow::Continue
 
 -- Keymap (keymap.vlt): the settings' [keys] to the window. At start only
@@ -2835,6 +2845,7 @@ handle event = case event of
   UiEvent::InternalRefused { tab, uri } -> refused_internal tab uri
   UiEvent::DownloadsRequested -> show_downloads ()
   UiEvent::HistoryRequested -> show_page crate::history::PAGE
+  UiEvent::ShortcutsRequested -> show_page crate::cheatsheet::PAGE
   UiEvent::DownloadStarted { key, uri, private } -> downloaded (crate::downloads::started key uri private) true
   UiEvent::DownloadDestination { key, suggested } -> download_destination key suggested
   UiEvent::DownloadCreated { key, path } -> downloaded (crate::downloads::created key path) true
