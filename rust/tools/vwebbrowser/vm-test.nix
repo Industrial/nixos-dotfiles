@@ -114,6 +114,12 @@
 # log says so, and one WebKitWebProcess fewer runs); Ctrl+Tab back loads it
 # again (one more request for its page).
 #
+# Clear browsing data (#636): with a cookie set in Default and in a Work
+# tab, Ctrl+Shift+Delete opens vwb:clear, and the last hour with every box
+# ticked empties both jars (COOKIE-NONE in each tab after), the history
+# search, the downloads list and the remembered permission; a 2020 visit and
+# the bookmarks stay.
+#
 # Single instance (#502): with one running, a second `vwebbrowser URL` exits
 # 0 and the URL opens as a selected tab in the running one (its log says
 # "remote open"); `--new-window URL` opens it in a new window. Every other
@@ -1257,6 +1263,78 @@ in
           wait_logged("tab #1: unpinned")
           close_and_wait("HOME-OK")
           assert as_alice_sql("select count(*) from session_tabs where pinned = 1") == "0", as_alice_sql(pins_query)
+
+      def work_tabs() -> int:
+          return int(client.succeed(f"grep -c 'opened in container work' {vwb_log} || true").strip() or "0")
+
+      def work_cookies() -> str:
+          return client.succeed(as_alice("sqlite3 /home/alice/.local/share/vwebbrowser/containers/work/cookies.sqlite \"select count(*) from moz_cookies where name = 'vwb'\"")).strip()
+
+      def go(address: str, token: str) -> None:
+          key("ctrl+l")
+          client.succeed(as_alice(f"xdotool type --delay 20 '{address}'"))
+          key("Return")
+          wait_title(token, timeout=60)
+
+      with subtest("clear browsing data: the last hour with every box empties the history, the cookies and storage of Default and Work, the downloads list and the permissions; an older visit and the bookmarks stay (#636)"):
+          # In range: the earlier subtests' visits, downloads and remembered
+          # permission (however long the run took). Out of range: a visit
+          # from 2020.
+          as_alice_sql("update visits set visited_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')")
+          as_alice_sql("insert into visits (url, title, visited_at) values ('https://old.test/', 'OLD-VISIT', '2020-01-01T00:00:00.000Z')")
+          as_alice_sql("update downloads set started_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')")
+          as_alice_sql("update site_settings set updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') where json like '%notifications%'")
+          assert as_alice_sql("select count(*) from downloads") != "0"
+          assert as_alice_sql("select count(*) from site_settings where json like '%notifications%'") != "0"
+          bookmarks_before = as_alice_sql("select count(*) from bookmarks")
+          # A cookie and storage in Default, then in a new tab in Work.
+          page("cookie.html?set", "COOKIE-SET")
+          before = work_tabs()
+          key("ctrl+shift+p")
+          client.sleep(1)
+          client.succeed(as_alice("xdotool type --delay 40 'new tab in work'"))
+          client.sleep(1)
+          key("Return")
+          retry(lambda _last: work_tabs() > before, 60)
+          go("https://${host}/cookie.html?set", "COOKIE-SET")
+          client.wait_until_succeeds(as_alice("test $(sqlite3 /home/alice/.local/share/vwebbrowser/containers/work/cookies.sqlite \"select count(*) from moz_cookies where name = 'vwb'\") -ge 1"), timeout=60)
+          assert int(as_alice_sql("select count(*) from visits where url like '%cookie.html%'")) >= 2
+          # Ctrl+Shift+Delete opens the form; the same form with every box
+          # ticked comes from its address, and Return submits it (the button
+          # has the focus).
+          key("ctrl+shift+Delete")
+          wait_title("Clear browsing data", timeout=60)
+          go("vwb:clear?range=hour&history=on&cookies=on&cache=on&downloads=on&permissions=on", "Clear browsing data")
+          client.sleep(2)
+
+          def submitted(_last: bool) -> bool:
+              if title() == "Clear browsing data: cleared":
+                  return True
+              key("Return")
+              client.sleep(3)
+              return title() == "Clear browsing data: cleared"
+
+          with client.nested("submitting vwb:clear"):
+              retry(submitted, 60)
+          client.screenshot("clear-data")
+          wait_logged("Cleared browsing history, cookies and site data, cached images and files, the downloads list and remembered site permissions from the last hour.")
+          assert as_alice_sql("select count(*) from visits where url like '%cookie.html%'") == "0"
+          assert as_alice_sql("select count(*) from visits where title = 'OLD-VISIT'") == "1"
+          assert as_alice_sql("select count(*) from downloads") == "0"
+          assert as_alice_sql("select count(*) from site_settings where json like '%notifications%'") == "0"
+          assert as_alice_sql("select count(*) from bookmarks") == bookmarks_before
+          retry(lambda _last: work_cookies() == "0", 30)
+          go("vwb:history?q=cookie", "History: cookie (0)")
+          # The open tabs keep working, and neither container's page finds
+          # its cookie or storage now.
+          key("ctrl+1")
+          client.sleep(1)
+          go("https://${host}/cookie.html", "COOKIE-NONE")
+          key("ctrl+2")
+          client.sleep(1)
+          go("https://${host}/cookie.html", "COOKIE-NONE")
+          assert work_cookies() == "0"
+          close_and_wait("COOKIE-NONE")
 
       def hint_lines() -> int:
           return int(client.succeed(f"grep -c 'link hints: 2 links' {vwb_log} || true").strip() or "0")
