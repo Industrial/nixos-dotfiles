@@ -65,6 +65,7 @@ in
       // {
         muninn = true;
         drakkar = true;
+        mimir = true;
       });
     sshOnlyHybridKexWhereModern =
       assay.eq
