@@ -20,16 +20,7 @@
 {fleet ? import ../common/fleet.nix}: let
   inherit (builtins) attrNames concatMap elem filter listToAttrs map toString;
 
-  # Tailnet addresses the inventory does not carry yet. muninn's IPv4 is measured
-  # (`tailscale status`, 2026-12-01); it moves into common/fleet.nix with #356, and the
-  # suite fails as soon as fleet.nix has it, so this entry cannot outlive the move.
-  # (Adding it to fleet.nix here would change muninn's closure: its vhealth probes bind
-  # tailscaleIp.)
-  unlisted = {
-    muninn = "100.91.184.44";
-  };
-
-  ip4 = name: fleet.hosts.${name}.tailscaleIp or unlisted.${name} or null;
+  ip4 = name: fleet.hosts.${name}.tailscaleIp or null;
   ip6 = name: fleet.hosts.${name}.tailscaleIp6 or null;
 
   # Tailnet members: inventory hosts with both addresses, in fleet order.

@@ -39,11 +39,8 @@ in
     # Every fleet host with tailnet addresses is in the policy, IPv4 and IPv6.
     everyHostHasBothAliases = assay.eq (lib.attrNames policy.hosts) (lib.sort lib.lessThan (lib.concatMap (n: [n "${n}-v6"]) fleet.names));
     addressesAreTailnet = assay.eq (lib.filter (n: let a = policy.hosts.${n}; in builtins.match "100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.[0-9]+\\.[0-9]+" a == null && builtins.match "fd7a:115c:a1e0:[0-9a-f:]+" a == null) (lib.attrNames policy.hosts)) [];
-    addressesFromTheInventory = assay.eq (map (n: policy.hosts.${n}) ["drakkar" "mimir" "huginn-v6"]) [fleet.hosts.drakkar.tailscaleIp fleet.hosts.mimir.tailscaleIp fleet.hosts.huginn.tailscaleIp6];
-
-    # The unlisted IPv4 only stands in for a missing inventory fact (#356 moves muninn's
-    # into common/fleet.nix, and then this fails until the stand-in goes).
-    standInOnlyWhereTheInventoryHasNone = assay.eq (lib.filter (n: fleet.hosts.${n} ? tailscaleIp && policy.hosts.${n} != fleet.hosts.${n}.tailscaleIp) members) [];
+    # Every address is the inventory's, never typed in the policy.
+    addressesFromTheInventory = assay.eq (lib.filter (n: policy.hosts.${n} != fleet.hosts.${n}.tailscaleIp || policy.hosts."${n}-v6" != fleet.hosts.${n}.tailscaleIp6) members) [];
 
     # A rule that names a host by IPv4 also names its IPv6 twin, so MagicDNS's AAAA answer
     # is not dropped.
