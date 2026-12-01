@@ -28,6 +28,8 @@ in
     placesDotfilesWithVfiles = assay.eq (has "nixos.vfiles") true;
     # vgen prunes generations and keeps the boot menu in step; vgc collects (GH-190).
     managesGenerationsWithVgen = assay.eq [(has "nixos.vgen") (has "nixos.vgc")] [true true];
+    # vci scans the deployed hosts' closures for CVEs on the cache host (#345).
+    scansHostClosures = assay.eq cfg.features.nix.vci.scan.enable true;
     amdGraphics = assay.eq [(has "nixos.graphics.amd") (has "nixos.graphics.intel")] [true false];
     noStigBaseSafe = assay.eq (has "security.stig.profiles.base-safe") false;
     # vdaemon-proxy answers these read ops itself, each after a clean shadow (GH-183, GH-224);
