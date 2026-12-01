@@ -59,6 +59,12 @@ account is created, so on installed hosts it has long been replaced. A fresh ins
 usable first login. Replacing it with `hashedPasswordFile` belongs with secrets management,
 which is out of scope (see follow-ups).
 
+**Superseded in part (2026-12-01, #341, ADR-0013):** the operator's `"test"` initial hash is
+retired; the module declares no password for the operator. On a host with
+`features.security.sops.operatorPassword` the hash comes from sops (`hashedPasswordFile`);
+elsewhere installed hosts keep their `/etc/shadow` entry and a fresh install sets one at
+install time. The root-lock interlock above is unchanged.
+
 ### 2. Operator trust stays, behind a signing path
 
 The operator stays in `trusted-users` by default. Two dependencies were traced:

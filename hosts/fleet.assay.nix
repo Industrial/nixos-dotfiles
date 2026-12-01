@@ -125,6 +125,14 @@ in
     # The operator's password from sops (#341) is turned on host by host, once the owner has
     # written `operator-password-hash` (bin/set-operator-password); pinned here.
     operatorPasswordFromSops = assay.eq (forAll (c: c.features.security.sops.operatorPassword.enable)) (onAll false);
+    # #341: no account on any host declares a usable password in the configuration (the
+    # operator's "test" initial hash is retired). Only locks ("!", "*") may be declared; a
+    # real hash comes from sops through hashedPasswordFile, or from /etc/shadow.
+    noDeclaredPasswords = let
+      usable = v: v != null && !(lib.hasPrefix "!" v) && !(lib.hasPrefix "*" v);
+      declared = u: lib.filter usable [u.hashedPassword u.initialHashedPassword u.password u.initialPassword];
+    in
+      assay.eq (forAll (c: lib.attrNames (lib.filterAttrs (_: u: declared u != []) c.users.users))) (onAll []);
     # Every secret lands under /run/secrets, never in the store.
     sopsSecretsOutsideStore =
       assay.eq

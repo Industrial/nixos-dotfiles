@@ -24,8 +24,10 @@
   sshKeys = import (pkgs.path + "/nixos/tests/ssh-keys.nix") pkgs;
   inherit (import ../../../common/settings.nix {hostname = "machine";}) settings;
   user = settings.username;
-  # features/nixos/users/default.nix's initialOperatorHash: crypt("test").
-  operatorHash = "$6$jne0QlJa/oBzEapq$4/gnXjNpggz.R45ND4QYwzqOyIz9CeblnqKzfnN7njIuKZSEfweNISngx87xy6VA0bEmncyyTmiNa5Q5GXDj5/";
+  # A test-only password and its yescrypt hash, given to the operator as a fresh install would
+  # get one (#341 retired the fleet's "test" initial hash; on hosts it comes from sops).
+  operatorPassword = "users-vm-test-password";
+  operatorHash = "$y$j9T$.7hZi0NhVPpxO/wjb5c8P/$FOZU8VStcpb44eCPLo6A25Iz9G7fJCgY.qpF9p2syhC";
   privateKey = sshKeys.snakeOilPrivateKey;
   expectedGroups = ["audio" "networkmanager" "plugdev" "render" "video" "wheel" "data" "games"];
   # The user and group the switch adds and the rollback drops (GH-206).
@@ -84,8 +86,12 @@ in
         # The test instrumentation gives root an empty password (hashedPasswordFile, which
         # outranks hashedPassword). Drop it, so root carries exactly what drakkar declares.
         users.users.root.hashedPasswordFile = lib.mkForce null;
-        # A test key next to the fleet's enrolled ones (operator-ssh.nix), so the VM can log in.
-        users.users.${user}.openssh.authorizedKeys.keys = [sshKeys.snakeOilPublicKey];
+        users.users.${user} = {
+          # A test key next to the fleet's enrolled ones (operator-ssh.nix), so the VM can log in.
+          openssh.authorizedKeys.keys = [sshKeys.snakeOilPublicKey];
+          # The operator's first password, test-only (the module declares none since #341).
+          initialHashedPassword = operatorHash;
+        };
 
         specialisation.added.configuration = {
           features.nixos.users.userborn.enable = lib.mkForce (mode != "perl");
@@ -196,7 +202,7 @@ in
                 machine.wait_until_tty_matches(f"{n}", "login: ")
                 machine.send_chars("${user}\n")
                 machine.wait_until_tty_matches(f"{n}", "Password: ")
-                machine.send_chars("test\n")
+                machine.send_chars("${operatorPassword}\n")
                 machine.wait_until_succeeds(f"loginctl list-sessions --no-legend | grep -E '${user} .*tty{n}'")
 
             check_files(label)
