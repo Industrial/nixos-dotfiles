@@ -39,15 +39,6 @@ taplo format <tomlfile>
 # Measure interactive nushell startup
 hyperfine 'nu -c exit'
 
-# Run deepsec over the commits a push would send, the way the pre-push hook does
-devenv shell -- bin/git-hooks/deepsec-pre-push
-
-# Push past the deepsec pre-push hook
-DEEPSEC_PRE_PUSH_SKIP=1 git push
-
-# Use Codex credentials for the deepsec hook instead of the default claude
-DEEPSEC_PRE_PUSH_AGENT=codex git push
-
 # Initialise the .cursor submodule, without which devenv shell has no tooling
 git submodule update --init --recursive .cursor
 

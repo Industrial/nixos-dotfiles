@@ -162,7 +162,7 @@ never on shell entry:
 | Hook | Runs | Skip |
 |------|------|------|
 | pre-commit | `moon run dotfiles:test --affected` | `git commit --no-verify` |
-| pre-push | `moon run dotfiles:test`, then deepsec on the pushed range (`bin/git-hooks/deepsec-pre-push`) | `DEEPSEC_PRE_PUSH_SKIP=1` for deepsec; `--no-verify` for all |
+| pre-push | none (the deepsec hook was removed in #344; secret scanning runs in CI, #346) | n/a |
 
 prek stashes unstaged changes across the *whole tree* while a hook runs. If
 another process is editing the tree at the same time, commit just your path

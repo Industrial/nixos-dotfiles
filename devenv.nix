@@ -74,17 +74,8 @@ in {
     '';
   };
 
-  # Project-specific hooks (deepsec + full-repo assay).
+  # Project-specific hooks (affected tests on commit).
   git-hooks.hooks = {
-    deepsec = {
-      enable = true;
-      stages = ["pre-push"];
-      name = "deepsec";
-      description = "Run deepsec process on outgoing commits; blocks push on findings";
-      pass_filenames = false;
-      always_run = true;
-      entry = hookCmd "bin/git-hooks/deepsec-pre-push";
-    };
     moon-test = {
       enable = true;
       stages = ["pre-commit"];
