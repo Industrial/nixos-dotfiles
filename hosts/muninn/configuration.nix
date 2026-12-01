@@ -38,6 +38,8 @@
   features.nix.vdeploy.enable = true;
   features.fleet.nix-remote-builder-server.enable = true;
   features.fleet.remote-access.enable = true;
+  # Post-quantum-only ssh: hybrid ML-KEM/sntrup kex, no RSA host key, ed25519 user keys (#350).
+  features.network.ssh.modernOnly = true;
   # vfiles (Voltaic, #437, as drakkar GH-188): declared dotfiles placed by one linker, not
   # one activation script per feature. Rollback: delete this line, and the scripts come back.
   features.nixos.vfiles.enable = true;

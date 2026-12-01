@@ -61,7 +61,7 @@ in
       assay.eq (forAll (c: lib.versionAtLeast c.services.openssh.package.version "10")) (onAll true);
     sshMlkemFirstEverywhere =
       assay.eq (forAll (c: builtins.head c.services.openssh.settings.KexAlgorithms)) (onAll "mlkem768x25519-sha256");
-    sshModernOnlyHosts = assay.eq (forAll (c: c.features.network.ssh.modernOnly)) (onAll false);
+    sshModernOnlyHosts = assay.eq (forAll (c: c.features.network.ssh.modernOnly)) (onAll false // {muninn = true;});
     sshOnlyHybridKexWhereModern =
       assay.eq
       (forAll (c:
