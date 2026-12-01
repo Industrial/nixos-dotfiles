@@ -1,6 +1,6 @@
 % dotfiles, security, stig
 
-; Read out of bin/ci/stig, bin/stig-vm-test, bin/stig-triage-gen, bin/ci/vulnix, bin/ci/clamav,
+; Read out of bin/ci/stig, bin/stig-vm-test, bin/stig-triage-gen, rust/tools/vci (#345), bin/ci/clamav,
 ; bin/ci/lynis and docs/runbooks/stig-compliance.md.
 
 # STIG compliance report for every host, plus the CAT I regression gate
@@ -30,8 +30,8 @@ jq -r '.summary.catOneOpen | join(" ")' result/report.json
 # Regenerate docs/security/stig-triage.md from the vendored projection
 bin/stig-triage-gen
 
-# Known CVEs in this system's closure
-bin/ci/vulnix
+# Known CVEs in a deployed host's closure: vci's latest scan of main on the cache host (#345)
+jq '{result, counts, kev, new, sha, at}' /var/lib/vci/scan/main-<host>.json
 
 # ClamAV scan of the repository against a freshly fetched database
 bin/ci/clamav
