@@ -86,10 +86,12 @@ in
         # The test instrumentation gives root an empty password (hashedPasswordFile, which
         # outranks hashedPassword). Drop it, so root carries exactly what drakkar declares.
         users.users.root.hashedPasswordFile = lib.mkForce null;
-        # A test key next to the fleet's enrolled ones (operator-ssh.nix), so the VM can log in.
-        users.users.${user}.openssh.authorizedKeys.keys = [sshKeys.snakeOilPublicKey];
-        # The operator's first password, test-only (the module declares none since #341).
-        users.users.${user}.initialHashedPassword = operatorHash;
+        users.users.${user} = {
+          # A test key next to the fleet's enrolled ones (operator-ssh.nix), so the VM can log in.
+          openssh.authorizedKeys.keys = [sshKeys.snakeOilPublicKey];
+          # The operator's first password, test-only (the module declares none since #341).
+          initialHashedPassword = operatorHash;
+        };
 
         specialisation.added.configuration = {
           features.nixos.users.userborn.enable = lib.mkForce (mode != "perl");
