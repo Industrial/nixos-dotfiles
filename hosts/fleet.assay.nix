@@ -99,6 +99,9 @@ in
         drakkar = ["canary"];
         mimir = ["canary" "grafana-secret-key"];
       });
+    # The operator's password from sops (#341) is turned on host by host, once the owner has
+    # written `operator-password-hash` (bin/set-operator-password); pinned here.
+    operatorPasswordFromSops = assay.eq (forAll (c: c.features.security.sops.operatorPassword.enable)) (onAll false);
     # Every secret lands under /run/secrets, never in the store.
     sopsSecretsOutsideStore =
       assay.eq

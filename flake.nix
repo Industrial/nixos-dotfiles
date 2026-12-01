@@ -506,6 +506,10 @@
       # activation) and drakkar's (userborn, the unit before sysinit), both on the /etc
       # overlay; a fresh-install first boot, a cold boot, a live switch out and back in.
       // lib.listToAttrs (map (mode: lib.nameValuePair "sops-vm-${mode}" (import ./features/security/sops/test.nix {inherit pkgs inputs mode;})) ["perl" "userborn"])
+      # The operator's password from sops (#341), on muninn's configuration (perl) and
+      # drakkar's (userborn): an enrolled fresh install, a live switch out and back in on an
+      # installed host, and a host key that no longer decrypts.
+      // lib.listToAttrs (map (mode: lib.nameValuePair "operator-password-vm-${mode}" (import ./features/security/sops/test-operator-password.nix {inherit pkgs inputs mode;})) ["perl" "userborn"])
       // {flake-lock-follows = flakeLockFollows;};
 
     formatter.${system} = pkgs.alejandra;
