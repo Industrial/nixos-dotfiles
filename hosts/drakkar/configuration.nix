@@ -101,4 +101,16 @@
   # ... and the default browser for html and http(s) links (#492). Rollback: remove this
   # line; librewolf stays installed and is the default again on the next deploy.
   features.network.vwebbrowser.default = true;
+  # One microVM per agent session (ADR-0009, #353), the ticket's own host after muninn:
+  # `vagent run --slot N --branch B`. drakkar is the cache and the builder, so the slots are
+  # capped: 2 at once, 4 GiB and 4 vCPU each (unit caps 5 GiB, 400 %), at most 10 GiB.
+  # Raise N only from the measurements on #353. The way back to a host session is plain
+  # `claude`. Rollback: `features.ai.agent-vm.enable = lib.mkForce false;`.
+  features.ai.agent-vm = {
+    enable = true;
+    operators = ["tom"];
+    slots = 2;
+    memory = 4096;
+    vcpu = 4;
+  };
 }
