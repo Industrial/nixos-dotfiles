@@ -69,8 +69,9 @@ in {
       sopsFile = lib.mkOption {
         type = lib.types.path;
         default = passwordFile;
-        defaultText = lib.literalExpression ''
-          secrets/hosts/<hostName>.json if it has `operator-password-hash`, else secrets/shared.json'';
+        defaultText =
+          lib.literalExpression ''
+            secrets/hosts/<hostName>.json if it has `operator-password-hash`, else secrets/shared.json'';
         description = "The sops file holding `operator-password-hash`.";
       };
     };
