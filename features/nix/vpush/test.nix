@@ -17,8 +17,23 @@
 #   3. baseline: `nix copy --to ssh-ng://` against `vpush daemon --once` of the same
 #      closure into the same empty cache, wall time and bytes sent (printed as BASELINE).
 #
-#   nix build .#checks.x86_64-linux.vpush-vm
-{pkgs}: let
+# With `untrusted = true` (vpush-vm-untrusted, #342) the cache trusts only root, as a host
+# does with operatorTrusted = false: the builder has a store signing key (a test key made
+# at build time) whose public half the cache trusts, vpush must run in Signed mode and
+# re-sign every path it uploads (the builder's store paths are unsigned), the pushed
+# paths carry the builder's signature, and the unsigned `nix copy` baseline is refused.
+#
+#   nix build .#checks.x86_64-linux.vpush-vm   (and vpush-vm-untrusted)
+{
+  pkgs,
+  untrusted ? false,
+}: let
+  signing = pkgs.runCommand "vpush-test-signing-key" {nativeBuildInputs = [pkgs.nix];} ''
+    mkdir $out
+    export HOME=$TMPDIR
+    nix --extra-experimental-features nix-command key generate-secret --key-name vm-builder-1 > $out/secret
+    nix --extra-experimental-features nix-command key convert-secret-to-public < $out/secret > $out/public
+  '';
   keys = import "${pkgs.path}/nixos/tests/ssh-keys.nix" pkgs;
   inherit (pkgs) lib;
 
@@ -56,7 +71,10 @@
   };
 in
   pkgs.testers.runNixOSTest {
-    name = "vpush-vm";
+    name =
+      if untrusted
+      then "vpush-vm-untrusted"
+      else "vpush-vm";
 
     nodes = {
       cache = {...}: {
@@ -72,7 +90,11 @@ in
           isNormalUser = true;
           openssh.authorizedKeys.keys = [keys.snakeOilEd25519PublicKey];
         };
-        nix.settings.trusted-users = ["root" "tom"];
+        nix.settings.trusted-users =
+          if untrusted
+          then ["root"]
+          else ["root" "tom"];
+        nix.settings.extra-trusted-public-keys = lib.mkIf untrusted [(lib.removeSuffix "\n" (builtins.readFile "${signing}/public"))];
 
         virtualisation = {
           memorySize = 2048;
@@ -88,6 +110,11 @@ in
           sshDestination = "tom@cache";
           sshKeyFile = "/etc/vpush/ssh-key";
           interval = "2s";
+          signKeyFile = lib.mkIf untrusted "/etc/vpush/sign-key";
+        };
+        environment.etc."vpush/sign-key" = lib.mkIf untrusted {
+          source = "${signing}/secret";
+          mode = "0400";
         };
         environment.etc."vpush/ssh-key" = {
           source = keys.snakeOilEd25519PrivateKey;
@@ -115,6 +142,8 @@ in
 
     testScript = ''
       import time
+      UNTRUSTED = ${if untrusted then "True" else "False"}
+      MODE = "Signed" if UNTRUSTED else "Trusted"
 
       def build(tag):
           return builder.succeed(f"nix-build /etc/vpush/drv.nix --argstr tag {tag} --no-out-link").strip().splitlines()[-1]
@@ -141,7 +170,13 @@ in
           builder.wait_until_succeeds("journalctl -u vpush -o cat | grep -q 'uploaded'", timeout=300)
           cache.wait_until_succeeds(f"nix-store --check-validity {out}", timeout=300)
           assert closure(cache, out) == paths
-          builder.succeed("journalctl -u vpush -o cat | grep -q 'mode Some(Trusted)'")
+          builder.succeed(f"journalctl -u vpush -o cat | grep -q 'mode Some({MODE})'")
+          if UNTRUSTED:
+              # Every pushed path, the builder's unsigned inputs too, carries the builder's key.
+              for p in paths:
+                  if p not in cache_has:
+                      s = cache.succeed(f"nix --extra-experimental-features nix-command path-info --sigs {p}")
+                      assert "vm-builder-1:" in s, s
           assert spooled() == "0", spooled()
 
           key = cache.succeed("cat /var/lib/vcache/public-key").strip()
@@ -189,7 +224,14 @@ in
           missing = len([p for p in paths if p not in system_paths])
           print(f"BASELINE closure: {len(paths)} paths, {missing} missing on the cache")
           assert missing > 5, "the baseline closure must be mostly missing on the cache"
-          measured(
+          if UNTRUSTED:
+              # The cache does not trust tom: --no-check-sigs is ignored and unsigned paths are refused.
+              wipe()
+              rc, msg = builder.execute("NIX_SSHOPTS='${sshOpts}' nix copy --no-check-sigs --to ssh-ng://tom@cache " + out + " 2>&1")
+              assert rc != 0 and "signature" in msg, msg
+              print("UNSIGNED nix copy refused by the untrusted cache")
+          else:
+            measured(
               "nix copy --to ssh-ng",
               "NIX_SSHOPTS='${sshOpts}' nix copy --no-check-sigs --to ssh-ng://tom@cache " + out,
           )
@@ -200,7 +242,8 @@ in
                   "vpush daemon --once --spool /tmp/bspool --ssh tom@cache --ssh-program ssh"
                   + "".join(f" --ssh-arg {a}" for a in "${sshOpts}".split())
                   + " --remote-command '${remote}'"
-                  + f" --jobs {jobs}",
+                  + f" --jobs {jobs}"
+                  + (" --sign-key-file /etc/vpush/sign-key" if UNTRUSTED else ""),
               )
     '';
   }

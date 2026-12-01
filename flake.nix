@@ -434,6 +434,13 @@
       // {vdaemon-proxy-native-vm = import ./features/nix/vdaemon-proxy/test-native.nix {inherit pkgs;};}
       # features/nix/vpush's VM test: builds pushed to vcache, substituted by a fresh store.
       // {vpush-vm = import ./features/nix/vpush/test.nix {inherit pkgs;};}
+      # The same against a cache that trusts only root: vpush in Signed mode (#342).
+      // {
+        vpush-vm-untrusted = import ./features/nix/vpush/test.nix {
+          inherit pkgs;
+          untrusted = true;
+        };
+      }
       # features/network/ssh (#350): post-quantum-only kex and no RSA host key, switched into
       # and out of live on a plain and a STIG base-safe node, probed as the operator and
       # through the vpush and remote-build ssh paths.
@@ -514,6 +521,10 @@
       # drakkar's (userborn): an enrolled fresh install, a live switch out and back in on an
       # installed host, and a host key that no longer decrypts.
       // lib.listToAttrs (map (mode: lib.nameValuePair "operator-password-vm-${mode}" (import ./features/security/sops/test-operator-password.nix {inherit pkgs inputs mode;})) ["perl" "userborn"])
+      # Store signing and an untrusted operator (#342), on muninn's configuration (perl) and
+      # drakkar's (userborn): signed/unsigned/stranger copies, a live switch into and out of
+      # operatorTrusted = false, the service users, and a key that does not arrive.
+      // lib.listToAttrs (map (mode: lib.nameValuePair "store-signing-vm-${mode}" (import ./features/nixos/users/test-signing.nix {inherit pkgs inputs mode;})) ["perl" "userborn"])
       // {flake-lock-follows = flakeLockFollows;};
 
     formatter.${system} = pkgs.alejandra;
