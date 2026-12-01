@@ -159,6 +159,39 @@ sshd generates it later in that boot. So:
 3. Reboot, or let the next deploy switch the host. From then on the secrets are installed at
    every activation.
 
+The operator's password (#341, ADR-0013) cannot decrypt on that first boot either. The account
+is then created with no password: locked (`!`) on the perl path, with no shadow entry under
+userborn. Root is locked by declaration, so the console is closed, and the way in is the
+operator's ssh key and `NOPASSWD` sudo. So on a fresh install, either:
+
+- set the password at install time, before the first reboot:
+  `nixos-enter --root /mnt -c 'passwd tom'` (as `hosts/huginn/INSTALL.md` does); or
+- generate the ed25519 host key into `/mnt/etc/ssh/` before `nixos-install`, enrol it
+  ("Add a host"), and re-key `secrets/shared.json`, so the secret decrypts at the first boot.
+
+## Turn on the operator's password for a host
+
+Once `operator-password-hash` exists (`bin/set-operator-password`, above), one PR per host,
+muninn first, then drakkar, then mimir:
+
+```nix
+features.security.sops.operatorPassword.enable = true;   # hosts/<host>/configuration.nix
+```
+
+Evaluation refuses it while the secret is missing. Add `operator-password-hash` to the host's
+`sopsSecretsArePinned` entry and flip its `operatorPasswordFromSops` entry in
+`hosts/fleet.assay.nix`.
+
+- **perl hosts (muninn, mimir):** the hash applies when the account is created. An installed host
+  keeps its current password, so nothing changes at the switch.
+- **drakkar (userborn):** the sops hash **replaces** the current one at the switch and at every
+  activation after it, and a `passwd` there is undone by the next activation. Put the password
+  you want on drakkar into the secret.
+
+Verify without root: `stat -L -c '%U %a' /run/secrets-for-users/operator-password-hash` is
+`root 400`, `systemctl --failed` is empty, and a console or lock-screen login works with the
+expected password. Rollback: set the option back to false. The `/etc/shadow` entry is kept.
+
 ## Removing a secret
 
 Switching to a configuration that no longer declares any secret does **not** delete
@@ -175,4 +208,7 @@ right away, reboot.
   - the host key planted as state, then a cold boot that decrypts the canary;
   - owner and mode checked, the operator reads the value and another user is refused;
   - a live switch out and back in.
+- `checks.x86_64-linux.operator-password-vm-perl` and `-userborn` do the same for the
+  operator's password: an enrolled fresh install, a live switch out and in on an installed
+  host, and a host key that no longer decrypts (ADR-0013 has the results).
 - CI does not build VM tests. Build them by hand, one at a time.
