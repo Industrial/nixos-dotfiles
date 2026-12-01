@@ -6,7 +6,7 @@
   config,
   ...
 }: let
-  system = pkgs.stdenv.hostPlatform.system;
+  inherit (pkgs.stdenv.hostPlatform) system;
   assayPkgs = inputs.assay.packages.${system};
 
   hookCmd = cmd: "${config.local.withDevenv}/bin/with-devenv ${cmd}";
@@ -48,6 +48,11 @@ in {
     libinput
 
     llvmPackages.llvm
+
+    # Secrets (#340): sops edits secrets/*.json with the operator's ssh key; ssh-to-age
+    # derives a host's ageRecipient from its host key (common/fleet.nix).
+    sops
+    ssh-to-age
   ];
 
   env = {

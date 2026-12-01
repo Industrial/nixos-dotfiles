@@ -482,6 +482,26 @@
       # features/ai/agent-vm (ADR-0009, #353): a microVM nested in a STIG test-host VM, probed
       # from inside the guest, the feature switched in and out live.
       // {agent-vm = import ./features/ai/agent-vm/test.nix {inherit pkgs inputs;};}
+      # sops (#340): each host's ageRecipient in common/fleet.nix is ssh-to-age of its hostKey,
+      # the identity sops-nix decrypts with on that host.
+      // {
+        sops-recipients = let
+          fleet = import ./common/fleet.nix;
+          pairs = lib.concatMapStrings (n: "${n} ${fleet.hosts.${n}.hostKey} ${fleet.hosts.${n}.ageRecipient}\n") fleet.sopsHosts;
+        in
+          pkgs.runCommand "sops-recipients" {nativeBuildInputs = [pkgs.ssh-to-age];} ''
+            while read -r host type key want; do
+              got=$(printf "%s %s" "$type" "$key" | ssh-to-age)
+              if [ "$got" != "$want" ]; then
+                echo "$host: ageRecipient $want, but ssh-to-age of hostKey gives $got" >&2
+                exit 1
+              fi
+              echo "$host: ok"
+            done <<'EOF'
+            ${pairs}EOF
+            touch $out
+          '';
+      }
       // {flake-lock-follows = flakeLockFollows;};
 
     formatter.${system} = pkgs.alejandra;
