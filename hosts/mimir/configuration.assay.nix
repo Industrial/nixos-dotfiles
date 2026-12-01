@@ -17,6 +17,8 @@ in
     enablesBase = assay.eq cfg.profiles.base.enable true;
     enablesFleetAccess = assay.eq (has "fleet.remote-access") true;
     enablesNfsServer = assay.eq (has "storage.nfs-server") true;
+    # vposture, last (#347, #351).
+    vposture = assay.eq (has "monitoring.vposture") true;
 
     # mimir is the always-on host, so it carries the RustDesk signal/relay for the fleet.
     enablesRemoteDesktopRelay = assay.eq (has "fleet.remote-desktop-relay") true;

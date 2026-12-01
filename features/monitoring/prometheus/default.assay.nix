@@ -22,6 +22,11 @@ in
     noTCPPortsOpened = assay.eq (nixos.openTCPPorts cfg) (nixos.openTCPPorts nixos.baseline);
 
     onlyTheNodesJob = assay.eq (map (j: j.job_name) jobs) ["nodes"];
+    # #351: the unlisted-socket alert, on vposture's gauge, for 15 minutes.
+    unlistedSocketAlert = let
+      rule = builtins.head (builtins.head (builtins.fromJSON (builtins.head prom.rules)).groups).rules;
+    in
+      assay.eq [rule.alert rule.expr rule.for] ["VpostureUnlistedSocket" "vposture_unlisted_sockets > 0" "15m"];
     oneSecondScrape = assay.eq nodes.scrape_interval "1s";
 
     # Local node_exporter by address, then every fleet host by name, all on node_exporter's 9002.
