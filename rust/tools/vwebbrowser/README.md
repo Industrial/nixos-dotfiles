@@ -88,8 +88,9 @@ tab** of the page that opened them, in the background. The sidebar shows the
 tree. Drag a tab onto another to make it that tab's last child (with its own
 children), or between two to reorder; dropping below the rows makes it the
 last top-level tab, and a tab cannot go under its own descendants. Branches
-fold and unfold with the row's expander. Back and Forward are enabled only
-while the selected tab has history.
+fold and unfold with the row's expander. A double-click on the sidebar's
+empty space, below the rows, opens a new tab, as Ctrl+T does. Back and
+Forward are enabled only while the selected tab has history.
 
 Closing a tab promotes its children in its place. Closing runs the page's
 `beforeunload` handler first: a page that asks shows WebKit's leave-page

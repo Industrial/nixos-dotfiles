@@ -59,6 +59,48 @@ pub(super) fn drop_event(
     }
 }
 
+/// What `presses` clicks of the primary button in the sidebar ask of the
+/// program: a double click on empty space (`on_item` false: below the rows,
+/// not on a row or the scrollbar) opens a new tab, as Ctrl+T does (#626).
+/// Anything else is the rows' own business (select, drag).
+pub(super) fn click_event(presses: i32, on_item: bool) -> Option<UiEvent> {
+    (presses == 2 && !on_item).then_some(UiEvent::NewTabRequested)
+}
+
+/// Whether the point (`x`, `y`) of `area` is on a row or a scrollbar: the
+/// picked widget or one of its ancestors up to `area` is one.
+fn on_item(area: &gtk::Widget, x: f64, y: f64) -> bool {
+    let mut at = area.pick(x, y, gtk::PickFlags::DEFAULT);
+    while let Some(w) = at {
+        if w == *area {
+            return false;
+        }
+        if matches!(w.css_name().as_str(), "row" | "scrollbar") {
+            return true;
+        }
+        at = w.parent();
+    }
+    false
+}
+
+/// A double click on the sidebar's empty space opens a new tab (#626). In
+/// the capture phase and never claiming, so the rows' own clicks and drags
+/// go on as before.
+fn empty_double_click(shared: &Rc<Shared>) -> gtk::GestureClick {
+    let click = gtk::GestureClick::builder()
+        .button(gdk::BUTTON_PRIMARY)
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
+    let s = Rc::clone(shared);
+    click.connect_pressed(move |click, presses, x, y| {
+        let on = click.widget().is_some_and(|area| on_item(&area, x, y));
+        if let Some(e) = click_event(presses, on) {
+            s.outbox.emit(e);
+        }
+    });
+    click
+}
+
 /// A drop target for a dragged tab (its id, a `u64`) that emits what
 /// `event` makes of the drop.
 fn tab_drop(
@@ -510,6 +552,7 @@ pub(super) fn build(shared: &Rc<Shared>) -> (gtk::Box, gtk::SingleSelection) {
         .vexpand(true)
         .child(&list)
         .build();
+    scrolled.add_controller(empty_double_click(shared));
     // The field goes under the tree: as the window's first focusable widget
     // it would take the initial focus and eat the page-first keys (Ctrl+U).
     let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -721,6 +764,16 @@ mod tests {
                 place: DropPlace::After
             })
         );
+    }
+
+    #[test]
+    fn a_double_click_on_empty_space_opens_a_tab() {
+        assert_eq!(click_event(2, false), Some(UiEvent::NewTabRequested));
+        // On a row (or the scrollbar): the row's own behaviour, no tab.
+        assert_eq!(click_event(2, true), None);
+        // A single or a triple click: nothing.
+        assert_eq!(click_event(1, false), None);
+        assert_eq!(click_event(3, false), None);
     }
 
     #[test]
