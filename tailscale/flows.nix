@@ -34,6 +34,12 @@
     what = "vcache substitution";
   }
   {
+    from = "mimir";
+    to = "drakkar";
+    port = 5100;
+    what = "vcache substitution";
+  }
+  {
     from = "drakkar";
     to = "mimir";
     port = 2049;
