@@ -7,25 +7,37 @@
 --   roots         top-level tabs, in sidebar order
 --   per node      its parent (None for a root) and its children, in order
 --   next_id       the next TabId: ids start at 1, only grow, never reused
+--   pinned        the pinned tabs (#634): always roots, always the first
+--                 roots, in their own order
 --
 -- Closing a tab promotes its children, in order, into its place in its
--- parent's child list (or the roots).
+-- parent's child list (or the roots); a closed pinned tab's children go
+-- to the front of the unpinned roots instead (they are not pinned).
+--
+-- Pinned tabs: `pin` makes a tab a root at the end of the pinned group,
+-- with its subtree (its children stay its children); `unpin` puts it first
+-- among the unpinned roots. Every operation keeps the pinned group ahead
+-- of the unpinned roots: a tab opened, reopened, moved or grafted among
+-- the roots lands after it, a pinned tab moves only within it, and a move
+-- of a pinned tab under another tab is refused (Pinned).
 
-import std::collections::BTreeMap
+import std::collections::{BTreeMap, BTreeSet}
 import crate::ui::{DropPlace, TabId}
 
 -- One tab's place in the tree.
 export data Node { export parent Option<TabId>, export children Vec<TabId> }
   deriving (Debug, Clone, PartialEq, Eq)
 
-export data TabTree { nodes BTreeMap<TabId, Node>, roots Vec<TabId>, next_id u64 }
+export data TabTree { nodes BTreeMap<TabId, Node>, roots Vec<TabId>, next_id u64, pinned BTreeSet<TabId> }
   deriving (Debug, Clone, PartialEq, Eq)
 
--- What the tree can refuse: an operation on a tab it does not hold, or a
--- move of a tab under itself or one of its own descendants.
+-- What the tree can refuse: an operation on a tab it does not hold, a
+-- move of a tab under itself or one of its own descendants, or a move of
+-- a pinned tab under another tab.
 export data TreeError
   = Unknown TabId
   | Cycle TabId
+  | Pinned TabId
   deriving (Debug, Clone, PartialEq, Eq)
 
 instance std::fmt::Display TreeError
@@ -33,10 +45,11 @@ instance std::fmt::Display TreeError
   fmt self f = case self of
     TreeError::Unknown tab -> write! \-> f \-> "no tab with id #{tab.id}"
     TreeError::Cycle tab -> write! \-> f \-> "tab #{tab.id} cannot move under itself or its own descendants"
+    TreeError::Pinned tab -> write! \-> f \-> "tab #{tab.id} is pinned: it stays a top-level tab"
 
 -- No tabs; the first one opened is TabId 1.
 export empty : TabTree
-empty = TabTree { nodes = BTreeMap::new (), roots = Vec::new (), next_id = 1 }
+empty = TabTree { nodes = BTreeMap::new (), roots = Vec::new (), next_id = 1, pinned = BTreeSet::new () }
 
 -- A new tab with `parent` (None: a root), and the tree's next id spent on it.
 adopt : &TabTree -> Option<TabId> -> (TabTree, TabId)
@@ -91,8 +104,20 @@ detach tree id node =
       if t.nodes.get_mut (&p) is Some pn
         pn.children := splice (&pn.children) id (&node.children)
     None ->
-      t.roots := splice (&t.roots) id (&node.children)
+      if t.pinned.remove (&id)
+        t.roots := after_pins (&(without (&t.roots) id)) (t.pinned.len ()) (&node.children)
+      else
+        t.roots := splice (&t.roots) id (&node.children)
   t
+
+-- `roots` with `promoted` inserted, in order, at `at` (the first unpinned
+-- place).
+after_pins : &[TabId] -> usize -> &[TabId] -> Vec<TabId>
+after_pins roots at promoted =
+  mut out = roots.to_vec ()
+  for c in promoted.iter ().rev ()
+    out.insert (at.min (out.len ())) (*c)
+  out
 
 -- The tree without `id`; its children are promoted into its place, in order.
 export close : &TabTree -> TabId -> Result<TabTree, TreeError>
@@ -235,7 +260,9 @@ export pruned : &TabTree -> TabId -> Result<(TabTree, TabTree), TreeError>
 pruned tree id =
   node = (tree.nodes.get (&id) |> .cloned |> .ok_or (TreeError::Unknown id))?
   mut rest = tree.clone ()
-  mut sub = TabTree { nodes = BTreeMap::new (), roots = .to_vec ([id]), next_id = tree.next_id }
+  mut sub = TabTree { nodes = BTreeMap::new (), roots = .to_vec ([id]), next_id = tree.next_id, pinned = BTreeSet::new () }
+  if rest.pinned.remove (&id)
+    sub.pinned.insert id
   mut stack = .to_vec ([id])
   while stack.pop () is Some x
     if rest.nodes.remove (&x) is Some n
@@ -253,14 +280,19 @@ pruned tree id =
   Ok ((rest, sub))
 
 -- `sub`'s tabs added to `tree`, its roots after `tree`'s (a moved tab goes
--- to the end of the window's top-level tabs).
+-- to the end of the window's top-level tabs; a pinned one to the end of
+-- its pinned tabs, still pinned).
 export grafted : &TabTree -> &TabTree -> TabTree
 grafted tree sub =
   mut t = tree.clone ()
   for e in sub.nodes.iter ()
     t.nodes.insert (*e.0) (e.1.clone ())
   for r in sub.roots.iter ()
-    t.roots.push (*r)
+    if sub.pinned.contains r
+      t.roots.insert (t.pinned.len ()) (*r)
+      t.pinned.insert (*r)
+    else
+      t.roots.push (*r)
   t.next_id := t.next_id.max sub.next_id
   t
 
@@ -307,8 +339,8 @@ index_in_parent tree id =
   siblings_of tree node.parent |> .iter |> .position (\x -> *x == id)
 
 -- A new tab at `index` among `parent`'s children (clamped to their end), or
--- among the roots when `parent` is None or no longer in the tree: where a
--- reopened tab goes back to.
+-- among the roots when `parent` is None or no longer in the tree (never
+-- in front of a pinned tab): where a reopened tab goes back to.
 export open_at : &TabTree -> Option<TabId> -> usize -> (TabTree, TabId)
 open_at tree parent index =
   under = parent |> .filter (\p -> contains tree (*p))
@@ -320,7 +352,7 @@ open_at tree parent index =
         at = index.min (pn.children.len ())
         pn.children.insert at id
     None ->
-      at = index.min (out.roots.len ())
+      at = index.min (out.roots.len ()) |> .max (out.pinned.len ())
       out.roots.insert at id
   (out, id)
 
@@ -394,12 +426,34 @@ relisted tree parent id at =
 -- `index`. `index` counts `parent`'s children as they are before the move:
 -- the tab goes in front of the one at `index` (past the end: last), so a
 -- tab dropped just before or just after itself stays where it is. Refused
--- for an unknown tab or parent, and (Cycle) for a move under the tab itself
--- or one of its descendants; the caller's tree is unchanged either way.
+-- for an unknown tab or parent, (Cycle) for a move under the tab itself
+-- or one of its descendants, and (Pinned) for a pinned tab moved under
+-- another tab; the caller's tree is unchanged either way. Among the roots,
+-- a pinned tab stays within the pinned group and any other tab after it
+-- (`index` is clamped to the group's end).
 export move_tab : &TabTree -> TabId -> Option<TabId> -> usize -> Result<TabTree, TreeError>
 move_tab tree id parent index =
   node = (tree.nodes.get (&id) |> .cloned |> .ok_or (TreeError::Unknown id))?
   (allowed tree id parent)?
+  pinned = is_pinned tree id
+  if pinned && parent.is_some ()
+    Err (TreeError::Pinned id)
+  else
+    Ok (moved_to tree id node parent (clamped tree pinned parent index))
+
+-- `index` among the roots kept on its side of the pinned group's end.
+clamped : &TabTree -> bool -> Option<TabId> -> usize -> usize
+clamped tree pinned parent index =
+  pins = tree.pinned.len ()
+  if parent.is_some ()
+    index
+  else if pinned
+    index.min pins
+  else
+    index.max pins
+
+moved_to : &TabTree -> TabId -> Node -> Option<TabId> -> usize -> TabTree
+moved_to tree id node parent index =
   old = siblings_of tree node.parent
   at = old |> .iter |> .position (\x -> *x == id) |> .unwrap_or 0
   slot = if node.parent == parent && at < index
@@ -407,7 +461,62 @@ move_tab tree id parent index =
   else
     index
   out = unlisted tree node.parent id
-  Ok (relisted (&out) parent id slot)
+  relisted (&out) parent id slot
+
+-- Pinning (#634).
+
+-- Whether `id` is pinned.
+export is_pinned : &TabTree -> TabId -> bool
+is_pinned tree id = tree.pinned.contains (&id)
+
+-- The pinned tabs, in order (the first roots).
+export pinned : &TabTree -> Vec<TabId>
+pinned tree = tree.roots |> .iter |> .copied |> .filter (\r -> tree.pinned.contains r) |> .collect
+
+-- `id` pinned: a root at the end of the pinned group, with its subtree.
+-- A pinned tab is unchanged; an unknown one refused.
+export pin : &TabTree -> TabId -> Result<TabTree, TreeError>
+pin tree id =
+  node = (tree.nodes.get (&id) |> .cloned |> .ok_or (TreeError::Unknown id))?
+  if is_pinned tree id
+    Ok (tree.clone ())
+  else
+    out = unlisted tree node.parent id
+    mut t = relisted (&out) None id (tree.pinned.len ())
+    t.pinned.insert id
+    Ok (t)
+
+-- `id` unpinned: the first of the unpinned roots, its subtree kept. A tab
+-- that is not pinned is unchanged; an unknown one refused.
+export unpin : &TabTree -> TabId -> Result<TabTree, TreeError>
+unpin tree id =
+  if !contains tree id
+    Err (TreeError::Unknown id)
+  else if !is_pinned tree id
+    Ok (tree.clone ())
+  else
+    out = unlisted tree None id
+    mut t = relisted (&out) None id (tree.pinned.len () - 1)
+    t.pinned.remove (&id)
+    Ok (t)
+
+-- `id` pinned if it was not, else unpinned; whether it is pinned now.
+export toggle_pin : &TabTree -> TabId -> Result<(TabTree, bool), TreeError>
+toggle_pin tree id =
+  if is_pinned tree id
+    unpin tree id |> .map (\t -> (t, false))
+  else
+    pin tree id |> .map (\t -> (t, true))
+
+-- `tree` with each of `ids` pinned in order (a restored session's pinned
+-- rows); ids the tree lacks are skipped.
+export pinned_all : &TabTree -> &[TabId] -> TabTree
+pinned_all tree ids =
+  mut t = tree.clone ()
+  for id in ids.iter ()
+    if pin (&t) (*id) is Ok next
+      t := next
+  t
 
 -- Where a drop at `place` against `target` (None: the empty area below the
 -- rows) puts a tab, as move_tab's parent and index: in front of or after
@@ -428,9 +537,6 @@ slot_at tree target place =
     DropPlace::Into -> Some ((Some target, (children_of tree target).len ()))
 
 -- Tests.
-
-#[cfg(test)]
-import std::collections::BTreeSet
 
 #[cfg(test)]
 tab : u64 -> TabId
@@ -477,6 +583,20 @@ invariants tree =
     -- next and prev are inverse
     back = next tree (*id) |> .and_then (\n -> prev tree n)
     assert_eq! \-> back \-> Some (*id)
+  pinned_first tree
+  ()
+
+-- The pinned tabs are open roots, and exactly the first roots: no unpinned
+-- root is ever ahead of a pinned one (#634).
+#[cfg(test)]
+pinned_first : &TabTree -> ()
+pinned_first tree =
+  pins = tree.pinned.len ()
+  assert! \-> pins <= tree.roots.len ()
+  for at in tree.roots.iter ().enumerate ()
+    assert_eq! \-> tree.pinned.contains at.1 \-> at.0 < pins
+  for p in tree.pinned.iter ()
+    assert_eq! \-> parent_of tree (*p) \-> None
   ()
 
 -- A deterministic 64-bit LCG (Knuth's MMIX constants).
@@ -500,8 +620,8 @@ below r n =
 random_step : &TabTree -> u64 -> (TabTree, usize, usize)
 random_step tree r =
   ids = depth_first tree
-  choice = r % 7
-  pick = below (r / 7) (ids.len ())
+  choice = r % 9
+  pick = below (r / 9) (ids.len ())
   fresh = tab tree.next_id
   if choice == 0 || ids.is_empty ()
     (t, id) = open_root tree
@@ -519,6 +639,8 @@ random_step tree r =
     (tree.clone (), 0, 0)
   else if choice == 6
     (random_move tree (ids[pick]) (lcg r), 0, 0)
+  else if choice >= 7
+    (random_pin tree (ids[pick]), 0, 0)
   else
     gone = ids[pick]
     chosen = select_after_close tree gone
@@ -555,20 +677,62 @@ random_move tree moved r =
   index = below (lcg r) (sibs.len () + 2)
   result = move_tab tree moved parent index
   cyclic = parent |> .is_some_and (\p -> within tree p moved)
+  was_pinned = is_pinned tree moved
   if cyclic
     assert_eq! \-> result \-> Err (TreeError::Cycle moved)
+    tree.clone ()
+  else if was_pinned && parent.is_some ()
+    assert_eq! \-> result \-> Err (TreeError::Pinned moved)
     tree.clone ()
   else
     t = result.unwrap ()
     assert_eq! \-> parent_of (&t) moved \-> parent
+    assert_eq! \-> is_pinned (&t) moved \-> was_pinned
+    assert_eq! \-> pinned_count tree \-> pinned_count (&t)
     assert_eq! \-> subtree_of (&t) moved \-> subtree_of tree moved
     assert_eq! \-> len (&t) \-> len tree
     after = siblings_of (&t) parent
     at = after |> .iter |> .position (\x -> *x == moved) |> .unwrap ()
-    follower = sibs |> .iter |> .skip index |> .copied |> .find (\x -> *x != moved)
+    -- among the roots the index is kept on the tab's side of the pins
+    pins = pinned_count tree
+    wanted = if parent.is_some ()
+      index
+    else if was_pinned
+      index.min pins
+    else
+      index.max pins
+    follower = sibs |> .iter |> .skip wanted |> .copied |> .find (\x -> *x != moved)
     landed = after |> .get (at + 1) |> .copied
     assert_eq! \-> landed \-> follower
     t
+
+#[cfg(test)]
+pinned_count : &TabTree -> usize
+pinned_count tree = tree.pinned.len ()
+
+-- `id` pinned or unpinned (toggle_pin), checked: its subtree goes with it,
+-- no other tab changes its pinning, a pinned tab is the last pinned root
+-- and an unpinned one the first unpinned root.
+#[cfg(test)]
+random_pin : &TabTree -> TabId -> TabTree
+random_pin tree id =
+  was = is_pinned tree id
+  (t, now) = (toggle_pin tree id).unwrap ()
+  assert_eq! \-> now \-> !was
+  assert_eq! \-> is_pinned (&t) id \-> now
+  assert_eq! \-> parent_of (&t) id \-> None
+  assert_eq! \-> subtree_of (&t) id \-> subtree_of tree id
+  assert_eq! \-> len (&t) \-> len tree
+  for other in depth_first tree
+    if other != id
+      assert_eq! \-> is_pinned (&t) other \-> is_pinned tree other
+  pins = pinned_count (&t)
+  at = index_in_parent (&t) id |> .unwrap ()
+  if now
+    assert_eq! \-> at \-> pins - 1
+  else
+    assert_eq! \-> at \-> pins
+  t
 
 test "the empty tree has no tabs"
   t = empty ()
@@ -863,3 +1027,117 @@ test "from_rows_at numbers from `first`; seeded never lowers the next id"
   assert_eq! \-> ids \-> tabs (.to_vec ([10, 11]))
   assert_eq! \-> next_of (&t) \-> 12
   assert_eq! \-> next_of (&(seeded (&t) 3)) \-> 12
+
+test "pin makes a tab the last pinned root, its children kept; unpin makes it the first unpinned root"
+  -- 3 [5] pinned: [3 [5], 1 [4], 2]
+  a = (pin (&(sample ())) (tab 3)).unwrap ()
+  assert_eq! \-> roots (&a) \-> tabs (.to_vec ([3, 1, 2]))
+  assert_eq! \-> children_of (&a) (tab 3) \-> tabs (.to_vec ([5]))
+  assert_eq! \-> children_of (&a) (tab 1) \-> tabs (.to_vec ([4]))
+  assert! \-> is_pinned (&a) (tab 3)
+  invariants (&a)
+  -- 2 pinned after it: [3 [5], 2, 1 [4]]
+  b = (pin (&a) (tab 2)).unwrap ()
+  assert_eq! \-> pinned (&b) \-> tabs (.to_vec ([3, 2]))
+  assert_eq! \-> roots (&b) \-> tabs (.to_vec ([3, 2, 1]))
+  -- pinning a pinned tab changes nothing; an unknown one is refused
+  assert_eq! \-> pin (&b) (tab 3) \-> Ok (b.clone ())
+  assert_eq! \-> pin (&b) (tab 99) \-> Err (TreeError::Unknown (tab 99))
+  -- 3 unpinned: the first unpinned root, its child still its own
+  c = (unpin (&b) (tab 3)).unwrap ()
+  assert_eq! \-> roots (&c) \-> tabs (.to_vec ([2, 3, 1]))
+  assert_eq! \-> children_of (&c) (tab 3) \-> tabs (.to_vec ([5]))
+  assert! \-> !is_pinned (&c) (tab 3)
+  assert_eq! \-> unpin (&c) (tab 3) \-> Ok (c.clone ())
+  assert_eq! \-> unpin (&c) (tab 99) \-> Err (TreeError::Unknown (tab 99))
+  invariants (&c)
+  -- toggle_pin says which way it went
+  (d, now) = (toggle_pin (&c) (tab 2)).unwrap ()
+  assert! \-> !now
+  assert! \-> pinned (&d) |> .is_empty
+  (_, again) = (toggle_pin (&d) (tab 2)).unwrap ()
+  assert! \-> again
+
+test "a closed pinned tab's children become the first unpinned roots"
+  -- [3 [5], 2, 1 [4]] -> close 3 -> [2, 5, 1 [4]]
+  a = (pin (&(pin (&(sample ())) (tab 3)).unwrap ()) (tab 2)).unwrap ()
+  b = (close (&a) (tab 3)).unwrap ()
+  assert_eq! \-> roots (&b) \-> tabs (.to_vec ([2, 5, 1]))
+  assert_eq! \-> pinned (&b) \-> tabs (.to_vec ([2]))
+  assert! \-> !is_pinned (&b) (tab 5)
+  invariants (&b)
+
+test "opened, reopened and moved tabs land after the pinned ones; a pinned tab stays among them"
+  a = (pin (&(pin (&(sample ())) (tab 2)).unwrap ()) (tab 4)).unwrap ()
+  assert_eq! \-> roots (&a) \-> tabs (.to_vec ([2, 4, 1]))
+  -- a reopened tab at index 0 of the roots goes after the pins
+  (b, six) = open_at (&a) None 0
+  assert_eq! \-> roots (&b) \-> tabs (.to_vec ([2, 4, 6, 1]))
+  assert! \-> !is_pinned (&b) six
+  -- 1 dropped in front of 2: after the pins instead
+  c = (move_tab (&a) (tab 1) None 0).unwrap ()
+  assert_eq! \-> roots (&c) \-> tabs (.to_vec ([2, 4, 1]))
+  (p, i) = (drop_slot (&a) (Some (tab 2)) DropPlace::Before).unwrap ()
+  assert_eq! \-> move_tab (&a) (tab 3) p i |> .map (\t -> roots (&t)) \-> Ok (tabs (.to_vec ([2, 4, 3, 1])))
+  -- 2 dropped after 1 (the end): the last pinned tab instead
+  d = (move_tab (&a) (tab 2) None 3).unwrap ()
+  assert_eq! \-> roots (&d) \-> tabs (.to_vec ([4, 2, 1]))
+  -- a pinned tab dropped onto another tab is refused
+  assert_eq! \-> move_tab (&a) (tab 4) (Some (tab 1)) 0 \-> Err (TreeError::Pinned (tab 4))
+  assert_eq! \-> (TreeError::Pinned (tab 4)).to_string () \-> .to_string "tab 4 is pinned: it stays a top-level tab"
+  invariants (&b)
+  invariants (&c)
+  invariants (&d)
+
+test "a pinned tab moved to another window stays pinned, after that window's pinned tabs"
+  a = (pin (&(sample ())) (tab 1)).unwrap ()
+  (rest, sub) = (pruned (&a) (tab 1)).unwrap ()
+  assert! \-> pinned (&rest) |> .is_empty
+  assert_eq! \-> pinned (&sub) \-> tabs (.to_vec ([1]))
+  (o1, _) = open_root (&(seeded (&(empty ())) (next_of (&rest))))
+  (o2, seven) = open_root (&o1)
+  other = (pin (&o2) seven).unwrap ()
+  joined = grafted (&other) (&sub)
+  assert_eq! \-> roots (&joined) \-> tabs (.to_vec ([7, 1, 6]))
+  assert_eq! \-> pinned (&joined) \-> tabs (.to_vec ([7, 1]))
+  assert_eq! \-> children_of (&joined) (tab 1) \-> tabs (.to_vec ([3, 4]))
+  invariants (&joined)
+  invariants (&rest)
+
+test "pinned_all pins a restored session's rows in order, skipping unknown ids"
+  (t, ids) = from_rows (&([None, None, Some 1, None]))
+  u = pinned_all (&t) (&([ids[3], tab 99, ids[1]]))
+  assert_eq! \-> pinned (&u) \-> .to_vec ([ids[3], ids[1]])
+  assert_eq! \-> roots (&u) \-> .to_vec ([ids[3], ids[1], ids[0]])
+  assert_eq! \-> children_of (&u) (ids[1]) \-> .to_vec ([ids[2]])
+  invariants (&u)
+
+test "property: pinned roots stay ahead of unpinned ones after any move (seeded LCG, 64 runs of 200 moves)"
+  for run in 0 .. 64
+    mut t = empty ()
+    mut s = lcg (run + 5000)
+    -- a random tree of 12 tabs, about a third of its tabs pinned
+    for _ in 0 .. 12
+      s := lcg s
+      ids = depth_first (&t)
+      (grown, _) = if ids.is_empty () || s % 3 == 0
+        open_root (&t)
+      else
+        (open_child (&t) (ids[below (s / 3) (ids.len ())])).unwrap ()
+      t := grown
+    for id in depth_first (&t)
+      s := lcg s
+      if s % 3 == 0
+        t := (pin (&t) id).unwrap ()
+    pins = pinned (&t) |> .into_iter |> .collect : BTreeSet<TabId>
+    invariants (&t)
+    for _ in 0 .. 200
+      s := lcg s
+      ids = depth_first (&t)
+      moved = ids[below (s / 4294967296) (ids.len ())]
+      t := random_move (&t) moved (lcg s)
+      invariants (&t)
+      -- a move never pins or unpins
+      now = pinned (&t) |> .into_iter |> .collect : BTreeSet<TabId>
+      assert_eq! \-> now \-> pins
+  ()
