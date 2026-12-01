@@ -97,7 +97,7 @@ in
       // {
         muninn = ["canary" "grafana-secret-key"];
         drakkar = ["canary"];
-        mimir = ["canary"];
+        mimir = ["canary" "grafana-secret-key"];
       });
     # Every secret lands under /run/secrets, never in the store.
     sopsSecretsOutsideStore =

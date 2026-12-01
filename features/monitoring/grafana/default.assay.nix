@@ -6,26 +6,21 @@
 let
   assay = import ../../../common/assay/default.nix;
   nixos = import ../../../common/assay/nixos.nix;
-  # The sops feature is evaluated alongside: it declares `sops.*`, which this feature
-  # sets when the host takes Grafana's secret_key from sops (#599).
-  evalWith = extra:
+  # The sops feature is evaluated alongside: it declares `sops.*`, where this feature
+  # takes Grafana's secret_key from (#599).
+  evalFor = host:
     nixos.eval {
-      modules = [./default.nix ../../security/sops/default.nix] ++ extra;
-      settings.hostname = "mimir";
+      modules = [./default.nix ../../security/sops/default.nix {networking.hostName = host;}];
+      settings.hostname = host;
     };
-  cfg = evalWith [];
-  # A host with a secrets file that takes secret_key from sops.
-  fromSops = evalWith [
-    {
-      networking.hostName = "muninn";
-      features.monitoring.grafana.sopsSecretKey.enable = true;
-    }
-  ];
-  sopsKey = fromSops.sops.secrets.grafana-secret-key;
+  cfg = evalFor "mimir";
+  sopsKey = cfg.sops.secrets.grafana-secret-key;
   # Grafana's public built-in default; a key anyone can look up encrypts nothing.
   publicDefault = "SW2YcwTIb9zpOOhoPsMm";
-  # What the host's secrets file holds, as names (the values are ENC[...] blobs).
-  muninnSecrets = builtins.fromJSON (builtins.readFile ../../../secrets/hosts/muninn.json);
+  # The hosts that run Grafana (mimir, and muninn as the monitoring standby), and what
+  # each one's secrets file holds, as names (the values are ENC[...] blobs).
+  grafanaHosts = ["mimir" "muninn"];
+  secretsOf = host: builtins.fromJSON (builtins.readFile (../../../secrets/hosts + "/${host}.json"));
   inherit (cfg.services) grafana;
   inherit (grafana.provision.datasources.settings) datasources;
   ds = builtins.head datasources;
@@ -71,17 +66,16 @@ in
     feedbackLinksOff = assay.eq grafana.settings.analytics.feedback_links_enabled false;
     gravatarOff = assay.eq grafana.settings.security.disable_gravatar true;
 
-    # #599: with sopsSecretKey on, secret_key is not the public default but a reference to
-    # the sops secret, which only the grafana user reads and which restarts Grafana when
-    # it changes. Off (the default) declares no secret.
-    secretKeyFromSopsIsNotTheDefault =
-      assay.eq (fromSops.services.grafana.settings.security.secret_key == publicDefault) false;
+    # #599: secret_key is not the public default but a reference to the sops secret, which
+    # only the grafana user reads and which restarts Grafana when it changes.
+    secretKeyIsNotTheDefault =
+      assay.eq (grafana.settings.security.secret_key == publicDefault) false;
     secretKeyReferencesTheSopsSecret =
-      assay.eq fromSops.services.grafana.settings.security.secret_key "$__file{/run/secrets/grafana-secret-key}";
+      assay.eq grafana.settings.security.secret_key "$__file{/run/secrets/grafana-secret-key}";
     sopsSecretKeyIsGrafanas = assay.eq [sopsKey.path sopsKey.owner sopsKey.mode sopsKey.restartUnits] ["/run/secrets/grafana-secret-key" "grafana" "0400" ["grafana.service"]];
-    sopsSecretKeyComesFromTheHostFile = assay.eq sopsKey.sopsFile ../../../secrets/hosts/muninn.json;
-    muninnFileHoldsTheKey = assay.eq (muninnSecrets ? grafana-secret-key) true;
-    sopsSecretKeyOffByDefault = assay.eq [cfg.features.monitoring.grafana.sopsSecretKey.enable cfg.sops.secrets] [false {}];
+    sopsSecretKeyComesFromTheHostFile = assay.eq sopsKey.sopsFile ../../../secrets/hosts/mimir.json;
+    everyGrafanaHostHoldsTheKey =
+      assay.eq (builtins.filter (h: !((secretsOf h) ? grafana-secret-key)) grafanaHosts) [];
 
     # Exactly one datasource: the local Prometheus (features/monitoring/prometheus, port 9001).
     singlePrometheusDatasource = assay.eq (map (d: d.type) datasources) ["prometheus"];
