@@ -129,7 +129,11 @@ in
       });
     # The operator's password from sops (#341) is turned on host by host, once the owner has
     # written `operator-password-hash` (bin/set-operator-password); pinned here.
-    operatorPasswordFromSops = assay.eq (forAll (c: c.features.security.sops.operatorPassword.enable)) (onAll false // {muninn = true; drakkar = true;});
+    operatorPasswordFromSops = assay.eq (forAll (c: c.features.security.sops.operatorPassword.enable)) (onAll false
+      // {
+        muninn = true;
+        drakkar = true;
+      });
     # #341: no account on any host declares a usable password in the configuration (the
     # operator's "test" initial hash is retired). Only locks ("!", "*") may be declared; a
     # real hash comes from sops through hashedPasswordFile, or from /etc/shadow.
