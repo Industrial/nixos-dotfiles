@@ -1120,14 +1120,14 @@ test "property: pinned roots stay ahead of unpinned ones after any move (seeded 
     for _ in 0 .. 12
       s := lcg s
       ids = depth_first (&t)
-      (grown, _) = if ids.is_empty () || s % 3 == 0
+      (grown, _) = if ids.is_empty () || s.is_multiple_of 3
         open_root (&t)
       else
         (open_child (&t) (ids[below (s / 3) (ids.len ())])).unwrap ()
       t := grown
     for id in depth_first (&t)
       s := lcg s
-      if s % 3 == 0
+      if s.is_multiple_of 3
         t := (pin (&t) id).unwrap ()
     pins = pinned (&t) |> .into_iter |> .collect : BTreeSet<TabId>
     invariants (&t)
