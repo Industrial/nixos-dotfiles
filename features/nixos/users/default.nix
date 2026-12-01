@@ -24,6 +24,26 @@
   cfg = config.features.hardening;
   user = settings.username;
   voltaic = import ./voltaic.nix;
+  fleet = import ../../../common/fleet.nix;
+
+  # Where `secret-key-files` is set when signing is on (#342). nix.conf `!include`s it, and
+  # `!include` skips a missing file, so the setting exists only while the key does: a key
+  # that failed to arrive (sops did not decrypt) leaves builds unsigned instead of failing
+  # every local build, vdeploy's own toplevel included (the daemon reads the key when it
+  # signs, with no fallback). Not secret: it names the key's path, nothing more.
+  signingConf = "/run/nix-signing/nix.conf";
+  writeSigningConf = ''
+    key=${lib.escapeShellArg cfg.storeSigning.secretKeyFile}
+    if [ -s "$key" ]; then
+      mkdir -p /run/nix-signing
+      printf 'secret-key-files = %s\n' "$key" > ${signingConf}.tmp
+      chmod 0644 ${signingConf}.tmp
+      mv ${signingConf}.tmp ${signingConf}
+    else
+      rm -f ${signingConf}
+      echo "nixStoreSigning: WARNING: $key is missing or empty; local builds stay unsigned until it exists and nix-daemon restarts" >&2
+    fi
+  '';
 
   # Locks root, once, and only while the operator still has a password to sudo with. Shared
   # by the activation snippet (perl user management) and the unit that follows userborn.
@@ -98,17 +118,20 @@ in {
 
       secretKeyFile = lib.mkOption {
         type = lib.types.str;
-        default = "/var/lib/nix-signing/secret-key";
+        default = "/run/secrets/nix-store-signing-key";
         description = ''
           Path to this host's Nix signing key (`nix key generate-secret`). A string, not a
-          path, so the key never gets copied into the world-readable store.
+          path, so the key never gets copied into the world-readable store. The default is
+          where sops-nix decrypts `nix-store-signing-key` from secrets/hosts/<host>.json
+          (features/security/sops, #342).
         '';
       };
 
       publicKeys = lib.mkOption {
         type = lib.types.listOf lib.types.str;
-        default = [];
-        example = ["drakkar-1:AAAA…="];
+        default = fleet.storeKeys;
+        defaultText = lib.literalExpression "(import common/fleet.nix).storeKeys";
+        example = ["drakkar-store-1:AAAA…="];
         description = ''
           Public halves of every fleet host's signing key. They get added to
           `nix.settings.trusted-public-keys`, so a path signed by any fleet host is accepted
@@ -144,9 +167,19 @@ in {
           trusted-users = ["root"] ++ lib.optional cfg.operatorTrusted user;
         }
         // lib.optionalAttrs cfg.storeSigning.enable {
-          secret-key-files = [cfg.storeSigning.secretKeyFile];
           trusted-public-keys = cfg.storeSigning.publicKeys;
         };
+      # secret-key-files, only while the key exists (signingConf above).
+      extraOptions = lib.mkIf cfg.storeSigning.enable ''
+        !include ${signingConf}
+      '';
+    };
+
+    # Written at every activation, before nix-daemon is (re)started by the switch. A secrets
+    # feature that delivers the key adds its own step to `deps` (features/security/sops).
+    system.activationScripts.nixStoreSigning = lib.mkIf cfg.storeSigning.enable {
+      deps = ["specialfs"];
+      text = writeSigningConf;
     };
 
     # The records are Voltaic's (#457, rust/tools/nixos-users): the data and games gids,

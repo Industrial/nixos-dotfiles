@@ -6,6 +6,7 @@
 let
   assay = import ./../../../common/assay/default.nix;
   nixos = import ../../../common/assay/nixos.nix;
+  inherit (nixos) lib;
 
   settings = {
     hostname = "h";
@@ -35,7 +36,17 @@ let
   rootUnlocked = evalWith [{features.hardening.lockRoot = false;}];
   userborn = evalWith [{features.nixos.users.userborn.enable = true;}];
   untrustedWithoutSigning = evalWith [{features.hardening.operatorTrusted = false;}];
-  signingWithoutKeys = evalWith [{features.hardening.storeSigning.enable = true;}];
+  signingWithoutKeys = evalWith [
+    {
+      features.hardening.storeSigning = {
+        enable = true;
+        publicKeys = [];
+      };
+    }
+  ];
+  # Signing with the fleet's keys, as a host turns it on (#342).
+  fleetSigning = evalWith [{features.hardening.storeSigning.enable = true;}];
+  fleet = import ../../../common/fleet.nix;
 
   failedAssertions = config: builtins.filter (a: !a.assertion) config.assertions;
   failsWith = config: pat:
@@ -77,8 +88,28 @@ in
     # With signing on, the operator leaves trusted-users and fleet keys are trusted.
     signingDropsOperatorTrust =
       assay.eq (builtins.filter (u: u != "root") signing.nix.settings.trusted-users) [];
-    signingSetsKeyFile =
-      assay.eq signing.nix.settings.secret-key-files ["/var/lib/nix-signing/secret-key"];
+    # secret-key-files is never in nix.conf itself: nix.conf `!include`s a fragment that the
+    # activation writes only while the key exists, so a missing key leaves builds unsigned
+    # instead of failing them all (#342).
+    signingKeyNotInNixConf = assay.eq (signing.nix.settings ? secret-key-files) false;
+    signingIncludesTheFragment =
+      assay.eq (lib.hasInfix "!include /run/nix-signing/nix.conf" signing.nix.extraOptions) true;
+    noFragmentByDefault = assay.eq (lib.hasInfix "nix-signing" default.nix.extraOptions) false;
+    fragmentWrittenAtActivation = assay.eq (map (p: lib.hasInfix p signing.system.activationScripts.nixStoreSigning.text) [
+      "key=/run/secrets/nix-store-signing-key"
+      "if [ -s \"$key\" ]"
+      "secret-key-files = %s"
+      "rm -f /run/nix-signing/nix.conf"
+    ]) [true true true true];
+    noFragmentScriptByDefault = assay.eq (default.system.activationScripts ? nixStoreSigning) false;
+    keyFileIsTheSopsPath =
+      assay.eq signing.features.hardening.storeSigning.secretKeyFile "/run/secrets/nix-store-signing-key";
+    # The fleet's public halves are the default, and they are the three sops hosts'.
+    publicKeysDefaultToTheFleet =
+      assay.eq fleetSigning.features.hardening.storeSigning.publicKeys fleet.storeKeys;
+    fleetSigningTrustsEveryStoreKey =
+      assay.eq (lib.all (k: builtins.elem k fleetSigning.nix.settings.trusted-public-keys) fleet.storeKeys) true;
+    fleetSigningEvaluatesCleanly = assay.eq (failedAssertions fleetSigning) [];
     signingTrustsFleetKeys =
       assay.eq (builtins.elem "h-1:AAAA" signing.nix.settings.trusted-public-keys) true;
     signingEvaluatesCleanly = assay.eq (failedAssertions signing) [];

@@ -46,6 +46,13 @@
     then hostFile
     else sharedFile;
   isSopsHost = lib.elem hostName fleet.sopsHosts;
+
+  # The host's Nix store signing key (#342): `nix-store-signing-key` in its own file only,
+  # never shared. Delivered while features.hardening.storeSigning is on (features/nixos/users).
+  storeKey = "nix-store-signing-key";
+  hasStoreKey = hasHostFile && (lib.importJSON hostFile) ? ${storeKey};
+  signingOn = config.features.hardening.storeSigning.enable or false;
+  storeKeyFileIsOverridden = options.features.security.sops.storeSigningKey.sopsFile.highestPrio < (lib.mkOptionDefault null).priority;
   # A VM test points sopsFile at a fixture (a build output, unreadable at evaluation).
   passwordFileIsOverridden = options.features.security.sops.operatorPassword.sopsFile.highestPrio < (lib.mkOptionDefault null).priority;
 in {
@@ -75,6 +82,19 @@ in {
         description = "The sops file holding `operator-password-hash`.";
       };
     };
+
+    storeSigningKey.sopsFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default =
+        if hasStoreKey
+        then hostFile
+        else null;
+      defaultText = lib.literalExpression "secrets/hosts/<hostName>.json if it has `${storeKey}`, else null";
+      description = ''
+        The sops file holding this host's Nix store signing key (`${storeKey}`, #342). While
+        features.hardening.storeSigning is on, it is decrypted to /run/secrets (root, 0400)
+        and becomes `storeSigning.secretKeyFile`.'';
+    };
   };
 
   config = lib.mkMerge [
@@ -103,6 +123,19 @@ in {
             sops host (an ageRecipient in common/fleet.nix). The owner writes it with
             bin/set-operator-password (docs/runbooks/secrets.md, "The operator's password").'';
         }
+        {
+          # Key before signing (#342): signing on a host whose key cannot arrive is refused
+          # at evaluation, unless the key path was pointed elsewhere on purpose.
+          assertion =
+            !signingOn
+            || storeKeyFileIsOverridden
+            || (isSopsHost && hasStoreKey)
+            || config.features.hardening.storeSigning.secretKeyFile != "/run/secrets/${storeKey}";
+          message = ''
+            features.hardening.storeSigning needs `${storeKey}` in secrets/hosts/${hostName}.json
+            (and ${hostName} must be a sops host), or an explicit storeSigning.secretKeyFile.
+            See docs/adr/0007-fleet-security-baseline.md, "Runbook: store-path signing".'';
+        }
       ];
 
       sops.secrets.canary = lib.mkIf cfg.canary.enable {
@@ -110,6 +143,20 @@ in {
         mode = "0400";
       };
     }
+
+    (lib.mkIf (signingOn && cfg.storeSigningKey.sopsFile != null) {
+      # Root-owned, 0400 (the sops-nix defaults, stated). nix-daemon reads it as root, and
+      # vpush gets it as a systemd credential.
+      sops.secrets.${storeKey} = {
+        inherit (cfg.storeSigningKey) sopsFile;
+        owner = "root";
+        mode = "0400";
+      };
+      # At sops-nix's default path, /run/secrets/${storeKey}: storeSigning.secretKeyFile's
+      # default (features/nixos/users), so neither module sets the other's options.
+      # nixStoreSigning checks for the key, so it runs after sops has decrypted it.
+      system.activationScripts.nixStoreSigning.deps = lib.mkIf (!config.sops.useSystemdActivation) ["setupSecrets"];
+    })
 
     (lib.mkIf cfg.operatorPassword.enable {
       # Root-owned (neededForUsers allows nothing else), under /run/secrets-for-users.
