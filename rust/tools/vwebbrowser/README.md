@@ -161,6 +161,7 @@ work.
 | Alt+R | Permission bar: Remember for this site |
 | Ctrl+Shift+P | Command palette: every shortcut's action, the open tabs, bookmarks and history, fuzzy-filtered |
 | Ctrl+Shift+A | Tab search: the palette over the open tabs of every window, by title or address |
+| Ctrl+? | Shortcuts: every shortcut in effect, your remaps included (`vwb:shortcuts`; Ctrl+Shift+/ on a US keyboard) |
 | F | Link hints: type a link's label to follow it (Escape cancels) |
 | Shift+F | Link hints: the link opens as a background child tab |
 
@@ -183,9 +184,10 @@ print = []            # no key at all
 An accelerator is Ctrl (or Control), Shift and Alt, then one key: a letter
 or digit (either case), F1 to F24, PgUp, PgDn, or a GDK key name (`Left`,
 `Home`, `Page_Up`, `plus`, `minus`, `equal`, `Escape`, `Tab`, `space`, ...),
-spelled in any case. Each file's entries win over the earlier files' per
-action, as other settings do; an action set in `/etc/xdg` is managed by the
-system and read-only on `vwb:settings`.
+spelled in any case; `?` is `question`. `vwb:shortcuts` (Ctrl+?) lists the
+keys in effect, grouped, with each action's name. Each file's entries win
+over the earlier files' per action, as other settings do; an action set in
+`/etc/xdg` is managed by the system and read-only on `vwb:settings`.
 
 The table is checked when it is read and when `vwb:settings` saves it: an
 unknown action, an accelerator that is not one, a key that types a
@@ -203,7 +205,7 @@ The actions, in the table's order: `new_tab`, `close_tab`,
 `downloads`, `find`, `find_next`, `find_prev`, `zoom_in`, `zoom_out`,
 `zoom_reset`, `print`, `source`, `reader`, `download_page`,
 `open_externally`, `site_panel`, `fullscreen`, `inspector`,
-`escape`, `allow`, `deny`, `remember`, `palette`, `tab_search`, `hints`, `hints_child`.
+`escape`, `allow`, `deny`, `remember`, `palette`, `tab_search`, `shortcuts`, `hints`, `hints_child`.
 The table above lists the defaults. Link hints (`hints`, `hints_child`) take
 every key while their labels show, whatever the hint keys are.
 
@@ -678,7 +680,7 @@ script world, out of the page's scripts' reach.
 
 The browser's own pages use the `vwb:` scheme (`vwb:downloads`,
 `vwb:history`, `vwb:bookmarks`, `vwb:source?tab=N`, `vwb:settings`,
-`vwb:scripts`, `vwb:import`). Their links and forms to actions use
+`vwb:scripts`, `vwb:import`, `vwb:shortcuts`). Their links and forms to actions use
 `vwb-action:<page>/<verb>?<args>` (`src/pages.vlt`). A web page cannot open,
 frame or read a `vwb:` page, and cannot follow a `vwb-action:` link: every
 navigation passes a gate in WebKit's `decide-policy`, and the scheme is

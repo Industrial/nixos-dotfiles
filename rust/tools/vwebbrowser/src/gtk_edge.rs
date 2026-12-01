@@ -1112,6 +1112,7 @@ fn act(s: &Shared, action: Action) -> bool {
         Action::SelectTab(n) => s.outbox.emit(UiEvent::SelectNthRequested(n)),
         Action::SelectLast => s.outbox.emit(UiEvent::SelectLastRequested),
         Action::History => s.outbox.emit(UiEvent::HistoryRequested),
+        Action::Shortcuts => s.outbox.emit(UiEvent::ShortcutsRequested),
         Action::Downloads => s.outbox.emit(UiEvent::DownloadsRequested),
         Action::Bookmark => s.emit_for_selected(UiEvent::BookmarkRequested),
         Action::Bookmarks => s.outbox.emit(UiEvent::BookmarksRequested),

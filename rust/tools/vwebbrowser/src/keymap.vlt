@@ -70,6 +70,7 @@ export data Action
   | Escape
   | Palette
   | TabSearch
+  | Shortcuts
   | Hints
   | HintsChild
   deriving (Debug, Clone, Copy, PartialEq, Eq)
@@ -156,14 +157,17 @@ bindings =
   out.push (reserved Action::Remember (.to_vec ([with_alt "r"])) "Permission bar: Remember for this site")
   out.push (reserved Action::Palette (.to_vec ([with_ctrl_shift "p"])) "Command palette: every shortcut's action, the open tabs, bookmarks and history, fuzzy-filtered")
   out.push (reserved Action::TabSearch (.to_vec ([with_ctrl_shift "a"])) "Tab search: the palette over the open tabs of every window, by title or address")
+  out.push (reserved Action::Shortcuts (.to_vec ([with_ctrl "question"])) "Shortcuts: every shortcut in effect, your remaps included (`vwb:shortcuts`; Ctrl+Shift+/ on a US keyboard)")
   out.push (page_first Action::Hints (.to_vec ([bare "f"])) "Link hints: type a link's label to follow it (Escape cancels)")
   out.push (page_first Action::HintsChild (.to_vec ([with_shift "f"])) "Link hints: the link opens as a background child tab")
   out
 
--- How the README writes a key name: letters in capitals, PgUp / PgDn.
+-- How the README writes a key name: letters in capitals, PgUp / PgDn, ?.
 shown_key : &str -> String
 shown_key key =
-  if key == "Page_Up"
+  if key == "question"
+    .to_string "?"
+  else if key == "Page_Up"
     .to_string "PgUp"
   else if key == "Page_Down"
     .to_string "PgDn"
@@ -250,7 +254,7 @@ rust """
       "Tab", "ISO_Left_Tab", "Return", "Escape", "BackSpace", "Delete", "Insert", "Home", "End",
       "Page_Up", "Page_Down", "Left", "Right", "Up", "Down", "Menu", "Pause",
       "space", "plus", "minus", "equal", "comma", "period", "slash", "backslash", "semicolon",
-      "apostrophe", "grave", "bracketleft", "bracketright",
+      "apostrophe", "grave", "bracketleft", "bracketright", "question",
       "KP_Add", "KP_Subtract", "KP_Multiply", "KP_Divide", "KP_Enter", "KP_Decimal",
       "KP_0", "KP_1", "KP_2", "KP_3", "KP_4", "KP_5", "KP_6", "KP_7", "KP_8", "KP_9",
   ];
@@ -258,7 +262,7 @@ rust """
   /// The names that type a character (with no modifier, or Shift only).
   const TYPED: &[&str] = &[
       "space", "plus", "minus", "equal", "comma", "period", "slash", "backslash", "semicolon",
-      "apostrophe", "grave", "bracketleft", "bracketright",
+      "apostrophe", "grave", "bracketleft", "bracketright", "question",
   ];
 
   /// Why a `[keys]` table was not applied.
@@ -308,7 +312,10 @@ rust """
   fn key_of(k: &str) -> Option<String> {
       let mut chars = k.chars();
       if let (Some(c), None) = (chars.next(), chars.next()) {
-          return c.is_ascii_alphanumeric().then(|| c.to_ascii_lowercase().to_string());
+          return match c {
+              '?' => Some("question".to_string()),
+              _ => c.is_ascii_alphanumeric().then(|| c.to_ascii_lowercase().to_string()),
+          };
       }
       match k.to_ascii_lowercase().as_str() {
           "pgup" => return Some("Page_Up".to_string()),
@@ -478,6 +485,7 @@ test "the palette is ours before the page's; f / Shift+F go to the page first, s
   keys_of = \a -> bs |> .iter |> .find (\b -> b.action == a) |> .map (\b -> (b.keys |> .iter |> .map (\c -> label c) |> .collect : Vec<String>, b.phase))
   assert_eq! \-> keys_of Action::Palette \-> Some ((.to_vec ([.to_string "Ctrl+Shift+P"]), Phase::Capture))
   assert_eq! \-> keys_of Action::TabSearch \-> Some ((.to_vec ([.to_string "Ctrl+Shift+A"]), Phase::Capture))
+  assert_eq! \-> keys_of Action::Shortcuts \-> Some ((.to_vec ([.to_string "Ctrl+?"]), Phase::Capture))
   assert_eq! \-> keys_of Action::Hints \-> Some ((.to_vec ([.to_string "F"]), Phase::Bubble))
   assert_eq! \-> keys_of Action::HintsChild \-> Some ((.to_vec ([.to_string "Shift+F"]), Phase::Bubble))
 
@@ -514,6 +522,8 @@ test "accelerators parse in the README's spelling, any case, and every default l
   assert_eq! \-> chord_of " control + pgdn " \-> Ok (with_ctrl "Page_Down")
   assert_eq! \-> chord_of "alt+left" \-> Ok (with_alt "Left")
   assert_eq! \-> chord_of "f12" \-> Ok (bare "F12")
+  assert_eq! \-> chord_of "Ctrl+?" \-> Ok (with_ctrl "question")
+  assert_eq! \-> chord_of "ctrl+Question" \-> Ok (with_ctrl "question")
   for b in bindings ().iter ()
     for c in b.keys.iter ()
       assert_eq! \-> chord_of (&label c) \-> Ok (c.clone ())

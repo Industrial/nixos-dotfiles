@@ -1,0 +1,166 @@
+-- The shortcut cheat sheet (#630): `vwb:shortcuts` lists every shortcut in
+-- effect, the user's remaps (#498) included, grouped by what it acts on.
+-- Ctrl+? opens it (keymap Action::Shortcuts, and so the palette). tabs.vlt
+-- renders it from `keymap::effective(&live_settings().keys)`, so a saved
+-- remap shows at the next load.
+--
+-- Every action has a group (`group_of` is an exhaustive match, so a new
+-- action cannot be left out), and the page lists each binding once, in the
+-- keymap's order within its group. An action with no keys (`print = []`)
+-- shows "no key".
+
+import crate::keymap
+import crate::keymap::{Action, Binding}
+import crate::pages::{Html, el, join, text}
+
+export const PAGE : &str = "shortcuts"
+
+rust """
+  /// What a shortcut acts on; the page's sections, in this order.
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  pub enum Group {
+      Tabs,
+      Navigation,
+      Page,
+      Windows,
+      Tools,
+  }
+
+  /// The sections in page order.
+  pub const GROUPS: [Group; 5] = [Group::Tabs, Group::Navigation, Group::Page, Group::Windows, Group::Tools];
+
+  /// A section's heading.
+  pub fn heading(g: Group) -> &'static str {
+      match g {
+          Group::Tabs => "Tabs",
+          Group::Navigation => "Navigation",
+          Group::Page => "Page",
+          Group::Windows => "Windows",
+          Group::Tools => "Tools",
+      }
+  }
+
+  /// The section an action belongs to.
+  pub fn group_of(a: Action) -> Group {
+      match a {
+          Action::NewTab
+          | Action::CloseTab
+          | Action::ReopenClosed
+          | Action::NextTab
+          | Action::PrevTab
+          | Action::SelectTab(_)
+          | Action::SelectLast
+          | Action::TabSearch => Group::Tabs,
+          Action::FocusAddress
+          | Action::Reload
+          | Action::Back
+          | Action::Forward
+          | Action::Home
+          | Action::History
+          | Action::Bookmark
+          | Action::Bookmarks
+          | Action::Hints
+          | Action::HintsChild => Group::Navigation,
+          Action::Find
+          | Action::FindNext
+          | Action::FindPrev
+          | Action::ZoomIn
+          | Action::ZoomOut
+          | Action::ZoomReset
+          | Action::Print
+          | Action::Source
+          | Action::Reader
+          | Action::DownloadPage
+          | Action::OpenExternally
+          | Action::SitePanel
+          | Action::Escape
+          | Action::Allow
+          | Action::Deny
+          | Action::Remember => Group::Page,
+          Action::NewWindow | Action::NewPrivateWindow | Action::Fullscreen => Group::Windows,
+          Action::Downloads | Action::Inspector | Action::Palette | Action::Shortcuts => Group::Tools,
+      }
+  }
+
+  /// The bindings per section, in page order; empty sections dropped.
+  pub fn grouped(table: &[Binding]) -> Vec<(Group, Vec<Binding>)> {
+      GROUPS
+          .iter()
+          .map(|g| (*g, table.iter().filter(|b| group_of(b.action) == *g).cloned().collect::<Vec<_>>()))
+          .filter(|(_, bs)| !bs.is_empty())
+          .collect()
+  }
+
+  fn cell(tag: &'static str, class: &str, kids: Vec<Html>) -> Html {
+      el(tag, vec![("class", class.to_string())], kids)
+  }
+
+  /// One binding's row: keys, words, and its name in `[keys]`.
+  fn row(b: &Binding) -> Html {
+      let keys = if b.keys.is_empty() { "no key".to_string() } else { keymap::keys_text(b) };
+      el(
+          "tr",
+          Vec::new(),
+          vec![
+              cell("td", "keys", vec![el("kbd", Vec::new(), vec![text(&keys)])]),
+              cell("td", "doc", vec![text(&b.doc.replace('`', ""))]),
+              cell("td", "name", vec![el("code", Vec::new(), vec![text(&keymap::name_of(b.action))])]),
+          ],
+      )
+  }
+
+  /// The page: a table per section, and the remap errors if the `[keys]`
+  /// table was not applied.
+  pub fn page(table: &[Binding], errors: &[String]) -> String {
+      let mut body = vec![el("h1", Vec::new(), vec![text("Shortcuts")])];
+      body.push(cell("p", "meta", vec![text("Every shortcut in effect, your remaps included. Change them in the [keys] table of config.toml or on vwb:settings; the last column is the action's name there.")]));
+      if !errors.is_empty() {
+          body.push(cell("div", "error", vec![text(&["The default keys are in effect: the [keys] table is not applied. ", &errors.join("; ")].concat())]));
+      }
+      for (g, bs) in grouped(table) {
+          body.push(el("h2", Vec::new(), vec![text(heading(g))]));
+          body.push(cell("table", "shortcuts", bs.iter().map(row).collect()));
+      }
+      crate::pages::document("Shortcuts", join(body), None)
+  }
+"""
+
+-- The page for the `[keys]` table in effect.
+export shown : &std::collections::BTreeMap<String, Vec<String>> -> String
+shown keys =
+  now = keymap::effective keys
+  why = now.1 |> .iter |> .map (\e -> e.to_string ()) |> .collect : Vec<String>
+  page (&now.0) (&why)
+
+-- Tests
+
+#[cfg(test)]
+import std::collections::BTreeMap
+
+test "the page lists exactly the keymap's actions, each once, under a heading"
+  bs = keymap::bindings ()
+  listed = grouped (&bs) |> .into_iter |> .flat_map (\g -> g.1) |> .map (\b -> b.action) |> .collect : Vec<Action>
+  assert_eq! \-> listed.len () \-> bs.len ()
+  for b in bs.iter ()
+    assert_eq! \-> listed |> .iter |> .filter (\a -> **a == b.action) |> .count \-> 1
+  html = shown (&BTreeMap::new ())
+  assert! \-> html.contains "<title>Shortcuts</title>"
+  assert_eq! \-> html.matches "<tr>" |> .count \-> bs.len ()
+  for b in bs.iter ()
+    name = keymap::name_of b.action
+    code = "<code>#{name}</code>"
+    assert! \-> html.contains (&code) \-> "#{name} is missing"
+  for g in GROUPS.iter ()
+    h2 = "<h2>#{heading (*g)}</h2>"
+    assert! \-> html.contains (&h2)
+
+test "a remapped key shows its new binding; an unbound one says so; a bad table shows why"
+  keys = .to_vec ([(.to_string "new_tab", .to_vec ([.to_string "Ctrl+Y"])), (.to_string "print", Vec::new ())]) |> .into_iter |> .collect : BTreeMap<String, Vec<String>>
+  html = shown (&keys)
+  assert! \-> html.contains "<kbd>Ctrl+Y</kbd>"
+  assert! \-> !html.contains "<kbd>Ctrl+T</kbd>"
+  assert! \-> html.contains "<kbd>no key</kbd>"
+  bad = .to_vec ([(.to_string "launch_rockets", .to_vec ([.to_string "Ctrl+K"]))]) |> .into_iter |> .collect : BTreeMap<String, Vec<String>>
+  html2 = shown (&bad)
+  assert! \-> html2.contains "not applied"
+  assert! \-> html2.contains "<kbd>Ctrl+T</kbd>"

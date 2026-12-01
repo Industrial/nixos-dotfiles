@@ -55,7 +55,8 @@ rust """
       "ol.src { font: 13px/1.4 monospace; white-space: pre-wrap; word-break: break-all; padding-left: 4.5em; } ol.src li::marker { color: #888; } ",
       "article.reader { font: 19px/1.65 Georgia, 'DejaVu Serif', serif; max-width: 38em; margin: 0 auto; } article.reader h1 { font-size: 1.8em; line-height: 1.25; } ",
       "article.reader img, article.reader pre, article.reader table { max-width: 100%; } article.reader pre { font-size: .8em; overflow-x: auto; } article.reader blockquote { border-left: 3px solid #bbb; margin-left: 0; padding-left: 1em; color: #444; } .alt { color: #555; font-style: italic; } ",
-      "@media (prefers-color-scheme: dark) { article.reader blockquote, .alt { color: #bbb; } body { color: #eee; background: #1e1e1e; } ul.rows li { background: #2a2a2a; border-color: #444; } .meta, .source, .empty, .locked { color: #aaa; } .error { color: #ff8a80; } .notice { color: #a5d6a7; } a { color: #8ab4f8; } }",
+      "table.shortcuts { border-collapse: collapse; width: 100%; } table.shortcuts td { padding: .3em .6em; border-bottom: 1px solid #ddd; vertical-align: top; } table.shortcuts td.keys { white-space: nowrap; width: 12em; } table.shortcuts td.name { color: #555; } ",
+      "@media (prefers-color-scheme: dark) { table.shortcuts td { border-color: #444; } table.shortcuts td.name { color: #aaa; } article.reader blockquote, .alt { color: #bbb; } body { color: #eee; background: #1e1e1e; } ul.rows li { background: #2a2a2a; border-color: #444; } .meta, .source, .empty, .locked { color: #aaa; } .error { color: #ff8a80; } .notice { color: #a5d6a7; } a { color: #8ab4f8; } }",
   );
 """
 
