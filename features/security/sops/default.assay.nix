@@ -37,5 +37,5 @@ in
     # The canary needs the host's secrets file; without one the evaluation says so.
     canaryNeedsHostFile =
       assay.eq (failed canaryNoFile)
-      ["features.security.sops.canary needs secrets/hosts/no-such-host.yaml."];
+      ["features.security.sops.canary needs secrets/hosts/no-such-host.json."];
   }

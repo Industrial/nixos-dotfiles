@@ -6,7 +6,8 @@
 #     age identity (the default `sops.age.sshKeyPaths`, from services.openssh.hostKeys).
 #     No key material is added to any host.
 #   - age only: the rsa host key is not imported as a GPG key.
-#   - a host's secrets live in secrets/hosts/<hostname>.yaml, encrypted to the operator
+#   - a host's secrets live in secrets/hosts/<hostname>.json (sops JSON, so Nix can read
+#     the recipients and prove every value is encrypted), encrypted to the operator
 #     keys and that host's recipient (.sops.yaml, generated from common/fleet.nix). A host
 #     without such a file (huginn) declares no secret and the feature is inert there.
 #
@@ -23,7 +24,7 @@
   ...
 }: let
   cfg = config.features.security.sops;
-  hostFile = ../../../secrets/hosts + "/${config.networking.hostName}.yaml";
+  hostFile = ../../../secrets/hosts + "/${config.networking.hostName}.json";
   hasHostFile = builtins.pathExists hostFile;
 in {
   imports = [inputs.sops-nix.nixosModules.sops];
@@ -35,12 +36,13 @@ in {
 
   config = {
     sops.gnupg.sshKeyPaths = [];
+    sops.defaultSopsFormat = "json";
     sops.defaultSopsFile = lib.mkIf hasHostFile hostFile;
 
     assertions = [
       {
         assertion = !cfg.canary.enable || hasHostFile;
-        message = "features.security.sops.canary needs secrets/hosts/${config.networking.hostName}.yaml.";
+        message = "features.security.sops.canary needs secrets/hosts/${config.networking.hostName}.json.";
       }
     ];
 
