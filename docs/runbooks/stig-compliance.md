@@ -113,6 +113,62 @@ passes the gate, while any other non-compliant status on a CAT I control fails i
 gate still catches a control that *breaks* on mimir or muninn, and no longer objects to the
 two hosts that deliberately carry none.
 
+### Audit cost on muninn (measured 2026-12-01, #349)
+
+muninn has carried the whole audit set (24 syscall rules, 8 watches, `audit=1`,
+`audit_backlog_limit=65536`) since 2026-11-27. Measured as the operator, without root, on
+revision `d2c7ca3c` (12 CPUs, btrfs on LUKS):
+
+| What | Result |
+|---|---|
+| Kernel `backlog limit exceeded` / `audit_lost` / rate-limit messages, 4 boots in the journal | 0 |
+| CPU / IO / memory pressure (PSI `some avg300`) over 23 h of desktop use | 0.10–0.19 % / 1.2–1.6 % / 0 % |
+| `git status` on this repo (1649 commits, 2426 files) | 0.03 s warm, 0.6 s cold |
+| `git gc --prune=now` on a clone of it | 7.0 s (10.6 s first run) |
+| 20 000 × (create, rename, chmod, unlink) in Python, same btrfs | **8.5 s audited** against **5.2 s unaudited**, 3 runs each |
+| Audit records ingested by journald (`_TRANSPORT=audit`) | a few hundred thousand a day; journal 1 GB |
+
+The last row is the A/B. The rules that cost something are the `-F auid>=1000` families
+(`rename`/`unlink`, `chmod`, `chown`, `setxattr`: V-268095, V-268099, V-268100, V-268163),
+which write a record for **every** such call by a logged-in user, success or not. The
+audited run is the operator's own process (loginuid 1000); the unaudited one is the same
+script inside a nix-daemon build, whose loginuid is unset, so the same rules do not match.
+That is about 55 µs per audited metadata call, +60 % on a loop that does nothing else.
+
+Reading it: nothing stalls and no record is lost. Builds through the Nix daemon do not pay
+the per-call cost at all (no loginuid); `git`, editors and anything else the operator runs
+that renames or deletes many files do. That corrects one line of ADR-0004, which counts a Nix
+build among the record sources: under the daemon, the builders carry no loginuid. Its game and
+shader-cache sources do run as the operator, and drakkar's workload was not measured here, so
+drakkar stays on `none`. Ruling for muninn: keep the set, nothing tuned or excepted.
+
+### Ready for mimir
+
+mimir carries `base-safe` (68). What muninn adds on top, and what moving it would take, as
+observed on muninn rather than predicted. None of it is a kernel parameter, so **none needs
+a reboot**; mimir's two that do (V-268092, V-268093) are already carried and wait for the
+reboot Tom schedules.
+
+1. **Configuration only, nothing an operator meets:** V-268101, V-268102 (audit space
+   notices), V-268133, V-268134 and V-268174 (password ageing and length defaults; they apply
+   to accounts created afterwards, not to the existing operator), V-268135 and V-268172
+   (assertions), V-268136 (a package), V-268155 (no sudo credential cache; the operator's rule
+   is `NOPASSWD`). Safe in one PR.
+2. **V-268152** (Nix daemon limited to root and `@wheel`). muninn lists `vhealth` in
+   `allowed-users` besides those; mimir's own service users that talk to the daemon have to be
+   listed first, with a live-switch probe as each of them.
+3. **Banners** V-268082 and V-268083: every ssh session prints the notice, scripted ones too,
+   on stderr. The fleet's scripted ssh to muninn (this measurement's included) works through
+   it; stdout is clean. V-268084 (greeter) applies where GDM runs.
+4. **Logon stacks** V-268081 (three-strike lockout) and V-268170 (pam_pwquality): run
+   `stig-test-host-logon` against mimir's configuration first. ssh with a key is unaffected,
+   so the way back in is the same as on muninn (see "A locked account on muninn").
+5. **V-268086** (10-minute idle lock) last: it locks mimir's GNOME session, so the operator
+   decides it.
+
+Not for mimir: the 18 exclusions in `test-host.nix` hold there for the same reasons, and the
+audit cost above is the reason to leave mimir's audit set as it is, not to grow it.
+
 ## Adding a justified exclusion
 
 Excluding a control is a decision, and the justification is the artifact an assessor reads.
