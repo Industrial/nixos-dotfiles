@@ -95,7 +95,7 @@ in
     sopsEverywhere = assay.eq (forAll (c: c.features.security.sops.enable)) (onAll true);
     sopsSecretsArePinned = assay.eq (forAll (c: lib.attrNames c.sops.secrets)) (onAll []
       // {
-        muninn = ["canary"];
+        muninn = ["canary" "grafana-secret-key"];
         drakkar = ["canary"];
         mimir = ["canary"];
       });
