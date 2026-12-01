@@ -20,7 +20,7 @@
 import std::collections::{BTreeMap, BTreeSet}
 import serde_json::{Map, Value}
 import crate::refs::short
-import crate::report::took
+import crate::report::{kind_of, took}
 
 -- One finding: a CVE in a package (vulnxscan's `vuln_id`, `package`,
 -- `version_local` and `severity` columns). CVSS in tenths (9.8 is 98), so
@@ -390,6 +390,115 @@ scan_line s =
   else
     head
 
+-- ---------------------------------------------------------------- tallies, metrics, the status
+
+-- One scan as one line of scans.jsonl (schema 1): what the metrics are made
+-- of. `counts` is in BANDS order, findings in force only.
+export data Tally { export sha String, export target String, export host String, export result String, export scan_secs u64, export counts Vec<u64>, export kev u64, export new u64, export at u64 }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export tally_of : &Scanned -> Tally
+tally_of s =
+  in_force = s.marks.iter () |> .filter (\m -> !m.allowlisted) |> .collect : Vec<&Marked>
+  counts = counts_of (&s.marks) |> .into_iter |> .map (\c -> c.1) |> .collect : Vec<u64>
+  Tally { sha = s.sha.clone (), target = s.target.clone (), host = s.host.clone (), result = s.result.clone (), scan_secs = s.scan_secs, counts, kev = count (in_force.iter () |> .filter (\m -> m.kev)), new = count (in_force.iter () |> .filter (\m -> m.new)), at = s.at }
+
+-- A tally as one line of JSON.
+export tally_json : &Tally -> String
+tally_json t =
+  counts = BANDS.iter () |> .zip (t.counts.iter ()) |> .map (\p -> (*p.0, Value::from (*p.1))) |> .collect : Vec<(&str, Value)>
+  v = object (.to_vec ([("schema", Value::from SCAN_SCHEMA), ("sha", Value::from (t.sha.clone ())), ("ref", Value::from (t.target.clone ())), ("host", Value::from (t.host.clone ())), ("result", Value::from (t.result.clone ())), ("scanSeconds", Value::from t.scan_secs), ("counts", object counts), ("kev", Value::from t.kev), ("new", Value::from t.new), ("at", Value::from t.at)]))
+  v.to_string ()
+
+num : &Value -> &str -> u64
+num v key = v.get key |> .and_then (\x -> x.as_u64 ()) |> .unwrap_or 0
+
+txt : &Value -> &str -> String
+txt v key = v.get key |> .and_then (\x -> x.as_str ()) |> .unwrap_or "" |> .to_string
+
+-- A line of scans.jsonl read back; not schema 1, None.
+export tally_of_line : &str -> Option<Tally>
+tally_of_line line =
+  v = serde_json::from_str line |> .ok : Option<Value>
+  v |> .as_ref |> .filter (\v -> schema_one v) |> .map (\v -> tally_in v)
+
+schema_one : &Value -> bool
+schema_one v = v.get "schema" |> .and_then (\s -> s.as_u64 ()) |> .map (\s -> s == SCAN_SCHEMA) |> .unwrap_or false
+
+tally_in : &Value -> Tally
+tally_in v =
+  counts = v.get "counts" |> .cloned |> .unwrap_or_default
+  Tally { sha = txt v "sha", target = txt v "ref", host = txt v "host", result = txt v "result", scan_secs = num v "scanSeconds", counts = BANDS.iter () |> .map (\b -> num (&counts) b) |> .collect, kev = num v "kev", new = num v "new", at = num v "at" }
+
+-- The scan metrics, from the tallies: the latest scan per (host, kind); the
+-- counts from the latest scan that ran. Labels are bounded: host, `main` or
+-- `pr`, a band, a verdict.
+export scan_metrics : &[Tally] -> String
+scan_metrics tallies =
+  mut latest = BTreeMap::new () : BTreeMap<(String, &'static str), Tally>
+  mut ran = BTreeMap::new () : BTreeMap<(String, &'static str), Tally>
+  for t in tallies
+    latest.insert ((t.host.clone (), kind_of (&t.target))) (t.clone ())
+    if t.result != "scan-failed"
+      ran.insert ((t.host.clone (), kind_of (&t.target))) (t.clone ())
+  mut out = String::new ()
+  out.push_str "# HELP vci_scan_seconds Seconds the latest CVE scan of the host's toplevel took (sbomnix and vulnxscan).\n# TYPE vci_scan_seconds gauge\n"
+  for kv in &latest
+    out.push_str (&"vci_scan_seconds{host=\"#{kv.0.0}\",ref=\"#{kv.0.1}\"} #{kv.1.scan_secs}\n")
+  out.push_str "# HELP vci_scan_result The latest scan's verdict for the host (1 for the verdict it had).\n# TYPE vci_scan_result gauge\n"
+  for kv in &latest
+    for r in VERDICTS
+      v = if kv.1.result == r
+        1
+      else
+        0
+      out.push_str (&"vci_scan_result{host=\"#{kv.0.0}\",ref=\"#{kv.0.1}\",result=\"#{r}\"} #{v}\n")
+  out.push_str "# HELP vci_cve_findings Findings not allowlisted in the latest scan that ran, by CVSS band.\n# TYPE vci_cve_findings gauge\n"
+  for kv in &ran
+    for p in BANDS.iter () |> .zip (kv.1.counts.iter ())
+      out.push_str (&"vci_cve_findings{host=\"#{kv.0.0}\",ref=\"#{kv.0.1}\",severity=\"#{p.0}\"} #{p.1}\n")
+  out.push_str "# HELP vci_cve_kev Findings not allowlisted that are in CISA's KEV feed, in the latest scan that ran.\n# TYPE vci_cve_kev gauge\n"
+  for kv in &ran
+    out.push_str (&"vci_cve_kev{host=\"#{kv.0.0}\",ref=\"#{kv.0.1}\"} #{kv.1.kev}\n")
+  out.push_str "# HELP vci_cve_new Findings not allowlisted that main's scan of the host does not have, in the latest scan that ran.\n# TYPE vci_cve_new gauge\n"
+  for kv in &ran
+    out.push_str (&"vci_cve_new{host=\"#{kv.0.0}\",ref=\"#{kv.0.1}\"} #{kv.1.new}\n")
+  out
+
+-- The commit status state of a verdict: a failed check is `failure`; a scan
+-- that could not judge is `error`, never `success`.
+export cve_state_of : &str -> &'static str
+cve_state_of result =
+  case result of
+    "pass" -> "success"
+    "fail" -> "failure"
+    _ -> "error"
+
+why_incomplete : &Scanned -> String
+why_incomplete s =
+  mut why = Vec::new () : Vec<&str>
+  if !s.kev_known
+    why.push "KEV feed down"
+  if s.baseline.is_none ()
+    why.push "no scan of main yet"
+  if s.allow_error.is_some ()
+    why.push "allowlist unreadable"
+  why.join ", "
+
+-- The `vci/cve/<host>` status: its state and its text (GitHub keeps 140
+-- characters).
+export cve_status_of : &Scanned -> (&'static str, String)
+cve_status_of s =
+  t = tally_of s
+  crit = t.counts.first () |> .copied |> .unwrap_or 0
+  blocked = s.marks.iter () |> .filter (\m -> blocking m) |> .map (\m -> "#{m.finding.id} (#{m.finding.package})") |> .collect : Vec<String>
+  text = case s.result.as_str () of
+    "fail" -> "#{blocked.len ()} new critical/KEV vs main: #{blocked.join ", "}"
+    "pass" -> "no new critical or KEV CVE vs main · #{crit} critical, #{t.kev} KEV in all (#{took s.scan_secs})"
+    "incomplete" -> "incomplete: #{why_incomplete s} · #{t.new} new, #{crit} critical, #{t.kev} KEV"
+    _ -> "the scan failed after #{took s.scan_secs}"
+  (cve_state_of (&s.result), text.chars () |> .take 140 |> .collect)
+
 -- ---------------------------------------------------------------- tests
 
 #[cfg(test)]
@@ -507,3 +616,40 @@ test "summary.json: counts of findings in force, the blocking ones, and a baseli
   failed = Scanned { result = .to_string "scan-failed", marks = Vec::new (), ...s.clone () }
   assert_eq! \-> baseline_of (&summary_json (&failed)) \-> None
   assert! \-> scan_line (&s) |> .contains "blocking CVE-A (zlib)"
+
+#[cfg(test)]
+scanned_as : &str -> &str -> Vec<Marked> -> Scanned
+scanned_as target result marks = Scanned { sha = "a".repeat 40, target = target.to_string (), host = .to_string "mimir", out = .to_string "/nix/store/x", result = result.to_string (), error = String::new (), scan_secs = 65, kev_known = true, baseline = Some ("b".repeat 40), allow_error = None, marks, at = 7 }
+
+test "a tally survives scans.jsonl; the metrics keep the latest per host and kind, with bounded labels"
+  ms = judged (.to_vec ([finding "CVE-A" "zlib" (Some 98), finding "CVE-B" "glibc" (Some 75)])) (&kev_set (&["CVE-B"])) (&[]) (&keys (&[("CVE-B", "glibc")]))
+  t = tally_of (&scanned_as "pull/12" "fail" ms)
+  assert_eq! \-> (t.counts.clone (), t.kev, t.new) \-> (.to_vec ([1, 1, 0, 0, 0]), 1, 1)
+  line = tally_json (&t)
+  assert! \-> !(line.contains '\n')
+  assert_eq! \-> tally_of_line (&line) \-> Some (t.clone ())
+  assert_eq! \-> tally_of_line "{\"schema\":2}" \-> None
+  failed = Tally { result = .to_string "scan-failed", counts = .to_vec ([0, 0, 0, 0, 0]), scan_secs = 3, ...t.clone () }
+  main = Tally { target = .to_string "main", result = .to_string "pass", ...t.clone () }
+  m = scan_metrics (&[t.clone (), main, failed])
+  assert! \-> m.contains "vci_scan_seconds{host=\"mimir\",ref=\"pr\"} 3\n"
+  assert! \-> m.contains "vci_scan_result{host=\"mimir\",ref=\"pr\",result=\"scan-failed\"} 1\n"
+  assert! \-> m.contains "vci_scan_result{host=\"mimir\",ref=\"main\",result=\"pass\"} 1\n"
+  -- The counts are the latest scan that ran, not the failed one.
+  assert! \-> m.contains "vci_cve_findings{host=\"mimir\",ref=\"pr\",severity=\"critical\"} 1\n"
+  assert! \-> m.contains "vci_cve_kev{host=\"mimir\",ref=\"main\"} 1\n" && m.contains "vci_cve_new{host=\"mimir\",ref=\"pr\"} 1\n"
+  assert! \-> !(m.contains "pull/12") && !(m.contains "CVE-")
+
+test "the vci/cve status: failure names the blocking CVEs, error is never success, 140 characters"
+  ms = judged (.to_vec ([finding "CVE-A" "zlib" (Some 98)])) (&kev_set (&[])) (&[]) (&keys (&[]))
+  (state, text) = cve_status_of (&scanned_as "pull/3" "fail" (ms.clone ()))
+  assert_eq! \-> (state, text) \-> ("failure", .to_string "1 new critical/KEV vs main: CVE-A (zlib)")
+  ok = cve_status_of (&scanned_as "pull/3" "pass" (judged (.to_vec ([finding "CVE-A" "zlib" (Some 98)])) (&kev_set (&[])) (&[]) (&keys (&[("CVE-A", "zlib")]))))
+  assert_eq! \-> ok \-> ("success", .to_string "no new critical or KEV CVE vs main · 1 critical, 0 KEV in all (1m05s)")
+  down = Scanned { kev_known = false, baseline = None, ...scanned_as "pull/3" "incomplete" (Vec::new ()) }
+  assert_eq! \-> cve_status_of (&down) \-> ("error", .to_string "incomplete: KEV feed down, no scan of main yet · 0 new, 0 critical, 0 KEV")
+  assert_eq! \-> (cve_status_of (&scanned_as "main" "scan-failed" (Vec::new ()))).0 \-> "error"
+  many = (0 .. 40) |> .map (\i -> finding (&"CVE-2026-#{i}") "some-long-package-name" (Some 99)) |> .collect : Vec<Finding>
+  long = cve_status_of (&scanned_as "pull/3" "fail" (judged many (&kev_set (&[])) (&[]) (&keys (&[]))))
+  shown = long.1.chars () |> .count
+  assert! \-> shown <= 140

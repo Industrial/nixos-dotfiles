@@ -38,7 +38,7 @@ import crate::report::{Built, Summary, metrics, record_json, record_of}
 import crate::gate::{Limits, available_of, busy_of, load_of}
 import nix_store_core::veval::{Key, Record, file_name, key_of, lock_spec, render, tree_spec}
 import std::collections::BTreeSet
-import crate::scan::{ALLOWLIST_PATH, Allow, Baseline, Finding, Scanned, allowlist_of, baseline_of, findings_of, kev_of, summary_json}
+import crate::scan::{ALLOWLIST_PATH, Allow, Baseline, Finding, Scanned, Tally, allowlist_of, baseline_of, findings_of, kev_of, scan_metrics, summary_json, tally_json, tally_of, tally_of_line}
 
 export class Forge_
   main : &self -> Effect<Option<Target>, VciError, HNil>
@@ -281,7 +281,7 @@ published l pending =
       done_dir = Path::new (&l.state) |> .join "done" |> .to_string_lossy () |> .to_string
       built = names_in (&done_dir)
       commits = u64::try_from (built.len ()) |> .unwrap_or 0
-      text = metrics (&records_in (&l.state)) commits pending (now_secs ())
+      text = "#{metrics (&records_in (&l.state)) commits pending (now_secs ())}#{scan_metrics (&tallies_in (&l.state))}"
       (fs::create_dir_all dir |> .map_err (\e -> Ledger ("creating #{dir}: #{e}")))?
       file = Path::new dir |> .join METRICS_FILE
       write_atomic (&file) (&text) |> .map_err (\e -> Ledger ("#{dir}/#{METRICS_FILE}: #{e}"))
@@ -562,8 +562,23 @@ allow_at s sha =
 export baseline_file : &str -> &str -> std::path::PathBuf
 baseline_file state host = Path::new (&scan_root state) |> .join ("main-#{host}.json")
 
--- summary.json into the commit's directory and, for a main scan that ran,
--- the host's baseline. Never fails the step: a write that failed is logged.
+-- Every scan's tally, from `<state>/scans.jsonl` (the scan metrics).
+export tallies_in : &str -> Vec<Tally>
+tallies_in state =
+  file = Path::new state |> .join "scans.jsonl"
+  text = fs::read_to_string (&file) |> .unwrap_or_default
+  text.lines () |> .filter_map (\l -> tally_of_line l) |> .collect
+
+tallied : &str -> &Scanned -> std::io::Result<()>
+tallied state r =
+  (fs::create_dir_all state)?
+  path = Path::new state |> .join "scans.jsonl"
+  mut file = (fs::OpenOptions::new () |> .create true |> .append true |> .open (&path))?
+  file.write_all ("#{tally_json (&tally_of r)}\n" |> .as_bytes)
+
+-- summary.json into the commit's directory, its tally into scans.jsonl and,
+-- for a main scan that ran, the host's baseline. Never fails the step: a
+-- write that failed is logged.
 saved : LiveScan -> Scanned -> Effect<(), Never, HNil>
 saved s r =
   dir = scan_dir (&s.state) (&r.sha) (&r.host)
@@ -572,6 +587,8 @@ saved s r =
   wrote_summary = fs::create_dir_all (&dir) |> .and_then (\_ -> write_atomic (&file) (&text))
   if wrote_summary is Err e
     eprintln! \-> "vci: scan: writing #{file.display ()}: #{e}"
+  if tallied (&s.state) (&r) is Err e
+    eprintln! \-> "vci: scan: appending to #{s.state}/scans.jsonl: #{e}"
   if r.target == "main" && r.result != "scan-failed"
     base = baseline_file (&s.state) (&r.host)
     if write_atomic (&base) (&text) is Err e
@@ -939,6 +956,12 @@ test "scan files: summary.json per commit, main's baseline, old commits pruned"
   id_effect::testing::run_test (saved (s.clone ()) bad) |> .into_result |> .ok
   again = fs::read_to_string (baseline_file (&state) "mimir") |> .ok |> .and_then (\t -> baseline_of (&t)) |> .map (\b -> b.sha)
   assert_eq! \-> again \-> Some ("a".repeat 40)
+  -- Every scan is tallied, and the metrics file carries the scan metrics.
+  assert_eq! \-> tallies_in (&state) |> .len \-> 3
+  text = dir.join "text" |> .to_string_lossy () |> .to_string
+  published (LiveLedger { state = state.clone (), textfile_dir = Some (text.clone ()) }) 0 |> .expect "publish"
+  prom = fs::read_to_string (Path::new (&text) |> .join METRICS_FILE) |> .unwrap_or_default
+  assert! \-> prom.contains "vci_cve_findings{host=\"mimir\",ref=\"main\",severity=\"critical\"} 1\n" && prom.contains "vci_scan_result{host=\"mimir\",ref=\"main\",result=\"scan-failed\"} 1\n" && prom.contains "vci_scan_seconds{host=\"mimir\",ref=\"pr\"} 3\n"
   -- Fresh: kept. A week and a minute on: the three commit directories go, the baseline stays.
   root = scan_root (&state)
   assert_eq! \-> pruned_scans (&root) (now_secs ()) \-> 0
