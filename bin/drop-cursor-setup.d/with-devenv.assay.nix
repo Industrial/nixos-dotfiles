@@ -91,8 +91,8 @@ in
     snapshotDropsSessionVars = assay.eq (has "|SSH_[A-Z_]+|" cfg.enterShell) true;
 
     # Template only: the build checks syntax and does not run shellcheck. Exports come from the
-    # target repo's env, and a legitimate value can trip shellcheck — the idclear monorepo's
-    # KUBECONFIG='~/.kube/config-staging' is SC2088 — which would fail the wrapper's build.
+    # target repo's env, and a legitimate value can trip shellcheck — a repo that exports
+    # KUBECONFIG='~/.kube/config-staging' trips SC2088 — which would fail the wrapper's build.
     checkIsSyntaxOnly = assay.eq (has pkgs.stdenv.shellDryRun wrapper.checkPhase) true;
     checkSkipsShellcheck = assay.eq (has "shellcheck" wrapper.checkPhase) false;
   }

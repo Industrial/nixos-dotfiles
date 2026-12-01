@@ -79,10 +79,10 @@
     runtimeInputs = config.packages;
     bashOptions = ["errexit" "pipefail"];
     # Syntax check only. The exports are generated from the repo's env, and a
-    # legitimate value can trip shellcheck: the idclear monorepo exports
-    # KUBECONFIG='~/.kube/config-staging' (SC2088), exactly as devenv shell
-    # does. writeShellApplication's default check runs shellcheck and fails the
-    # build on that.
+    # legitimate value can trip shellcheck: a repo whose env exports
+    # KUBECONFIG='~/.kube/config-staging' (exactly as devenv shell does) is
+    # SC2088. writeShellApplication's default check runs shellcheck and fails
+    # the build on that.
     checkPhase = ''
       runHook preCheck
       ${pkgs.stdenv.shellDryRun} "$target"
