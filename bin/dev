@@ -298,6 +298,10 @@ cmd_check() {
   done
   ((flake_checks)) && plan+=("flake-checks|bin/ci/flake-checks")
   plan+=("bin-dev-selftest|bin/dev.d/test.sh")
+  plan+=(
+    'secret-scan|nix shell nixpkgs#gitleaks -c gitleaks git --log-opts=origin/main..HEAD --redact --no-banner .'
+    'never-tracked|test -z "$(git ls-files -ci --exclude-standard)"'
+  )
 
   local selected=() entry name
   for entry in "${plan[@]}"; do
