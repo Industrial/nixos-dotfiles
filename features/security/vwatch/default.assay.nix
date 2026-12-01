@@ -34,9 +34,9 @@ in
 
     # The STIG it compares with is the one the STIG feature parses.
     vendoredIsTheParsedStig = let
-      name = baseNameOf (toString ../stig/data/Anduril_NixOS_STIG-V1R3.xccdf.xml);
+      parsed = (import ../stig/lib/parse-xccdf.nix).benchmark;
     in
-      assay.eq [(lib.hasSuffix name w.settings.stig.vendored) (lib.hasInfix name (builtins.readFile ../stig/lib/parse-xccdf.nix))] [true true];
+      assay.eq [(builtins.hashFile "sha256" w.settings.stig.vendored) (lib.hasSuffix parsed.sourceFile w.settings.stig.vendored)] [parsed.sourceSha256 true];
     disaDownloads = assay.eq [w.settings.stig.base w.settings.stig.name] ["https://dl.dod.cyber.mil/wp-content/uploads/stigs/zip" "Anduril_NixOS"];
     # OpenSSH against the host's own sshd.
     opensshIsTheHosts = assay.eq w.settings.openssh.pinned cfg.services.openssh.package.version;
