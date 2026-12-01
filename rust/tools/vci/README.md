@@ -155,6 +155,10 @@ The per-host counts for vposture (#347) are `counts` and `kev`.
 | `vci_commits_built_total` | commits built for every host |
 | `vci_pending_commits` | open heads not built yet |
 | `vci_last_build_timestamp_seconds`, `vci_last_step_timestamp_seconds` | liveness |
+| `vci_scan_seconds{host,ref}` | the latest CVE scan (sbomnix + vulnxscan), #345 |
+| `vci_scan_result{host,ref,result}` | 1 for the latest scan's verdict: `pass`, `fail`, `incomplete`, `scan-failed` |
+| `vci_cve_findings{host,ref,severity}` | findings not allowlisted, per band, in the latest scan that ran |
+| `vci_cve_kev{host,ref}`, `vci_cve_new{host,ref}` | of those, in CISA KEV; new against main |
 
 The eval seconds per host, and how often a commit leaves a host's `drv` unchanged, are
 what veval (#243) is decided on.
@@ -170,6 +174,11 @@ never in argv or the environment. The NixOS feature passes the file with systemd
 `LoadCredential` (option `statusTokenFile`, null by default). The intended token is an
 installation token of the vbump GitHub App (#189, #228), which has **Commit statuses:
 Read and write**.
+
+With the CVE scan on (#345), every scanned host also gets `vci/cve/<host>`: `pending`
+while it is scanned, then `success` (no new critical or KEV CVE against main), `failure`
+("1 new critical/KEV vs main: CVE-… (zlib)") or `error` (`incomplete` or `scan-failed`:
+the scan could not judge, never a pass). It is advisory, not a required check (#345).
 
 ### vci-token (GH-247)
 
@@ -208,7 +217,8 @@ from a root-only file through `LoadCredential`, and the token lands in
     dropped;
   - the CVE scan (`scan.vlt`, #345): vulns.csv parsed, the allowlist with its expiry, KEV,
     the verdict (a new critical or KEV fails, allowlisted passes, expired fails, a feed,
-    baseline or allowlist missing is incomplete), summary.json, and whole steps: scanned
+    baseline or allowlist missing is incomplete), summary.json, the scan metrics' bounded
+    labels, the `vci/cve/<host>` status in 140 characters, and whole steps: scanned
     after every build, a scanner or feed that is down never clean, an unbuilt host never
     scanned.
 - `features/nix/vci/test.nix` (`nix build .#checks.x86_64-linux.vci-vm`): a cache node
