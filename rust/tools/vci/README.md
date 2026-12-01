@@ -13,6 +13,7 @@ vci --host NAME [--host NAME...] [--once] [--url URL] [--branch NAME]
     [--state-dir DIR] [--textfile-dir DIR] [--interval DURATION]
     [--status-token-file FILE] [--api URL] [--git PROG] [--curl PROG] [--nix PROG] [--db FILE]
     [--systemctl PROG] [--max-load N] [--min-free-memory SIZE] [--own-host NAME]
+    [--scan-host NAME...] [--sbomnix PROG] [--vulnxscan PROG] [--kev-url URL] [--scan-osv]
 ```
 
 ## One step
@@ -85,6 +86,65 @@ host, or a commit without a `flake.lock`, has no record. Records older than two 
 removed at the start of a step. Nothing here can fail a step: a record that is missing is
 a consumer's miss.
 
+## CVE scan (off by default, #345)
+
+Decided in `docs/adr/0011-sbom-cve-scanner.md`. With `--scan-host NAME` (the feature's
+`scan.enable`, and `scan.hosts` = the fleet's `vdeploy` hosts), a commit vci builds also
+gets a **scan phase**. It runs after every host is built, so it never delays a deploy's
+veval record:
+
+1. **KEV**: CISA's Known Exploited Vulnerabilities feed (`--kev-url`). It is fetched once
+   per commit, retried on the same bounded Schedule as the forge (10 s, 20 s).
+2. **Allowlist**: `common/ci/cve-allowlist.json`, read from the commit being scanned.
+3. For each scanned host that built, one after another:
+   - **sbomnix** writes the CycloneDX SBOM of the toplevel's runtime closure.
+   - **vulnxscan** scans the **store path**: grype on its own SBOM, plus vulnix. Given an
+     SBOM instead, it would drop vulnix and the nixpkgs patch detection. osv.dev is skipped
+     unless `--scan-osv` is given.
+   - Its scratch, and grype's database download, go to `/var/lib/vci/tmp`. The host's /tmp
+     is a 2 GiB tmpfs, and the database is 3.5 GB. The scanners' caches live in
+     `/var/lib/vci/.cache`.
+4. Each finding is one (CVE id, package). It is marked:
+   - **kev**: the CVE is in the feed.
+   - **allowlisted**: an entry names exactly this (CVE id, package) and has not expired.
+     The match is exact, never a pattern. An entry counts through its `expires` day (UTC)
+     and not after it.
+   - **new**: main's latest scan of the same host (`scan/main-<host>.json`) does not
+     have it.
+5. **Verdict**, in this order:
+   - `fail`: some new, not allowlisted finding is in KEV or has CVSS ≥ 9.0.
+   - `incomplete`: something needed is missing (the KEV feed, main's baseline, or a
+     readable allowlist).
+   - `pass`: otherwise.
+   - `scan-failed`: the scanner failed. A feed or scanner that is down is never `pass`.
+   - Existing findings are reported, never blocking.
+
+Files, world-readable, per commit:
+`/var/lib/vci/scan/<sha>/<host>/{sbom.cdx.json,vulns.csv,summary.json}`.
+- `vulns.csv` is vulnxscan's, unfiltered.
+- Commit directories older than 7 days are removed at the start of a step.
+- `scan/main-<host>.json` is the baseline: a copy of main's latest `summary.json` that did
+  not fail.
+
+### summary.json (schema 1)
+
+| field | |
+|---|---|
+| `schema` | `1` |
+| `sha`, `ref`, `host`, `out` | the commit, `main` or `pull/N`, the host, the scanned toplevel |
+| `result` | `pass`, `fail`, `incomplete` or `scan-failed` |
+| `error` | the scanner's last lines when `scan-failed`, else `""` |
+| `scanSeconds`, `at` | how long sbomnix + vulnxscan took; when (Unix seconds) |
+| `kevFeed` | whether the KEV feed was read |
+| `baseline` | main's commit the findings were compared with, or `null` |
+| `allowlistError` | why the allowlist was unusable, or `null` |
+| `counts` | `{critical, high, medium, low, unknown}`: findings not allowlisted, by CVSS (≥ 9.0, ≥ 7.0, ≥ 4.0, > 0, none) |
+| `kev`, `new`, `allowlisted` | counts: not-allowlisted findings in KEV; not-allowlisted findings new against main; allowlisted findings |
+| `blocking` | the findings that made it `fail` |
+| `findings` | every finding: `id`, `package`, `version`, `severity` (CVSS or `null`), `band`, `kev`, `allowlisted`, `new` |
+
+The per-host counts for vposture (#347) are `counts` and `kev`.
+
 ## Metrics
 
 | metric | |
@@ -145,7 +205,12 @@ from a root-only file through `LoadCredential`, and the token lands in
   - a token file never reaching argv;
   - whole steps against a scripted world: main first, then the PR with its diff, one
     host's failure isolated, statuses per host, a forge that is down, a closed PR's roots
-    dropped.
+    dropped;
+  - the CVE scan (`scan.vlt`, #345): vulns.csv parsed, the allowlist with its expiry, KEV,
+    the verdict (a new critical or KEV fails, allowlisted passes, expired fails, a feed,
+    baseline or allowlist missing is incomplete), summary.json, and whole steps: scanned
+    after every build, a scanner or feed that is down never clean, an unbuilt host never
+    scanned.
 - `features/nix/vci/test.nix` (`nix build .#checks.x86_64-linux.vci-vm`): a cache node
   with vcache and a restricted daemon, switched into vci live and out again, against a
   local repository and open-PR list:
@@ -153,4 +218,8 @@ from a root-only file through `LoadCredential`, and the token lands in
   - a client substituting the result with `max-jobs 0` (zero local builds);
   - a same-repository PR built with its diff, and a fork's PR never;
   - one host failing to evaluate without stopping the other;
-  - a closed PR's roots dropped.
+  - a closed PR's roots dropped;
+  - the CVE scan switched in live with stub scanners (an SBOM and a report for the scanned
+    host only, readable by others, scratch under vci's state), a PR adding a critical CVE
+    failing, allowlisted passing, expired failing, the KEV feed down `incomplete`, the
+    scanner down `scan-failed`, and switched out live: built, not scanned.

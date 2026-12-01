@@ -51,6 +51,24 @@ let
   asHost = name: nixos.eval {modules = [./default.nix {networking.hostName = name;}];};
   execOf = c: c.systemd.services.vci.serviceConfig.ExecStart;
   notOwn = nixos.eval {modules = [./default.nix {features.nix.vci.ownHost = null;}];};
+
+  # The CVE scan (#345): off by default; on, the deployed hosts (fleet role `vdeploy`).
+  scanned = nixos.eval {modules = [./default.nix {features.nix.vci.scan.enable = true;}];};
+  scanExec = scanned.systemd.services.vci.serviceConfig.ExecStart;
+  scanHas = s: lib.hasInfix s scanExec;
+  deployed = builtins.filter (h: builtins.elem h fleet.order) (fleet.withRole "vdeploy");
+  pathNames = svc': map (p: p.pname or p.name or "") svc'.path;
+  withOsv = nixos.eval {
+    modules = [
+      ./default.nix
+      {
+        features.nix.vci.scan = {
+          enable = true;
+          osv = true;
+        };
+      }
+    ];
+  };
 in
   assay.suite "nix-vci" {
     # Every fleet host, read from common/fleet.nix, never named here.
@@ -108,4 +126,20 @@ in
     # A busy workstation makes it wait: the switch check needs systemctl; memory floor 10G;
     # the load limit is the CPU count unless one is set.
     waitsForAQuietHost = assay.eq [(has "--systemctl /nix/store/") (has "--min-free-memory 10G") (has "--max-load")] [true true false];
+
+    # The CVE scan (#345, ADR-0011). Off by default: no flag, no scanner on PATH.
+    scanOffByDefault = assay.eq [plain.features.nix.vci.scan.enable (has "--scan-host") (has "--sbomnix") (builtins.elem "grype" (pathNames svc))] [false false false false];
+    # The scanned hosts are the deployed ones, read from common/fleet.nix, never named here.
+    scanHostsAreTheDeployedOnes = assay.eq plain.features.nix.vci.scan.hosts deployed;
+    scanHostsAllDeployed = assay.eq (builtins.all (fleet.hasRole "vdeploy") plain.features.nix.vci.scan.hosts) true;
+    someHostIsScanned = assay.eq (deployed != []) true;
+    passesEachScannedHost = assay.eq (map (h: scanHas "--scan-host ${h}") deployed) (map (_: true) deployed);
+    # Absolute scanners; vulnix, grype and nix on the unit's PATH (vulnxscan and sbomnix run them by name).
+    scannersAbsolute = assay.eq (map (f: scanHas "${f} /nix/store/") ["--sbomnix" "--vulnxscan"]) [true true];
+    scannersOnPath = assay.eq (map (n: builtins.elem n (pathNames scanned.systemd.services.vci)) ["vulnix" "grype" "git"]) [true true true];
+    # CISA's KEV feed; osv.dev off unless asked for.
+    kevFromCisa = assay.eq (scanHas "--kev-url https://www.cisa.gov/") true;
+    osvOffByDefault = assay.eq [(scanHas "--scan-osv") (lib.hasInfix "--scan-osv" withOsv.systemd.services.vci.serviceConfig.ExecStart)] [false true];
+    # The scan changes nothing else about the unit: same user, sandbox and writable paths.
+    scanSameSandbox = assay.eq [scanned.systemd.services.vci.serviceConfig.User scanned.systemd.services.vci.serviceConfig.ProtectSystem (lib.sort lib.lessThan scanned.systemd.services.vci.serviceConfig.ReadWritePaths)] ["vci" "strict" ["/var/lib/prometheus-node-exporter-text" "/var/lib/vci"]];
   }
