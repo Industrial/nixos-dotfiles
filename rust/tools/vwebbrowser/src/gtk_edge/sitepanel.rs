@@ -379,10 +379,29 @@ pub(super) fn data_types(cookies: bool, cache: bool) -> WebsiteDataTypes {
     types
 }
 
+/// The clears ClearBrowsingData makes on each session: (types, seconds
+/// back, 0 for all time). WebKitGTK's soup backend cannot delete cookies
+/// "modified since" a time (it logs "not supported yet" and deletes
+/// none), so cookies always go for all time; everything else keeps `span`.
+pub(super) fn clear_plan(types: WebsiteDataTypes, span: u64) -> Vec<(WebsiteDataTypes, u64)> {
+    let cookies = types & WebsiteDataTypes::COOKIES;
+    let rest = types - WebsiteDataTypes::COOKIES;
+    if span == 0 || cookies.is_empty() {
+        return vec![(types, span)]
+            .into_iter()
+            .filter(|(t, _)| !t.is_empty())
+            .collect();
+    }
+    [(cookies, 0), (rest, span)]
+        .into_iter()
+        .filter(|(t, _)| !t.is_empty())
+        .collect()
+}
+
 /// ClearBrowsingData: `types` changed in the last `span` seconds (0: all
-/// of it) removed from every session; answered with one
-/// BrowsingDataCleared for `tab` (carrying `done`) once all have answered,
-/// with the first error.
+/// of it; cookies always all, `clear_plan`) removed from every session;
+/// answered with one BrowsingDataCleared for `tab` (carrying `done`) once
+/// all have answered, with the first error.
 pub(super) fn clear_span(
     shared: &Rc<Shared>,
     sessions: Vec<NetworkSession>,
@@ -400,7 +419,8 @@ pub(super) fn clear_span(
         .iter()
         .filter_map(|s| s.website_data_manager())
         .collect();
-    if managers.is_empty() || types.is_empty() {
+    let plan = clear_plan(types, span);
+    if managers.is_empty() || plan.is_empty() {
         shared.outbox.emit(UiEvent::BrowsingDataCleared {
             tab,
             done,
@@ -409,13 +429,16 @@ pub(super) fn clear_span(
         return;
     }
     let tally = Rc::new(RefCell::new(Tally {
-        left: managers.len(),
+        left: managers.len() * plan.len(),
         error: None,
         done,
     }));
-    let timespan =
-        glib::TimeSpan::from_seconds(i64::try_from(span).unwrap_or(i64::MAX / 1_000_000));
-    for manager in managers {
+    for (manager, (types, span)) in managers
+        .iter()
+        .flat_map(|m| plan.iter().map(move |p| (m, *p)))
+    {
+        let timespan =
+            glib::TimeSpan::from_seconds(i64::try_from(span).unwrap_or(i64::MAX / 1_000_000));
         // WebKit calls back on this (the GTK) thread; the guard makes the
         // Rc-holding closure Send as the binding asks.
         let guard = glib::thread_guard::ThreadGuard::new((Rc::clone(shared), Rc::clone(&tally)));
@@ -516,6 +539,21 @@ mod tests {
         ));
         assert!(!site.intersects(caches));
         assert_eq!(data_types(true, true), WebsiteDataTypes::ALL);
+    }
+
+    #[test]
+    fn cookies_go_for_all_time_the_rest_keeps_its_range() {
+        let cookies = WebsiteDataTypes::COOKIES;
+        let site = data_types(true, false);
+        assert_eq!(
+            clear_plan(site, 3600),
+            vec![(cookies, 0), (site - cookies, 3600)]
+        );
+        assert_eq!(clear_plan(site, 0), vec![(site, 0)]);
+        let cache = data_types(false, true);
+        assert_eq!(clear_plan(cache, 3600), vec![(cache, 3600)]);
+        assert_eq!(clear_plan(cookies, 60), vec![(cookies, 0)]);
+        assert!(clear_plan(WebsiteDataTypes::empty(), 60).is_empty());
     }
 
     #[test]

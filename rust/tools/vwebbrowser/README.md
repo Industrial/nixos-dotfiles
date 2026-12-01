@@ -881,8 +881,10 @@ hour, today since local midnight, the last 7 days, or everything) and what
 to clear:
 
 - **Browsing history**: the visits from then on (`visits`).
-- **Cookies and site data**: WebKit's cookies, local storage, IndexedDB,
-  service workers, HSTS records and the rest, changed from then on.
+- **Cookies and site data**: WebKit's local storage, IndexedDB, service
+  workers, HSTS records and the rest, changed from then on, and every
+  cookie whatever the range (WebKitGTK cannot delete cookies by age: its
+  soup backend logs "not supported yet" and deletes none).
 - **Cached images and files**: WebKit's memory and disk caches.
 - **The downloads list**: the rows of downloads started from then on that
   are not still running. The downloaded files stay where they are.
@@ -1066,11 +1068,11 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
   nixpkgs builds WebKitGTK without its experimental features, WebRTC among
   them, and turning it on means building WebKitGTK ourselves. It was left
   out of 0.5.0 (gap list #628).
-- **Clear browsing data and permissions.** The time range for remembered
-  permissions goes by when the site's settings last changed, not by when
-  each answer was given; WebKit's cookies and site data go by their own
-  modification times. The list of recently closed tabs (Ctrl+Shift+T) is
-  kept.
+- **Clear browsing data's ranges.** Cookies are cleared for all time
+  whatever the range (WebKitGTK 2.54 cannot delete cookies by age). The
+  range for remembered permissions goes by when the site's settings last
+  changed, not by when each answer was given. The list of recently closed
+  tabs (Ctrl+Shift+T) is kept.
 - **Exceptions across lists.** WebKit applies a list's exceptions to that
   list only, so uBlock Origin's unbreak list cannot lift an EasyList rule,
   and its exceptions without a rule of their own are dropped (above).

@@ -13,7 +13,9 @@
 --   perms     the remembered permissions of the sites whose settings
 --             changed from then on (PERMISSIONS_SQL; the site's other
 --             settings stay)
---   cookies   cookies and site data (storage, service workers, HSTS, ...)
+--   cookies   cookies and site data (storage, service workers, HSTS, ...);
+--             the cookies themselves for all time, whatever the range
+--             (WebKitGTK's soup backend cannot delete them by age)
 --   cache     the memory and disk caches; these two are WebKit's: the edge
 --             clears them on EVERY network session (Default, each
 --             container's, the private one when open), for `span_of` seconds
@@ -288,7 +290,7 @@ rust """
       fields.push(el("button", vec![attr("type", "submit"), attr("autofocus", "autofocus")], vec![text("Clear data")]));
       let target = crate::pages::action_href(PAGE, VERB, Vec::new());
       body.push(el("form", vec![attr("action", crate::pages::href_text(&target)), attr("method", "get"), attr("class", "settings")], fields));
-      body.push(div("meta", vec![text("Bookmarks, settings and the open tabs (pinned ones included) are never touched. The browser keeps no passwords.")]));
+      body.push(div("meta", vec![text("Cookies go for all time whatever the range: WebKitGTK cannot remove them by age. Bookmarks, settings and the open tabs (pinned ones included) are never touched. The browser keeps no passwords.")]));
       crate::pages::document(title_of(done, failed), join(body), None)
   }
 
