@@ -218,6 +218,7 @@
   ./security/apparmor
   ./security/keepassxc
   ./security/pam
+  ./security/sops
   ./security/stig
   ./security/stig/profiles/base-safe.nix
   ./security/stig/profiles/external-evidence.nix
