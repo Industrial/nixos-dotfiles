@@ -1,5 +1,31 @@
-{settings, ...}: {
-  services = {
+# Grafana, with the Prometheus datasource and the dashboards provisioned from Nix.
+#
+# secret_key (#599): Grafana encrypts the secrets it stores in its database with it, and
+# hashes login tokens with it. The literal below is Grafana's own public default, so on a
+# host that turns on `sopsSecretKey` the key comes from sops instead: `grafana-secret-key`
+# in secrets/hosts/<host>.json, decrypted to /run/secrets/grafana-secret-key (grafana,
+# 0400) and read by Grafana through `$__file{}`. Rotating it re-encrypts nothing here: the
+# one datasource is provisioned with no secure fields, and there are no contact points or
+# service accounts. Existing login sessions end.
+{
+  config,
+  lib,
+  settings,
+  ...
+}: let
+  cfg = config.features.monitoring.grafana;
+in {
+  options.features.monitoring.grafana.sopsSecretKey.enable = lib.mkEnableOption ''
+    Grafana's secret_key from sops: `grafana-secret-key` in this host's secrets file,
+    instead of Grafana's public default'';
+
+  config.sops.secrets.grafana-secret-key = lib.mkIf cfg.sopsSecretKey.enable {
+    owner = "grafana";
+    mode = "0400";
+    restartUnits = ["grafana.service"];
+  };
+
+  config.services = {
     grafana = {
       enable = true;
       settings = {
@@ -9,7 +35,10 @@
         };
         security = {
           disable_gravatar = true;
-          secret_key = "SW2YcwTIb9zpOOhoPsMm";
+          secret_key =
+            if cfg.sopsSecretKey.enable
+            then "$__file{${config.sops.secrets.grafana-secret-key.path}}"
+            else "SW2YcwTIb9zpOOhoPsMm";
         };
         server = {
           domain = settings.hostname;
