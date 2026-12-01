@@ -108,6 +108,9 @@ in
     # The dbus monitor behind magic rollback can time out while systemd restarts mid-switch.
     rollbackFeaturesAreOff =
       assay.eq [node.profiles.system.magicRollback node.profiles.system.autoRollback] [false false];
+    # #342: the closure must carry a fleet signature; --no-check-sigs is never passed.
+    legacyRollbackChecksSignatures =
+      assay.eq (map (h: outputs.deploy.nodes.${h}.profiles.system.checkSigs) hosts) (map (_: true) hosts);
 
     stigReportForEveryHost = assay.eq (builtins.attrNames outputs.stigReport) (lib.sort (a: b: a < b) hosts);
     # vposture's declared facts (#347): one document per host, and the tool that scores them.

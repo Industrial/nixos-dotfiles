@@ -349,6 +349,11 @@
         # The dbus monitor can fail if systemd/journald are restarting mid-switch.
         magicRollback = false;
         autoRollback = false;
+        # No --no-check-sigs (#342): the closure is accepted because every fleet host signs
+        # its builds with a key in the target's trusted-public-keys, not because the operator
+        # is a trusted user. Untrusted, the daemon would ignore the flag anyway; this makes the
+        # legacy rollback fail the same way whether or not the operator is still trusted.
+        checkSigs = true;
         path = deployLib.activate.nixos nixosConfigurations.${hostname};
       };
     };
