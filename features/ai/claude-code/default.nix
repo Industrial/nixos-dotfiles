@@ -37,6 +37,12 @@
       # allowlist. Without them, failIfUnavailable refuses to start a sandboxed session.
       bubblewrap
       socat
+
+      # MCP servers the root .mcp.json starts, as Nix binaries instead of `uvx` packages that
+      # resolved a floating version at every session start (claude-setup #7).
+      mcp-server-fetch
+      mcp-server-git
+      mcp-server-time
     ];
   };
 }

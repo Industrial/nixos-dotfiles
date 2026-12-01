@@ -24,6 +24,19 @@ in
     # bridge to the network proxy.
     installsSandboxRuntime = assay.eq (builtins.all installs [pkgs.bubblewrap pkgs.socat]) true;
 
+    # The root .mcp.json starts Nix-installed servers, and only an exact pin may use a package
+    # runner: no @latest, no unversioned npx/bunx/uvx package (claude-setup #7).
+    installsRootMcpServers = assay.eq (builtins.all installs [pkgs.mcp-server-fetch pkgs.mcp-server-git pkgs.mcp-server-time]) true;
+    rootMcpServersArePinned = let
+      servers = builtins.attrValues (builtins.fromJSON (builtins.readFile ./../../../.mcp.json)).mcpServers;
+      runners = ["npx" "bunx" "uvx" "pnpm" "pipx"];
+      args = s: s.args or [];
+      exact = a: builtins.match "(@?[^@]+@[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?)|(.+==[0-9]+(\\.[0-9]+)+)" a != null;
+      pinned = s: !(builtins.elem s.command runners) || builtins.any exact (args s);
+      noLatest = s: !(builtins.any (a: builtins.match ".*@latest" a != null) (args s));
+    in
+      assay.eq (builtins.all (s: pinned s && noLatest s) servers) true;
+
     # Every MCP server .claude/mcp.json declares comes in through the imported features,
     # so enabling claude-code alone is enough for the harness to work.
     importsContext7 = assay.eq (nixos.hasPackage cfg "context7-mcp") true;

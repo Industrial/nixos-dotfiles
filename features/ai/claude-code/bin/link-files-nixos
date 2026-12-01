@@ -29,7 +29,9 @@ echo "features > ai > claude-code > link-files-nixos"
 
 currentDirectoryPath=$(pwd)
 featureDirectoryPath="${currentDirectoryPath}/features/ai/claude-code"
-sourceDirectoryPath="${featureDirectoryPath}/.claude"
+# The payload lives in the .claude-setup submodule (Industrial/claude-setup) since it moved out of
+# this feature; ~/.claude points there.
+sourceDirectoryPath="${currentDirectoryPath}/.claude-setup/.claude"
 targetDirectoryPath="${HOME}/.claude"
 
 # Declarative MCP servers in, mutable Claude state out.
