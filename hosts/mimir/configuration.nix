@@ -36,6 +36,11 @@
   # becomes tom's hashedPasswordFile. mimir uses the perl user manager, so it applies when the
   # account is created; the current /etc/shadow hash stays. Rollback: delete this line.
   features.security.sops.operatorPassword.enable = true;
+  # Store signing (#342, ADR-0007): every local build is signed with mimir-store-1
+  # (nix-store-signing-key from secrets/hosts/mimir.json, root 0400), and paths signed by
+  # any fleet storeKey are trusted. The operator stays trusted for now. Changes nix.conf, so
+  # the switch restarts nix-daemon. Rollback: delete this line.
+  features.hardening.storeSigning.enable = true;
   # vhealth (GH-180): the probes vdeploy decides on (nix-daemon as the vhealth user, sshd,
   # node_exporter, and whatever mimir's features declare).
   features.nix.vhealth.enable = true;
