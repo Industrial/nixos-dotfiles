@@ -1061,7 +1061,8 @@ in
           key("ctrl+m")
           client.wait_until_succeeds(f"grep -q 'tab #1: unmuted' {vwb_log}", timeout=30)
           client.execute(f"grep -h 'tab #1: playing audio' {vwb_log} >&2")
-          close_and_wait("AUDIO-PAGE")
+          # AUDIO-PAGE, or AUDIO-PLAYING when the VM plays it: wmctrl matches a substring.
+          close_and_wait("AUDIO-")
 
       def mouse_click(button: int) -> None:
           client.succeed(as_alice(
