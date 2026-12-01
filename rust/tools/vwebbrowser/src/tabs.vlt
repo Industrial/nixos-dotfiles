@@ -74,10 +74,12 @@ import crate::hints::{Followed, Step}
 -- `closing`: a TryClose is waiting for the page; its watchdog waits on the
 -- Deferred, which is completed once the close settles.
 -- `audio`: its page is playing audio (never unloaded meanwhile).
+-- `muted`: the user muted it (Ctrl+M, the sidebar speaker); kept across
+-- reloads and new views, not across a restart.
 -- `unloaded`: the window freed its view while it was idle; it is pending
 -- too, and its next selection makes a new view first.
 #[derive(Clone)]
-export data TabInfo { export title String, export uri String, export nav NavHandle, export state NavState, export pending bool, export visit Option<u64>, export asks Vec<crate::permissions::Ask>, export collapsed bool, export closing Option<Deferred<(), TabsError>>, export retried bool, export audio bool, export unloaded bool, export container String }
+export data TabInfo { export title String, export uri String, export nav NavHandle, export state NavState, export pending bool, export visit Option<u64>, export asks Vec<crate::permissions::Ask>, export collapsed bool, export closing Option<Deferred<(), TabsError>>, export retried bool, export audio bool, export muted bool, export unloaded bool, export container String }
 
 -- How long a page may take to answer a close (run its beforeunload handler,
 -- or ask the user) before it is taken as hung and closed anyway.
@@ -215,7 +217,7 @@ row_of st id =
   depth = crate::tabtree::depth_of (&st.tree) id |> .unwrap_or 0
   has_children = !(crate::tabtree::children_of (&st.tree) id).is_empty ()
   crashed = matches!(info.state, NavState::Crashed { .. })
-  Some (TabRow { id, depth, title = info.title.clone (), uri = info.uri.clone (), loading = crate::nav::is_loading (&info.state), progress = crate::nav::progress_fraction (&info.state), crashed, has_children, collapsed = info.collapsed && has_children, unloaded = info.pending, container = info.container.clone () })
+  Some (TabRow { id, depth, title = info.title.clone (), uri = info.uri.clone (), loading = crate::nav::is_loading (&info.state), progress = crate::nav::progress_fraction (&info.state), crashed, has_children, collapsed = info.collapsed && has_children, unloaded = info.pending, container = info.container.clone (), audio = info.audio, muted = info.muted })
 
 -- One IdleTick: each tab's count of ticks in the background, and the tabs
 -- due to unload (more than `after` ticks; `after` 0: none, and no counts).
@@ -279,7 +281,7 @@ export opened_in : &State -> Option<TabId> -> String -> String -> NavHandle -> b
 opened_in st parent container uri nav select =
   (tree, id) = placed (&st.tree) parent
   mut tabs = st.tabs.clone ()
-  tabs.insert id (TabInfo { title = String::new (), uri, nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None, retried = false, audio = false, unloaded = false, container = session_key st container })
+  tabs.insert id (TabInfo { title = String::new (), uri, nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None, retried = false, audio = false, muted = false, unloaded = false, container = session_key st container })
   (State { tree, tabs, selected = chosen st.selected id select, ...st.clone () }, id)
 
 -- The selection once `closed` is closed: `after` if it was the selected one.
@@ -324,7 +326,7 @@ export reopened_in : &State -> &ClosedTab -> NavHandle -> (State, TabId)
 reopened_in st gone nav =
   (tree, id) = crate::tabtree::open_at (&st.tree) gone.parent gone.index
   mut tabs = st.tabs.clone ()
-  tabs.insert id (TabInfo { title = gone.title.clone (), uri = gone.uri.clone (), nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None, retried = false, audio = false, unloaded = false, container = gone.container.clone () })
+  tabs.insert id (TabInfo { title = gone.title.clone (), uri = gone.uri.clone (), nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None, retried = false, audio = false, muted = false, unloaded = false, container = gone.container.clone () })
   mut stack = st.closed.clone ()
   stack.truncate (stack.len () |> .saturating_sub 1)
   (State { tree, tabs, selected = Some id, closed = stack, ...st.clone () }, id)
@@ -443,7 +445,7 @@ restored_window st rows select =
     id = row.0
     tab = row.1.0
     load = selected == Some id
-    tabs.insert id (TabInfo { title = tab.title.clone (), uri = tab.url.clone (), nav = row.1.1, state = NavState::Blank, pending = !load, visit = None, asks = Vec::new (), collapsed = tab.collapsed, closing = None, retried = false, audio = false, unloaded = false, container = tab.container.clone () })
+    tabs.insert id (TabInfo { title = tab.title.clone (), uri = tab.url.clone (), nav = row.1.1, state = NavState::Blank, pending = !load, visit = None, asks = Vec::new (), collapsed = tab.collapsed, closing = None, retried = false, audio = false, muted = false, unloaded = false, container = tab.container.clone () })
     cmds.push (UiCmd::OpenTab { id, url = tab.url.clone (), load, container = tab.container.clone () })
     cmds.push (UiCmd::SetAddress id (tab.url.clone ()))
   if selected is Some s
@@ -649,6 +651,7 @@ rust """
           | E::CloseOverdue(t)
           | E::RetryDue(t, _)
           | E::AudioChanged(t, _)
+          | E::MuteToggled(t)
           | E::Unloaded(t)
           | E::UnloadDeclined(t) => Some(*t),
           E::LoadFailed { tab, .. }
@@ -953,10 +956,24 @@ shown st id =
 viewed : TabId -> Option<TabInfo> -> Effect<(), TabsError, TabsEnv>
 viewed id info = case info of
   Some i -> if i.unloaded
-    cmd (UiCmd::OpenTab { id, url = i.uri.clone (), load = false, container = i.container.clone () })
+    new_view id i
   else
     succeed (())
   None -> succeed (())
+
+-- A new view for the unloaded tab `id`, muted again if the tab is.
+new_view : TabId -> TabInfo -> Effect<(), TabsError, TabsEnv>
+new_view id i =
+  effect!
+    ~cmd(UiCmd::OpenTab { id, url: i.uri.clone(), load: false, container: i.container.clone() });
+    ~muted_again(id, i.muted)
+
+muted_again : TabId -> bool -> Effect<(), TabsError, TabsEnv>
+muted_again id muted =
+  if muted
+    cmd (UiCmd::SetMuted { tab = id, muted = true })
+  else
+    succeed (())
 
 woken : State -> TabId -> Effect<State, TabsError, TabsEnv>
 woken st id = case st.tabs.get (&id) |> .cloned of
@@ -987,13 +1004,28 @@ idle_tick =
     ~each_cmd(due.into_iter().map(UiCmd::UnloadTab).collect());
     Flow::Continue
 
--- Whether the tab's page is playing audio (a tab playing is never unloaded).
+-- Whether the tab's page is playing audio (a tab playing is never unloaded;
+-- its sidebar row shows the speaker).
 audio_changed : TabId -> bool -> Effect<Flow, TabsError, TabsEnv>
 audio_changed id playing =
   effect!
     let st = ~now();
     let info = info_of(&st, id)?;
-    ~store(with_info(&st, id, TabInfo { audio: playing, ..info }));
+    ~crate::log::info::<TabsError>(format!("tab #{}: {}", id.id, if playing { "playing audio" } else { "audio stopped" }));
+    ~commit(with_info(&st, id, TabInfo { audio: playing, ..info }));
+    Flow::Continue
+
+-- Ctrl+M or the row's speaker: the tab muted, or unmuted (#631). WebKit
+-- keeps a view's is-muted across its loads; a new view gets it from `viewed`.
+mute_toggled : TabId -> Effect<Flow, TabsError, TabsEnv>
+mute_toggled id =
+  effect!
+    let st = ~now();
+    let info = info_of(&st, id)?;
+    let muted = !info.muted;
+    ~crate::log::info::<TabsError>(format!("tab #{}: {}", id.id, if muted { "muted" } else { "unmuted" }));
+    ~cmd(UiCmd::SetMuted { tab: id, muted });
+    ~commit(with_info(&st, id, TabInfo { muted, ..info }));
     Flow::Continue
 
 -- The window freed the tab's view: the tab keeps its address, title and
@@ -2820,6 +2852,7 @@ handle event = case event of
   UiEvent::RetryDue id uri -> retry_due id uri
   UiEvent::IdleTick -> idle_tick ()
   UiEvent::AudioChanged id playing -> audio_changed id playing
+  UiEvent::MuteToggled id -> mute_toggled id
   UiEvent::Unloaded id -> unloaded id
   UiEvent::UnloadDeclined id -> debug_on ("tab #{id.id}: its page stays loaded (form input, or no answer)")
   UiEvent::UserContentPoll -> (user_content_sent false).map (\_ -> Flow::Continue)
