@@ -42,6 +42,9 @@
   # one activation script per feature. Rollback: delete this line, and the scripts come back.
   features.nixos.vfiles.enable = true;
   features.monitoring.grafana.enable = true;
+  # Grafana's secret_key from sops (#599): `grafana-secret-key` in secrets/hosts/muninn.json,
+  # not Grafana's public default. muninn first, then mimir. Rollback: delete this line.
+  features.monitoring.grafana.sopsSecretKey.enable = true;
   features.monitoring.homepage-dashboard.enable = true;
   features.monitoring.prometheus-exporter.enable = true;
   # vhealth (Voltaic, #437): the probes muninn's features declare (nix-daemon as the vhealth
