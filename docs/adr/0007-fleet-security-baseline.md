@@ -67,12 +67,33 @@ install time. The root-lock interlock above is unchanged.
 
 ### 2. Operator trust stays, behind a signing path
 
-The operator stays in `trusted-users` by default. Two dependencies were traced:
+The operator stays in `trusted-users` by default. Two dependencies were traced at first. The
+full trace for #342 (origin/main `75bf972e`, 2026-12-01):
 
-| Path | Why it needs trust |
-|------|--------------------|
-| deploy-rs (`flake.nix` `mkDeployNode`, `sshUser = "tom"`) | copies the closure with `nix copy --no-check-sigs`. The daemon honours that flag for trusted users only, and paths built on the deploying host are unsigned. |
-| remote builder (`features/fleet/nix-remote-builder-*`, `sshUser = settings.username`) | the daemon refuses to build input-addressed derivations for untrusted users. |
+| Path | Needs trust? | Evidence | Change for `operatorTrusted = false` |
+|------|--------------|----------|--------------------------------------|
+| vpush muninn→drakkar | yes in Trusted mode; a Signed mode exists, not yet VM-tested | `features/nix/vpush/default.nix` (mode selection, key credential); `rust/tools/vpush/src/plan.vlt`; `test.nix` trusts `tom` and asserts mode Trusted | signing on for pushers, their public keys in drakkar's `trusted-public-keys`; a VM variant with an untrusted `tom` asserting mode Signed; the key file must exist before vpush starts |
+| remote builds mimir→drakkar (C++ `build-remote`) | yes, and signing does **not** fix it | `features/fleet/nix-remote-builder-client.nix` (`sshUser` = operator), `nix-remote-builder-server.nix`, `hosts/mimir/configuration.nix`. `build-remote` sends `BuildDerivation`, which the daemon refuses for input-addressed derivations from an untrusted user (nix `daemon.cc`) | vbuild on mimir, or a trusted forced-command `nix.sshServe` user on the builder |
+| vbuild (drakkar, muninn hook) | passes `dont_check_sigs`, which is dropped for an untrusted caller; the build step is `BuildPathsWithResults`, probably fine | `rust/tools/vbuild/src/copier.vlt`, `worker_copy.vlt`, `hook.vlt`; `vm-test.nix` logs in as root | inputs must be signed; a VM test with an untrusted `tom` |
+| deploy-rs `--legacy` (the one rollback) | yes | `flake.nix` `mkDeployNode` (`sshUser = "tom"`); `bin/fleet` | the closure signed by a key in the target's `trusted-public-keys` |
+| vdeploy, vci, vhealth | no | `features/nix/vdeploy/default.nix`, `vci/default.nix`, `vhealth/default.nix` (root or their own users) | nothing |
+| vfetch serve, vdaemon-proxy | no | `features/nix/vfetch/default.nix`, `vdaemon-proxy/default.nix` | nothing (ad hoc `vfetch --trusted-key` keys stop working for the operator) |
+| interactive use, `bin/with-devenv`, `--accept-flake-config` | mostly no | `flake.nix` `nixConfig` duplicates `features/nixos/default.nix` | nothing breaks; restricted settings are ignored for an untrusted user. `devenv.yaml` carried a wrong "nix-community" key (fixed separately) |
+| vcache `cacheKey` | no, but it amplifies: vcache re-signs everything in drakkar's store, including unsigned pushes from a trusted operator | `features/nix/vcache/default.nix`, `client.nix` | keep `cacheKey` separate from `storeSigning.publicKeys` |
+
+Measured on muninn as the operator (non-root): Nix 2.35.6, `nix store info` reports
+`Trusted: 1`; `trusted-users = root root tom`, `require-sigs = true`.
+
+A missing `secret-key-files` path makes **every local build fail**, not go unsigned: the
+daemon reads the key file when it signs a path, with no fallback. The key must be on the
+host before `storeSigning.enable` is set.
+
+Risks, ranked: (1) a missing key file breaks every local build, vdeploy's own toplevel
+included; (2) mimir's remote builds break on an untrusted builder; (3) the cache amplifies
+trust; (4) old unsigned paths would need a root `nix store sign --all`; (5) no VM test
+covered an untrusted operator; (6) a trusted `nix.sshServe` user keeps a root-equivalence,
+only narrower; (7) the stray devenv key; (8) deploy-rs `--legacy` runs with
+`interactiveSudo = false`.
 
 Removing the trust without replacing it breaks every deploy. The replacement is store-path
 signing, which ships OFF:
