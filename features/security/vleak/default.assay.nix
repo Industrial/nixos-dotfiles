@@ -20,7 +20,7 @@ in
   assay.suite "security-vleak" {
     startsAtBoot = assay.eq svc.wantedBy ["multi-user.target"];
     storePass = assay.eq [(has " scan ") (has "--state /var/lib/vleak/state.sqlite") (has "--db /nix/var/nix/db/db.sqlite")] [true true true];
-    budgeted = assay.eq [(has "--budget 16G") (has "--jobs 2") (has "--max-file 16M") (has "--interval 10m")] [true true true true];
+    budgeted = assay.eq [(has "--budget 64G") (has "--jobs 2") (has "--max-file 16M") (has "--interval 5m")] [true true true true];
     exports = assay.eq [(has "--textfile-dir /var/lib/prometheus-node-exporter-text") (has "--report /var/lib/prometheus-node-exporter-text/vleak.json")] [true true];
     allowlistFromTheRepository = assay.eq (has "-vleak-allowlist.json") true;
 

@@ -62,12 +62,12 @@ in {
     };
     interval = mkOption {
       type = types.strMatching "[0-9]+[smhd]?";
-      default = "10m";
+      default = "5m";
       description = "Time between the end of one pass and the start of the next.";
     };
     budget = mkOption {
       type = types.strMatching "[0-9]+[KMGT]?";
-      default = "16G";
+      default = "64G";
       description = "narSize scanned per pass at most (always at least one path), so a pass stays short; the first pass over a full store is spread over many.";
     };
     jobs = mkOption {
