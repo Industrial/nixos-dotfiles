@@ -53,6 +53,10 @@
 
   vciScans = lib.attrByPath ["features" "nix" "vci" "scan" "enable"] false config;
 
+  # vaudit's counts-only summary (#403), beside vposture's own files: the STIG card's
+  # audit trail (stig.audit_evidence, stig.audit_lost, …) where vaudit runs.
+  vaudits = lib.attrByPath ["features" "security" "vaudit" "enable"] false config;
+
   # Every other fleet host reads its counts from the scan host's vcache (#673), which
   # serves vci's main-<host>.json over the tailnet: the cache host (common/fleet.nix
   # `isCacheIn`), where vci runs (profiles/base.nix).
@@ -123,7 +127,8 @@ in {
           ]
           ++ lib.optionals ssh.enable ["--ssh-audit" "${pkgs.ssh-audit}/bin/ssh-audit" "--ssh-port" (toString (builtins.head ssh.ports))]
           ++ lib.optionals (cfg.cveSummary != null) ["--cve-summary" cfg.cveSummary]
-          ++ lib.optionals fetched ["--curl" "${pkgs.curl}/bin/curl"]);
+          ++ lib.optionals fetched ["--curl" "${pkgs.curl}/bin/curl"]
+          ++ lib.optionals vaudits ["--audit-summary" "${textfileDir}/vaudit.json"]);
         # A host switched out of vposture exports nothing stale.
         ExecStopPost = "${pkgs.coreutils}/bin/rm -f ${textfileDir}/vposture.prom ${textfileDir}/vposture.json";
         Restart = "always";

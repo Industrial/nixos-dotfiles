@@ -72,7 +72,11 @@ parameters the running kernel did not boot with: the pending-reboot case),
 `ssh_audit.kex_pq_only`, `ssh_audit.no_rsa_host_key`, `ssh_audit.cves`,
 `ssh_audit.failures`, `ssh_audit.version` (from `ssh-audit -j` against the host's own sshd
 over loopback, #350), `cve.critical`, `cve.high`, `cve.kev`, `cve.medium` (vci's
-`summary.json` schema 1, #345), `exposure.unlisted`.
+`summary.json` schema 1, #345), `exposure.unlisted`, and where vaudit runs (#403,
+`--audit-summary`, its `vaudit.json`) the STIG card's audit trail: `stig.audit_evidence`
+(auditd's log read by a pass at most an hour old), `stig.audit_lost` (lower: the kernel's
+lost, backlog and rate-limit messages and gaps today), `stig.audit_failures` and
+`stig.audit_anomalies` (info).
 
 The CVE counts come from vci's scan of main for this host. On the scan host (drakkar) that
 is the file `/var/lib/vci/scan/main-<host>.json`; on every other fleet host it is the same
