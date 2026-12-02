@@ -243,6 +243,15 @@
       url = "github:uBlockOrigin/uAssets";
       flake = false;
     };
+
+    # EasyList and EasyPrivacy, vwebbrowser's ad and tracker lists (#708):
+    # their published branch (gh-pages: the built lists, ~2 MB as a tarball).
+    # Read from flake.lock by rust/tools/vwebbrowser/default.nix, like
+    # vwebbrowser-uassets, and moved by vbump's weekly PR for this input.
+    vwebbrowser-easylist = {
+      url = "github:easylist/easylist/gh-pages";
+      flake = false;
+    };
   };
 
   nixConfig = {
