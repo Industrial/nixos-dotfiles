@@ -63,7 +63,7 @@
 #
 # Error pages and sign-in (src/errorpages.vlt): flaky.html drops the
 # connection until the test creates /var/lib/vwb-up, so its first load shows
-# the failure page ("Can't reach site.test") and Retry loads it. untrusted.test
+# the failure page ("Can't reach site.test") and Retry reloads it. untrusted.test
 # has a self-signed certificate: the TLS page ("Certificate problem: ..."),
 # Proceed loads it (PROCEED-OK), and after a restart it is refused again.
 # internal.html also tries vwb-action:error/proceed. secret.html is behind
