@@ -229,6 +229,7 @@
   ./security/stig/profiles/base-safe.nix
   ./security/stig/profiles/external-evidence.nix
   ./security/stig/profiles/test-host.nix
+  ./security/vaudit
   ./security/veracrypt
   ./security/vfim
   ./security/vwatch
