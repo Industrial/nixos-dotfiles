@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Keep one issue, "vwebbrowser nightly failing", in step with the nightly VM checks
+# (.github/workflows/vwebbrowser-nightly.yml, #709).
+#
+#   RESULT=success            close the issue if it is open, with a comment naming the run;
+#                             when LIVE_SWITCH_RAN=false and the latest failure names
+#                             vwebbrowser-live-switch (weekly), comment and leave it open
+#   RESULT=failure|cancelled  comment on the open issue, or open it (labels `kind: bug`,
+#                             `epic: vwebbrowser`): the run link, each failing check and its
+#                             annotations (the last subtest reached, the driver's error)
+#   anything else (skipped)   nothing
+#
+# Env: GH_TOKEN (the workflow's GITHUB_TOKEN: issues write, actions and checks read), GITHUB_REPOSITORY,
+# GITHUB_SERVER_URL, RUN_ID, RESULT, REF_NAME, SHA, LIVE_SWITCH_RAN (default true). Plain bash, gh and jq (both on the
+# hosted runner); no Nix.
+set -euo pipefail
+
+: "${GH_TOKEN:?}" "${GITHUB_REPOSITORY:?}" "${RUN_ID:?}" "${RESULT:?}"
+REF_NAME="${REF_NAME:-main}"
+SHA="${SHA:-unknown}"
+repo="$GITHUB_REPOSITORY"
+title="vwebbrowser nightly failing"
+run_url="${GITHUB_SERVER_URL:-https://github.com}/${repo}/actions/runs/${RUN_ID}"
+
+# The open issue with exactly this title, if any (search is fuzzy; the title check is not).
+open_issue="$(gh issue list --repo "$repo" --state open --search "\"$title\" in:title" \
+	--json number,title --limit 20 |
+	jq -r --arg t "$title" 'map(select(.title == $t)) | .[0].number // empty')"
+
+case "$RESULT" in
+success)
+	# A night without live-switch (it runs weekly) cannot clear a live-switch failure: when
+	# the issue's latest failure report names it, say so and leave the issue open.
+	last_report=""
+	if [ -n "$open_issue" ] && [ "${LIVE_SWITCH_RAN:-true}" != true ]; then
+		last_report="$(gh api "repos/${repo}/issues/${open_issue}" --jq .body)"$'\n'"$(gh api --paginate \
+			"repos/${repo}/issues/${open_issue}/comments" --jq '.[] | .body | select(startswith("vwebbrowser nightly:"))')"
+		last_report="${last_report##*vwebbrowser nightly:}"
+	fi
+	if [[ "$last_report" == *"\`vwebbrowser-live-switch\`"* ]]; then
+		gh issue comment "$open_issue" --repo "$repo" \
+			--body "The nightly checks are green (${run_url}); live-switch did not run tonight, so this stays open until the weekly run or \`-f live-switch=true\` passes."
+		echo "green without live-switch; #${open_issue} stays open"
+	elif [ -n "$open_issue" ]; then
+		gh issue comment "$open_issue" --repo "$repo" \
+			--body "Green again: ${run_url} (\`${REF_NAME}\` at ${SHA}). Closing."
+		gh issue close "$open_issue" --repo "$repo" --reason completed
+		echo "closed #${open_issue}"
+	else
+		echo "green, no open issue"
+	fi
+	;;
+failure | cancelled)
+	# Each check job that did not succeed, with its failure annotations: the workflow's own
+	# ("last subtest: ...; error: ...") and the runner's (a timeout, a lost runner), less
+	# the generic "Process completed with exit code" one.
+	lines=""
+	while IFS=$'\t' read -r id name conclusion; do
+		[ -n "$id" ] || continue
+		lines+="- \`${name}\`: ${conclusion}"$'\n'
+		while IFS= read -r note; do
+			[ -n "$note" ] || continue
+			lines+="  - $(printf '%s' "$note" | tr -d '`' | cut -c1-500)"$'\n'
+		done < <(gh api "repos/${repo}/check-runs/${id}/annotations" \
+			--jq '.[] | select(.annotation_level == "failure") | select(.message | test("^Process completed with exit code") | not) | .message' ||
+			true)
+	done < <(gh api --paginate "repos/${repo}/actions/runs/${RUN_ID}/jobs" \
+		--jq '.jobs[] | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped") | [.id, .name, .conclusion] | @tsv')
+	[ -n "$lines" ] || lines="- the check jobs did not finish (${RESULT})"$'\n'
+	body="vwebbrowser nightly: ${RESULT} on \`${REF_NAME}\` at ${SHA}.
+
+Run: ${run_url}
+
+${lines}
+Reproduce: \`nix build .#checks.x86_64-linux.<check> -L\` (README, Tests). A green run closes this issue."
+	if [ -n "$open_issue" ]; then
+		gh issue comment "$open_issue" --repo "$repo" --body "$body"
+		echo "commented on #${open_issue}"
+	else
+		gh issue create --repo "$repo" --title "$title" \
+			--label "kind: bug" --label "epic: vwebbrowser" --body "$body"
+	fi
+	;;
+*)
+	echo "result ${RESULT}: nothing to do"
+	;;
+esac
