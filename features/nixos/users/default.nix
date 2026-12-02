@@ -4,16 +4,14 @@
 # membership and sudo, never by logging in as root. The recovery paths for a host whose
 # sudo is broken are in docs/adr/0007-fleet-security-baseline.md, "Recovery".
 #
-# The operator user stays in nix.settings.trusted-users by default, because two fleet paths
-# need it today:
-#   - deploy-rs (flake.nix mkDeployNode) connects as the operator and copies the system
-#     closure with `nix copy --no-check-sigs`. The daemon honours that flag for trusted
-#     users only, and paths built on the deploying host carry no signature.
-#   - the remote builder (features/fleet/nix-remote-builder-*) connects as the operator,
-#     and the daemon refuses to build input-addressed derivations for untrusted users.
-# Taking the operator out of trusted-users without signed store paths breaks both. The
-# off-by-default `features.hardening.storeSigning` below is the way out. The operator turns
-# it on once the signing keys exist on every host; it has to come first.
+# The Nix daemon's trust (#342, ADR-0007): a trusted user is root-equivalent, so muninn,
+# drakkar and mimir sign every local build (`features.hardening.storeSigning`, keys from
+# sops) and do not trust the operator (`operatorTrusted = false`). What used to need the
+# trust now carries signatures: vpush re-signs what it pushes (Signed mode), remote builds
+# go through vbuild, which works against an untrusted builder (Nix's build-remote does
+# not), and the legacy deploy-rs rollback copies signed closures (checkSigs). The option
+# defaults stay `operatorTrusted = true` / signing off, for a host without keys (huginn).
+# Signing has to come before untrusting; an assertion enforces it.
 {
   config,
   lib,
@@ -102,11 +100,11 @@ in {
         Whether the operator user is in `nix.settings.trusted-users`. A trusted user is
         root-equivalent, because it can put unsigned paths in the store that root then runs.
 
-        Defaults to true, because deploy-rs and the remote builder both depend on it (see
-        this file's header). Setting it to false needs `storeSigning.enable`, which an
-        assertion checks. On a host that serves remote builds it also needs the builder
-        clients to stop connecting as the operator (follow-up: `nix.sshServe` in
-        features/fleet).
+        Defaults to true for a host without signing keys; false on muninn, drakkar and mimir
+        (#342). Setting it to false needs `storeSigning.enable`, which an assertion checks.
+        Remote-build clients of such a host use vbuild (features/fleet/vbuild.nix): Nix's
+        build-remote cannot build on a builder that does not trust it. Rollback on a host:
+        `features.hardening.operatorTrusted = lib.mkForce true;`.
       '';
     };
 
