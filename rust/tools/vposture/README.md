@@ -5,7 +5,7 @@ A per-host security scorecard (#347) and exposure inventory (#351), in Voltaic +
 ```
 vposture declared --facts FILE [--host H] [--json] [--now SECS]
 vposture observed --facts FILE [--json] [--textfile-dir DIR [--once] [--interval D]]
-                  [--ssh-audit PROG] [--ssh-port N] [--cve-summary FILE|URL [--curl PROG]] [--root DIR]
+                  [--ssh-audit PROG] [--ssh-port N] [--cve-summary FILE|URL [--curl PROG]] [--leak-report FILE] [--root DIR]
 vposture pin CARD.json...
 vposture gate --baseline FILE --exceptions FILE [--today YYYY-MM-DD] CARD.json...
 ```
@@ -72,7 +72,8 @@ parameters the running kernel did not boot with: the pending-reboot case),
 `ssh_audit.kex_pq_only`, `ssh_audit.no_rsa_host_key`, `ssh_audit.cves`,
 `ssh_audit.failures`, `ssh_audit.version` (from `ssh-audit -j` against the host's own sshd
 over loopback, #350), `cve.critical`, `cve.high`, `cve.kev`, `cve.medium` (vci's
-`summary.json` schema 1, #345), `exposure.unlisted`.
+`summary.json` schema 1, #345), `store.credential_leaks` (lower) and `store.unscanned_paths` (info) from
+vleak's `vleak.json` (#367, `--leak-report`), `exposure.unlisted`.
 
 The CVE counts come from vci's scan of main for this host. On the scan host (drakkar) that
 is the file `/var/lib/vci/scan/main-<host>.json`; on every other fleet host it is the same

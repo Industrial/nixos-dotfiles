@@ -59,6 +59,12 @@ in
     noSshAuditWithoutSshd = assay.eq (lib.hasInfix "--ssh-audit" plain.systemd.services.vposture.serviceConfig.ExecStart) false;
     # No vci scan on this system: no CVE summary to read.
     noCveSummaryWithoutVci = assay.eq (has "--cve-summary") false;
+    # vleak's report (#367) where vleak runs, and nothing to read where it does not.
+    leakReportWithVleak = let
+      features = import ../../../lib/features.nix {inherit lib;};
+      withVleak = nixos.eval {modules = [./default.nix (features.feature ../../security/vleak/default.nix) {features.security.vleak.enable = true;}];};
+    in
+      assay.eq [(has "--leak-report") (lib.hasInfix "--leak-report /var/lib/prometheus-node-exporter-text/vleak.json" withVleak.systemd.services.vposture.serviceConfig.ExecStart)] [false true];
     # The facts are lib/posture.nix's, schema 1, with the allowlist given.
     factsSchemaOne = assay.eq [facts.schema facts.host] [1 cfg.networking.hostName];
     factsCarryTheAllowlist = assay.eq (map (e: e.ports) facts.exposure) [[22 22]];
