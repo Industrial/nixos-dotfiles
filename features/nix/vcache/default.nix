@@ -51,6 +51,13 @@
     if config.features.nix.vci.enable or false
     then "/var/lib/vci/veval"
     else null;
+  # vci's CVE summaries (#345, #673): main's latest per host, served as
+  # /vci/scan/main-<host>.json so each host's vposture reads its own counts. The files are
+  # 0644 under the 0755 /var/lib/vci: readable here, as the veval records are.
+  scanDir =
+    if lib.attrByPath ["features" "nix" "vci" "scan" "enable"] false config
+    then "/var/lib/vci/scan"
+    else null;
 
   # First start: a fresh key. Every start: the public half, to a file and the journal.
   ensureKey = pkgs.writeShellScript "vcache-ensure-key" ''
@@ -113,6 +120,9 @@ in {
       }
       // lib.optionalAttrs (vevalDir != null) {
         VCACHE_VEVAL_DIR = vevalDir;
+      }
+      // lib.optionalAttrs (scanDir != null) {
+        VCACHE_SCAN_DIR = scanDir;
       };
 
     serviceConfig = {

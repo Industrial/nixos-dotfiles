@@ -5,14 +5,23 @@ import nix_store_core::storepath::is_hash_part
 import nix_store_core::veval::is_key_id
 
 -- What a request asks for. `Veval` is a shared evaluation record (GH-243),
--- named by its key id.
+-- named by its key id. `Scan` is vci's latest CVE summary of main for a
+-- fleet host (#673), named by the host.
 export data Route
   = CacheInfo
   | NarInfo String
   | Nar String
   | Veval String
+  | Scan String
   | Missing
   deriving (Debug, Clone, PartialEq)
+
+-- A host name as the fleet spells them: 1 to 63 of [a-z0-9-], not starting
+-- with '-'. Nothing else can name a file.
+export is_host_name : &str -> bool
+is_host_name s =
+  allowed = s.bytes () |> .all (\b -> b.is_ascii_lowercase () || b.is_ascii_digit () || b == b'-')
+  !s.is_empty () && s.len () <= 63 && !s.starts_with '-' && allowed
 
 -- The route for a request target, query string ignored. NARs are served at
 -- `nar/<store hash part>.nar`, the URL every narinfo here points to.
@@ -24,12 +33,15 @@ route target =
   nar = path.strip_prefix "/nar/" |> .and_then (\p -> p.strip_suffix ".nar") |> .filter (\h -> is_hash_part h)
   info = path.strip_prefix "/" |> .and_then (\p -> p.strip_suffix ".narinfo") |> .filter (\h -> is_hash_part h)
   veval = path.strip_prefix "/veval/" |> .and_then (\p -> p.strip_suffix ".veval") |> .filter (\k -> is_key_id k)
+  scan = path.strip_prefix "/vci/scan/main-" |> .and_then (\p -> p.strip_suffix ".json") |> .filter (\h -> is_host_name h)
   if path == "/nix-cache-info"
     CacheInfo
   else if nar is Some h
     Nar (h.to_string ())
   else if veval is Some k
     Veval (k.to_string ())
+  else if scan is Some h
+    Scan (h.to_string ())
   else if info is Some h
     NarInfo (h.to_string ())
   else
@@ -53,6 +65,14 @@ test "a veval record route, by key id only"
   assert_eq! \-> route "/veval/../../var/lib/vcache/secret-key.veval" \-> Missing
   assert_eq! \-> route (&"/veval/#{id.to_uppercase ()}.veval") \-> Missing
   assert_eq! \-> route (&"/veval/#{id}") \-> Missing
+
+test "a scan summary route, by fleet host name only"
+  assert_eq! \-> route "/vci/scan/main-mimir.json" \-> Scan (.to_string "mimir")
+  assert_eq! \-> route "/vci/scan/main-../../etc/passwd.json" \-> Missing
+  assert_eq! \-> route "/vci/scan/main-Mimir.json" \-> Missing
+  assert_eq! \-> route "/vci/scan/main-.json" \-> Missing
+  assert_eq! \-> route "/vci/scan/main--x.json" \-> Missing
+  assert_eq! \-> route "/vci/scan/main-mimir" \-> Missing
 
 test "path traversal is not a route"
   assert_eq! \-> route "/nar/../../etc/passwd.nar" \-> Missing

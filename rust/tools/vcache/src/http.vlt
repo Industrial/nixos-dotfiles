@@ -27,6 +27,7 @@ export data Settings
   , export sign_key_file Option<String>
   , export textfile_dir Option<String>
   , export veval_dir Option<String>
+  , export scan_dir Option<String>
   , export meter Arc<Counters>
   }
   deriving (Clone, Debug)
@@ -103,6 +104,28 @@ veval_page found =
     None -> not_found ()
     Some t -> text "text/plain; charset=utf-8" t
 
+-- vci's CVE summary of main for `host` (#673): `<dir>/main-<host>.json`,
+-- schema 1 (rust/tools/vci/README.md), served as vci wrote it. None (a 404)
+-- without a directory or such a file. Not signed: the counts are reported,
+-- never acted on, and they travel over the tailnet to this host's tailnet
+-- address only, which WireGuard authenticates.
+export scan_text : Option<&str> -> &str -> Option<String>
+scan_text dir host =
+  dir |> .and_then (\d -> std::fs::read_to_string (PathBuf::from d |> .join ("main-#{host}.json")) |> .ok)
+
+export scan_page : Option<String> -> Response
+scan_page found =
+  case found of
+    None -> not_found ()
+    Some t -> text "application/json" t
+
+scan_effect : String -> Effect<Response, StoreError, AppEnv>
+scan_effect host =
+  effect!
+    let settings = ~Settings;
+    let found = scan_text(settings.scan_dir.as_deref(), &host);
+    scan_page(found)
+
 veval_effect : String -> Effect<Response, StoreError, AppEnv>
 veval_effect id =
   effect!
@@ -145,6 +168,7 @@ answer r =
     Route::NarInfo hash -> narinfo_effect hash
     Route::Nar hash -> nar_effect hash
     Route::Veval id -> veval_effect id
+    Route::Scan host -> scan_effect host
     Route::Missing -> succeed (not_found ())
 
 handle : State<AppEnv> -> Uri -> impl std::future::Future<Output = Response> + Send
@@ -172,7 +196,7 @@ sample_info = NarInfo {
 #[cfg(test)]
 test_env : AppEnv
 test_env =
-  settings = Settings { db = String::new (), store_dir = .to_string "/nix/store", priority = 41, sign_key_file = None, textfile_dir = None, veval_dir = None, meter = Arc::new (Counters::default ()) }
+  settings = Settings { db = String::new (), store_dir = .to_string "/nix/store", priority = 41, sign_key_file = None, textfile_dir = None, veval_dir = None, scan_dir = None, meter = Arc::new (Counters::default ()) }
   HCons::new (crate::store::memory (.to_vec ([sample_info ()]))) (HCons::new settings (HCons::new (Signer None) HNil))
 
 -- The status a request's effect answers with, run on the test executor.
@@ -234,6 +258,20 @@ test "a veval record is served signed with the cache's key, and verifies"
   assert_eq! \-> veval_text (&key) None (&id) \-> None
   assert_eq! \-> veval_text (&key) (Some (dir.as_str ())) (&"0".repeat 64) \-> None
   assert_eq! \-> veval_page None |> .status \-> StatusCode::NOT_FOUND
+  std::fs::remove_dir_all (&d) |> .ok
+
+test "a scan summary is served as vci wrote it, and is a 404 without one"
+  d = std::env::temp_dir () |> .join ("vcache-scan-#{std::process::id ()}")
+  std::fs::remove_dir_all (&d) |> .ok
+  std::fs::create_dir_all (&d) |> .ok
+  body = "{\"schema\":1,\"host\":\"mimir\"}"
+  std::fs::write (d.join "main-mimir.json") body |> .ok
+  dir = d.to_string_lossy () |> .to_string
+  assert_eq! \-> scan_text (Some (dir.as_str ())) "mimir" \-> Some (body.to_string ())
+  assert_eq! \-> scan_text (Some (dir.as_str ())) "muninn" \-> None
+  assert_eq! \-> scan_text None "mimir" \-> None
+  assert_eq! \-> scan_page None |> .status \-> StatusCode::NOT_FOUND
+  assert_eq! \-> status_of (Route::Scan (.to_string "mimir")) \-> Some StatusCode::NOT_FOUND
   std::fs::remove_dir_all (&d) |> .ok
 
 test "without a veval directory a record route is a 404"
