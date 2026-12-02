@@ -35,6 +35,16 @@
 -- title and place and is `pending`: `shown` makes it a new view and loads
 -- it, as a restored tab.
 --
+-- History and scroll (#710): the edge sends each tab's WebKit session
+-- state (SessionState: back/forward list, scroll positions, form state;
+-- opaque bytes) when a page finishes loading, when asked (CaptureState,
+-- just before an UnloadTab) and for every tab as the last window closes.
+-- TabInfo.session keeps it (up to STATE_CAP_BYTES) and session_of saves
+-- it; a pending tab that has it is woken by RestoreState instead of a
+-- Navigate, so it comes back with its Back list and where it was
+-- scrolled. Private windows are never saved, so their bytes stay in
+-- memory.
+--
 -- Navigation: each tab runs a NavMachine (nav.vlt) on the ProcessNode
 -- capability. WebKit's load events step it; an Illegal step is logged at
 -- debug and dropped.
@@ -78,8 +88,31 @@ import crate::hints::{Followed, Step}
 -- reloads and new views, not across a restart.
 -- `unloaded`: the window freed its view while it was idle; it is pending
 -- too, and its next selection makes a new view first.
+-- `session`: its back/forward history and scroll positions, as WebKit
+-- last serialized them (SessionState, #710; opaque bytes, at most
+-- STATE_CAP_BYTES): a pending tab that has them restores them instead of
+-- loading its address from scratch, and they are saved with the session.
 #[derive(Clone)]
-export data TabInfo { export title String, export uri String, export nav NavHandle, export state NavState, export pending bool, export visit Option<u64>, export asks Vec<crate::permissions::Ask>, export collapsed bool, export closing Option<Deferred<(), TabsError>>, export retried bool, export audio bool, export muted bool, export unloaded bool, export container String }
+export data TabInfo { export title String, export uri String, export nav NavHandle, export state NavState, export pending bool, export visit Option<u64>, export asks Vec<crate::permissions::Ask>, export collapsed bool, export closing Option<Deferred<(), TabsError>>, export retried bool, export audio bool, export muted bool, export unloaded bool, export container String, export session Option<Vec<u8>> }
+
+-- The most bytes of WebKit session state a tab keeps (#710): more is
+-- dropped, and the tab loads its address from scratch, as before.
+export const STATE_CAP_BYTES : usize = 262144
+
+-- `state` if it is within the cap.
+export kept_state : Vec<u8> -> Option<Vec<u8>>
+kept_state state =
+  if state.len () <= STATE_CAP_BYTES
+    Some state
+  else
+    None
+
+-- How a pending tab loads when it is shown: from its saved history when
+-- it has one (#710), else its address from scratch.
+export load_cmd : TabId -> &TabInfo -> UiCmd
+load_cmd id info = case info.session.clone () of
+  Some state -> UiCmd::RestoreState { tab = id, url = info.uri.clone (), state }
+  None -> UiCmd::Navigate id (info.uri.clone ())
 
 -- How long a page may take to answer a close (run its beforeunload handler,
 -- or ask the user) before it is taken as hung and closed anyway.
@@ -285,7 +318,7 @@ export opened_in : &State -> Option<TabId> -> String -> String -> NavHandle -> b
 opened_in st parent container uri nav select =
   (tree, id) = placed (&st.tree) parent
   mut tabs = st.tabs.clone ()
-  tabs.insert id (TabInfo { title = String::new (), uri, nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None, retried = false, audio = false, muted = false, unloaded = false, container = session_key st container })
+  tabs.insert id (TabInfo { title = String::new (), uri, nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None, retried = false, audio = false, muted = false, unloaded = false, container = session_key st container, session = None })
   (State { tree, tabs, selected = chosen st.selected id select, ...st.clone () }, id)
 
 -- The selection once `closed` is closed: `after` if it was the selected one.
@@ -330,7 +363,7 @@ export reopened_in : &State -> &ClosedTab -> NavHandle -> (State, TabId)
 reopened_in st gone nav =
   (tree, id) = crate::tabtree::open_at (&st.tree) gone.parent gone.index
   mut tabs = st.tabs.clone ()
-  tabs.insert id (TabInfo { title = gone.title.clone (), uri = gone.uri.clone (), nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None, retried = false, audio = false, muted = false, unloaded = false, container = gone.container.clone () })
+  tabs.insert id (TabInfo { title = gone.title.clone (), uri = gone.uri.clone (), nav, state = NavState::Blank, pending = false, visit = None, asks = Vec::new (), collapsed = false, closing = None, retried = false, audio = false, muted = false, unloaded = false, container = gone.container.clone (), session = None })
   mut stack = st.closed.clone ()
   stack.truncate (stack.len () |> .saturating_sub 1)
   (State { tree, tabs, selected = Some id, closed = stack, ...st.clone () }, id)
@@ -396,8 +429,8 @@ parked st = Win { tree = st.tree.clone (), selected = st.selected, private = st.
 
 session_tab : &State -> &Win -> u64 -> TabId -> Option<usize> -> SessionTab
 session_tab st win window id parent = case st.tabs.get (&id) of
-  Some info -> SessionTab { parent, url = info.uri.clone (), title = info.title.clone (), selected = win.selected == Some id, collapsed = info.collapsed && !(crate::tabtree::children_of (&win.tree) id).is_empty (), container = info.container.clone (), window, pinned = crate::tabtree::is_pinned (&win.tree) id }
-  None -> SessionTab { parent, url = String::new (), title = String::new (), selected = false, collapsed = false, container = String::new (), window, pinned = false }
+  Some info -> SessionTab { parent, url = info.uri.clone (), title = info.title.clone (), selected = win.selected == Some id, collapsed = info.collapsed && !(crate::tabtree::children_of (&win.tree) id).is_empty (), container = info.container.clone (), window, pinned = crate::tabtree::is_pinned (&win.tree) id, state = info.session.clone () }
+  None -> SessionTab { parent, url = String::new (), title = String::new (), selected = false, collapsed = false, container = String::new (), window, pinned = false, state = None }
 
 -- `saved` as the State (each saved window's tree rebuilt with fresh ids,
 -- after the last window's, one machine each from `machines`, in row order)
@@ -451,9 +484,15 @@ restored_window st rows select =
     id = row.0
     tab = row.1.0
     load = selected == Some id
-    tabs.insert id (TabInfo { title = tab.title.clone (), uri = tab.url.clone (), nav = row.1.1, state = NavState::Blank, pending = !load, visit = None, asks = Vec::new (), collapsed = tab.collapsed, closing = None, retried = false, audio = false, muted = false, unloaded = false, container = tab.container.clone () })
-    cmds.push (UiCmd::OpenTab { id, url = tab.url.clone (), load, container = tab.container.clone () })
+    tabs.insert id (TabInfo { title = tab.title.clone (), uri = tab.url.clone (), nav = row.1.1, state = NavState::Blank, pending = !load, visit = None, asks = Vec::new (), collapsed = tab.collapsed, closing = None, retried = false, audio = false, muted = false, unloaded = false, container = tab.container.clone (), session = tab.state.clone () })
+    restore = if load
+      tab.state.clone ()
+    else
+      None
+    cmds.push (UiCmd::OpenTab { id, url = tab.url.clone (), load = load && restore.is_none (), container = tab.container.clone () })
     cmds.push (UiCmd::SetAddress id (tab.url.clone ()))
+    if restore is Some state
+      cmds.push (UiCmd::RestoreState { tab = id, url = tab.url.clone (), state })
   if selected is Some s
     cmds.push (UiCmd::Select s)
   (State { tree, tabs, selected, ...st.clone () }, cmds)
@@ -660,7 +699,9 @@ rust """
           | E::MuteToggled(t)
           | E::PinToggled(t)
           | E::Unloaded(t)
-          | E::UnloadDeclined(t) => Some(*t),
+          | E::UnloadDeclined(t)
+          | E::StateRefused(t) => Some(*t),
+          E::SessionState { tab, .. } => Some(*tab),
           E::LoadFailed { tab, .. }
           | E::TlsFailed { tab, .. }
           | E::AuthRequested { tab, .. }
@@ -996,11 +1037,12 @@ wake : State -> TabId -> TabInfo -> Effect<State, TabsError, TabsEnv>
 wake st id info =
   effect!
     ~primed(id, info.uri.clone());
-    ~cmd(UiCmd::Navigate(id, info.uri.clone()));
+    ~cmd(load_cmd(id, &info));
     with_info(&st, id, TabInfo { pending: false, unloaded: false, ..info })
 
 -- IdleTick: the counts move on (idle_step, against the settings now) and
--- each due tab is asked to unload.
+-- each due tab is asked to unload, its history captured first (#710: the
+-- SessionState answer arrives before Unloaded).
 idle_tick : Effect<Flow, TabsError, TabsEnv>
 idle_tick =
   effect!
@@ -1010,7 +1052,7 @@ idle_tick =
     let counts = ~tabs.idle.get::<TabsError, HNil>();
     let (next, due) = idle_step(&st, &counts, settings.unload_after_minutes);
     ~tabs.idle.set::<TabsError, HNil>(next);
-    ~each_cmd(due.into_iter().map(UiCmd::UnloadTab).collect());
+    ~each_cmd(due.into_iter().flat_map(|t| [UiCmd::CaptureState(t), UiCmd::UnloadTab(t)]).collect());
     Flow::Continue
 
 -- Whether the tab's page is playing audio (a tab playing is never unloaded;
@@ -1061,6 +1103,39 @@ unloaded id =
     ~crate::log::info::<TabsError>(format!("tab #{}: unloaded while idle", id.id));
     let next = with_info(&st, id, TabInfo { pending: true, unloaded: true, ..info });
     ~unloaded_in(next, id)
+
+-- SessionState: the tab's history and scroll positions kept, unless over
+-- STATE_CAP_BYTES (then dropped: the tab loads its address from scratch).
+-- Stored, not drawn: the sidebar shows nothing of it.
+state_captured : TabId -> Vec<u8> -> Effect<Flow, TabsError, TabsEnv>
+state_captured id state =
+  effect!
+    let st = ~now();
+    let info = info_of(&st, id)?;
+    let size = state.len();
+    let session = kept_state(state);
+    ~over_cap_noted(id, size, session.is_none());
+    ~store(with_info(&st, id, TabInfo { session, ..info }));
+    Flow::Continue
+
+over_cap_noted : TabId -> usize -> bool -> Effect<(), TabsError, TabsEnv>
+over_cap_noted id size over =
+  if over
+    (debug_on ("tab #{id.id}: its history is #{size} bytes, over the cap; not kept")).map (\_ -> ())
+  else
+    succeed (())
+
+-- StateRefused: WebKit refused the tab's saved history (a WebKit upgrade
+-- may change the format); the edge loaded its address instead, and the
+-- bytes go.
+state_refused : TabId -> Effect<Flow, TabsError, TabsEnv>
+state_refused id =
+  effect!
+    let st = ~now();
+    let info = info_of(&st, id)?;
+    ~crate::log::info::<TabsError>(format!("tab #{}: its saved history could not be restored; loading its address", id.id));
+    ~store(with_info(&st, id, TabInfo { session: None, ..info }));
+    Flow::Continue
 
 unloaded_in : State -> TabId -> Effect<Flow, TabsError, TabsEnv>
 unloaded_in st id =
@@ -3018,6 +3093,8 @@ handle event = case event of
   UiEvent::MuteToggled id -> mute_toggled id
   UiEvent::PinToggled id -> pin_toggled id
   UiEvent::Unloaded id -> unloaded id
+  UiEvent::SessionState { tab, state } -> state_captured tab state
+  UiEvent::StateRefused id -> state_refused id
   UiEvent::UnloadDeclined id -> debug_on ("tab #{id.id}: its page stays loaded (form input, or no answer)")
   UiEvent::UserContentPoll -> (user_content_sent false).map (\_ -> Flow::Continue)
   UiEvent::ReopenClosedRequested -> reopen ()

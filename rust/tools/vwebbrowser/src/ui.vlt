@@ -260,6 +260,12 @@ export data LinkTarget
 --                  process) unless its page holds form input, or the tab
 --                  is selected meanwhile: answered by Unloaded (the view
 --                  is gone; an OpenTab makes the next one) or UnloadDeclined
+--   CaptureState   the tab's back/forward history and scroll positions,
+--                  as WebKit serializes them: answered by SessionState
+--                  (none when the tab has no view)
+--   RestoreState   the tab's view takes `state` (a SessionState's bytes)
+--                  and goes to its current page, `url`; bytes WebKit
+--                  refuses load `url` from scratch and send StateRefused
 --   SetMuted       the tab's web view muted or not (WebKit's is-muted); a
 --                  new view for a muted tab gets it again after its OpenTab
 --   Navigate, Reload, Stop, GoBack, GoForward: the tab's web view
@@ -374,6 +380,8 @@ export data UiCmd
   | TryClose TabId
   | CloseTab TabId
   | UnloadTab TabId
+  | CaptureState TabId
+  | RestoreState { tab TabId, url String, state Vec<u8> }
   | SetMuted { tab TabId, muted bool }
   | Navigate TabId String
   | Reload TabId
@@ -538,6 +546,11 @@ export data UiCmd
 -- Unloading: AudioChanged is whether the tab's page is playing audio now.
 -- Unloaded and UnloadDeclined answer UnloadTab. IdleTick is the Tabs
 -- service's own: its schedule sends one every tabs::IDLE_TICK_SECS.
+-- SessionState (#710) is a tab's back/forward history and scroll
+-- positions, WebKit's serialized session state (opaque bytes): the answer
+-- to CaptureState, and sent unasked when a page finishes loading and for
+-- every tab as the last window closes. StateRefused: WebKit refused a
+-- RestoreState's bytes (the tab loaded its address instead).
 -- MuteToggled: Ctrl+M (the selected tab) or the speaker in a sidebar row
 -- (#631): the tab muted, or unmuted. PinToggled: Ctrl+Shift+K (the
 -- selected tab) or Pin / Unpin in a sidebar row's menu (#634): the tab
@@ -660,6 +673,8 @@ export data UiEvent
   | PinToggled TabId
   | Unloaded TabId
   | UnloadDeclined TabId
+  | SessionState { tab TabId, state Vec<u8> }
+  | StateRefused TabId
   | IdleTick
   | UserContentPoll
   | CosmeticWanted String

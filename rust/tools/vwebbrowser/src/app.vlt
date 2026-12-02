@@ -1139,8 +1139,8 @@ test "the session is saved before the program quits: the whole tree, in one tran
   assert! \-> n >= 3
   -- the last save: the old rows cleared, then one row per tab in sidebar order
   assert_eq! \-> writes[n - 3].0 \-> s crate::session::CLEAR_SQL
-  assert_eq! \-> writes[n - 2].1 \-> .to_vec ([SqlValue::I64 0, SqlValue::Null, SqlValue::Text (s "https://home.example/"), SqlValue::Text (String::new ()), SqlValue::I64 1, SqlValue::I64 0, SqlValue::Text (String::new ()), SqlValue::I64 0, SqlValue::I64 0])
-  assert_eq! \-> writes[n - 1].1 \-> .to_vec ([SqlValue::I64 1, SqlValue::I64 0, SqlValue::Text (s "https://child.example/"), SqlValue::Text (String::new ()), SqlValue::I64 0, SqlValue::I64 0, SqlValue::Text (String::new ()), SqlValue::I64 0, SqlValue::I64 0])
+  assert_eq! \-> writes[n - 2].1 \-> .to_vec ([SqlValue::I64 0, SqlValue::Null, SqlValue::Text (s "https://home.example/"), SqlValue::Text (String::new ()), SqlValue::I64 1, SqlValue::I64 0, SqlValue::Text (String::new ()), SqlValue::I64 0, SqlValue::I64 0, SqlValue::Null])
+  assert_eq! \-> writes[n - 1].1 \-> .to_vec ([SqlValue::I64 1, SqlValue::I64 0, SqlValue::Text (s "https://child.example/"), SqlValue::Text (String::new ()), SqlValue::I64 0, SqlValue::I64 0, SqlValue::Text (String::new ()), SqlValue::I64 0, SqlValue::I64 0, SqlValue::Null])
   assert! \-> r.sql.commits () >= 1
   assert_eq! \-> r.sql.open_transactions () \-> 0
 
@@ -2241,3 +2241,74 @@ test "pinning: a pinned tab survives a restart, first and pinned; a pinned row s
   rows = session_left (&r)
   pins = rows |> .iter |> .map (\t -> t.pinned) |> .collect : Vec<bool>
   assert_eq! \-> pins \-> .to_vec ([true, true, false, false])
+
+-- History and scroll across unload and restart (#710)
+
+#[cfg(test)]
+restore_of : TabId -> &str -> Vec<u8> -> UiCmd
+restore_of id url state = UiCmd::RestoreState { tab = id, url = s url, state }
+
+#[cfg(test)]
+is_restore : &UiCmd -> bool
+is_restore c = case c of
+  UiCmd::RestoreState { .. } -> true
+  _ -> false
+
+test "session state: unloading captures first (CaptureState before UnloadTab); the answer is kept, waking restores it instead of loading the address, and the session saves it (#710)"
+  at = s "https://a.example/"
+  bytes = .to_vec ([1u8, 2, 3])
+  steps = .to_vec ([(150, .to_vec ([UiEvent::SessionState { tab = tab 1, state = bytes.clone () }, UiEvent::Unloaded (tab 1), UiEvent::SelectRequested (tab 1), UiEvent::WindowClosed]))])
+  r = fed_run (unload_after "1" (behind (Vec::new ()))) steps
+  assert_exit_success (&r.exit) (&())
+  capture = first_at (&r) (&(UiCmd::CaptureState (tab 1))) |> .expect "a CaptureState"
+  unload = first_at (&r) (&(UiCmd::UnloadTab (tab 1))) |> .expect "an UnloadTab"
+  assert_eq! \-> unload \-> capture + 1
+  view = r.sent |> .iter |> .rposition (\c -> *c == UiCmd::OpenTab { id = tab 1, url = at.clone (), load = false, container = String::new () }) |> .expect "a new view for the unloaded tab"
+  restore = r.sent |> .iter |> .rposition (\c -> *c == restore_of (tab 1) "https://a.example/" (bytes.clone ())) |> .expect "the restore"
+  assert! \-> unload < view && view < restore
+  assert_eq! \-> count_of (&r) (&(UiCmd::Navigate (tab 1) at)) \-> 0
+  rows = session_left (&r)
+  assert_eq! \-> rows[0].state \-> Some (bytes)
+
+test "session state: bytes over the cap are dropped; the woken tab loads its address from scratch (#710)"
+  at = s "https://a.example/"
+  big = .to_vec (&([0u8; 262145]))
+  assert_eq! \-> big.len () \-> crate::tabs::STATE_CAP_BYTES + 1
+  r = ran (behind (.to_vec ([UiEvent::SessionState { tab = tab 1, state = big }, UiEvent::Unloaded (tab 1), UiEvent::SelectRequested (tab 1), UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::Navigate (tab 1) at))
+  restores = r.sent |> .iter |> .filter (\c -> is_restore c) |> .count
+  assert_eq! \-> restores \-> 0
+  assert_eq! \-> (session_left (&r))[0].state \-> None
+
+#[cfg(test)]
+stated_row : i64 -> &str -> bool -> Vec<u8> -> SqlRow
+stated_row pos url selected state = SqlRow::from_pairs (.to_vec ([("pos", SqlValue::I64 pos), ("parent_pos", SqlValue::Null), ("url", SqlValue::Text (s url)), ("title", SqlValue::Text ("T #{url}")), ("selected", SqlValue::I64 (flag selected)), ("collapsed", SqlValue::I64 0), ("state", SqlValue::Bytes state)]))
+
+test "session state: after a restart the selected tab restores its saved history at once, another when first selected; one without loads its address (#710)"
+  sql = id_effect_sql::TestSqlClient::new ()
+  sql.script_query crate::session::LOAD_SQL (.to_vec ([stated_row 0 "https://a.test/" true (.to_vec ([1u8])), stated_row 1 "https://b.test/" false (.to_vec ([2u8])), saved_row 2 None "https://c.test/" false]))
+  r = ran_on (scenario (.to_vec ([UiEvent::SelectRequested (tab 2), UiEvent::SelectRequested (tab 3), UiEvent::WindowClosed]))) sql
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> opens (&r) \-> .to_vec ([(1, s "https://a.test/", false), (2, s "https://b.test/", false), (3, s "https://c.test/", false)])
+  first = first_at (&r) (&(restore_of (tab 1) "https://a.test/" (.to_vec ([1u8])))) |> .expect "tab 1 restored at start"
+  picked = first_at (&r) (&(UiCmd::Select (tab 2))) |> .expect "tab 2 selected"
+  second = first_at (&r) (&(restore_of (tab 2) "https://b.test/" (.to_vec ([2u8])))) |> .expect "tab 2 restored when selected"
+  assert! \-> first < picked && picked < second
+  assert_eq! \-> navigations (&r) \-> .to_vec ([(3, s "https://c.test/")])
+  -- Saved again with the session (state is the tenth column).
+  rows = executed (&r) crate::session::INSERT_SQL
+  n = rows.len ()
+  saved = rows |> .iter |> .skip (n - 3) |> .map (\p -> p[9].clone ()) |> .collect : Vec<SqlValue>
+  assert_eq! \-> saved \-> .to_vec ([SqlValue::Bytes (.to_vec ([1u8])), SqlValue::Bytes (.to_vec ([2u8])), SqlValue::Null])
+
+test "session state: WebKit refusing the bytes drops them (logged); a private window's state is never saved (#710)"
+  refused = ran (behind (.to_vec ([UiEvent::SessionState { tab = tab 1, state = .to_vec ([7u8]) }, UiEvent::StateRefused (tab 1), UiEvent::WindowClosed])))
+  assert_exit_success (&refused.exit) (&())
+  assert! \-> logged (&refused) "tab #1: its saved history could not be restored"
+  assert_eq! \-> (session_left (&refused))[0].state \-> None
+  private = ran (with_vars (homepage_vars ()) (scenario (.to_vec ([UiEvent::SessionState { tab = tab 1, state = .to_vec ([8u8]) }, UiEvent::NewWindowRequested true, UiEvent::SessionState { tab = tab 2, state = .to_vec ([9u8]) }, UiEvent::WindowClosed]))))
+  assert_exit_success (&private.exit) (&())
+  written = executed (&private) crate::session::INSERT_SQL |> .into_iter |> .map (\p -> p[9].clone ()) |> .collect : Vec<SqlValue>
+  assert! \-> written.contains (&(SqlValue::Bytes (.to_vec ([8u8]))))
+  assert! \-> !(written.contains (&(SqlValue::Bytes (.to_vec ([9u8])))))
