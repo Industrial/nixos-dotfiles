@@ -1,5 +1,10 @@
 name: 'Setup Nix'
 description: 'Install Nix and the GitHub Actions-backed Nix store cache'
+inputs:
+  extra-nix-config:
+    description: 'Lines appended to nix.conf (the nightly VM checks add kvm and nixos-test)'
+    required: false
+    default: ''
 runs:
   using: 'composite'
   steps:
@@ -8,6 +13,7 @@ runs:
       with:
         # Still needed by the bin/ci scripts that use `nix-shell -p` (clamav, deadnix).
         nix_path: nixpkgs=channel:nixos-unstable
+        extra_nix_config: ${{ inputs.extra-nix-config }}
     # Nix store cache. Every path this job builds locally (not ones cache.nixos.org already
     # serves) is pushed to the GitHub Actions cache and offered back to later runs as a
     # substituter, so crates, generated autoload dirs and VM test closures are built once
