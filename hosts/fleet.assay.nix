@@ -137,10 +137,10 @@ in
       });
     # #342 AC: neither the operator nor @wheel is a trusted user, host by host (muninn,
     # drakkar, mimir); huginn is out of scope and keeps the default until it returns.
-    trustedUsersPinned = assay.eq (forAll (c: lib.filter (u: u != "root") c.nix.settings.trusted-users)) (onAll ["tom"]
+    trustedUsersPinned = assay.eq (forAll (c: lib.filter (u: u != "root") c.nix.settings.trusted-users)) (onAll []
       // {
-        muninn = [];
-        drakkar = [];
+        # Out of scope (#342): huginn keeps the default until it returns.
+        huginn = ["tom"];
       });
     noWheelTrustAnywhere = assay.eq (forAll (c: lib.elem "@wheel" c.nix.settings.trusted-users)) (onAll false);
     # Store signing (#342) is turned on host by host: muninn, then drakkar, then mimir.

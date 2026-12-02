@@ -41,6 +41,11 @@
   # any fleet storeKey are trusted. The operator stays trusted for now. Changes nix.conf, so
   # the switch restarts nix-daemon. Rollback: delete this line.
   features.hardening.storeSigning.enable = true;
+  # The operator out of nix.settings.trusted-users (#342, ADR-0007): nothing pushes into
+  # mimir but the legacy rollback, whose closures are signed by fleet keys (checkSigs).
+  # Changes nix.conf, so the switch restarts nix-daemon.
+  # Rollback: features.hardening.operatorTrusted = lib.mkForce true;
+  features.hardening.operatorTrusted = false;
   # vhealth (GH-180): the probes vdeploy decides on (nix-daemon as the vhealth user, sshd,
   # node_exporter, and whatever mimir's features declare).
   features.nix.vhealth.enable = true;
