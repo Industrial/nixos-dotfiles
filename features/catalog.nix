@@ -129,6 +129,7 @@
   ./fleet/remote-access.nix
   ./fleet/remote-desktop-relay.nix
   ./fleet/vbuild.nix
+  ./fleet/vtailnet.nix
 
   # games
   ./games/appimage

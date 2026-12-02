@@ -7,8 +7,8 @@
 // so today's policy lets every fleet node reach every port of every other. That is
 // Tailscale's default policy, reproduced here. Restoring it cannot lock anyone out.
 //
-// Before the first apply, tailscale/apply.sh saves the live policy from the API
-// (.tmp/tailnet/live-<time>.hujson) and refuses to go on without it; that export, once
+// Before the first apply, `vtailnet apply` saves the live policy from the API
+// (~/.local/state/vtailnet/live-<time>.hujson) and refuses to go on without it; that export, once
 // committed, replaces this file as the rollback.
 //
 // Use: paste into the admin console (Access controls, JSON editor), or point the GitOps

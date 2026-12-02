@@ -1,0 +1,31 @@
+-- What every vtailnet module shares: the error type and the Result-to-Effect lift.
+
+import id_effect::{Effect, HNil, fail, succeed}
+
+-- Why vtailnet stopped.
+--   Usage         the command line
+--   Credential    no TS_API_KEY, nor TS_OAUTH_ID and TS_OAUTH_SECRET (before any request)
+--   Api           a request that failed or an answer that was not understood
+--   Changed       Tailscale refused a post: the live policy changed since it was saved (412)
+--   Rejected      Tailscale's validate rejected the policy, or one of its tests failed
+--   Local         a local file (the policy, the facts, the saved rollback) or a command
+--   Lockout       the fleet failed the lockout check before any change: nothing was posted
+--   RolledBack    the check failed after the apply; the saved policy is live again
+--   StillFailing  the check fails even after the rollback: use the admin console
+export errors TailnetError
+  Usage String         "#{0}"
+  Credential String    "#{0}"
+  Api String           "#{0}"
+  Changed String       "#{0}"
+  Rejected String      "#{0}"
+  Local String         "#{0}"
+  Lockout String       "#{0}"
+  RolledBack String    "#{0}"
+  StillFailing String  "#{0}"
+
+-- An effect for a computed result: the planned failure stays typed.
+export lifted : given <A: Send + 'static> Result<A, TailnetError> -> Effect<A, TailnetError, HNil>
+lifted r =
+  case r of
+    Ok a -> succeed a
+    Err e -> fail e

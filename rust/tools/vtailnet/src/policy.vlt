@@ -1,0 +1,187 @@
+-- The pure half of reading what vtailnet is given and what it is answered:
+--
+--   the policy (HuJSON)   its `hosts`: the fleet members and their tailnet addresses
+--   the facts (JSON)      tailscale/facts.nix: roles from common/fleet.nix
+--   tailscale status      which peers are online, and at which addresses
+--   the API               an ETag header, validate's verdict
+--
+-- Nothing here does I/O; every function is tested on literal text.
+
+import serde_json::{Map, Value}
+
+-- The policy without its `//` comment lines: what Tailscale validates, and what
+-- serde_json reads. Only whole-line comments are dropped (render.sh writes no others).
+export strip_comments : &str -> String
+strip_comments text =
+  kept = text.lines () |> .filter (\l -> !(l.trim_start ().starts_with "//")) |> .collect : Vec<&str>
+  kept.join "\n"
+
+-- A fleet member: its name and tailnet addresses (`name` and `name-v6` in `hosts`).
+export data Host
+  { export name String
+  , export ip String
+  , export ip6 Option<String>
+  }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+json_of : &str -> &str -> Result<Value, String>
+json_of what text =
+  serde_json::from_str text |> .map_err (\e -> "#{what}: not JSON: #{e}")
+
+text_in : &Map<String, Value> -> &str -> Option<String>
+text_in m key = m.get key |> .and_then (\x -> x.as_str ()) |> .map (\s -> s.to_string ())
+
+-- The members, sorted by name (as jq's `keys`), from the policy's `hosts`.
+export hosts_of : &str -> Result<Vec<Host>, String>
+hosts_of policy =
+  v = (json_of "the policy" (&strip_comments policy))?
+  table = (v.get "hosts" |> .and_then (\h -> h.as_object ()) |> .ok_or (.to_string "the policy has no hosts table"))?
+  mut names = table.keys () |> .filter (\k -> !(k.ends_with "-v6")) |> .cloned |> .collect : Vec<String>
+  names.sort ()
+  mut out = Vec::new () : Vec<Host>
+  for n in names
+    ip = (text_in table (&n) |> .ok_or ("hosts.#{n} is not an address"))?
+    alias = "#{n}-v6"
+    ip6 = text_in table (&alias)
+    out.push (Host { name = n, ip, ip6 })
+  Ok out
+
+-- The fleet facts the probes need (tailscale/facts.nix, from common/fleet.nix).
+export data Facts
+  { export cache String
+  , export monitoring Vec<String>
+  , export tablets Vec<String>
+  , export nfs_clients Vec<String>
+  , export relay String
+  , export server String
+  , export user String
+  }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+names_in : &Value -> &str -> Result<Vec<String>, String>
+names_in v key =
+  list = (v.get key |> .and_then (\x -> x.as_array ()) |> .ok_or ("facts: #{key} is not a list"))?
+  Ok (list.iter () |> .filter_map (\x -> x.as_str ()) |> .map (\s -> s.to_string ()) |> .collect)
+
+name_in : &Value -> &str -> Result<String, String>
+name_in v key =
+  v.get key |> .and_then (\x -> x.as_str ()) |> .map (\s -> s.to_string ()) |> .ok_or ("facts: #{key} is not a name")
+
+export facts_of : &str -> Result<Facts, String>
+facts_of text =
+  v = (json_of "the facts" text)?
+  Ok (Facts { cache = (name_in (&v) "cache")?, monitoring = (names_in (&v) "monitoring")?, tablets = (names_in (&v) "tablets")?, nfs_clients = (names_in (&v) "nfsClients")?, relay = (name_in (&v) "relay")?, server = (name_in (&v) "server")?, user = (name_in (&v) "user")? })
+
+-- The tailnet addresses of every online peer, from `tailscale status --json`
+-- (which needs no root).
+export online_addresses : &str -> Result<Vec<String>, String>
+online_addresses status =
+  v = (json_of "tailscale status" status)?
+  mut out = Vec::new () : Vec<String>
+  table = v.get "Peer" |> .and_then (\p -> p.as_object ())
+  if table is Some peers
+    for peer in peers.values ()
+      if peer.get "Online" |> .and_then (\o -> o.as_bool ()) |> .unwrap_or false
+        listed = peer.get "TailscaleIPs" |> .and_then (\i -> i.as_array ())
+        if listed is Some ips
+          for ip in ips.iter () |> .filter_map (\i -> i.as_str ())
+            out.push (ip.to_string ())
+  Ok out
+
+-- The ETag of an answer, without quotes (a weak `W/` prefix kept off too).
+export etag_of : &[(String, String)] -> Option<String>
+etag_of headers =
+  found = headers.iter () |> .find (\h -> h.0.eq_ignore_ascii_case "etag") |> .map (\h -> h.1.trim ().to_string ())
+  found |> .map (\t -> t.trim_start_matches "W/" |> .replace "\"" "") |> .filter (\t -> !(t.is_empty ()))
+
+-- validate's answer: an empty object (or no message and no data) means the policy
+-- parsed and every test passed; anything else is the reason it did not.
+export validate_verdict : &str -> Result<(), String>
+validate_verdict body =
+  if body.trim ().is_empty ()
+    return Ok ()
+  v = (json_of "validate's answer" body)?
+  message = v.get "message" |> .and_then (\m -> m.as_str ()) |> .unwrap_or ""
+  rows = v.get "data" |> .and_then (\d -> d.as_array ()) |> .map (\d -> d.len ()) |> .unwrap_or 0
+  if !(message.is_empty ()) || rows > 0
+    Err (serde_json::to_string_pretty (&v) |> .unwrap_or (body.to_string ()))
+  else
+    Ok ()
+
+-- The OAuth client-credentials answer's access token.
+export token_of : &str -> Result<String, String>
+token_of body =
+  v = (json_of "the OAuth answer" body)?
+  v.get "access_token" |> .and_then (\t -> t.as_str ()) |> .filter (\t -> !(t.is_empty ())) |> .map (\t -> t.to_string ()) |> .ok_or (.to_string "the OAuth answer has no access_token")
+
+-- application/x-www-form-urlencoded, for the OAuth token request.
+export form_encoded : &[(&str, &str)] -> String
+form_encoded pairs =
+  parts = pairs.iter () |> .map (\p -> "#{percent p.0}=#{percent p.1}") |> .collect : Vec<String>
+  parts.join "&"
+
+hex_digit : u8 -> char
+hex_digit n = "0123456789ABCDEF".chars () |> .nth (usize::from n) |> .unwrap_or_default
+
+percent : &str -> String
+percent s =
+  mut out = String::new ()
+  for b in s.bytes ()
+    if b.is_ascii_alphanumeric () || "-_.~".as_bytes ().contains (&b)
+      out.push (char::from b)
+    else
+      out.push ("%".chars () |> .next |> .unwrap_or_default)
+      out.push (hex_digit (b / 16))
+      out.push (hex_digit (b % 16))
+  out
+
+#[cfg(test)]
+export const SAMPLE_POLICY : &str = "// a comment\n{\n  \"acls\": [],\n  \"hosts\": {\n    \"mimir\": \"100.0.0.3\",\n    \"mimir-v6\": \"fd7a::3\",\n    \"drakkar\": \"100.0.0.1\",\n    \"drakkar-v6\": \"fd7a::1\",\n    \"muninn\": \"100.0.0.4\"\n  }\n}\n"
+
+test "comment lines are dropped, nothing else"
+  -- Braces in a literal inside assert_eq! are escaped by Voltaic: compare bindings.
+  want = "{\n  \"a\": 1\n}"
+  got = strip_comments "// x\n{\n  // y\n  \"a\": 1\n}"
+  assert! \-> got == want
+
+test "hosts: members sorted, the -v6 aliases folded in"
+  hs = hosts_of SAMPLE_POLICY |> .expect "hosts"
+  names = hs.iter () |> .map (\h -> h.name.clone ()) |> .collect : Vec<String>
+  assert_eq! \-> names \-> .to_vec ([.to_string "drakkar", .to_string "mimir", .to_string "muninn"])
+  assert_eq! \-> hs[0].ip \-> "100.0.0.1"
+  assert_eq! \-> hs[0].ip6 \-> Some (.to_string "fd7a::1")
+  assert_eq! \-> hs[2].ip6 \-> None
+  assert! \-> hosts_of "{}" |> .is_err
+  assert! \-> hosts_of "not json" |> .is_err
+
+test "facts: every field is required"
+  ok = "{\"cache\":\"drakkar\",\"monitoring\":[\"mimir\",\"muninn\"],\"tablets\":[\"huginn\"],\"nfsClients\":[\"drakkar\"],\"relay\":\"mimir\",\"server\":\"mimir\",\"user\":\"tom\"}"
+  f = facts_of ok |> .expect "facts"
+  assert_eq! \-> f.cache \-> "drakkar"
+  assert_eq! \-> f.monitoring \-> .to_vec ([.to_string "mimir", .to_string "muninn"])
+  assert_eq! \-> f.nfs_clients \-> .to_vec ([.to_string "drakkar"])
+  assert! \-> facts_of "{\"cache\":\"drakkar\"}" |> .is_err
+
+test "online peers' addresses only"
+  status = "{\"Self\":{\"TailscaleIPs\":[\"100.0.0.1\"]},\"Peer\":{\"k1\":{\"Online\":true,\"TailscaleIPs\":[\"100.0.0.3\",\"fd7a::3\"]},\"k2\":{\"Online\":false,\"TailscaleIPs\":[\"100.0.0.2\"]}}}"
+  assert_eq! \-> online_addresses status |> .expect "status" \-> .to_vec ([.to_string "100.0.0.3", .to_string "fd7a::3"])
+  assert_eq! \-> online_addresses "{}" |> .expect "no peers" \-> (Vec::new () : Vec<String>)
+
+test "the ETag header, case-insensitive, unquoted"
+  hs = .to_vec ([(.to_string "Content-Type", .to_string "application/hujson"), (.to_string "ETag", .to_string "\"abc123\"")])
+  assert_eq! \-> etag_of (&hs) \-> Some (.to_string "abc123")
+  weak = .to_vec ([(.to_string "etag", .to_string "W/\"x\"")])
+  assert_eq! \-> etag_of (&weak) \-> Some (.to_string "x")
+  assert_eq! \-> etag_of (&Vec::new ()) \-> None
+
+test "validate: empty means OK, a message or data means rejected"
+  assert! \-> validate_verdict "" |> .is_ok
+  assert! \-> validate_verdict "{}" |> .is_ok
+  assert! \-> validate_verdict "{\"message\":\"\",\"data\":[]}" |> .is_ok
+  assert! \-> validate_verdict "{\"message\":\"test(s) failed\",\"data\":[{\"user\":\"x\"}]}" |> .is_err
+  assert! \-> validate_verdict "{\"data\":[{\"errors\":[\"y\"]}]}" |> .is_err
+
+test "the OAuth token and the form"
+  assert_eq! \-> token_of "{\"access_token\":\"t0k\",\"token_type\":\"Bearer\"}" \-> Ok (.to_string "t0k")
+  assert! \-> token_of "{}" |> .is_err
+  assert_eq! \-> form_encoded (&[("client_id", "a b"), ("client_secret", "x&y=z")]) \-> "client_id=a%20b&client_secret=x%26y%3Dz"

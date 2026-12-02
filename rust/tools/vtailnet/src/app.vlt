@@ -1,0 +1,194 @@
+-- The program: the verbs over the live API, the live fleet and the live World.
+--
+-- `main` runs it under id_effect_cli's `run_main` (exit 0, or 1 with the error), on a
+-- fiber of the runtime's executor, so reqwest and the probe children have tokio's
+-- reactor (as rust/tools/vfetch and vagent do).
+
+import std::fs
+import std::os::unix::fs::PermissionsExt
+import std::sync::Arc
+import std::time::{Duration, SystemTime, UNIX_EPOCH}
+import id_effect::{Effect, HNil, Never, effect, fail, sleep, succeed, suspend}
+import crate::api::{ApiService, Saved, connect, credential_of}
+import crate::apply::{LIVE_RETRY, World, WorldService, apply, rollback}
+import crate::check::{Checked, check}
+import crate::cli::{Command, Options, USAGE, Verb, parse_args}
+import crate::common::{TailnetError, lifted}
+import crate::fleet::{FleetService, Live}
+import crate::policy::{Facts, facts_of, hosts_of}
+import crate::probe::{Inventory, line_of, passed}
+
+read_text : &str -> Result<String, TailnetError>
+read_text path = fs::read_to_string path |> .map_err (\e -> TailnetError::Local "reading #{path}: #{e}")
+
+-- The policy's members and the facts, from their files.
+export inventory_of : &str -> &str -> Result<Inventory, TailnetError>
+inventory_of policy facts =
+  if facts.is_empty ()
+    return Err (TailnetError::Usage (.to_string "check and apply need --facts (tailscale/facts.nix as JSON: nix eval --json -f tailscale/facts.nix)"))
+  hosts = (hosts_of (&(read_text policy)?) |> .map_err (\why -> TailnetError::Local why))?
+  f = (facts_of (&(read_text facts)?) |> .map_err (\why -> TailnetError::Local why))?
+  Ok (Inventory { hosts, facts = f })
+
+-- This host's name, as `hostname` gives it.
+self_of : &Options -> String
+self_of o =
+  o.self_name.clone () |> .or (fs::read_to_string "/proc/sys/kernel/hostname" |> .ok |> .map (\h -> h.trim ().to_string ())) |> .unwrap_or_default
+
+-- The live policy and its ETag under the state directory (0700), the files 0600.
+saved_to : &str -> &Saved -> Result<String, TailnetError>
+saved_to dir s =
+  local = \e -> TailnetError::Local "saving the live policy under #{dir}: #{e}"
+  (fs::create_dir_all dir |> .map_err local)?
+  (fs::set_permissions dir (fs::Permissions::from_mode 0o700) |> .map_err local)?
+  stamp = SystemTime::now () |> .duration_since UNIX_EPOCH |> .map (\d -> d.as_millis ()) |> .unwrap_or 0
+  path = "#{dir}/live-#{stamp}.hujson"
+  etag_path = "#{path}.etag"
+  (fs::write (&path) (&s.text) |> .map_err local)?
+  (fs::set_permissions (&path) (fs::Permissions::from_mode 0o600) |> .map_err local)?
+  (fs::write (&etag_path) (&s.etag) |> .map_err local)?
+  (fs::set_permissions (&etag_path) (fs::Permissions::from_mode 0o600) |> .map_err local)?
+  Ok path
+
+-- The lockout check's lines, and its verdict.
+printed : Checked -> bool
+printed c =
+  for h in c.offline.iter ()
+    println! \-> "SKIP #{h}: offline on the tailnet"
+  for o in c.outcomes.iter ()
+    println! \-> "#{line_of o}"
+  passed (&c.outcomes)
+
+-- The live World of an apply.
+export data LiveWorld
+  { state String
+  , settle u64
+  , fleet FleetService
+  , inventory Inventory
+  , self_name String
+  }
+
+instance World LiveWorld
+  save : &self -> Saved -> Effect<String, TailnetError, HNil>
+  save self s =
+    dir = self.state.clone ()
+    suspend (move \-> lifted (saved_to (&dir) (&s)))
+  read : &self -> String -> Effect<String, TailnetError, HNil>
+  read self path = suspend (move \-> lifted (read_text (&path)))
+  check : &self -> Effect<bool, Never, HNil>
+  check self =
+    check (self.fleet.clone ()) (self.inventory.clone ()) (self.self_name.clone ()) None |> .map printed |> .catch (\e -> said_false e)
+  settle : &self -> Effect<(), Never, HNil>
+  settle self =
+    if self.settle == 0
+      succeed (())
+    else
+      sleep (Duration::from_secs self.settle)
+  say : &self -> String -> Effect<(), Never, HNil>
+  say self line =
+    println! \-> "#{line}"
+    succeed (())
+
+said_false : TailnetError -> Effect<bool, Never, HNil>
+said_false e =
+  println! \-> "FAIL the lockout check could not run: #{e}"
+  succeed false
+
+credential_env : Effect<crate::api::Credential, TailnetError, HNil>
+credential_env =
+  suspend (move \-> lifted (credential_of (std::env::var "TS_API_KEY" |> .ok) (std::env::var "TS_OAUTH_ID" |> .ok) (std::env::var "TS_OAUTH_SECRET" |> .ok)))
+
+-- The API for these options, after the credential is found (none: nothing is sent).
+api_for : Options -> Effect<ApiService, TailnetError, HNil>
+api_for o =
+  credential_env () |> .flat_map (move \c -> connect o.api o.tailnet c)
+
+-- No inventory for a rollback: it never runs the check (an empty one, never read).
+nobody : Inventory
+nobody = Inventory { hosts = Vec::new (), facts = Facts { cache = String::new (), monitoring = Vec::new (), tablets = Vec::new (), nfs_clients = Vec::new (), relay = String::new (), server = String::new (), user = String::new () } }
+
+world_for : Options -> bool -> Result<WorldService, TailnetError>
+world_for o checks =
+  mut inv = nobody ()
+  if checks
+    inv := (inventory_of (&o.policy) (&o.facts))?
+  Ok (WorldService (Arc::new (LiveWorld { state = o.state.clone (), settle = o.settle, fleet = FleetService (Arc::new (Live { tailscale = .to_string "tailscale" })), inventory = inv, self_name = self_of (&o) })))
+
+diffed : &str -> &str -> Result<(), TailnetError>
+diffed live policy =
+  status = std::process::Command::new "diff" |> .args ([.to_string "-u", .to_string "--label", .to_string "live", live.to_string (), .to_string "--label", .to_string "policy.hujson", policy.to_string ()].to_vec ()) |> .status ()
+  (status |> .map_err (\e -> TailnetError::Local "diff: #{e}"))?
+  Ok ()
+
+checked_verdict : bool -> Effect<(), TailnetError, HNil>
+checked_verdict ok =
+  if ok
+    succeed (())
+  else
+    fail (TailnetError::Lockout (.to_string "the lockout check failed"))
+
+-- One verb.
+export run : Options -> Effect<(), TailnetError, HNil>
+run o =
+  case o.verb.clone () of
+    Verb::Fetch ->
+      dir = o.state.clone ()
+      api_for o |> .flat_map (\api -> api.0.fetch ()) |> .flat_map (move \s -> lifted (saved_to (&dir) (&s))) |> .map (\path -> println! \-> "#{path}")
+    Verb::Diff ->
+      dir = o.state.clone ()
+      policy = o.policy.clone ()
+      api_for o |> .flat_map (\api -> api.0.fetch ()) |> .flat_map (move \s -> lifted (saved_to (&dir) (&s) |> .and_then (\path -> diffed (&path) (&policy))))
+    Verb::Validate ->
+      policy = o.policy.clone ()
+      api_for o |> .flat_map (move \api -> lifted (read_text (&policy)) |> .flat_map (move \text -> api.0.validate text)) |> .map (\_ -> println! \-> "validate: OK (the policy parses and its tests pass on Tailscale)")
+    Verb::Check only ->
+      fleet = FleetService (Arc::new (Live { tailscale = .to_string "tailscale" }))
+      me = self_of (&o)
+      lifted (inventory_of (&o.policy) (&o.facts)) |> .flat_map (move \inv -> check fleet inv me only) |> .map printed |> .flat_map checked_verdict
+    Verb::Apply -> applied o
+    Verb::Rollback file -> rolled o file
+
+-- The guarded apply: the local files first, then the credential, then the API.
+applied : Options -> Effect<(), TailnetError, HNil>
+applied o =
+  effect!
+    let w = ~lifted(world_for(o.clone(), true));
+    let text = ~lifted(read_text(&o.policy));
+    let api = ~api_for(o.clone());
+    ~apply(api, w, text, LIVE_RETRY);
+    ()
+
+rolled : Options -> String -> Effect<(), TailnetError, HNil>
+rolled o file =
+  effect!
+    let w = ~lifted(world_for(o.clone(), false));
+    let api = ~api_for(o.clone());
+    ~rollback(api, w, file, LIVE_RETRY);
+    ()
+
+-- The program for a parsed command line (or the usage error).
+export program : Result<Command, String> -> Effect<(), TailnetError, HNil>
+program parsed =
+  case parsed of
+    Err why -> fail (TailnetError::Usage "#{why}\n#{USAGE}")
+    Ok (Command::Help) -> succeed (())
+    Ok (Command::Run o) -> run (*o)
+
+-- On a fiber of the runtime's executor (as rust/tools/vagent's app.vlt):
+-- `run_main` polls its root outside the executor's context.
+supervised : Effect<(), TailnetError, HNil> -> Effect<(), TailnetError, HNil>
+supervised eff =
+  effect!
+    let child = ~eff.fork();
+    ~child.join::<HNil>()
+
+-- The process.
+export main_code : std::process::ExitCode
+main_code =
+  args = std::env::args () |> .skip 1 |> .collect : Vec<String>
+  parsed = parse_args (&args)
+  if parsed == Ok (Command::Help)
+    println! \-> "#{USAGE}"
+    std::process::ExitCode::SUCCESS
+  else
+    id_effect_cli::run_main (supervised (program parsed)) HNil (id_effect_cli::RunMainConfig::default ())

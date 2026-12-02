@@ -1,0 +1,129 @@
+-- The one capability the lockout check needs from the host, `Fleet`:
+--
+--   status  `tailscale status --json` (no root needed)
+--   run     a command, its stdin given, its exit and output back, killed when the
+--           time is up: `bash -s` here, or one fresh ssh login to a source host
+--
+-- The live one runs children as tokio futures (`from_async`) under an id_effect
+-- `timeout`, so a source that hangs is killed (`kill_on_drop`) and reported, not waited
+-- for. `Scripted` answers the probe scripts by rule, for tests.
+
+import std::process::Stdio
+import std::sync::Arc
+import std::time::Duration
+import tokio::io::AsyncWriteExt
+import id_effect::{Effect, HNil, fail, from_async, succeed}
+import crate::common::TailnetError
+
+-- A command's end: its exit code (None: a signal) and what it wrote.
+export data Ran
+  { export code Option<i32>
+  , export stdout String
+  , export stderr String
+  }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- Why a command gave no Ran.
+export data NotRun
+  = Spawn String
+  | Timeout
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export class Fleet
+  status : &self -> Effect<String, TailnetError, HNil>
+  run : &self -> Vec<String> -> String -> Duration -> Effect<Ran, NotRun, HNil>
+
+export newtype FleetService = FleetService (export Arc<dyn Fleet + Send + Sync>)
+
+instance Clone FleetService
+  clone : &self -> Self
+  clone self = FleetService (Arc::clone (&self.0))
+
+script_io : async Vec<String> -> String -> Result<Ran, String>
+script_io argv input =
+  program = (argv.first () |> .cloned |> .ok_or (.to_string "an empty command"))?
+  mut cmd = tokio::process::Command::new (&program)
+  cmd.args (argv.iter () |> .skip 1)
+  cmd.stdin (Stdio::piped ())
+  cmd.stdout (Stdio::piped ())
+  cmd.stderr (Stdio::piped ())
+  cmd.kill_on_drop true
+  mut child = (cmd.spawn () |> .map_err (\e -> "#{program}: #{e}"))?
+  mut sink = (child.stdin.take () |> .ok_or (.to_string "no stdin"))?
+  w <- sink.write_all (input.as_bytes ())
+  (w |> .map_err (\e -> "#{program}: writing its stdin: #{e}"))?
+  drop sink
+  o <- child.wait_with_output ()
+  out = (o |> .map_err (\e -> "#{program}: #{e}"))?
+  Ok (Ran { code = out.status.code (), stdout = String::from_utf8_lossy (&out.stdout) |> .into_owned, stderr = String::from_utf8_lossy (&out.stderr) |> .into_owned })
+
+status_io : async String -> Result<String, String>
+status_io program =
+  mut cmd = tokio::process::Command::new (&program)
+  cmd.args ([.to_string "status", .to_string "--json"].to_vec ())
+  cmd.stdin (Stdio::null ())
+  cmd.kill_on_drop true
+  o <- cmd.output ()
+  out = (o |> .map_err (\e -> "tailscale status: #{e}"))?
+  if out.status.success ()
+    Ok (String::from_utf8_lossy (&out.stdout) |> .into_owned)
+  else
+    why = String::from_utf8_lossy (&out.stderr) |> .trim |> .to_string
+    Err "tailscale status: #{out.status}: #{why}"
+
+settled : Option<Ran> -> Effect<Ran, NotRun, HNil>
+settled r =
+  case r of
+    None -> fail NotRun::Timeout
+    Some ran -> succeed ran
+
+-- The live host.
+-- `tailscale`: the program `status` runs.
+export data Live { export tailscale String }
+  deriving (Debug, Clone)
+
+instance Fleet Live
+  status : &self -> Effect<String, TailnetError, HNil>
+  status self =
+    program = self.tailscale.clone ()
+    from_async (move \-> status_io program) |> .map_err (\why -> TailnetError::Local why)
+  run : &self -> Vec<String> -> String -> Duration -> Effect<Ran, NotRun, HNil>
+  run self argv input limit =
+    from_async (move \-> script_io argv input) |> .map_err (\why -> NotRun::Spawn why) |> .timeout limit |> .flat_map settled
+
+-- For tests: `status` as given; a command whose words contain one of `down` ends
+-- like an ssh that could not log in (exit 255, nothing on stdout); otherwise every
+-- probe line `p <i> …` of the script passes, unless it contains one of `failing`.
+export data Scripted
+  { export status_json String
+  , export down Vec<String>
+  , export failing Vec<String>
+  }
+  deriving (Debug, Clone, Default)
+
+verdict_for : &Scripted -> &str -> &'static str
+verdict_for s l =
+  if s.failing.iter () |> .any (\f -> l.contains (f.as_str ()))
+    "FAIL"
+  else
+    "PASS"
+
+export answer : &Scripted -> &[String] -> &str -> Ran
+answer s argv script =
+  line = argv.join " "
+  if s.down.iter () |> .any (\d -> line.contains (d.as_str ()))
+    return Ran { code = Some 255, stdout = String::new (), stderr = .to_string "ssh: connect to host: Connection timed out" }
+  mut out = String::new ()
+  for l in script.lines ()
+    if l.starts_with "p "
+      index = l.split_whitespace () |> .nth 1 |> .unwrap_or ""
+      verdict = verdict_for s l
+      entry = "#{verdict} #{index}\n"
+      out.push_str (&entry)
+  Ran { code = Some 0, stdout = out, stderr = String::new () }
+
+instance Fleet Scripted
+  status : &self -> Effect<String, TailnetError, HNil>
+  status self = succeed (self.status_json.clone ())
+  run : &self -> Vec<String> -> String -> Duration -> Effect<Ran, NotRun, HNil>
+  run self argv input _limit = succeed (answer self (&argv) (&input))

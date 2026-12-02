@@ -1,0 +1,270 @@
+-- The guarded apply and the rollback (#352, #657), in apply.sh's order, stopping at
+-- the first failure:
+--
+--   1. the live policy and its ETag are saved (no saved copy, no apply)
+--   2. Tailscale validates the file and runs its tests
+--   3. the lockout check passes BEFORE the change (a fleet already broken is not the
+--      policy's fault, and must not be blamed on it afterwards)
+--   4. the file is posted with If-Match on the saved ETag: a console edit in between
+--      makes Tailscale refuse instead of overwriting it
+--   5. the post settles, and the lockout check runs AFTER; if it fails, the saved policy
+--      is posted back at once (over the API, the internet: a policy that cuts the
+--      tailnet does not cut the way back), retried on the schedule, and checked again
+--
+-- What the apply needs besides the API is one capability, `World`: save the live policy,
+-- read a saved one, run the lockout check (printing it), wait for a post to settle, and
+-- say a line. The live World is the app's; `Scripted` is the tests'.
+
+import std::sync::{Arc, Mutex}
+import std::time::Duration
+import id_effect::{Effect, HNil, Never, Schedule, effect, fail, succeed}
+import crate::api::{ApiService, Saved}
+import crate::common::{TailnetError, lifted}
+
+export class World
+  save : &self -> Saved -> Effect<String, TailnetError, HNil>
+  read : &self -> String -> Effect<String, TailnetError, HNil>
+  check : &self -> Effect<bool, Never, HNil>
+  settle : &self -> Effect<(), Never, HNil>
+  say : &self -> String -> Effect<(), Never, HNil>
+
+export newtype WorldService = WorldService (export Arc<dyn World + Send + Sync>)
+
+instance Clone WorldService
+  clone : &self -> Self
+  clone self = WorldService (Arc::clone (&self.0))
+
+-- How the rollback post is retried: `every` apart, at most `times` more attempts.
+export data Retry
+  { export every Duration
+  , export times u64
+  }
+  deriving (Debug, Clone, Copy, PartialEq, Eq)
+
+export const LIVE_RETRY : Retry = Retry { every = Duration::from_secs 5, times = 12 }
+
+checked : bool -> TailnetError -> Effect<(), TailnetError, HNil>
+checked ok why =
+  if ok
+    succeed (())
+  else
+    fail why
+
+-- Post `text` over whatever is live now: fetch the current ETag, post with it.
+-- Retried as a whole, so a console edit racing the rollback is retried too.
+export restore : ApiService -> String -> Retry -> Effect<(), TailnetError, HNil>
+restore api text retry =
+  make = move \->
+    a = api.clone ()
+    b = api.clone ()
+    t = text.clone ()
+    a.0.fetch () |> .flat_map (move \now -> b.0.post t now.etag)
+  Effect::retry make (Schedule::spaced retry.every |> .intersect (Schedule::recurs retry.times))
+
+-- After a failed after-check: the saved policy back, settle, check again.
+rolled_back : ApiService -> WorldService -> String -> String -> Retry -> Effect<String, TailnetError, HNil>
+rolled_back api w text backup retry =
+  effect!
+    ~w.0.say(format!("apply: the lockout check FAILED after the apply; rolling back to {backup}"));
+    ~restore(api, text, retry).map_err(|e| TailnetError::StillFailing(format!("could not post the saved policy back ({e}): use the admin console (docs/runbooks/tailnet-policy.md)")));
+    ~w.0.settle();
+    ~w.0.say("lockout check, after the rollback:".to_string());
+    let again = ~w.0.check();
+    ~checked(again, TailnetError::StillFailing("still failing after the rollback: use the admin console (docs/runbooks/tailnet-policy.md)".to_string()));
+    ~fail::<String, TailnetError, HNil>(TailnetError::RolledBack(format!("rolled back; the previous policy ({backup}) is live again")))
+
+-- The guarded apply of `policy`; the path of the saved live policy when it held.
+export apply : ApiService -> WorldService -> String -> Retry -> Effect<String, TailnetError, HNil>
+apply api w policy retry =
+  effect!
+    let saved = ~api.0.fetch();
+    let backup = ~w.0.save(saved.clone());
+    ~w.0.say(format!("rollback saved: {backup}"));
+    ~api.0.validate(policy.clone());
+    ~w.0.say("validate: OK (the policy parses and its tests pass on Tailscale)".to_string());
+    ~w.0.say("lockout check, before:".to_string());
+    let before = ~w.0.check();
+    ~checked(before, TailnetError::Lockout("the fleet fails the lockout check BEFORE any change; nothing was posted. Fix that first.".to_string()));
+    ~api.0.post(policy.clone(), saved.etag.clone());
+    ~w.0.say("applied the policy".to_string());
+    ~w.0.settle();
+    ~w.0.say("lockout check, after:".to_string());
+    let after = ~w.0.check();
+    if after {
+      ~w.0.say(format!("apply: OK. Rollback, if needed later: vtailnet rollback {backup}"));
+      backup
+    } else {
+      ~rolled_back(api.clone(), w.clone(), saved.text.clone(), backup.clone(), retry)
+    }
+
+-- `rollback FILE`: put a saved policy back over whatever is live (saving that first).
+export rollback : ApiService -> WorldService -> String -> Retry -> Effect<String, TailnetError, HNil>
+rollback api w file retry =
+  effect!
+    let text = ~w.0.read(file.clone());
+    let current = ~api.0.fetch();
+    let replaced = ~w.0.save(current);
+    ~restore(api.clone(), text, retry);
+    ~w.0.say(format!("rolled back to {file} (the policy it replaced is saved as {replaced})"));
+    replaced
+
+-- For tests: the checks answer in turn from `checks` (then pass), files live in memory,
+-- and every call is logged.
+export data Scripted
+  { export checks Arc<Mutex<Vec<bool>>>
+  , export log Arc<Mutex<Vec<String>>>
+  , export files Arc<Mutex<Vec<(String, String)>>>
+  }
+  deriving (Clone, Default)
+
+noted : &Arc<Mutex<Vec<String>>> -> String -> ()
+noted log line =
+  if log.lock () is Ok held
+    mut v = held
+    v.push line
+  ()
+
+next_check : &Arc<Mutex<Vec<bool>>> -> bool
+next_check checks =
+  mut answer = true
+  if checks.lock () is Ok held
+    mut v = held
+    if !(v.is_empty ())
+      answer := v.remove 0
+  answer
+
+stored : &Arc<Mutex<Vec<(String, String)>>> -> String -> String -> ()
+stored files path text =
+  if files.lock () is Ok held
+    mut v = held
+    v.push ((path, text))
+  ()
+
+found : &Arc<Mutex<Vec<(String, String)>>> -> &str -> Option<String>
+found files path = files.lock () |> .ok |> .and_then (\v -> v.iter () |> .find (\f -> f.0 == path) |> .map (\f -> f.1.clone ()))
+
+instance World Scripted
+  save : &self -> Saved -> Effect<String, TailnetError, HNil>
+  save self s =
+    path = "/state/live-#{s.etag}.hujson"
+    noted (&self.log) ("save #{path}")
+    stored (&self.files) (path.clone ()) s.text
+    succeed path
+  read : &self -> String -> Effect<String, TailnetError, HNil>
+  read self path =
+    noted (&self.log) ("read #{path}")
+    lifted (found (&self.files) (&path) |> .ok_or (TailnetError::Local "#{path}: no such file"))
+  check : &self -> Effect<bool, Never, HNil>
+  check self =
+    ok = next_check (&self.checks)
+    noted (&self.log) ("check #{ok}")
+    succeed ok
+  settle : &self -> Effect<(), Never, HNil>
+  settle self =
+    noted (&self.log) (.to_string "settle")
+    succeed (())
+  say : &self -> String -> Effect<(), Never, HNil>
+  say self _line = succeed (())
+
+export log_of : &Scripted -> Vec<String>
+log_of s = s.log.lock () |> .map (\v -> v.clone ()) |> .unwrap_or_default
+
+#[cfg(test)]
+import crate::api::{Memory, memory, policy_of}
+#[cfg(test)]
+import crate::api::log_of as api_log
+#[cfg(test)]
+import crate::api::kind_of
+
+#[cfg(test)]
+const NO_WAIT : Retry = Retry { every = Duration::from_millis 0, times = 3 }
+
+#[cfg(test)]
+const NEW : &str = "{\"acls\": [\"new\"]}"
+
+#[cfg(test)]
+world : Vec<bool> -> Scripted
+world checks = Scripted { checks = Arc::new (Mutex::new checks), ...Scripted::default () }
+
+#[cfg(test)]
+applied : Memory -> Scripted -> Result<String, TailnetError>
+applied m w = id_effect::testing::run_test (apply (ApiService (Arc::new m)) (WorldService (Arc::new w)) (NEW.to_string ()) NO_WAIT) |> .into_result |> .map_err (\c -> TailnetError::Api "#{c:?}")
+
+#[cfg(test)]
+failure_kind : Memory -> Scripted -> &'static str
+failure_kind m w =
+  r = id_effect::testing::run_test (apply (ApiService (Arc::new m)) (WorldService (Arc::new w)) (NEW.to_string ()) NO_WAIT) |> .into_result
+  case r of
+    Ok _ -> "ok"
+    Err cause -> cause_kind (cause.fail_option ())
+
+#[cfg(test)]
+cause_kind : Option<TailnetError> -> &'static str
+cause_kind e =
+  case e of
+    Some err -> kind_of (&(Err (err) : Result<(), TailnetError>))
+    None -> "no failure"
+
+test "the happy path: save, validate, check, post with the saved ETag, settle, check"
+  m = memory (.to_string "{\"acls\": [\"old\"]}")
+  w = world (Vec::new ())
+  r = applied (m.clone ()) (w.clone ())
+  assert! \-> r.is_ok ()
+  assert_eq! \-> api_log (&m) \-> [.to_string "fetch", .to_string "validate", .to_string "post v1"].to_vec ()
+  assert_eq! \-> log_of (&w) \-> [.to_string "save /state/live-v1.hujson", .to_string "check true", .to_string "settle", .to_string "check true"].to_vec ()
+  assert_eq! \-> policy_of (&m) \-> NEW
+
+test "a failing check before the change posts nothing"
+  m = memory (.to_string "old")
+  w = world ([false].to_vec ())
+  assert_eq! \-> failure_kind (m.clone ()) (w.clone ()) \-> "lockout"
+  assert! \-> !(api_log (&m) |> .iter |> .any (\l -> l.starts_with "post"))
+  assert_eq! \-> policy_of (&m) \-> "old"
+
+test "a rejected policy is never checked or posted"
+  m = memory (.to_string "old")
+  for st in m.state.lock ().iter_mut ()
+    st.reject := true
+  w = world (Vec::new ())
+  assert_eq! \-> failure_kind (m.clone ()) (w.clone ()) \-> "rejected"
+  assert! \-> !(log_of (&w) |> .iter |> .any (\l -> l.starts_with "check"))
+  assert_eq! \-> policy_of (&m) \-> "old"
+
+test "a console edit since the save makes Tailscale refuse the post"
+  m = memory (.to_string "old")
+  for st in m.state.lock ().iter_mut ()
+    st.edit_on_validate := true
+  w = world (Vec::new ())
+  assert_eq! \-> failure_kind (m.clone ()) (w.clone ()) \-> "changed"
+  assert! \-> policy_of (&m) |> .contains "console"
+  assert_eq! \-> log_of (&w) |> .iter |> .filter (\l -> l.starts_with "check") |> .count \-> 1
+
+test "a failing check after the change posts the saved policy back and checks again"
+  m = memory (.to_string "old")
+  w = world ([true, false, true].to_vec ())
+  assert_eq! \-> failure_kind (m.clone ()) (w.clone ()) \-> "rolled-back"
+  assert_eq! \-> api_log (&m) \-> [.to_string "fetch", .to_string "validate", .to_string "post v1", .to_string "fetch", .to_string "post v2"].to_vec ()
+  assert_eq! \-> policy_of (&m) \-> "old"
+  assert_eq! \-> log_of (&w) |> .iter |> .filter (\l -> l.starts_with "check") |> .count \-> 3
+
+test "the rollback post is retried on the schedule, and a fleet still failing says so"
+  m = memory (.to_string "old")
+  w = world ([true, false, false].to_vec ())
+  assert_eq! \-> failure_kind (m.clone ()) (w.clone ()) \-> "still-failing"
+  assert_eq! \-> policy_of (&m) \-> "old"
+  m2 = memory (.to_string "live")
+  for st in m2.state.lock ().iter_mut ()
+    st.failing_posts := 2
+  restored = id_effect::testing::run_test (restore (ApiService (Arc::new (m2.clone ()))) (.to_string "saved") NO_WAIT) |> .into_result
+  assert! \-> restored.is_ok ()
+  assert_eq! \-> api_log (&m2) |> .iter |> .filter (\l -> l.starts_with "post") |> .count \-> 3
+  assert_eq! \-> policy_of (&m2) \-> "saved"
+
+test "rollback FILE saves what it replaces and posts the file over the current ETag"
+  m = memory (.to_string "now")
+  w = world (Vec::new ())
+  stored (&w.files) (.to_string "/saved.hujson") (.to_string "before")
+  r = id_effect::testing::run_test (rollback (ApiService (Arc::new (m.clone ()))) (WorldService (Arc::new (w.clone ()))) (.to_string "/saved.hujson") NO_WAIT) |> .into_result
+  assert! \-> r.is_ok ()
+  assert_eq! \-> policy_of (&m) \-> "before"
+  assert_eq! \-> api_log (&m) \-> [.to_string "fetch", .to_string "fetch", .to_string "post v1"].to_vec ()

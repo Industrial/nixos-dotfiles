@@ -1,0 +1,375 @@
+-- The Tailscale API as a capability: the live policy file (with its ETag), validate,
+-- and a post that Tailscale refuses unless the ETag still matches (If-Match).
+--
+-- `connect` builds the live one from a credential (an API key, or an OAuth client
+-- exchanged for a token first): id_effect_platform's reqwest client. `Memory` is the
+-- stub the tests apply against: one policy, a version for its ETag, a request log, and
+-- the faults a test asks for (a rejected validate, a console edit in between, failing
+-- posts).
+
+import std::sync::{Arc, Mutex}
+import std::time::Duration
+import id_effect::{Effect, HNil, succeed, suspend}
+import id_effect_platform::error::HttpError
+import id_effect_platform::http::{HttpClientConfig, HttpClientService, HttpRequest, HttpResponse, ReqwestHttpClient, RetryPolicy}
+import crate::common::{TailnetError, lifted}
+import crate::policy::{etag_of, form_encoded, strip_comments, token_of, validate_verdict}
+
+-- The live policy as fetched: its text and the ETag a post must match.
+export data Saved
+  { export text String
+  , export etag String
+  }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export class TailnetApi
+  fetch : &self -> Effect<Saved, TailnetError, HNil>
+  validate : &self -> String -> Effect<(), TailnetError, HNil>
+  post : &self -> String -> String -> Effect<(), TailnetError, HNil>
+
+export newtype ApiService = ApiService (export Arc<dyn TailnetApi + Send + Sync>)
+
+instance Clone ApiService
+  clone : &self -> Self
+  clone self = ApiService (Arc::clone (&self.0))
+
+-- Who vtailnet is to Tailscale: from the environment only, never from argv.
+export data Credential
+  = ApiKey String
+  | OAuth String String
+  deriving (Clone, PartialEq, Eq)
+
+nonempty : Option<String> -> Option<String>
+nonempty v = v |> .filter (\s -> !(s.is_empty ()))
+
+-- TS_API_KEY, or TS_OAUTH_ID and TS_OAUTH_SECRET (an OAuth client with the policy_file scope).
+export credential_of : Option<String> -> Option<String> -> Option<String> -> Result<Credential, TailnetError>
+credential_of key id secret =
+  case (nonempty key, nonempty id, nonempty secret) of
+    (Some k, _, _) -> Ok (Credential::ApiKey k)
+    (None, Some i, Some s) -> Ok (Credential::OAuth i s)
+    _ -> Err (TailnetError::Credential (.to_string "no credential: set TS_API_KEY, or TS_OAUTH_ID and TS_OAUTH_SECRET (an OAuth client with the policy_file scope)"))
+
+export acl_url : &str -> &str -> String
+acl_url base tailnet = "#{base.trim_end_matches '/'}/api/v2/tailnet/#{tailnet}/acl"
+
+authorized : String -> &str -> Vec<(String, String)>
+authorized token content =
+  .to_vec ([(.to_string "Authorization", "Bearer #{token}"), (.to_string "Accept", .to_string content)])
+
+export fetch_request : &str -> &str -> HttpRequest
+fetch_request url token =
+  HttpRequest { headers = authorized (token.to_string ()) "application/hujson", ...HttpRequest::get url }
+
+export validate_request : &str -> &str -> &str -> HttpRequest
+validate_request url token policy =
+  mut hs = authorized (token.to_string ()) "application/json"
+  hs.push ((.to_string "Content-Type", .to_string "application/hujson"))
+  body = strip_comments policy |> .into_bytes
+  HttpRequest { headers = hs, ...HttpRequest::post "#{url}/validate" body }
+
+export post_request : &str -> &str -> &str -> &str -> HttpRequest
+post_request url token policy etag =
+  mut hs = authorized (token.to_string ()) "application/json"
+  hs.push ((.to_string "Content-Type", .to_string "application/hujson"))
+  hs.push ((.to_string "If-Match", "\"#{etag}\""))
+  HttpRequest { headers = hs, ...HttpRequest::post url (policy.as_bytes ().to_vec ()) }
+
+export token_request : &str -> &str -> &str -> HttpRequest
+token_request base id secret =
+  url = "#{base.trim_end_matches '/'}/api/v2/oauth/token"
+  body = form_encoded (&[("client_id", id), ("client_secret", secret)]) |> .into_bytes
+  hs = .to_vec ([(.to_string "Content-Type", .to_string "application/x-www-form-urlencoded")])
+  HttpRequest { headers = hs, ...HttpRequest::post url body }
+
+text_of : &HttpResponse -> String
+text_of r = String::from_utf8_lossy (&r.body) |> .into_owned
+
+refused : &str -> &HttpResponse -> TailnetError
+refused what r =
+  body = text_of r
+  TailnetError::Api "#{what}: HTTP #{r.status}: #{body.trim ()}"
+
+export fetched : HttpResponse -> Result<Saved, TailnetError>
+fetched r =
+  if r.status != 200
+    return Err (refused "reading the live policy" (&r))
+  text = text_of (&r)
+  etag = (etag_of (&r.headers) |> .ok_or (TailnetError::Api (.to_string "the live policy came without an ETag")))?
+  if text.trim ().is_empty ()
+    return Err (TailnetError::Api (.to_string "the live policy is empty"))
+  Ok (Saved { text, etag })
+
+export validated : HttpResponse -> Result<(), TailnetError>
+validated r =
+  if r.status != 200
+    return Err (refused "validate" (&r))
+  validate_verdict (&text_of (&r)) |> .map_err (\why -> TailnetError::Rejected "Tailscale rejected the policy or a test failed:\n#{why}")
+
+export posted : HttpResponse -> Result<(), TailnetError>
+posted r =
+  if r.status == 200
+    Ok ()
+  else if r.status == 412
+    Err (TailnetError::Changed (.to_string "Tailscale refused the post: the live policy changed since it was saved (If-Match). Nothing was changed; diff and try again."))
+  else
+    Err (refused "posting the policy" (&r))
+
+transport : &str -> HttpError -> TailnetError
+transport what e = TailnetError::Api "#{what}: #{e}"
+
+-- The live API.
+export data HttpApi
+  { client HttpClientService
+  , url String
+  , token String
+  }
+
+instance TailnetApi HttpApi
+  fetch : &self -> Effect<Saved, TailnetError, HNil>
+  fetch self =
+    self.client.0.execute (fetch_request (&self.url) (&self.token)) |> .map_err (\e -> transport "reading the live policy" e) |> .flat_map (\r -> lifted (fetched r))
+  validate : &self -> String -> Effect<(), TailnetError, HNil>
+  validate self policy =
+    self.client.0.execute (validate_request (&self.url) (&self.token) (&policy)) |> .map_err (\e -> transport "validate" e) |> .flat_map (\r -> lifted (validated r))
+  post : &self -> String -> String -> Effect<(), TailnetError, HNil>
+  post self policy etag =
+    self.client.0.execute (post_request (&self.url) (&self.token) (&policy) (&etag)) |> .map_err (\e -> transport "posting the policy" e) |> .flat_map (\r -> lifted (posted r))
+
+-- A loopback base (a stub of the API in a test) needs the private-range guard off.
+client_for : &str -> HttpClientService
+client_for base =
+  mut config = HttpClientConfig::default () |> .with_connect_timeout (Duration::from_secs 15) |> .with_timeout (Duration::from_secs 60) |> .with_retry (RetryPolicy::none ())
+  if base.starts_with "http://127.0.0.1" || base.starts_with "http://localhost"
+    config := config.dangerous_allow_private_networks ()
+  HttpClientService::new (ReqwestHttpClient::from_config (&config))
+
+-- The live API for a credential: an OAuth client is exchanged for a token first.
+export connect : String -> String -> Credential -> Effect<ApiService, TailnetError, HNil>
+connect base tailnet cred =
+  client = client_for (&base)
+  url = acl_url (&base) (&tailnet)
+  case cred of
+    Credential::ApiKey key -> succeed (ApiService (Arc::new (HttpApi { client, url, token = key })))
+    Credential::OAuth id secret ->
+      req = token_request (&base) (&id) (&secret)
+      c2 = client.clone ()
+      client.0.execute req |> .map_err (\e -> transport "the OAuth token" e) |> .flat_map (move \r -> lifted (token_from r)) |> .map (move \token -> ApiService (Arc::new (HttpApi { client = c2, url, token })))
+
+token_from : HttpResponse -> Result<String, TailnetError>
+token_from r =
+  if r.status != 200
+    return Err (refused "the OAuth token" (&r))
+  token_of (&text_of (&r)) |> .map_err (\why -> TailnetError::Api why)
+
+-- The stub: one policy and its version (the ETag is `v<version>`), every request logged.
+export data MemoryState
+  { export policy String
+  , export version u64
+  , export log Vec<String>
+  -- validate answers that a test failed
+  , export reject bool
+  -- the console changes the policy while vtailnet validates (between its save and its post)
+  , export edit_on_validate bool
+  -- this many posts fail with a 503 before posts work again
+  , export failing_posts u64
+  }
+  deriving (Debug, Clone, Default)
+
+export data Memory { export state Arc<Mutex<MemoryState>> }
+  deriving (Clone)
+
+export memory : String -> Memory
+memory policy = Memory { state = Arc::new (Mutex::new (MemoryState { policy, version = 1, ...MemoryState::default () })) }
+
+poisoned : TailnetError
+poisoned = TailnetError::Api (.to_string "the stub's lock is poisoned")
+
+memory_fetch : &Arc<Mutex<MemoryState>> -> Result<Saved, TailnetError>
+memory_fetch m =
+  mut held = (m.lock () |> .map_err (\_ -> poisoned ()))?
+  held.log.push (.to_string "fetch")
+  Ok (Saved { text = held.policy.clone (), etag = "v#{held.version}" })
+
+memory_validate : &Arc<Mutex<MemoryState>> -> Result<(), TailnetError>
+memory_validate m =
+  mut held = (m.lock () |> .map_err (\_ -> poisoned ()))?
+  held.log.push (.to_string "validate")
+  if held.edit_on_validate
+    held.version := held.version + 1
+    held.policy := .to_string "{\"edited\": \"in the console\"}"
+  if held.reject
+    Err (TailnetError::Rejected (.to_string "a test failed"))
+  else
+    Ok ()
+
+memory_post : &Arc<Mutex<MemoryState>> -> String -> String -> Result<(), TailnetError>
+memory_post m policy etag =
+  mut held = (m.lock () |> .map_err (\_ -> poisoned ()))?
+  held.log.push ("post #{etag}")
+  if held.failing_posts > 0
+    held.failing_posts := held.failing_posts - 1
+    return Err (TailnetError::Api (.to_string "posting the policy: HTTP 503"))
+  current = "v#{held.version}"
+  if etag != current
+    return Err (TailnetError::Changed (.to_string "the live policy changed since it was saved"))
+  held.policy := policy
+  held.version := held.version + 1
+  Ok ()
+
+instance TailnetApi Memory
+  fetch : &self -> Effect<Saved, TailnetError, HNil>
+  fetch self =
+    st = self.state.clone ()
+    suspend (move \-> lifted (memory_fetch (&st)))
+  validate : &self -> String -> Effect<(), TailnetError, HNil>
+  validate self _policy =
+    st = self.state.clone ()
+    suspend (move \-> lifted (memory_validate (&st)))
+  post : &self -> String -> String -> Effect<(), TailnetError, HNil>
+  post self policy etag =
+    st = self.state.clone ()
+    suspend (move \-> lifted (memory_post (&st) policy etag))
+
+-- The stub's request log and its policy now.
+export log_of : &Memory -> Vec<String>
+log_of m = m.state.lock () |> .map (\s -> s.log.clone ()) |> .unwrap_or_default
+
+export policy_of : &Memory -> String
+policy_of m = m.state.lock () |> .map (\s -> s.policy.clone ()) |> .unwrap_or_default
+
+#[cfg(test)]
+response : u16 -> &[(&str, &str)] -> &str -> HttpResponse
+response status headers body = HttpResponse { status, headers = headers.iter () |> .map (\h -> (h.0.to_string (), h.1.to_string ())) |> .collect, body = body.as_bytes () |> .to_vec }
+
+test "the credential comes from the environment: a key, or an OAuth client"
+  assert! \-> credential_of None None None |> .is_err
+  assert! \-> credential_of (Some (.to_string "")) (Some (.to_string "id")) None |> .is_err
+  key = credential_of (Some (.to_string "k")) None None |> .ok
+  assert! \-> same key (Credential::ApiKey (.to_string "k"))
+  oauth = credential_of None (Some (.to_string "i")) (Some (.to_string "s")) |> .ok
+  assert! \-> same oauth (Credential::OAuth (.to_string "i") (.to_string "s"))
+
+test "requests: the URL, the bearer token, If-Match quoted"
+  url = acl_url "https://api.tailscale.com/" "-"
+  assert_eq! \-> url \-> "https://api.tailscale.com/api/v2/tailnet/-/acl"
+  f = fetch_request (&url) "tok"
+  assert! \-> f.headers.contains (&(.to_string "Authorization", .to_string "Bearer tok"))
+  assert! \-> f.headers.contains (&(.to_string "Accept", .to_string "application/hujson"))
+  p = post_request (&url) "tok" "{}" "abc"
+  assert! \-> p.headers.contains (&(.to_string "If-Match", .to_string "\"abc\""))
+  v = validate_request (&url) "tok" "// c\n{}"
+  assert_eq! \-> v.url \-> "https://api.tailscale.com/api/v2/tailnet/-/acl/validate"
+  assert_eq! \-> v.body \-> Some (b"{}".to_vec ())
+  t = token_request "https://api.tailscale.com" "i d" "s"
+  assert_eq! \-> t.body \-> Some (b"client_id=i%20d&client_secret=s".to_vec ())
+
+test "answers: a fetch needs its ETag, a 412 is Changed, validate's verdict is read"
+  ok = fetched (response 200 (&[("ETag", "\"e1\"")]) "{}") |> .ok
+  assert! \-> ok == Some (Saved { text = .to_string "{}", etag = .to_string "e1" })
+  assert! \-> fetched (response 200 (&[]) "{}") |> .is_err
+  assert! \-> fetched (response 403 (&[("ETag", "\"e1\"")]) "no") |> .is_err
+  assert! \-> posted (response 200 (&[]) "") |> .is_ok
+  assert_eq! \-> kind_of (&posted (response 412 (&[]) "")) \-> "changed"
+  assert_eq! \-> kind_of (&posted (response 500 (&[]) "x")) \-> "api"
+  assert! \-> validated (response 200 (&[]) "{}") |> .is_ok
+  rejected = validated (response 200 (&[]) "{\"message\":\"test(s) failed\"}")
+  assert_eq! \-> kind_of (&rejected) \-> "rejected"
+
+#[cfg(test)]
+export kind_of : given <A> &Result<A, TailnetError> -> &'static str
+kind_of r =
+  case r of
+    Ok _ -> "ok"
+    Err (TailnetError::Changed _) -> "changed"
+    Err (TailnetError::Api _) -> "api"
+    Err (TailnetError::Rejected _) -> "rejected"
+    Err (TailnetError::Lockout _) -> "lockout"
+    Err (TailnetError::RolledBack _) -> "rolled-back"
+    Err (TailnetError::StillFailing _) -> "still-failing"
+    Err (TailnetError::Credential _) -> "credential"
+    Err _ -> "other"
+
+-- Credential has no Debug (it holds a secret), so tests compare it here.
+#[cfg(test)]
+same : Option<Credential> -> Credential -> bool
+same got want = got == Some want
+
+-- A loopback stub of the Tailscale API for the live client: the OAuth token, the policy
+-- with ETag "e1", validate, and a post that needs If-Match "e1". Test-only, one
+-- connection per request (the stub answers `Connection: close`). The serving thread is
+-- left to the process (it may still wait in accept), not joined.
+#[cfg(test)]
+answer_for : &str -> &str -> String
+answer_for head body =
+  first = head.lines () |> .next |> .unwrap_or ""
+  bearer = head.contains "authorization: Bearer t0k" || head.contains "Authorization: Bearer t0k"
+  if first.starts_with "POST /api/v2/oauth/token"
+    if body.contains "client_id=id" && body.contains "client_secret=s3cret"
+      reply 200 "" "{\"access_token\":\"t0k\"}"
+    else
+      reply 401 "" "{\"message\":\"bad client\"}"
+  else if !bearer
+    reply 401 "" "{\"message\":\"no token\"}"
+  else if first.starts_with "GET /api/v2/tailnet/-/acl "
+    reply 200 "ETag: \"e1\"\r\n" "{\"acls\": []}"
+  else if first.starts_with "POST /api/v2/tailnet/-/acl/validate "
+    reply 200 "" "{}"
+  else if first.starts_with "POST /api/v2/tailnet/-/acl "
+    if head.contains "If-Match: \"e1\"" || head.contains "if-match: \"e1\""
+      reply 200 "" "{}"
+    else
+      reply 412 "" "{\"message\":\"precondition failed\"}"
+  else
+    reply 404 "" "{}"
+
+#[cfg(test)]
+reply : u16 -> &str -> &str -> String
+reply status extra body = "HTTP/1.1 #{status} X\r\nContent-Type: application/json\r\nContent-Length: #{body.len ()}\r\nConnection: close\r\n#{extra}\r\n#{body}"
+
+#[cfg(test)]
+content_length : &str -> usize
+content_length line =
+  line.split_once ":" |> .and_then (\p -> p.1.trim ().parse () |> .ok) |> .unwrap_or 0
+
+#[cfg(test)]
+serve_one : std::net::TcpStream -> ()
+serve_one stream =
+  mut reader = std::io::BufReader::new (stream.try_clone () |> .expect "a clone")
+  mut head = String::new ()
+  mut length = 0 : usize
+  mut more = true
+  while more
+    mut line = String::new ()
+    n = std::io::BufRead::read_line (&mut reader) (&mut line) |> .unwrap_or 0
+    if n == 0 || line == "\r\n"
+      more := false
+    else
+      if line.to_ascii_lowercase ().starts_with "content-length:"
+        length := content_length (&line)
+      head.push_str (&line)
+  mut body = std::iter::repeat_n (0 : u8) length |> .collect : Vec<u8>
+  std::io::Read::read_exact (&mut reader) (&mut body) |> .ok
+  answer = answer_for (&head) (&String::from_utf8_lossy (&body))
+  mut out = stream
+  std::io::Write::write_all (&mut out) (answer.as_bytes ()) |> .ok
+  ()
+
+#[cfg(test)]
+on_runtime : given <A: Send + 'static> Effect<A, TailnetError, HNil> -> Result<A, String>
+on_runtime eff =
+  rt = id_effect::Runtime::new () |> .expect "a runtime"
+  handle = rt.fork eff
+  rt.block_on (handle.join ()) |> .into_result |> .map_err (\c -> "#{c:?}")
+
+test "the live client against a loopback stub: OAuth, fetch with ETag, validate, If-Match"
+  listener = std::net::TcpListener::bind "127.0.0.1:0" |> .expect "a listener"
+  port = listener.local_addr () |> .expect "an address" |> .port
+  server = std::thread::spawn (move \-> listener.incoming () |> .take 5 |> .for_each (\s -> serve_one (s.expect "a connection")))
+  base = "http://127.0.0.1:#{port}"
+  cred = Credential::OAuth (.to_string "id") (.to_string "s3cret")
+  eff = connect base (.to_string "-") cred |> .flat_map (\api -> api.0.fetch () |> .flat_map (move \saved -> api.0.validate (.to_string "// c\n{}") |> .flat_map (move \_ -> api.0.post (.to_string "{}") (.to_string "stale") |> .map (\_ -> .to_string "posted") |> .catch (move \e -> succeed ("#{e}")) |> .map (move \stale -> (saved, stale)))))
+  got = on_runtime eff |> .expect "the exchange"
+  assert_eq! \-> got.0.etag \-> "e1"
+  assert! \-> got.1.contains "changed since it was saved"
+  drop server
