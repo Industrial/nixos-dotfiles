@@ -1,0 +1,190 @@
+-- What vfim sees of the paths it watches: the walk that lists them, and one
+-- observation per path (its kind, permission bits, owner, group and content).
+--
+-- The walk never follows a symlink and never enters another filesystem than
+-- its root's: on NixOS most of /etc is symlinks into /etc/static and the
+-- store, and recording the link target is what detects a redirection; the
+-- store itself is vverify's (features/nix/vverify), checked against the
+-- database's NAR hashes. A regular file's content is its NAR hash
+-- (nix-store-core), so the owner-execute bit is part of it, as Nix sees it.
+--
+-- `observe` is the one blocking read per path; the walk only lists.
+
+import std::os::unix::fs::MetadataExt
+import std::path::{Path, PathBuf}
+import nix_store_core::hash
+import nix_store_core::nar
+
+-- The permission bits and the set-id and sticky bits (07777).
+const MODE_BITS : u32 = 0o7777
+
+-- One path as observed. `kind` is file, dir, symlink, other or missing;
+-- `content` is a file's NAR hash (`sha256:<nix32>`), a symlink's target, or
+-- empty, and starts with `unreadable: ` when it could not be read.
+export data Entry
+  { export path String
+  , export kind String
+  , export mode u32
+  , export uid u32
+  , export gid u32
+  , export content String
+  }
+  deriving (Clone, Debug, PartialEq)
+
+-- Whether `path` is `x`, or under `x`, for one of the exclusions.
+export excluded : &str -> &[String] -> bool
+excluded path excludes =
+  excludes.iter () |> .any (\x -> path == x.as_str () || path.starts_with (&"#{x}/"))
+
+-- Everything under `dir` (not `dir` itself) on filesystem `dev`, into `out`.
+descend : &Path -> u64 -> &[String] -> &mut Vec<String> -> ()
+descend dir dev excludes out =
+  if std::fs::read_dir dir is Ok listing
+    for item in listing
+      if item is Ok e
+        visit (e.path ()) dev excludes out
+  ()
+
+visit : PathBuf -> u64 -> &[String] -> &mut Vec<String> -> ()
+visit path dev excludes out =
+  text = path.to_string_lossy () |> .into_owned
+  if !(excluded (&text) excludes)
+    out.push text
+    if std::fs::symlink_metadata (&path) is Ok meta
+      if meta.is_dir () && meta.dev () == dev
+        descend (&path) dev excludes out
+  ()
+
+-- Every path under the roots, each root included (a root that is not there
+-- is listed too, and observed as missing), sorted and without duplicates.
+export walk : &[String] -> &[String] -> Vec<String>
+walk roots excludes =
+  mut out = Vec::new () : Vec<String>
+  for root in roots
+    if !(excluded (root.as_str ()) excludes)
+      out.push (root.clone ())
+      if std::fs::symlink_metadata (root.as_str ()) is Ok meta
+        if meta.is_dir ()
+          descend (Path::new (root.as_str ())) (meta.dev ()) excludes (&mut out)
+  out.sort ()
+  out.dedup ()
+  out
+
+unreadable : std::io::Error -> String
+unreadable e = "unreadable: #{e}"
+
+-- A regular file's content: its NAR hash, as Nix would compute it.
+file_content : &str -> String
+file_content path =
+  case nar::nar_hash (Path::new path) of
+    Ok d -> hash::typed_nix32 (&d.hash)
+    Err e -> unreadable e
+
+link_content : &str -> String
+link_content path =
+  case std::fs::read_link path of
+    Ok target -> target.to_string_lossy () |> .into_owned
+    Err e -> unreadable e
+
+-- A directory's content is whether it can be listed: its entries are paths
+-- of their own.
+dir_content : &str -> String
+dir_content path =
+  case std::fs::read_dir path of
+    Ok _ -> String::new ()
+    Err e -> unreadable e
+
+kind_and_content : &str -> &std::fs::FileType -> (String, String)
+kind_and_content path t =
+  if t.is_symlink ()
+    (.to_string "symlink", link_content path)
+  else if t.is_file ()
+    (.to_string "file", file_content path)
+  else if t.is_dir ()
+    (.to_string "dir", dir_content path)
+  else
+    (.to_string "other", String::new ())
+
+-- A path whose metadata cannot be read: missing, or something else.
+absent_kind : &std::io::Error -> String
+absent_kind e =
+  if e.kind () == std::io::ErrorKind::NotFound
+    .to_string "missing"
+  else
+    .to_string "other"
+
+-- One path, read (blocking: a file is hashed whole, chunk by chunk).
+export observe : String -> Entry
+observe path =
+  case std::fs::symlink_metadata (path.as_str ()) of
+    Err e ->
+      kind = absent_kind (&e)
+      Entry { path, kind, mode = 0, uid = 0, gid = 0, content = unreadable e }
+    Ok meta ->
+      (kind, content) = kind_and_content (path.as_str ()) (&meta.file_type ())
+      Entry { path, kind, mode = meta.mode () & MODE_BITS, uid = meta.uid (), gid = meta.gid (), content }
+
+-- Whether an observation could not be read in full.
+export is_unreadable : &Entry -> bool
+is_unreadable e = e.content.starts_with "unreadable: "
+
+#[cfg(test)]
+scratch : &str -> PathBuf
+scratch name =
+  dir = std::env::temp_dir () |> .join (format! \-> "vfim-scan-#{name}-#{std::process::id ()}")
+  std::fs::create_dir_all (dir.join "sub") |> .expect "a temp dir"
+  dir
+
+test "exclusions cover the path and everything under it, not its siblings"
+  xs = .to_vec ([.to_string "/etc/resolv.conf", .to_string "/etc/nix"])
+  assert! \-> excluded "/etc/resolv.conf" (&xs)
+  assert! \-> excluded "/etc/nix/nix.conf" (&xs)
+  assert! \-> !(excluded "/etc/resolv.conf.bak" (&xs))
+  assert! \-> !(excluded "/etc/nixos" (&xs))
+
+test "the walk lists every path, does not follow links, and skips exclusions"
+  dir = scratch "walk"
+  std::fs::write (dir.join "a") "a\n" |> .expect "a file"
+  std::fs::write (dir.join "sub/b") "b\n" |> .expect "a file"
+  std::fs::write (dir.join "skip") "s\n" |> .expect "a file"
+  std::os::unix::fs::symlink "/" (dir.join "link") |> .expect "a link"
+  root = dir.to_string_lossy () |> .into_owned
+  skip = dir.join "skip" |> .to_string_lossy |> .into_owned
+  listed = walk (std::slice::from_ref (&root)) (&[skip])
+  want = .to_vec ([root.clone (), "#{root}/a", "#{root}/link", "#{root}/sub", "#{root}/sub/b"])
+  assert_eq! \-> listed \-> want
+  std::fs::remove_dir_all (&dir) |> .expect "cleanup"
+
+test "a missing root is listed and observed as missing"
+  listed = walk (&[.to_string "/nonexistent/vfim-root"]) (&[])
+  assert_eq! \-> listed \-> .to_vec ([.to_string "/nonexistent/vfim-root"])
+  e = observe (.to_string "/nonexistent/vfim-root")
+  assert_eq! \-> e.kind \-> "missing"
+  assert! \-> is_unreadable (&e)
+
+test "a file is its NAR hash, a link its target, and a change to either shows"
+  dir = scratch "observe"
+  file = dir.join "f"
+  std::fs::write (&file) "hello\n" |> .expect "a file"
+  path = file.to_string_lossy () |> .into_owned
+  first = observe (path.clone ())
+  assert_eq! \-> first.kind \-> "file"
+  assert! \-> first.content.starts_with "sha256:"
+  assert_eq! \-> first.content \-> (hash::typed_nix32 (&(nar::nar_hash (&file) |> .expect "a NAR").hash))
+  std::fs::write (&file) "hellO\n" |> .expect "a change"
+  again = observe (path.clone ())
+  assert! \-> again.content != first.content
+  link = dir.join "l"
+  std::os::unix::fs::symlink "/etc/static/x" (&link) |> .expect "a link"
+  l = observe (link.to_string_lossy () |> .into_owned)
+  assert_eq! \-> (l.kind, l.content) \-> (.to_string "symlink", .to_string "/etc/static/x")
+  std::fs::remove_dir_all (&dir) |> .expect "cleanup"
+
+test "the mode is the permission bits"
+  dir = scratch "mode"
+  file = dir.join "m"
+  std::fs::write (&file) "x" |> .expect "a file"
+  std::fs::set_permissions (&file) (std::os::unix::fs::PermissionsExt::from_mode 0o640) |> .expect "a mode"
+  seen = observe (file.to_string_lossy () |> .into_owned)
+  assert_eq! \-> seen.mode \-> 0o640
+  std::fs::remove_dir_all (&dir) |> .expect "cleanup"

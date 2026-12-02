@@ -1,0 +1,42 @@
+[package]
+name = "vfim"
+version = "0.1.0"
+edition = "2024"
+authors = ["Industrial <tom.wieland@gmail.com>"]
+description = "File integrity monitoring outside the Nix store: a signed baseline of /etc and /boot, rechecked on a schedule, reported as JSON and node_exporter textfile metrics"
+license = "MIT"
+build = "build.rs"
+
+# Standalone crate: its own Cargo.lock for buildRustPackage, and no shared
+# rust/Cargo.lock with the other rust/tools/* in flight.
+[workspace]
+
+[dependencies]
+# One id_effect version per build (types do not unify): pinned exactly, like
+# nix-store-core and every other consumer.
+id_effect = "=0.13.0"
+id_effect_cli = "=0.13.0"
+# The store primitives: NAR hashing of each file, the sha256 forms, and the
+# ed25519 signing in Nix's key format. default.nix roots its source at
+# rust/tools so the path resolves.
+nix-store-core = { path = "../nix-store-core" }
+# A new baseline key: 32 random bytes as an ed25519 seed, written in Nix's
+# secret key format (the same versions nix-store-core's signing uses).
+base64 = "0.22"
+ed25519-dalek = "2"
+# The JSON report and the baseline's lines.
+serde_json = "1"
+
+# Voltaic as a library: build.rs compiles src/*.vlt into OUT_DIR. Pinned
+# exactly; 0.2.0 has silent miscompiles.
+[build-dependencies]
+voltaic-driver = "=0.3.0"
+voltaic-diag = "=0.3.0"
+
+[lib]
+name = "vfim"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vfim"
+path = "src/main.rs"
