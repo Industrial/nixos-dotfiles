@@ -27,4 +27,6 @@ in
     loadsTheIntegrityRules =
       assay.eq (map (g: g.name) (builtins.fromJSON (builtins.head machine.services.prometheus.rules)).groups) ["vposture" "vattest" "integrity"];
     alertmanagerSendsToNtfy = assay.eq [machine.services.prometheus.alertmanager.enable machine.services.ntfy-sh.enable] [true true];
+    # No host key in the VM: ntfy's access control (#759) is off here, and only here.
+    ntfyAuthOffWithoutSops = assay.eq [machine.features.monitoring.alerting.ntfyAuth.enable (machine.services.ntfy-sh.settings ? auth-default-access)] [false false];
   }

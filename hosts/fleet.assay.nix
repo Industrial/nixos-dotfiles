@@ -144,7 +144,7 @@ in
       // {
         muninn = ["canary" "grafana-admin-password" "grafana-secret-key" "nix-store-signing-key" "operator-password-hash"];
         drakkar = ["canary" "nix-store-signing-key" "operator-password-hash" "vci-attest-key"];
-        mimir = ["canary" "grafana-admin-password" "grafana-secret-key" "nix-store-signing-key" "operator-password-hash"];
+        mimir = ["canary" "grafana-admin-password" "grafana-secret-key" "nix-store-signing-key" "ntfy-alertmanager-password-hash" "ntfy-alertmanager-token" "ntfy-subscriber-password-hash" "operator-password-hash"];
       });
     # #342 AC: neither the operator nor @wheel is a trusted user, host by host (muninn,
     # drakkar, mimir); huginn is out of scope and keeps the default until it returns.
