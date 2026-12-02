@@ -35,6 +35,18 @@ in
         ["VdeployAttestationFailed" "increase(vdeploy_attest_failures_total[1h]) > 0" "warning"]
         ["VdeployAttestationRefused" "increase(vdeploy_attest_refused_total[1h]) > 0" "critical"]
       ];
+    # #375: the integrity alerts, vfim's (STIG V-268153) and vverify's, with no `for`.
+    integrityAlerts = let
+      group = builtins.elemAt (builtins.fromJSON (builtins.head prom.rules)).groups 2;
+    in
+      assay.eq [group.name (map (r: [r.alert r.expr (r.for or null)]) group.rules)] [
+        "integrity"
+        [
+          ["VfimBaselineChanged" "vfim_files_changed + vfim_files_added + vfim_files_removed > 0" null]
+          ["VfimBaselineUntrusted" "vfim_baseline_trusted == 0" null]
+          ["VverifyStoreFault" "vverify_paths_corrupt + vverify_paths_missing + vverify_paths_unreadable > 0" null]
+        ]
+      ];
     oneSecondScrape = assay.eq nodes.scrape_interval "1s";
     # #672: alerts go to the alerting host's Alertmanager, on its tailnet address.
     sendsToTheAlertingHost =
