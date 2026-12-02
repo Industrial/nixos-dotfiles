@@ -1,0 +1,123 @@
+-- The lockout check (#352, #657): from every online fleet member, the probes
+-- `probe.plan_for` lists, as lockout-check.sh ran them.
+--
+-- Each source is one fiber (`for_each_par`, all at once) and one child: `bash -s` for
+-- this host, one fresh ssh login (BatchMode, no ControlMaster, the host key checked as
+-- the source's name) for every other, running the source's script. One login per source
+-- keeps the check far below sshd's MaxStartups. A source that cannot be reached fails
+-- every probe it owned (Unreachable), one that outlives the limit fails them as TimedOut,
+-- and a probe its script never reported is NoAnswer. The check never fails as an effect
+-- for a probe: the verdict is in the outcomes.
+
+import std::time::Duration
+import id_effect::{Concurrency, Effect, HNil, Never, for_each_par, succeed}
+import crate::common::{TailnetError, lifted}
+import crate::fleet::{FleetService, NotRun, Ran}
+import crate::policy::online_addresses
+import crate::probe::{Failure, Inventory, Outcome, Probe, all_failed, ip_of, online_of, outcomes_of, plan_for, script_for}
+
+-- How long one source may take for all its probes.
+export const SOURCE_LIMIT_SECS : u64 = 300
+
+export data Checked
+  { export offline Vec<String>
+  , export outcomes Vec<Outcome>
+  }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- The command that runs a source's script: here, or over one fresh ssh login.
+export runner_for : &Inventory -> &str -> &str -> Vec<String>
+runner_for inv self_name src =
+  if src == self_name
+    [.to_string "bash", .to_string "-s"].to_vec ()
+  else
+    ip = ip_of inv src
+    [ .to_string "ssh", .to_string "-o", .to_string "BatchMode=yes", .to_string "-o", .to_string "ConnectTimeout=8"
+    , .to_string "-o", .to_string "ControlPath=none", .to_string "-o", "HostKeyAlias=#{src}"
+    , "#{inv.facts.user}@#{ip}", .to_string "bash", .to_string "-s" ].to_vec ()
+
+last_line : &str -> String
+last_line text = text.lines () |> .map (\l -> l.trim ()) |> .rfind (\l -> !(l.is_empty ())) |> .unwrap_or "" |> .to_string
+
+-- A source's outcomes from how its child ended.
+export judged : &[Probe] -> bool -> Result<Ran, NotRun> -> Vec<Outcome>
+judged probes remote r =
+  case r of
+    Err (NotRun::Timeout) -> all_failed probes Failure::TimedOut
+    Err (NotRun::Spawn why) -> all_failed probes (Failure::Unreachable why)
+    Ok ran ->
+      if remote && ran.code == Some 255 && ran.stdout.trim ().is_empty ()
+        all_failed probes (Failure::Unreachable (last_line (&ran.stderr)))
+      else
+        outcomes_of probes (&ran.stdout)
+
+-- One source: its probes, run, judged.
+export source_check : FleetService -> Inventory -> Vec<String> -> String -> String -> Effect<Vec<Outcome>, Never, HNil>
+source_check fleet inv online self_name src =
+  probes = plan_for (&inv) (&online) (&src)
+  script = script_for (&probes)
+  argv = runner_for (&inv) (&self_name) (&src)
+  remote = src != self_name
+  fleet.0.run argv script (Duration::from_secs SOURCE_LIMIT_SECS) |> .map (\ran -> Ok ran) |> .catch (\e -> succeed (Err e)) |> .map (move \r -> judged (&probes) remote r)
+
+-- The whole check: who is online, then every online source (or only `only`) at once.
+export check : FleetService -> Inventory -> String -> Option<String> -> Effect<Checked, TailnetError, HNil>
+check fleet inv self_name only =
+  f2 = fleet.clone ()
+  fleet.0.status () |> .flat_map (move \status -> lifted (online_addresses (&status) |> .map_err (\why -> TailnetError::Local why))) |> .flat_map (move \addresses -> sources_checked f2 inv self_name only addresses)
+
+sources_checked : FleetService -> Inventory -> String -> Option<String> -> Vec<String> -> Effect<Checked, TailnetError, HNil>
+sources_checked fleet inv self_name only addresses =
+  (online, offline) = online_of (&inv) (&self_name) (&addresses)
+  sources = online.iter () |> .filter (\s -> only.as_ref () |> .is_none_or (\o -> o == *s)) |> .cloned |> .collect : Vec<String>
+  run_one = move \src -> source_check (fleet.clone ()) (inv.clone ()) (online.clone ()) (self_name.clone ()) src
+  for_each_par sources run_one (Concurrency::Unbounded) |> .map (move \per -> Checked { offline, outcomes = per.concat () }) |> .widen
+
+#[cfg(test)]
+import crate::fleet::Scripted
+#[cfg(test)]
+import crate::probe::{inventory, passed}
+#[cfg(test)]
+import std::sync::Arc
+
+#[cfg(test)]
+export const STATUS : &str = "{\"Peer\":{\"a\":{\"Online\":true,\"TailscaleIPs\":[\"100.0.0.3\"]},\"b\":{\"Online\":true,\"TailscaleIPs\":[\"100.0.0.4\"]},\"c\":{\"Online\":false,\"TailscaleIPs\":[\"100.0.0.2\"]}}}"
+
+#[cfg(test)]
+checked : Scripted -> Option<String> -> Checked
+checked s only =
+  fleet = FleetService (Arc::new s)
+  id_effect::testing::run_test (check fleet (inventory ()) (.to_string "drakkar") only) |> .into_result |> .expect "a check"
+
+test "every online source is probed, the offline member skipped"
+  c = checked (Scripted { status_json = STATUS.to_string (), ...Scripted::default () }) None
+  assert_eq! \-> c.offline \-> [.to_string "huginn"].to_vec ()
+  sources = c.outcomes.iter () |> .map (\o -> o.source.clone ()) |> .collect : std::collections::BTreeSet<String>
+  assert_eq! \-> sources.len () \-> 3
+  assert! \-> passed (&c.outcomes)
+
+test "an unreachable source fails all its probes; the others still run"
+  c = checked (Scripted { status_json = STATUS.to_string (), down = [.to_string "HostKeyAlias=mimir"].to_vec (), ...Scripted::default () }) None
+  assert! \-> !(passed (&c.outcomes))
+  mimir = c.outcomes.iter () |> .filter (\o -> o.source == "mimir") |> .collect : Vec<&Outcome>
+  assert! \-> mimir.iter () |> .all (\o -> cut_off o)
+  assert! \-> c.outcomes.iter () |> .filter (\o -> o.source == "drakkar") |> .all (\o -> o.failure.is_none ())
+
+test "a failing probe is reported by name; only one source when asked"
+  c = checked (Scripted { status_json = STATUS.to_string (), failing = [.to_string "/mnt/mimir"].to_vec (), ...Scripted::default () }) (Some (.to_string "drakkar"))
+  assert! \-> c.outcomes.iter () |> .all (\o -> o.source == "drakkar")
+  bad = c.outcomes.iter () |> .filter (\o -> o.failure.is_some ()) |> .map (\o -> o.name.clone ()) |> .collect : Vec<String>
+  assert_eq! \-> bad \-> [.to_string "NFS mount of mimir answers"].to_vec ()
+
+test "a remote source runs over one fresh ssh login, this host with bash -s"
+  inv = inventory ()
+  assert_eq! \-> runner_for (&inv) "drakkar" "drakkar" \-> [.to_string "bash", .to_string "-s"].to_vec ()
+  r = runner_for (&inv) "drakkar" "mimir"
+  assert! \-> r.contains (&.to_string "ControlPath=none") && r.contains (&.to_string "HostKeyAlias=mimir") && r.contains (&.to_string "tom@100.0.0.3")
+
+#[cfg(test)]
+cut_off : &Outcome -> bool
+cut_off o =
+  case &o.failure of
+    Some (Failure::Unreachable _) -> true
+    _ -> false

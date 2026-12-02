@@ -1,0 +1,311 @@
+-- The pure half of the lockout check: which probes each source host runs, the
+-- script that runs them there, and the verdict read back from its output.
+-- The set is tailscale/lockout-check.sh's, probe for probe (#352, #657):
+--
+--   to every other online member   ssh over IPv4 (fresh login, BatchMode, the host key
+--                                  checked against the member's name), port 22 over IPv6,
+--                                  and vdeploy's wake FIFO there
+--   to the cache                   vpush's path (the cache's nix-daemon over ssh-ng), and
+--                                  vcache's /nix-cache-info
+--   an NFS client                  its mount of the server answers
+--   a monitoring host              node_exporter on every online member
+--   every host but a tablet        grafana, prometheus and homepage on each online
+--                                  monitoring host, and the tearsheet port on the server
+--   every host                     the RustDesk relay
+--
+-- A tablet reaches only the cache (the policy denies it the rest; probing what is
+-- denied would fail on purpose).
+
+import crate::policy::{Facts, Host}
+
+-- What a probe checks, from its source host.
+export data Kind
+  -- ssh as `user` to `ip`, the host key checked as `alias`, running `remote`.
+  = Ssh String String String (Vec<String>)
+  -- A TCP connect to ip:port.
+  | Tcp String u16
+  -- Both ports of ip answer a TCP connect.
+  | TcpPair String u16 u16
+  -- An HTTP GET that must answer 2xx (curl -f).
+  | Http String
+  -- The Nix daemon of `ip` over ssh-ng, as `user`, the host key checked as `alias`.
+  | SshNg String String String
+  -- A filesystem mount answers statfs.
+  | Stat String
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export data Probe
+  { export source String
+  , export name String
+  , export kind Kind
+  }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- The fleet as the check sees it: the policy's members and the facts.
+export data Inventory
+  { export hosts Vec<Host>
+  , export facts Facts
+  }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- Why a probe is not a pass.
+export data Failure
+  -- It ran and failed, with the last words of its stderr.
+  = Failed String
+  -- Its source's script never reported it.
+  | NoAnswer
+  -- The ssh login to its source failed: no probe from there ran.
+  | Unreachable String
+  -- Its source did not finish within the check's time.
+  | TimedOut
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export data Outcome
+  { export source String
+  , export name String
+  , export failure Option<Failure>
+  }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+has : &[String] -> &str -> bool
+has xs x = xs.iter () |> .any (\y -> y == x)
+
+export ip_of : &Inventory -> &str -> String
+ip_of inv name = inv.hosts.iter () |> .find (\h -> h.name == name) |> .map (\h -> h.ip.clone ()) |> .unwrap_or_default
+
+export ip6_of : &Inventory -> &str -> Option<String>
+ip6_of inv name = inv.hosts.iter () |> .find (\h -> h.name == name) |> .and_then (\h -> h.ip6.clone ())
+
+-- Online members (this host always, the rest by an online peer with their IPv4)
+-- and offline ones, both in member order.
+export online_of : &Inventory -> &str -> &[String] -> (Vec<String>, Vec<String>)
+online_of inv self_name addresses =
+  mut online = Vec::new () : Vec<String>
+  mut offline = Vec::new () : Vec<String>
+  for h in inv.hosts.iter ()
+    if h.name == self_name || has addresses (&h.ip)
+      online.push (h.name.clone ())
+    else
+      offline.push (h.name.clone ())
+  (online, offline)
+
+probe : &str -> String -> Kind -> Probe
+probe source name kind = Probe { source = source.to_string (), name, kind }
+
+words : &[&str] -> Vec<String>
+words ws = ws.iter () |> .map (\w -> w.to_string ()) |> .collect
+
+-- What `src` probes, given who is online.
+export plan_for : &Inventory -> &[String] -> &str -> Vec<Probe>
+plan_for inv online src =
+  f = &inv.facts
+  user = f.user.clone ()
+  tablet = has (&f.tablets) src
+  mut out = Vec::new () : Vec<Probe>
+  for t in online.iter ()
+    if t != src && (!tablet || *t == f.cache)
+      ip = ip_of inv t
+      out.push (probe src "ssh -> #{t}" (Kind::Ssh (t.clone ()) (user.clone ()) (ip.clone ()) (words (&["true"]))))
+      if ip6_of inv t is Some v6
+        out.push (probe src "ssh -> #{t}-v6" (Kind::Tcp v6 22))
+      out.push (probe src "vdeploy wake path on #{t}" (Kind::Ssh (t.clone ()) (user.clone ()) ip (words (&["test", "-p", "/run/vdeploy/wake"]))))
+  cache = f.cache.clone ()
+  cache_ip = ip_of inv (&cache)
+  if src != cache && has online (&cache)
+    out.push (probe src "vpush path (ssh-ng) -> #{cache}" (Kind::SshNg (cache.clone ()) (user.clone ()) (cache_ip.clone ())))
+  if has online (&cache)
+    out.push (probe src "vcache -> #{cache}" (Kind::Http "http://#{cache_ip}:5100/nix-cache-info"))
+  if has (&f.nfs_clients) src
+    out.push (probe src "NFS mount of #{f.server} answers" (Kind::Stat "/mnt/#{f.server}"))
+  if has (&f.monitoring) src
+    for t in online.iter ()
+      out.push (probe src "scrape node_exporter on #{t}" (Kind::Http "http://#{ip_of inv t}:9002/metrics"))
+  if !tablet
+    for t in f.monitoring.iter ()
+      if has online t
+        ip = ip_of inv t
+        out.push (probe src "grafana on #{t}" (Kind::Http "http://#{ip}:3000/api/health"))
+        out.push (probe src "prometheus on #{t}" (Kind::Http "http://#{ip}:9001/-/ready"))
+        out.push (probe src "homepage on #{t}" (Kind::Tcp ip 8083))
+    out.push (probe src "tearsheets on #{f.server}" (Kind::Tcp (ip_of inv (&f.server)) 8990))
+  out.push (probe src "rustdesk relay on #{f.relay}" (Kind::TcpPair (ip_of inv (&f.relay)) 21116 21117))
+  out
+
+ssh_options : String -> Vec<String>
+ssh_options alias =
+  mut a = words (&["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ControlPath=none", "-o"])
+  a.push ("HostKeyAlias=#{alias}")
+  a
+
+-- `first`, then one more word.
+then_word : &[&str] -> String -> Vec<String>
+then_word first last =
+  mut a = words first
+  a.push last
+  a
+
+-- A probe as the command its source runs (argv, no shell of ours around it).
+export argv_of : &Kind -> Vec<String>
+argv_of k =
+  case k of
+    Kind::Ssh alias user ip remote ->
+      mut a = words (&["ssh"])
+      a.extend (ssh_options (alias.clone ()))
+      a.push ("#{user}@#{ip}")
+      a.extend (remote.iter () |> .cloned)
+      a
+    Kind::Tcp ip port -> then_word (&["timeout", "6", "bash", "-c"]) "exec 3<>/dev/tcp/#{ip}/#{port}"
+    Kind::TcpPair ip a b -> then_word (&["timeout", "6", "bash", "-c"]) "exec 3<>/dev/tcp/#{ip}/#{a} && exec 4<>/dev/tcp/#{ip}/#{b}"
+    Kind::Http url -> then_word (&["curl", "-sf", "--max-time", "8", "-o", "/dev/null"]) (url.clone ())
+    Kind::SshNg alias user ip ->
+      mut a = words (&["env"])
+      a.push ("NIX_SSHOPTS=-o BatchMode=yes -o HostKeyAlias=#{alias}")
+      a.extend (words (&["timeout", "30", "nix", "store", "info", "--store"]))
+      a.push ("ssh-ng://#{user}@#{ip}")
+      a
+    Kind::Stat path -> then_word (&["timeout", "10", "stat", "-f"]) (path.clone ())
+
+-- One word for sh: single-quoted, a quote inside closed, escaped and reopened.
+export quoted : &str -> String
+quoted w =
+  inner = w.replace "'" "'\\''"
+  "'#{inner}'"
+
+-- The script one source runs with `bash -s`: one `PASS i` or `FAIL i <why>` line per
+-- probe, by index, so nothing a probe prints can be mistaken for a verdict.
+export script_for : &[Probe] -> String
+script_for probes =
+  mut s = .to_string "set -u\n"
+  s.push_str "p() { n=$1; shift; if err=$(\"$@\" 2>&1 >/dev/null </dev/null); then echo \"PASS $n\"; else echo \"FAIL $n $(printf '%s' \"$err\" | tr '\\n' ' ' | cut -c1-200)\"; fi; }\n"
+  mut i = 0 : usize
+  for p in probes.iter ()
+    line = argv_of (&p.kind) |> .iter |> .map (\w -> quoted w) |> .collect : Vec<String>
+    joined = line.join " "
+    entry = "p #{i} #{joined}\n"
+    s.push_str (&entry)
+    i := i + 1
+  s.push_str "exit 0\n"
+  s
+
+-- The verdict line for probe `i` in a script's output.
+verdict_in : &str -> usize -> Option<Option<Failure>>
+verdict_in output i =
+  pass = "PASS #{i}"
+  fail_prefix = "FAIL #{i} "
+  fail_bare = "FAIL #{i}"
+  mut found = None : Option<Option<Failure>>
+  for line in output.lines ()
+    if found.is_none ()
+      if line == pass
+        found := Some None
+      else if line.starts_with (fail_prefix.as_str ())
+        why = line.strip_prefix (fail_prefix.as_str ()) |> .unwrap_or "" |> .trim |> .to_string
+        found := Some (Some (Failure::Failed why))
+      else if line == fail_bare
+        nothing = String::new ()
+        found := Some (Some (Failure::Failed nothing))
+  found
+
+-- Every probe's outcome from its source's output; a probe with no line failed.
+export outcomes_of : &[Probe] -> &str -> Vec<Outcome>
+outcomes_of probes output =
+  mut out = Vec::new () : Vec<Outcome>
+  mut i = 0 : usize
+  for p in probes.iter ()
+    failure = verdict_in output i |> .unwrap_or (Some Failure::NoAnswer)
+    out.push (Outcome { source = p.source.clone (), name = p.name.clone (), failure })
+    i := i + 1
+  out
+
+-- Every probe of a source that could not be reached, failed with the same reason.
+export all_failed : &[Probe] -> Failure -> Vec<Outcome>
+all_failed probes why =
+  probes.iter () |> .map (\p -> Outcome { source = p.source.clone (), name = p.name.clone (), failure = Some (why.clone ()) }) |> .collect
+
+export passed : &[Outcome] -> bool
+passed os = os.iter () |> .all (\o -> o.failure.is_none ())
+
+-- One line per outcome, as lockout-check.sh printed them.
+export line_of : &Outcome -> String
+line_of o =
+  case &o.failure of
+    None -> "PASS #{o.source} #{o.name}"
+    Some f -> "FAIL #{o.source} #{o.name}#{reason_of f}"
+
+reason_of : &Failure -> String
+reason_of f =
+  case f of
+    Failure::Failed why ->
+      if why.is_empty ()
+        String::new ()
+      else
+        ": #{why}"
+    Failure::NoAnswer -> .to_string ": no answer from its source"
+    Failure::Unreachable why -> ": ssh to its source failed: #{why}"
+    Failure::TimedOut -> .to_string ": its source timed out"
+
+#[cfg(test)]
+h : &str -> &str -> &str -> Host
+h n ip ip6 = Host { name = .to_string n, ip = .to_string ip, ip6 = Some (.to_string ip6) }
+
+#[cfg(test)]
+export inventory : Inventory
+inventory =
+  hosts = .to_vec ([h "drakkar" "100.0.0.1" "fd7a::1", h "huginn" "100.0.0.2" "fd7a::2", h "mimir" "100.0.0.3" "fd7a::3", h "muninn" "100.0.0.4" "fd7a::4"])
+  facts = Facts { cache = .to_string "drakkar", monitoring = words (&["mimir", "muninn"]), tablets = words (&["huginn"]), nfs_clients = words (&["drakkar", "huginn"]), relay = .to_string "mimir", server = .to_string "mimir", user = .to_string "tom" }
+  Inventory { hosts, facts }
+
+#[cfg(test)]
+names : &[Probe] -> Vec<String>
+names ps = ps.iter () |> .map (\p -> p.name.clone ()) |> .collect
+
+test "online: this host always, the others by an online IPv4"
+  (on, off) = online_of (&inventory ()) "drakkar" (&words (&["100.0.0.3", "fd7a::3", "100.0.0.4"]))
+  assert_eq! \-> on \-> words (&["drakkar", "mimir", "muninn"])
+  assert_eq! \-> off \-> words (&["huginn"])
+
+test "drakkar's probes are lockout-check.sh's"
+  online = words (&["drakkar", "mimir", "muninn"])
+  got = names (&plan_for (&inventory ()) (&online) "drakkar")
+  want = words (&["ssh -> mimir", "ssh -> mimir-v6", "vdeploy wake path on mimir", "ssh -> muninn", "ssh -> muninn-v6", "vdeploy wake path on muninn", "vcache -> drakkar", "NFS mount of mimir answers", "grafana on mimir", "prometheus on mimir", "homepage on mimir", "grafana on muninn", "prometheus on muninn", "homepage on muninn", "tearsheets on mimir", "rustdesk relay on mimir"])
+  assert_eq! \-> got \-> want
+
+test "a monitoring host scrapes every online member and pushes to the cache"
+  online = words (&["drakkar", "mimir", "muninn"])
+  got = names (&plan_for (&inventory ()) (&online) "muninn")
+  want = words (&["ssh -> drakkar", "ssh -> drakkar-v6", "vdeploy wake path on drakkar", "ssh -> mimir", "ssh -> mimir-v6", "vdeploy wake path on mimir", "vpush path (ssh-ng) -> drakkar", "vcache -> drakkar", "scrape node_exporter on drakkar", "scrape node_exporter on mimir", "scrape node_exporter on muninn", "grafana on mimir", "prometheus on mimir", "homepage on mimir", "grafana on muninn", "prometheus on muninn", "homepage on muninn", "tearsheets on mimir", "rustdesk relay on mimir"])
+  assert_eq! \-> got \-> want
+
+test "a tablet probes only the cache, NFS and the relay"
+  online = words (&["drakkar", "huginn", "mimir", "muninn"])
+  got = names (&plan_for (&inventory ()) (&online) "huginn")
+  want = words (&["ssh -> drakkar", "ssh -> drakkar-v6", "vdeploy wake path on drakkar", "vpush path (ssh-ng) -> drakkar", "vcache -> drakkar", "NFS mount of mimir answers", "rustdesk relay on mimir"])
+  assert_eq! \-> got \-> want
+
+test "the commands are the script's"
+  ssh = argv_of (&Kind::Ssh (.to_string "mimir") (.to_string "tom") (.to_string "100.0.0.3") (words (&["true"])))
+  assert_eq! \-> ssh \-> words (&["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ControlPath=none", "-o", "HostKeyAlias=mimir", "tom@100.0.0.3", "true"])
+  assert_eq! \-> argv_of (&Kind::Tcp (.to_string "fd7a::3") 22) \-> words (&["timeout", "6", "bash", "-c", "exec 3<>/dev/tcp/fd7a::3/22"])
+  ng = argv_of (&Kind::SshNg (.to_string "drakkar") (.to_string "tom") (.to_string "100.0.0.1"))
+  assert_eq! \-> ng.last () |> .cloned \-> Some (.to_string "ssh-ng://tom@100.0.0.1")
+
+test "words are quoted for sh"
+  assert_eq! \-> quoted "a b" \-> "'a b'"
+  assert_eq! \-> quoted "it's" \-> "'it'\\''s'"
+
+test "the script reports every probe by index"
+  ps = plan_for (&inventory ()) (&words (&["drakkar"])) "drakkar"
+  s = script_for (&ps)
+  assert! \-> s.contains "p 0 'curl' '-sf' '--max-time' '8' '-o' '/dev/null' 'http://100.0.0.1:5100/nix-cache-info'\n"
+  assert! \-> s.ends_with "exit 0\n"
+
+test "output: a pass, a fail with its reason, and a probe never reported"
+  ps = plan_for (&inventory ()) (&words (&["drakkar"])) "drakkar"
+  os = outcomes_of (&ps) "noise\nPASS 0\nFAIL 1 stat: cannot read\n"
+  assert_eq! \-> os[0].failure \-> None
+  assert_eq! \-> os[1].failure \-> Some (Failure::Failed (.to_string "stat: cannot read"))
+  assert_eq! \-> os[2].failure \-> Some Failure::NoAnswer
+  assert! \-> !(passed (&os))
+  assert_eq! \-> line_of (&os[0]) \-> "PASS drakkar vcache -> drakkar"
+  assert! \-> passed (&outcomes_of (&ps) "PASS 0\nPASS 1\nPASS 2\nPASS 3\n")
+  assert! \-> !(passed (&all_failed (&ps) (Failure::Unreachable (.to_string "exit 255"))))
