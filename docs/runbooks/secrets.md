@@ -68,6 +68,24 @@ sops.secrets.my-token = {
 - The secret appears at `/run/secrets/my-token`, a link into `/run/secrets.d/<generation>/` on a tmpfs. It never appears in the store.
 - `config.sops.secrets.my-token.path` is the path to hand to the service.
 - Add the name to `sopsSecretsArePinned` in `hosts/fleet.assay.nix`.
+- Declare its lifecycle (#368, ADR-0015) in the file next to the sops file,
+  `secrets/hosts/<host>.lifecycle.nix` or `secrets/shared.lifecycle.nix`. CI
+  (`secrets/lifecycle.assay.nix`) refuses a key without an entry:
+
+  ```nix
+  my-token = {
+    purpose = "What it is and who uses it (#issue).";
+    created = "2026-12-02";
+    rotated = "2026-12-02";
+    rotateEvery = "180d";        # and/or expires = "2027-06-01";
+    readers = ["unit:my-service.service" "user:my-service"];   # besides root
+  };
+  ```
+
+  `readers` must be exactly who the audit finds can read the decrypted file: the owner, the
+  group and its members, `other`, and the units that run as them or are handed the file
+  (`LoadCredential`, `EnvironmentFile`). The host's build runs `vsecrets audit` and fails on a
+  difference, naming both lists.
 
 Verify on the host without root:
 
@@ -142,8 +160,12 @@ that the host can no longer decrypt its file. Its next activation fails, and vde
 
 ## Rotate a secret
 
-Edit the value with `sops <file>` and merge. Consumers with `restartUnits` restart; the
-others read the new file at their next start. Old values stay readable in git history to
+Edit the value with `sops <file>`, set `rotated` to today in the lifecycle file next to it,
+and merge. Consumers with `restartUnits` restart; the
+others read the new file at their next start. vsecrets (#368) warns 30 days before a
+secret's rotation date or expiry (`SecretRotationDue`) and alerts once it passes
+(`SecretRotationOverdue`), both through ntfy; on any host,
+`vsecrets report --manifest /etc/vsecrets/manifest.json` lists every due date. Old values stay readable in git history to
 every past recipient, which is why a leak means a new value rather than a re-encryption.
 
 ## Fresh install
