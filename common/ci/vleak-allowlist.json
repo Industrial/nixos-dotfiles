@@ -30,8 +30,7 @@
       "path": "^vleak-(?:planted|allowed-fixture|expired-fixture)(?:\\.drv)?(?:/|$)",
       "reason": "The fake credentials vleak's own VM test plants (features/security/vleak/test.nix).",
       "expires": "2027-06-01"
-    }
-    ,
+    },
     {
       "rule": "private-key|jwt|jwt-base64|pkcs12-file|square-access-token|aws-access-token",
       "path": "^[a-z0-9_-]+-[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][^/]*)?/(?:src/|benches/|examples/|aws-lc/|README\\.md$)",
