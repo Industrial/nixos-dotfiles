@@ -42,6 +42,10 @@
   # guard does not depend on this; it is in managed settings on every claude-code host.
   # Rollback: delete this line.
   features.nix.vdeploy.dotfiles.submodules = [".claude-setup"];
+  # Build provenance, stage 2 (#376, ADR-0014): muninn first. A switch whose vci record is
+  # missing or does not verify is refused and muninn keeps its generation. Rollback, the one
+  # option: `features.nix.vdeploy.attest.mode = lib.mkForce "warn";`.
+  features.nix.vdeploy.attest.mode = "enforce";
   features.fleet.nix-remote-builder-server.enable = true;
   features.fleet.remote-access.enable = true;
   # Post-quantum-only ssh: hybrid ML-KEM/sntrup kex, no RSA host key, ed25519 user keys (#350).
