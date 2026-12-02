@@ -282,7 +282,8 @@ in
       cache.succeed("git init -q --bare -b main /srv/repo.git")
       cache.succeed("touch /srv/repo.git/git-daemon-export-ok")
       # vci's key never reaches argv, the environment or its user.
-      cache.succeed("systemctl show -p ExecStart --value vci | grep -q -- '--attest-key-file %d/attest-key'")
+      cache.succeed("grep -q -- 'attest-key-file' /etc/systemd/system/vci.service")
+      cache.succeed("grep -q 'LoadCredential=attest-key:/etc/vci-attest-key' /etc/systemd/system/vci.service")
       cache.fail(as_vci("cat /etc/vci-attest-key"))
       gen0 = generation()
 
