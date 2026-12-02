@@ -922,7 +922,9 @@ failed on its certificate. A load that WebKit reports as cancelled when no
 one cancelled it (no Stop, no newer load, no download) shows "Loading
 <host> was interrupted" and is tried once more by itself, 1.5 s later, as a
 reload of that page; if it is cut off again, the page stays. Never more
-than one automatic retry per load, and Stop cancels it.
+than one automatic retry per load, and Stop cancels it. Retry on any of
+these pages is a reload of the failed address too, not a new load of it
+(#706).
 
 A site asking for HTTP basic or digest sign-in gets a dialog; a refused
 answer asks again. What is typed goes to that one request and nowhere else:
