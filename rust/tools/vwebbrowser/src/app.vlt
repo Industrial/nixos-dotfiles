@@ -2250,9 +2250,7 @@ restore_of id url state = UiCmd::RestoreState { tab = id, url = s url, state }
 
 #[cfg(test)]
 is_restore : &UiCmd -> bool
-is_restore c = case c of
-  UiCmd::RestoreState { .. } -> true
-  _ -> false
+is_restore c = matches!(c, UiCmd::RestoreState { .. })
 
 test "session state: unloading captures first (CaptureState before UnloadTab); the answer is kept, waking restores it instead of loading the address, and the session saves it (#710)"
   at = s "https://a.example/"
