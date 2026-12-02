@@ -1082,6 +1082,18 @@ in
           client.screenshot("mouse-forward")
           close_and_wait("HOME-OK")
 
+      with subtest("acceleration never: a page that starts a view transition keeps its web process, and is alive 20 s on (#566)"):
+          # The VM runs hardware_acceleration = never. viewtransition.html
+          # checks for document.startViewTransition first, as YouTube does,
+          # and titles itself VT-ALIVE 20 s on. Without #566 WebKit aborts
+          # the web process in that call and the tab comes back as "New tab".
+          page("viewtransition.html", "VT-UNSUPPORTED")
+          wait_logged("pages get no View Transitions API")
+          wait_title("VT-ALIVE", timeout=60)
+          client.sleep(20)
+          assert title() == "VT-ALIVE", f"20 s after VT-ALIVE the window is {title()!r}"
+          close_and_wait("VT-ALIVE")
+
       with subtest("user scripts and styles: a script and a site style apply; Disable on vwb:scripts stops the script; a style changed on disk applies without a restart"):
           cfg = "/home/alice/.config/vwebbrowser"
           client.succeed(as_alice(f"mkdir -p {cfg}/scripts {cfg}/styles"))
