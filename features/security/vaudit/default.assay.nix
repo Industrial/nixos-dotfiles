@@ -84,6 +84,7 @@ in
     writesOnlyTheTextfileDir = assay.eq [sc.BindPaths (sc.ReadWritePaths or [])] [[dir] []];
     privateState = assay.eq [sc.StateDirectory sc.StateDirectoryMode] ["vaudit" "0700"];
     bootHidden = assay.eq [sc.InaccessiblePaths sc.ProtectHome sc.ProtectSystem] [["-/boot" "-/efi"] true "strict"];
+    boundedMemory = assay.eq [sc.MemoryHigh sc.MemoryMax] ["256M" "512M"];
     noNetwork = assay.eq [sc.PrivateNetwork sc.IPAddressDeny sc.RestrictAddressFamilies] [true "any" ["AF_UNIX"]];
     textfileGroup = assay.eq [sc.SupplementaryGroups sc.UMask] [["prometheus-textfile"] "0022"];
 

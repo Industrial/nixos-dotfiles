@@ -21,7 +21,7 @@ import crate::cli::{Options, USAGE, parse_args}
 import crate::day::{add, add_gap, add_kernel, anomalies, day_of, kernel_kind, names_of, utc_day}
 import crate::record::parse_line
 import crate::render::{METRICS_FILE, Public, SCHEMA, SUMMARY_FILE, keys_listed, metrics, public_json, report_of, summary_of}
-import crate::source::{Position, entry_of, journal_text, log_files, plan_of, read_chunk}
+import crate::source::{PART, Position, entry_of, journal_text, log_files, plan_of, read_part}
 import crate::store::{State, load_state, prior_counts, prune, save_state, write_atomic, write_report}
 
 -- How many prior days anomalies are judged against.
@@ -80,13 +80,18 @@ count_log o st names =
   files = (log_files (&o.log_dir))?
   plan = plan_of (&files) (&st.position)
   for chunk in &plan.chunks
-    (text, end) = (read_chunk chunk)?
-    for line in text.lines ()
-      if (parse_line line) is Some r
-        (roll o st (&utc_day r.ts_ms) first)?
-        if (st.day.as_mut ()) is Some d
-          add d (&mut st.totals) (&r) names
-    st.position := Some (Position { inode = chunk.inode, offset = end, head = chunk.head.clone () })
+    mut from = chunk.from
+    mut more = true
+    while more
+      (text, end, eof) = (read_part (&chunk.path) from PART)?
+      for line in text.lines ()
+        if (parse_line line) is Some r
+          (roll o st (&utc_day r.ts_ms) first)?
+          if (st.day.as_mut ()) is Some d
+            add d (&mut st.totals) (&r) names
+      st.position := Some (Position { inode = chunk.inode, offset = end, head = chunk.head.clone () })
+      from := end
+      more := !eof
   Ok plan.gap
 
 -- The journal's notices after the state's cursor (on a first pass, since

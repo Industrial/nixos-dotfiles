@@ -106,19 +106,35 @@ plan_of files pos =
             chunks.extend (whole (i + 1))
             Plan { chunks, gap = false }
 
--- The complete lines of a file from `from`, and the offset after the last
--- one.
-export read_chunk : &Chunk -> Result<(String, u64), String>
-read_chunk c =
-  shown = c.path.display ()
-  mut f = (fs::File::open (&c.path) |> .map_err (\e -> "#{shown}: #{e}"))?
-  (f.seek (SeekFrom::Start c.from) |> .map_err (\e -> "#{shown}: #{e}"))?
+-- How much of a log one read takes. auditd's log need not rotate (num_logs
+-- below 2 never does), so a file can be gigabytes: it is read in parts.
+export const PART : usize = 8 * 1024 * 1024
+
+-- At most `max` bytes of complete lines of a file from `from`: the text, the
+-- offset after its last line, and whether that was the end of the file. A
+-- single line longer than `max` is taken whole as far as it goes, so a read
+-- always moves on.
+export read_part : &std::path::Path -> u64 -> usize -> Result<(String, u64, bool), String>
+read_part path from max =
+  shown = path.display ()
+  mut f = (fs::File::open path |> .map_err (\e -> "#{shown}: #{e}"))?
+  (f.seek (SeekFrom::Start from) |> .map_err (\e -> "#{shown}: #{e}"))?
   mut bytes = Vec::new () : Vec<u8>
-  (f.read_to_end (&mut bytes) |> .map_err (\e -> "#{shown}: #{e}"))?
-  complete = bytes.iter () |> .rposition (\b -> *b == 10) |> .map (\i -> i + 1) |> .unwrap_or 0
+  limit = u64::try_from max |> .unwrap_or u64::MAX
+  ((&mut f).take limit |> .read_to_end (&mut bytes) |> .map_err (\e -> "#{shown}: #{e}"))?
+  eof = bytes.len () < max
+  mut complete = bytes.iter () |> .rposition (\b -> *b == 10) |> .map (\i -> i + 1) |> .unwrap_or 0
+  if complete == 0 && !eof
+    complete := bytes.len ()
   bytes.truncate complete
   consumed = u64::try_from complete |> .unwrap_or 0
-  Ok ((String::from_utf8_lossy (&bytes) |> .into_owned, c.from + consumed))
+  Ok ((String::from_utf8_lossy (&bytes) |> .into_owned, from + consumed, eof))
+
+-- The complete lines of a chunk, whole, and the offset after the last one.
+export read_chunk : &Chunk -> Result<(String, u64), String>
+read_chunk c =
+  (text, end, _) = (read_part (&c.path) c.from usize::MAX)?
+  Ok ((text, end))
 
 -- journalctl's arguments: the kernel's and auditd's messages that mention
 -- audit, after `cursor`, or since `since` (Unix seconds) on a first pass.
@@ -224,6 +240,18 @@ test "a position rotated away is a gap, and everything still there is read"
   resumed = plan_of (&files) (&Some (Position { inode = 11, offset = 4, head = .to_string "a" }))
   froms = resumed.chunks.iter () |> .map (\c -> c.from) |> .collect : Vec<u64>
   assert_eq! \-> froms \-> .to_vec ([4, 0])
+
+test "a file is read in parts of complete lines, and a part always moves on"
+  d = scratch "parts"
+  file = d.join "audit.log"
+  fs::write (&file) "aaaa\nbbbb\ncccc\npart" |> .expect "write"
+  (one, at, eof) = read_part (&file) 0 12 |> .expect "read"
+  assert_eq! \-> (one.as_str (), at, eof) \-> ("aaaa\nbbbb\n", 10, false)
+  (two, end, last) = read_part (&file) at 12 |> .expect "read"
+  assert_eq! \-> (two.as_str (), end, last) \-> ("cccc\n", 15, true)
+  (long, past, _) = read_part (&file) 0 3 |> .expect "read"
+  assert_eq! \-> (long.as_str (), past) \-> ("aaa", 3)
+  fs::remove_dir_all (&d) |> .ok
 
 test "no log is an error naming the directory"
   d = scratch "empty"
