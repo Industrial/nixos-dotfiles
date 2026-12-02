@@ -231,6 +231,7 @@
   ./security/stig/profiles/test-host.nix
   ./security/veracrypt
   ./security/vfim
+  ./security/vleak
   ./security/vwatch
   ./security/yubikey
 

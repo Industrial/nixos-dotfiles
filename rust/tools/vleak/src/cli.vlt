@@ -1,0 +1,196 @@
+-- vleak's command line, parsed into `Options` by a pure function.
+--
+--   vleak scan  [--once] [--state FILE] [--budget SIZE] [--interval DURATION]
+--               [--textfile-dir DIR] [--report FILE] COMMON
+--   vleak paths [--closure] [--state FILE] [--report FILE] COMMON PATH...
+--   vleak rules COMMON
+--
+--   COMMON: [--db FILE] [--rules FILE]... [--allowlist FILE] [--jobs N]
+--           [--max-file SIZE]
+--
+-- `scan` is the store pass: the valid paths not scanned yet, in registration
+-- order, up to `--budget` bytes of narSize per pass (default 16G), recorded in
+-- `--state`. Without `--once` it is a daemon that runs a pass every
+-- `--interval` (default 10m) until the store is caught up, and then keeps up
+-- with new paths. `--once` runs one pass and exits 1 if there is an open
+-- finding.
+--
+-- `paths` checks the given store paths (with `--closure`, their closures):
+-- the CI gate on a host's toplevel. It prints the JSON report and exits 1 on
+-- an open finding. With `--state` (read-only), paths the store pass has
+-- already scanned under the same rules are taken from it, not read again.
+--
+-- `rules` loads the rules and prints what was loaded and what was skipped.
+--
+-- `--rules` may be given more than once; the files are read in order. The
+-- default is gitleaks' config and vleak's overlay as the package installs them.
+
+import nix_store_core::db
+
+export const USAGE : &str = "usage: vleak scan [--once] [--state FILE] [--budget SIZE] [--interval DURATION] [--textfile-dir DIR] [--report FILE] COMMON | vleak paths [--closure] [--state FILE] [--report FILE] COMMON PATH... | vleak rules COMMON; COMMON: [--db FILE] [--rules FILE]... [--allowlist FILE] [--jobs N] [--max-file SIZE]"
+
+export data Command = Scan | Paths | Rules
+  deriving (Clone, Debug, PartialEq)
+
+export data Options
+  { export command Command
+  , export once bool
+  , export closure bool
+  , export db String
+  , export state Option<String>
+  , export rules Vec<String>
+  , export allowlist Option<String>
+  , export jobs usize
+  , export budget u64
+  , export max_file u64
+  , export interval u64
+  , export textfile_dir Option<String>
+  , export report Option<String>
+  , export paths Vec<String>
+  }
+  deriving (Clone, Debug, PartialEq)
+
+export const GIB : u64 = 1073741824
+
+export const MIB : u64 = 1048576
+
+-- A size in bytes: bare bytes, or a number with K, M, G or T (binary).
+export parse_size : &str -> Option<u64>
+parse_size s =
+  (digits, unit) = case s.char_indices () |> .find (\ic -> !(ic.1.is_ascii_digit ())) of
+    Some (i, _) -> s.split_at i
+    None -> (s, "")
+  n = (digits.parse () : Result<u64, std::num::ParseIntError>) |> .ok
+  scale = case unit of
+    "" -> Some 1
+    "K" -> Some 1024
+    "M" -> Some MIB
+    "G" -> Some GIB
+    "T" -> Some (GIB * 1024)
+    _ -> None
+  n |> .zip scale |> .and_then (\p -> p.0.checked_mul p.1) |> .filter (\b -> *b > 0)
+
+-- A duration in seconds: bare seconds, or a number with s/m/h/d.
+export parse_interval : &str -> Option<u64>
+parse_interval s =
+  (digits, unit) = case s.char_indices () |> .find (\ic -> !(ic.1.is_ascii_digit ())) of
+    Some (i, _) -> s.split_at i
+    None -> (s, "")
+  n = (digits.parse () : Result<u64, std::num::ParseIntError>) |> .ok
+  scale = case unit of
+    "" -> Some 1
+    "s" -> Some 1
+    "m" -> Some 60
+    "h" -> Some 3600
+    "d" -> Some 86400
+    _ -> None
+  n |> .zip scale |> .and_then (\p -> p.0.checked_mul p.1) |> .filter (\secs -> *secs > 0)
+
+-- Two jobs: the scan is for the background, and memory is `jobs * max_file`
+-- at most.
+export const DEFAULT_JOBS : usize = 2
+
+defaults : Command -> Vec<String> -> Options
+defaults command rules = Options { command, once = false, closure = false, db = db::DEFAULT_DB.to_string (), state = None, rules, allowlist = None, jobs = DEFAULT_JOBS, budget = 16 * GIB, max_file = 16 * MIB, interval = 600, textfile_dir = None, report = None, paths = Vec::new () }
+
+value : Option<&String> -> &str -> Result<String, String>
+value v flag =
+  case v of
+    Some s -> Ok (s.clone ())
+    None -> Err "#{flag} needs a value"
+
+size_of : Option<&String> -> &str -> Result<u64, String>
+size_of v flag =
+  s = (value v flag)?
+  parse_size (&s) |> .ok_or ("#{flag}: not a size: #{s}")
+
+command_of : Option<&String> -> Result<Command, String>
+command_of c =
+  case c |> .map (\s -> s.as_str ()) of
+    Some "scan" -> Ok Scan
+    Some "paths" -> Ok Paths
+    Some "rules" -> Ok Rules
+    Some other -> Err "unknown command: #{other}"
+    None -> Err (.to_string "no command")
+
+-- The options in `args` (argv without the program name). `default_rules`
+-- are the rule files used when no `--rules` is given.
+export parse_args : &[String] -> Vec<String> -> Result<Options, String>
+parse_args args default_rules =
+  mut it = args.iter ()
+  command = (command_of (it.next ()))?
+  mut o = defaults command (Vec::new ())
+  while it.next () is Some a
+    case a.as_str () of
+      "--once" ->
+        o.once := true
+      "--closure" ->
+        o.closure := true
+      "--db" ->
+        o.db := (value (it.next ()) "--db")?
+      "--state" ->
+        o.state := Some ((value (it.next ()) "--state")?)
+      "--rules" ->
+        o.rules.push ((value (it.next ()) "--rules")?)
+      "--allowlist" ->
+        o.allowlist := Some ((value (it.next ()) "--allowlist")?)
+      "--jobs" ->
+        v = (value (it.next ()) "--jobs")?
+        n = (v.parse () : Result<usize, std::num::ParseIntError>) |> .ok |> .filter (\n -> *n > 0)
+        o.jobs := (n.ok_or ("--jobs: not a positive number: #{v}"))?
+      "--budget" ->
+        o.budget := (size_of (it.next ()) "--budget")?
+      "--max-file" ->
+        o.max_file := (size_of (it.next ()) "--max-file")?
+      "--interval" ->
+        v = (value (it.next ()) "--interval")?
+        o.interval := (parse_interval (&v) |> .ok_or ("--interval: not a duration: #{v}"))?
+      "--textfile-dir" ->
+        o.textfile_dir := Some ((value (it.next ()) "--textfile-dir")?)
+      "--report" ->
+        o.report := Some ((value (it.next ()) "--report")?)
+      other ->
+        if o.command == Paths && !(other.starts_with "--")
+          o.paths.push (other.to_string ())
+        else
+          return Err "unknown argument: #{other}"
+  if o.rules.is_empty ()
+    o.rules := default_rules
+  if o.command == Paths && o.paths.is_empty ()
+    Err (.to_string "paths: no store path given")
+  else if o.command == Scan && o.state.is_none ()
+    Err (.to_string "scan: --state is required")
+  else
+    Ok o
+
+#[cfg(test)]
+args : &[&str] -> Vec<String>
+args xs = xs.iter () |> .map (\s -> s.to_string ()) |> .collect
+
+#[cfg(test)]
+dflt : Vec<String>
+dflt = .to_vec ([.to_string "/share/gitleaks.toml", .to_string "/share/vleak.toml"])
+
+test "scan: defaults, and every option"
+  o = parse_args (&args (&["scan", "--state", "/var/lib/vleak/state.sqlite"])) (dflt ()) |> .expect "options"
+  assert_eq! \-> (o.command.clone (), o.once, o.jobs, o.budget, o.max_file, o.interval) \-> (Scan, false, 2, 16 * GIB, 16 * MIB, 600)
+  assert_eq! \-> o.rules \-> dflt ()
+  full = parse_args (&args (&["scan", "--once", "--state", "s", "--db", "d", "--rules", "a", "--rules", "b", "--allowlist", "al", "--jobs", "3", "--budget", "2G", "--max-file", "1M", "--interval", "1h", "--textfile-dir", "t", "--report", "r"])) (dflt ()) |> .expect "options"
+  assert_eq! \-> full \-> Options { command = Scan, once = true, closure = false, db = .to_string "d", state = Some (.to_string "s"), rules = .to_vec ([.to_string "a", .to_string "b"]), allowlist = Some (.to_string "al"), jobs = 3, budget = 2 * GIB, max_file = MIB, interval = 3600, textfile_dir = Some (.to_string "t"), report = Some (.to_string "r"), paths = Vec::new () }
+
+test "paths takes store paths and --closure"
+  o = parse_args (&args (&["paths", "--closure", "/nix/store/a", "/nix/store/b"])) (dflt ()) |> .expect "options"
+  assert_eq! \-> (o.closure, o.paths.len ()) \-> (true, 2)
+  assert_eq! \-> parse_args (&args (&["paths"])) (dflt ()) \-> Err (.to_string "paths: no store path given")
+
+test "bad arguments are refused with the reason"
+  assert_eq! \-> parse_args (&args (&[])) (dflt ()) \-> Err (.to_string "no command")
+  assert_eq! \-> parse_args (&args (&["sweep"])) (dflt ()) \-> Err (.to_string "unknown command: sweep")
+  assert_eq! \-> parse_args (&args (&["scan"])) (dflt ()) \-> Err (.to_string "scan: --state is required")
+  assert_eq! \-> parse_args (&args (&["scan", "--state", "s", "--budget", "lots"])) (dflt ()) \-> Err (.to_string "--budget: not a size: lots")
+  assert_eq! \-> parse_args (&args (&["scan", "--state", "s", "/nix/store/a"])) (dflt ()) \-> Err (.to_string "unknown argument: /nix/store/a")
+  assert_eq! \-> parse_args (&args (&["rules", "--verbose"])) (dflt ()) \-> Err (.to_string "unknown argument: --verbose")
+
+test "sizes and intervals"
+  assert_eq! \-> (parse_size "16M", parse_size "2G", parse_size "100", parse_size "0", parse_size "1X") \-> (Some (16 * MIB), Some (2 * GIB), Some 100, None, None)
+  assert_eq! \-> (parse_interval "10m", parse_interval "90", parse_interval "1w") \-> (Some 600, Some 90, None)

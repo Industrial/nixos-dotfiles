@@ -537,6 +537,10 @@
       # features/security/vwatch (#348): every upstream against a local stub, under STIG
       # base-safe; findings, sources down, issues upserted by marker; switched in and out live.
       // {vwatch-vm = import ./features/security/vwatch/test.nix {inherit pkgs;};}
+      # features/security/vleak (#367): planted fake credentials found in the store under the
+      # STIG test-host profile, none printed; normal-user and service-user probes; switched
+      # in and out live.
+      // {vleak-vm = import ./features/security/vleak/test.nix {inherit pkgs;};}
       # features/cli/vlocate (GH-245): the fleet's systems and the command-not-found hint in
       # nushell, fish and zsh, as a normal user.
       // {vlocate-vm = import ./features/cli/vlocate/test.nix {inherit pkgs;};}

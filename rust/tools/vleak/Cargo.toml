@@ -1,0 +1,50 @@
+[package]
+name = "vleak"
+version = "0.1.0"
+edition = "2024"
+authors = ["Industrial <tom.wieland@gmail.com>"]
+description = "Credential scanning of the world-readable Nix store: gitleaks' rules as data, findings without the secret, as JSON and node_exporter textfile metrics"
+license = "MIT"
+build = "build.rs"
+
+# Standalone crate: its own Cargo.lock for buildRustPackage, and no shared
+# rust/Cargo.lock with the other rust/tools/* in flight.
+[workspace]
+
+[dependencies]
+# Keyword prefilter, as gitleaks' (one automaton over every rule's keywords).
+aho-corasick = "1"
+# One id_effect version per build (types do not unify): pinned exactly, like
+# nix-store-core and every other consumer.
+id_effect = "=0.13.0"
+id_effect_cli = "=0.13.0"
+# The store database (valid paths, closures). default.nix roots its source at
+# rust/tools so the path resolves.
+nix-store-core = { path = "../nix-store-core" }
+# gitleaks' rules are RE2; regex::bytes with Unicode off is the same dialect
+# over bytes (store files are not all UTF-8).
+regex = "1"
+# The store database and vleak's own state; the same version nix-store-core opens.
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde_json = "1"
+# The hash prefix that stands in for a matched secret.
+sha2 = "0.10"
+# gitleaks' rule format.
+toml = "0.8"
+
+[dev-dependencies]
+nix-store-core = { path = "../nix-store-core", features = ["test-support"] }
+
+# Voltaic as a library: build.rs compiles src/*.vlt into OUT_DIR. Pinned
+# exactly; 0.2.0 has silent miscompiles.
+[build-dependencies]
+voltaic-driver = "=0.3.0"
+voltaic-diag = "=0.3.0"
+
+[lib]
+name = "vleak"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vleak"
+path = "src/main.rs"

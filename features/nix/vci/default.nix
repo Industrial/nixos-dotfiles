@@ -82,6 +82,9 @@
   scan = cfg.scan.enable && cfg.scan.hosts != [];
   # #376: vci's build-provenance key (features/security/sops sets it from the host's file).
   attests = cfg.attest.keyFile != null;
+  # The store pass of features/security/vleak (#367), when this host runs it: its state
+  # spares the leak check every path it already scanned.
+  vleakOn = lib.attrByPath ["features" "security" "vleak" "enable"] false config;
   # The scan's arguments (#345): every scanned host, the scanners by absolute path, the
   # KEV feed; osv.dev only when asked for (ADR-0011).
   scanArgs =
@@ -146,7 +149,8 @@
     ++ lib.optionals (cfg.statusTokenFile != null) ["--status-token-file" "%d/status-token"]
     ++ lib.optionals minted ["--status-token-file" mintedToken]
     ++ lib.optionals scan scanArgs
-    ++ lib.optionals attests ["--attest-key-file" "%d/attest-key"];
+    ++ lib.optionals attests ["--attest-key-file" "%d/attest-key"]
+    ++ lib.optionals cfg.leak.enable (["--vleak" (lib.getExe cfg.leak.package)] ++ lib.optionals vleakOn ["--vleak-state" "/var/lib/vleak/state.sqlite"]);
 in {
   imports = [../../monitoring/textfile-collector.nix];
 
@@ -320,6 +324,28 @@ in {
         warn mode logs and counts the missing records; in enforce mode it refuses, so put
         those hosts back to warn first).
       '';
+    };
+    leak = {
+      enable = mkOption {
+        type = types.bool;
+        default = vleakOn;
+        defaultText = lib.literalExpression "config.features.security.vleak.enable";
+        description = ''
+          The credential check of every built host's closure (#367): after a commit's hosts
+          are built, `vleak paths --closure` on each toplevel, with
+          common/ci/vleak-allowlist.json at that commit, into /var/lib/vci/leak/<sha>/<host>.json
+          (paths, rules and hash prefixes, never a secret) and the commit status
+          `leak/<host>` (success, failure with the count, error). On wherever the vleak store
+          pass runs, whose state it reuses. Advisory until the status is made a required
+          check. Rollback: `features.nix.vci.leak.enable = lib.mkForce false;`.
+        '';
+      };
+      package = mkOption {
+        type = types.package;
+        default = pkgs.callPackage ../../../rust/tools/vleak/default.nix {};
+        defaultText = lib.literalExpression "pkgs.callPackage rust/tools/vleak {}";
+        description = "vleak.";
+      };
     };
     restrictedNixUsers = mkOption {
       type = types.bool;

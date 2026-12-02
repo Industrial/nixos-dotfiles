@@ -16,7 +16,7 @@
 
 import std::time::Duration
 import id_effect::{Effect, HNil, Never, Schedule, Semaphore, effect, succeed}
-import vdeploy::common::{now_secs, tail_lines}
+import vdeploy::common::{first_line, now_secs, tail_lines}
 import crate::caps::Caps
 import crate::common::VciError
 import crate::refs::{Target, next_of, root_of, short, stale_roots}
@@ -297,6 +297,49 @@ attested_one caps t host drv out cve =
 attested_scan : Caps -> Target -> String -> Scanned -> Effect<(), Never, HNil>
 attested_scan caps t drv s =
   attested_one caps (&t) (s.host.clone ()) drv (s.out.clone ()) (cve_summary (&s))
+-- ---------------------------------------------------------------- the leak check (#367)
+
+-- A leak check's status: (state, description). None: the check is off.
+export leak_status_of : Result<Option<(u64, u64)>, (String, u64)> -> Option<(String, String)>
+leak_status_of r =
+  case r of
+    Ok None -> None
+    Ok (Some (0, secs)) -> Some ((.to_string "success", "no credential in the closure (vleak, #{secs}s)"))
+    Ok (Some (n, _)) -> Some ((.to_string "failure", "#{n} credential finding(s) in the closure: /var/lib/vci/leak/<sha>/<host>.json"))
+    Err (e, _) -> Some ((.to_string "error", "vleak failed: #{first_line (&e)}"))
+
+#[allow(clippy::type_complexity)]
+leak_settled : Effect<Option<(u64, u64)>, (String, u64), HNil> -> Effect<Result<Option<(u64, u64)>, (String, u64)>, Never, HNil>
+leak_settled eff = eff |> .map (\p -> Ok p) |> .catch (\e -> succeed (Err e))
+
+-- One built host's closure checked for credentials; its `leak/<host>`
+-- status posted (a no-op without a token). Never fails the step.
+export leak_one : Caps -> Target -> String -> String -> Effect<(), Never, HNil>
+leak_one caps t host out =
+  status = caps.status.clone ()
+  sha = t.sha.clone ()
+  h2 = host.clone ()
+  leak_settled (caps.leak.0.check (t.sha.clone ()) host out) |> .flat_map (move \r -> leak_posted status sha h2 r)
+
+leak_posted : crate::caps::StatusTool -> String -> String -> Result<Option<(u64, u64)>, (String, u64)> -> Effect<(), Never, HNil>
+leak_posted status sha host r =
+  case leak_status_of r of
+    None -> succeed (())
+    Some (state, description) ->
+      eprintln! \-> "vci: leak #{short (&sha)} #{host}: #{state}: #{description}"
+      status.0.post sha ("leak/#{host}") state description
+
+-- Every built host's closure, one after another, after every host is built
+-- (so it never delays a deploy's veval record).
+export leaks_from : Caps -> Target -> Vec<(String, String, String)> -> Effect<(), Never, HNil>
+leaks_from caps t rest =
+  case rest.split_first () of
+    None -> succeed (())
+    Some (h, tail) ->
+      c = caps.clone ()
+      t2 = t.clone ()
+      more = tail.to_vec ()
+      leak_one caps t (h.0.clone ()) (h.1.clone ()) |> .flat_map (move \_ -> leaks_from c t2 more)
 
 -- Build `t` for every host, scan the ones that are scanned, then mark it built.
 export commit : Caps -> Settings -> Target -> u64 -> Effect<(), VciError, HNil>
@@ -309,7 +352,9 @@ commit caps s t pending =
   sha = t.sha.clone ()
   c2 = caps.clone ()
   t3 = t.clone ()
-  hosts_from caps t (s.hosts.clone ()) (Vec::new ()) |> .flat_map (move \built -> attested_all c2 t3 (unscanned (&built) (&wanted)) |> .flat_map (move \_ -> scanned_all c t2 (to_scan (&built) (&wanted))) |> .widen) |> .flat_map (move \_ -> ledger.0.finish sha (pending.saturating_sub 1))
+  c4 = caps.clone ()
+  t4 = t.clone ()
+  hosts_from caps t (s.hosts.clone ()) (Vec::new ()) |> .flat_map (move \built -> attested_all c2 t3 (unscanned (&built) (&wanted)) |> .flat_map (move \_ -> leaks_from c4 t4 (built.clone ()) |> .flat_map (move \_ -> scanned_all c t2 (to_scan (&built) (&wanted)))) |> .widen) |> .flat_map (move \_ -> ledger.0.finish sha (pending.saturating_sub 1))
 
 chosen : Caps -> Settings -> Vec<Target> -> Vec<String> -> Effect<(), VciError, HNil>
 chosen caps s targets done =
@@ -716,6 +761,34 @@ test "a feed, scanner or allowlist that fails is never clean, and never stops th
   assert_eq! \-> last_verdict (&w) \-> verdict "pull/9" "incomplete"
   -- Every commit is still done.
   assert_eq! \-> snapshot (&w.done) |> .len \-> 4
+
+test "the leak check: a closure with a credential fails its host's leak status; off, nothing is checked"
+  w = Scripted { main = main_at 'a', leak_on = true, leaky = .to_vec ([.to_string "mimir"]), ...Scripted::default () }
+  stepped (&w)
+  leak = logged (&w) |> .into_iter |> .filter (\l -> l.contains "leak") |> .collect : Vec<String>
+  assert_eq! \-> leak.len () \-> 4
+  assert! \-> leak[0].starts_with "leak aaaaaaaaa drakkar /nix/store/aaaaaaaaa-drakkar"
+  assert! \-> leak[1].contains "leak/drakkar success: no credential in the closure"
+  assert! \-> leak[2].starts_with "leak aaaaaaaaa mimir"
+  assert! \-> leak[3].contains "leak/mimir failure: 1 credential finding(s) in the closure"
+  -- After every host is built, before the commit is marked built.
+  work = logged (&w) |> .into_iter |> .filter (\l -> l.starts_with "build " || l.starts_with "leak " || l.starts_with "finish ") |> .map (\l -> l.split_whitespace () |> .next |> .unwrap_or "" |> .to_string) |> .collect : Vec<String>
+  assert_eq! \-> work \-> .to_vec ([.to_string "build", .to_string "build", .to_string "leak", .to_string "leak", .to_string "finish"])
+  assert_eq! \-> snapshot (&w.done) \-> .to_vec ([sha 'a'])
+  -- A vleak that fails is the host's error, never a pass, and never stops the commit.
+  broken = Scripted { main = main_at 'a', leak_on = true, leak_broken = .to_vec ([.to_string "drakkar"]), ...Scripted::default () }
+  stepped (&broken)
+  assert! \-> logged (&broken) |> .iter |> .any (\l -> l.contains "leak/drakkar error: vleak failed: error: scripted vleak failure")
+  assert_eq! \-> snapshot (&broken.done) \-> .to_vec ([sha 'a'])
+  off = Scripted { main = main_at 'a', leaky = .to_vec ([.to_string "mimir"]), ...Scripted::default () }
+  stepped (&off)
+  assert! \-> !(logged (&off) |> .iter |> .any (\l -> l.contains "leak"))
+
+test "leak statuses: success, failure with the count, error with the reason, nothing when off"
+  assert_eq! \-> leak_status_of (Ok None) \-> None
+  assert_eq! \-> leak_status_of (Ok (Some ((0, 3)))) |> .map (\s -> s.0) \-> Some (.to_string "success")
+  assert! \-> leak_status_of (Ok (Some ((2, 3)))) |> .map (\s -> s.0 == "failure" && s.1.starts_with "2 credential") |> .unwrap_or false
+  assert! \-> leak_status_of (Err ((.to_string "boom\nmore", 1))) |> .map (\s -> s.0 == "error" && s.1 == "vleak failed: boom") |> .unwrap_or false
 
 test "a host that failed to build is not scanned"
   w = Scripted { main = main_at 'a', build_broken = .to_vec ([.to_string "mimir"]), ...Scripted::default () }
