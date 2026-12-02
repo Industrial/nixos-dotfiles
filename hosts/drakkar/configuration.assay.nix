@@ -26,6 +26,8 @@ in
     # bin/update/flake runs vbump here; without it, it falls back to `nix flake update`.
     bumpsLocksPerInput = assay.eq (has "cli.vbump") true;
     installsVfetch = assay.eq (has "cli.vfetch") true;
+    # The tailnet policy is applied from here (#352, #657).
+    installsVtailnet = assay.eq (has "fleet.vtailnet") true;
     fetchesThroughVfetch = assay.eq (has "nix.vfetch") true;
     placesDotfilesWithVfiles = assay.eq (has "nixos.vfiles") true;
     # vgen prunes generations and keeps the boot menu in step; vgc collects (GH-190).
