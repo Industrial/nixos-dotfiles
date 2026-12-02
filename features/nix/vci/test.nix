@@ -379,7 +379,7 @@ in
           # Every commit so far was checked, and was clean.
           t.assertEqual(json.loads(cache.succeed(f"cat /var/lib/vci/leak/{waited}/alpha.json"))["open"], 0)
           # A fake token, assembled at run time (no literal in the repository), in alpha's toplevel.
-          fake = "gh" + "p_" + "Zq8Xw7Ev6Rt5Yu4Io3Pa2Sd1Fg0HjKlMnBv"
+          fake = "gh" + "p_" + "Zq8Xw7Ev6Rt5Yu4Io3Pa2Sd1Fg0HjKlMnBvC"
           cache.succeed(f"echo 'token = \"{fake}\"' > /srv/work/leak-alpha")
           leaked = commit("main: a credential in the alpha closure")
           git("push -q /srv/repo.git main")
