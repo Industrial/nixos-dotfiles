@@ -1,0 +1,131 @@
+# vwebbrowser's VM checks against main, every night (#709). CI does not boot VMs on pull
+# requests, so a broken VM test (#541) sat on main until someone ran it by hand. This runs
+# the three checks on a GitHub-hosted runner (KVM, no fleet host, no tailnet, nothing as
+# root on any of our machines) and keeps one issue, "vwebbrowser nightly failing", in step
+# with the result: opened or commented on when a check fails, closed by a green run
+# (bin/ci/vwebbrowser-nightly-issue).
+#
+# vwebbrowser-live-switch runs weekly (Sundays), not nightly: it builds drakkar's whole
+# system first, and measured on the first dispatch that is 2452 derivations to build on
+# top of 10.4 GiB fetched (734 built in the first 72 min). The other two take 10-25 min.
+#
+#   gh workflow run vwebbrowser-nightly.yml --ref main                    # the nightly two
+#   gh workflow run vwebbrowser-nightly.yml --ref main -f live-switch=true  # all three
+name: vwebbrowser nightly
+on:
+  schedule:
+    # 02:37 UTC: off the hour, after the European evening's merges. Mondays to Saturdays
+    # the two VM checks; Sundays all three. The matrix below keys on this exact string.
+    - cron: '37 2 * * 1-6'
+    - cron: '37 2 * * 0'
+  workflow_dispatch:
+    inputs:
+      live-switch:
+        description: 'Also run vwebbrowser-live-switch (several hours; the weekly run does)'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: vwebbrowser-nightly-${{ github.ref }}
+  cancel-in-progress: false
+# `bash -eo pipefail`: without a shell named, a step is `bash -e`, and `nix build | tee`
+# took tee's status, so the deliberately red proof run (#709) came out green.
+defaults:
+  run:
+    shell: bash
+jobs:
+  vm:
+    name: ${{ matrix.check }}
+    runs-on: ubuntu-latest
+    # The runner's own cap is 6 h; live-switch builds drakkar's whole system first.
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON((github.event.schedule == '37 2 * * 0' || inputs.live-switch) && '["vwebbrowser-vm","vwebbrowser-egress-vm","vwebbrowser-live-switch"]' || '["vwebbrowser-vm","vwebbrowser-egress-vm"]') }}
+    env:
+      CHECK: ${{ matrix.check }}
+    steps:
+      # The VM closures (and drakkar's system for live-switch) want room. These are the
+      # runner's preinstalled SDKs, none of which the build uses.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift /usr/local/share/powershell
+          sudo docker image prune --all --force >/dev/null || true
+          df -h /
+      # /dev/kvm exists on the hosted runner but is root-only; the Nix build users need it.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      # Ubuntu 24.04 stops unprivileged user namespaces through AppArmor, which bwrap inside
+      # a build needs: xdg-desktop-portal's own tests (rebuilt for drakkar's system, so
+      # live-switch builds it) failed on its sandboxed sound and icon validators.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Nix
+        uses: ./.github/actions/setup-nix
+        with:
+          extra-nix-config: |
+            system-features = nixos-test benchmark big-parallel kvm
+      # The test driver prints `subtest: <name>` as it goes. On a failure the last one and
+      # the driver's error become an annotation on this job, which is what the issue job
+      # reads (the checks API; the job log API's blob redirect failed from a runner).
+      - name: Run the check
+        run: |
+          start=$(date +%s)
+          status=0
+          nix build ".#checks.x86_64-linux.${CHECK}" -L --no-link 2>&1 | tee build.log || status=$?
+          end=$(date +%s)
+          if [ "$status" != 0 ]; then
+            subtest="$(grep -oE 'subtest: .*' build.log | tail -1 | sed 's/^subtest: //' || true)"
+            err="$(grep -E '!!! Test ".*" failed with error' build.log | tail -1 | sed 's/.*failed with error: //' || true)"
+            msg="last subtest: ${subtest:-none reached}; error: ${err:-see the log}"
+            msg="${msg//'%'/'%25'}"
+            echo "::error title=${CHECK} failed::${msg:0:500}"
+          fi
+          {
+            echo "### ${CHECK}"
+            echo "- result: $([ "$status" = 0 ] && echo pass || echo "fail (exit $status)")"
+            echo "- wall time: $(((end - start) / 60)) min"
+            echo "- disk free after: $(df -h --output=avail / | tail -1)"
+          } >>"$GITHUB_STEP_SUMMARY"
+          exit "$status"
+  # One issue, kept in step with the night's result. Not on pull requests: the workflow
+  # has no pull_request trigger, and a PR has no business opening a nightly issue.
+  issue:
+    needs: vm
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # The run's failing jobs, and their annotations (the subtest and the error).
+      actions: read
+      checks: read
+      issues: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open, comment on or close the nightly issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.vm.result }}
+          # A green run closes the issue only when it ran every check the issue names.
+          LIVE_SWITCH_RAN: ${{ (github.event.schedule == '37 2 * * 0' || inputs.live-switch) && 'true' || 'false' }}
+          RUN_ID: ${{ github.run_id }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: bin/ci/vwebbrowser-nightly-issue
