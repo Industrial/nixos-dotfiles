@@ -18,8 +18,8 @@
 #
 # That is a real trade and worth naming: Rust files open with tree-sitter
 # highlighting and no completion, no go-to-definition and no diagnostics. For Rust
-# work that needs those, `roam_search_symbol` answers the structural questions
-# (see rules/roam-code.md) and `cargo check` answers the rest, at a fraction of
+# work that needs those, vctx's `symbols` / `uses` answer the structural questions
+# (see rules/vctx.md) and `cargo check` answers the rest, at a fraction of
 # the resident cost.
 #
 # CONFIG IS A STORE SYMLINK, not a seeded copy, following features/cli/atuin.

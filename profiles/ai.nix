@@ -2,7 +2,7 @@
 # Desktop/local AI apps. (hermes-agent was retired 2026-10-13.)
 #
 # claude-code is system-wide: it owns ~/.claude and imports the MCP server
-# features its .claude/mcp.json declares (lean-ctx, roam-code, maestro,
+# features its .claude/mcp.json declares (vctx, lean-ctx, maestro,
 # context7). Product devenvs still provision their own copies via
 # `.cursor/nix` — the two are independent and may pin different versions.
 # serena and omniroute remain devenv-only.

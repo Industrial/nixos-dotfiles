@@ -130,3 +130,8 @@ features/cli/nh
 # The compartments guest kernel (#425) is off on every host until a host runs
 # compartments (#419); it builds alone as .#compartment-guest-kernel.
 features/compartments/guest-kernel
+
+# roam-code: vctx's code index took over (#661); claude-code no longer imports it. A host that
+# sets `features.ai.roam-code.enable = true;` has it back (profiles/ai.assay.nix,
+# roamCodeRollbackSwitch), with the claude-setup take-over commit reverted.
+features/ai/roam-code

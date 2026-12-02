@@ -24,4 +24,13 @@ in
 
     # Exactly these two — a new entry here lands on drakkar AND muninn.
     exactSet = assay.eq on ["ai.claude-code" "ai.paseo"];
+
+    # roam-code is retired (#661): catalogued so it has a switch, off under this profile,
+    # and that switch is the one way back.
+    roamCodeCatalogued = assay.eq (catalogued "ai.roam-code") true;
+    roamCodeOff = assay.eq (has "ai.roam-code") false;
+    roamCodeRollbackSwitch = let
+      back = features.enabledFeatures (features.evalSelection {modules = [{profiles.ai.enable = true;} {features.ai.roam-code.enable = true;}];});
+    in
+      assay.eq (builtins.elem "ai.roam-code" back) true;
   }

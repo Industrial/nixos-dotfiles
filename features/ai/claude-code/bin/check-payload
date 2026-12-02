@@ -117,7 +117,7 @@ fi
 # packaged as a sibling feature does not belong in this file. Parsed with jq,
 # not sed: the old pattern matched any `"key": {` at any depth, so searxng's
 # nested `env` block counted as a sixth server and this check failed forever.
-expected_servers="context7 lean-ctx maestro roam-code searxng"
+expected_servers="context7 lean-ctx maestro searxng vctx"
 actual_servers="$(jq -r '.mcpServers | keys | join(" ")' "$payload/mcp.json" 2>/dev/null)"
 if [ "$actual_servers" = "$expected_servers" ]; then
   pass "mcp.json declares exactly: $expected_servers"

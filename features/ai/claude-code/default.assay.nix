@@ -9,6 +9,7 @@ let
   inherit (system) pkgs;
   installed = map (p: p.outPath) cfg.environment.systemPackages;
   installs = p: builtins.elem p.outPath installed;
+  rootServers = (builtins.fromJSON (builtins.readFile ./../../../.mcp.json)).mcpServers;
 in
   assay.suite "claude-code" {
     installsClaudeCode = assay.eq (installs pkgs.claude-code) true;
@@ -28,7 +29,7 @@ in
     # runner: no @latest, no unversioned npx/bunx/uvx package (claude-setup #7).
     installsRootMcpServers = assay.eq (builtins.all installs [pkgs.mcp-server-fetch pkgs.mcp-server-git pkgs.mcp-server-time]) true;
     rootMcpServersArePinned = let
-      servers = builtins.attrValues (builtins.fromJSON (builtins.readFile ./../../../.mcp.json)).mcpServers;
+      servers = builtins.attrValues rootServers;
       runners = ["npx" "bunx" "uvx" "pnpm" "pipx"];
       args = s: s.args or [];
       exact = a: builtins.match "(@?[^@]+@[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?)|(.+==[0-9]+(\\.[0-9]+)+)" a != null;
@@ -43,9 +44,11 @@ in
     importsLeanCtx = assay.eq (nixos.hasPackage cfg "lean-ctx") true;
     importsMaestro = assay.eq (nixos.hasPackage cfg "maestro") true;
     importsMcpSearxng = assay.eq (nixos.hasPackage cfg "mcp-searxng") true;
-    importsRoamCode = assay.eq (nixos.hasPackage cfg "roam-code") true;
+    # roam-code is retired (#661): claude-code no longer brings it; features.ai.roam-code is the way back.
+    noRoamCode = assay.eq (nixos.hasPackage cfg "roam-code") false;
     importsVctx = assay.eq (nixos.hasPackage cfg "vctx") true;
     # Imported features bring their whole config, not just a package.
+    rootMcpHasNoRoam = assay.eq (rootServers ? roam-code) false;
     importsLeanCtxHookPin = assay.eq (cfg.systemd.user.services ? lean-ctx-hook-binary) true;
 
     # .claude/mcp.json is applied to the user scope at every login (#663; mcp-user-scope.assay.nix).
