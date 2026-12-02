@@ -1597,6 +1597,27 @@ test "forced dark: off by default; the forced sites go to the edge at start, non
   plain = ran (scenario (.to_vec ([UiEvent::WindowClosed])))
   assert! \-> !(plain.sent |> .iter |> .any (\c -> matches!(c, UiCmd::SetUserContent { group, .. } if group == crate::darkmode::GROUP)))
 
+test "acceleration never: the View Transitions group goes to the edge right after the view settings, and the log says why (#566)"
+  r = ran (with_vars (.to_vec ([(s "VWEBBROWSER_HARDWARE_ACCELERATION", s "never")])) (scenario (.to_vec ([UiEvent::WindowClosed]))))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> matches!(r.sent.first (), Some(UiCmd::Configure(c)) if !c.hardware_acceleration)
+  assert_eq! \-> r.sent.get 1 \-> Some (&(crate::tabs::transitions_group false))
+  assert! \-> logged (&r) crate::viewtransition::NOTE
+
+test "acceleration always (the default): no View Transitions group at start, nothing logged (#566)"
+  r = ran (scenario (.to_vec ([UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> !(r.sent |> .iter |> .any (\c -> matches!(c, UiCmd::SetUserContent { group, .. } if group == crate::viewtransition::GROUP)))
+  assert! \-> !(logged (&r) crate::viewtransition::NOTE)
+
+test "vwb:settings: a save sends the View Transitions group for the saved acceleration, after the view settings (#566)"
+  store = crate::settings::memory_store (crate::settings::EnvVars { home = Some (s "/h"), ...crate::settings::EnvVars::default () }) (BTreeMap::new ())
+  saving = UiEvent::InternalAction { tab = tab 1, uri = s "vwb-action:settings/save?hardware_acceleration=never" }
+  r = ran_tabs (scenario (.to_vec ([saving, UiEvent::WindowClosed]))) (id_effect_sql::TestSqlClient::new ()) (crate::tabs::with_store (store.clone ()))
+  assert_exit_success (&r.exit) (&())
+  off = r.sent |> .iter |> .position (\c -> matches!(c, UiCmd::Configure(c) if !c.hardware_acceleration)) |> .expect "configured without acceleration"
+  assert_eq! \-> r.sent.get (off + 1) \-> Some (&(crate::tabs::transitions_group false))
+
 test "forced dark: a page with no site has no switch: the panel comes back, nothing is stored or sent"
   t = tab 1
   r = ran (scenario (.to_vec ([UiEvent::UriChanged t (s "about:blank"), UiEvent::ForceDarkToggled t true, UiEvent::WindowClosed])))

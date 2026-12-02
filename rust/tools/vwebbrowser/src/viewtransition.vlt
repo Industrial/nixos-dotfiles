@@ -1,0 +1,60 @@
+-- No View Transitions without hardware acceleration (#566).
+--
+-- With hardware_acceleration = "never", WebKitGTK 2.54 aborts the web
+-- process as soon as a page calls document.startViewTransition: the call
+-- turns compositing on, and with acceleration off there is no graphics
+-- layer factory (WebKit::FrameRenderer::graphicsLayerFactory). YouTube
+-- starts one as its watch page loads, so every watch page crashed its tab.
+--
+-- WebKitGTK 2.54 has no feature flag for the API (none of its
+-- Settings::all_features names a view transition), so the browser takes
+-- the API away from the page instead: SCRIPT runs in every frame before
+-- the page's own scripts and deletes it, and a page that checks for the
+-- API first (YouTube does) goes on without a transition, as it would in a
+-- browser that has none. It is the single item of the injection group
+-- GROUP (UiCmd::SetUserContent), sent at start when acceleration is off,
+-- and whole after every settings save (an empty group when it is on).
+-- With acceleration on nothing changes.
+
+import crate::ui::{Frames, Injected, RunAt, UserContent, World}
+
+-- The injection group this module owns.
+export const GROUP : &str = "viewtransition"
+
+-- What the log says at start when acceleration is off.
+export const NOTE : &str = "hardware acceleration is off: pages get no View Transitions API (#566)"
+
+rust """
+  /// The page script: runs at document start in the page's own world, so
+  /// the page's scripts never see the API.
+  pub const SCRIPT: &str = "// vwebbrowser (#566): hardware acceleration is off, and WebKitGTK aborts\n// the web process when a page starts a view transition without it.\ndelete Document.prototype.startViewTransition;\ndelete globalThis.ViewTransition;\n";
+"""
+
+-- Every web page: http and https (WebKit's `*` scheme), and local files.
+export pages : Vec<String>
+pages = .to_vec ([.to_string "*://*/*", .to_string "file:///*"])
+
+-- The group for the acceleration setting: empty when it is on (the group is
+-- cleared), else the script, in every frame, at document start, in the
+-- page's world.
+export content_of : bool -> Vec<UserContent>
+content_of accelerated =
+  if accelerated
+    Vec::new ()
+  else
+    .to_vec ([UserContent { id = .to_string GROUP, source = .to_string SCRIPT, injected = Injected::Script RunAt::DocumentStart World::Page, frames = Frames::AllFrames, allow = pages (), block = Vec::new () }])
+
+-- Tests
+
+test "acceleration on: the group is empty"
+  assert! \-> (content_of true).is_empty ()
+
+test "acceleration off: one page-world script at document start, in every frame, on every web page"
+  items = content_of false
+  assert_eq! \-> items.len () \-> 1
+  assert_eq! \-> items[0].id \-> .to_string GROUP
+  assert_eq! \-> items[0].injected \-> Injected::Script RunAt::DocumentStart World::Page
+  assert_eq! \-> items[0].frames \-> Frames::AllFrames
+  assert_eq! \-> items[0].allow \-> .to_vec ([.to_string "*://*/*", .to_string "file:///*"])
+  assert! \-> items[0].block.is_empty ()
+  assert! \-> items[0].source.contains "delete Document.prototype.startViewTransition;"
