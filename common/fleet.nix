@@ -401,6 +401,12 @@ let
         supportedFeatures = ["kvm" "nixos-test"];
       };
       exposure = with allow; [
+        {
+          proto = "tcp";
+          port = 8765;
+          owner = "throwaway gate test";
+          reason = "#351 test, never merged";
+        }
         ssh
         nodeExporter
         tailscale
