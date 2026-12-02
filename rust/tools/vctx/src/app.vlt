@@ -3,6 +3,7 @@
 --   vctx [mcp]          the MCP server on stdio (what an agent harness starts)
 --   vctx check PATH…    the policy's decision on each path (exit 1 if any is refused)
 --   vctx policy         the deny globs and roots in force, one per line
+--   vctx index          build or refresh the code index of the work tree here (#661)
 --
 -- The policy is the built-in one, or VCTX_POLICY / $XDG_CONFIG_HOME/vctx/policy.json
 -- / ~/.config/vctx/policy.json when that exists (it adds deny globs and sets
@@ -18,10 +19,10 @@ import std::io::{BufRead, Write}
 import std::sync::Arc
 import id_effect::{Effect, HNil, Never, Schedule, sync}
 import crate::policy::{Policy, Verdict, build, builtin_roots, from_json, refusal, verdict, with_root}
-import crate::tools::{Server, server_of}
+import crate::tools::{Server, call, server_of, with_cache}
 import crate::mcp::respond
 
-export const USAGE : &str = "usage: vctx [mcp]          the MCP server on stdio\n       vctx check PATH...  the policy's decision on each path\n       vctx policy         the deny globs and roots in force"
+export const USAGE : &str = "usage: vctx [mcp]          the MCP server on stdio\n       vctx check PATH...  the policy's decision on each path\n       vctx policy         the deny globs and roots in force\n       vctx index          build or refresh the code index of the work tree here"
 
 env_of : &str -> Option<String>
 env_of key = std::env::var key |> .ok |> .filter (\v -> !(v.is_empty ()))
@@ -130,15 +131,32 @@ main_code =
             std::process::ExitCode::from 2
           Ok policy -> run (&first) (&args) policy cwd audit
 
+-- The server for a session in `cwd`: the code index stored under $XDG_CACHE_HOME/vctx/index
+-- (else ~/.cache/vctx/index).
+server_at : Policy -> String -> String -> Server
+server_at policy cwd audit =
+  srv = server_of policy cwd audit
+  case env_of "XDG_CACHE_HOME" of
+    Some c -> with_cache srv "#{c}/vctx/index"
+    None -> srv
+
 run : &str -> &[String] -> Policy -> String -> String -> std::process::ExitCode
 run first args policy cwd audit =
   if first == "mcp"
     -- The edge: the server on the process-wide runtime until stdin closes.
-    (serve (server_of policy cwd audit)).block_on () |> .into_result |> .ok
+    (serve (server_at policy cwd audit)).block_on () |> .into_result |> .ok
     std::process::ExitCode::SUCCESS
   else if first == "check"
     rest = args.iter () |> .skip 1 |> .cloned |> .collect : Vec<String>
     std::process::ExitCode::from (checked (&policy) (&cwd) (&rest))
+  else if first == "index"
+    -- What the index tool does, from a shell (a hook, or a measurement).
+    answer = call (&server_at policy cwd audit) "index" (&serde_json::Value::Object (serde_json::Map::new ()))
+    println! \-> "#{answer.text}"
+    if answer.error
+      std::process::ExitCode::from 1
+    else
+      std::process::ExitCode::SUCCESS
   else if first == "policy"
     listed (&policy)
     std::process::ExitCode::SUCCESS

@@ -3,7 +3,7 @@ name = "vctx"
 version = "0.1.0"
 edition = "2024"
 authors = ["Industrial <tom.wieland@gmail.com>"]
-description = "Policy-enforcing read, search, tree and glob for agents, as an MCP server over stdio (GH-355): the fleet's replacement for lean-ctx's read tools"
+description = "Policy-enforcing read, search, tree and glob for agents, and a code index that refuses to answer when stale, as an MCP server over stdio (GH-355, GH-661): the fleet replacement for lean-ctx read tools and roam-code"
 license = "MIT"
 build = "build.rs"
 

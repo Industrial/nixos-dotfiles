@@ -11,6 +11,13 @@
 # tool that runs a command or opens a connection. `vctx check PATH` and `vctx policy`
 # show the policy's decisions from a shell.
 #
+# The code index (#661), which replaces roam-code: `index` builds it (incremental,
+# stored under ~/.cache/vctx/index), and `symbols`, `uses`, `deps` and `impact`
+# answer from it. Every answer first compares the index with the work tree (mtime,
+# then content hash) and a stale index is refused unless the caller passes
+# stale=true. The walk is the policy's: denied paths are never indexed, and the ones
+# held back are audited. `vctx index` does the same from a shell.
+#
 # Imported by features/ai/claude-code, like the other MCP servers its harness
 # declares. The rollback for the take-over lives in claude-setup (revert its
 # take-over commit); this package stays installed either way.

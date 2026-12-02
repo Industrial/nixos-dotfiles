@@ -14,7 +14,7 @@ export const PROTOCOL : &str = "2025-06-18"
 -- A request line longer than this is refused unread.
 export const MAX_MESSAGE_BYTES : usize = 4194304
 
-export const INSTRUCTIONS : &str = "vctx is the default for reading, searching and listing files: read (modes full, lines:N-M, signatures), search (regex over contents), tree (layout) and glob (paths). Every path goes through the vctx policy: credentials and keys are refused, refusals and reads are audited, and nothing here runs commands or opens connections. lean-ctx's ctx_read, ctx_search, ctx_tree and ctx_glob are retired in favour of these four."
+export const INSTRUCTIONS : &str = "vctx is the default for reading, searching and listing files: read (modes full, lines:N-M, signatures), search (regex over contents), tree (layout) and glob (paths). Every path goes through the vctx policy: credentials and keys are refused, refusals and reads are audited, and nothing here runs commands or opens connections. The code index answers code questions: symbols (definitions by name), uses (who calls or uses a name), deps (what a file imports and what imports it) and impact (what changing a file reaches); index builds or refreshes it. A stale index is refused rather than answered from, and every answer says how old the index is. lean-ctx ctx_read, ctx_search, ctx_tree and ctx_glob and roam-code are retired in favour of these."
 
 pair : &str -> Value -> (String, Value)
 pair k v = (k.to_string (), v)
@@ -110,11 +110,11 @@ test "initialize echoes the protocol and offers tools; notifications get no answ
   assert_eq! \-> respond (&srv) "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}" \-> None
   assert_eq! \-> respond (&srv) "  " \-> None
 
-test "tools/list names the four tools with schemas"
+test "tools/list names the nine tools with schemas"
   srv = scratch "list"
   v = parsed (respond (&srv) "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"tools/list\"}")
   tools = v["result"]["tools"].as_array () |> .expect "tools" |> .clone
-  assert_eq! \-> tools.len () \-> 4
+  assert_eq! \-> tools.len () \-> 9
   assert! \-> tools.iter () |> .all (\t -> t["inputSchema"]["type"] == "object")
 
 test "tools/call answers plain text; a refusal is an error result, not a protocol error"
