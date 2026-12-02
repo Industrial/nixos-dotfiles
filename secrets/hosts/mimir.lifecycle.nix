@@ -29,6 +29,34 @@
     rotateEvery = "365d";
     readers = ["unit:grafana.service" "user:grafana"];
   };
+  ntfy-alertmanager-password-hash = {
+    purpose = "bcrypt hash of ntfy's `alertmanager` user; the password was random and never kept (#759).";
+    created = "2026-12-02";
+    rotated = "2026-12-02";
+    rotateEvery = "180d";
+    readers = ["unit:ntfy-sh.service"];
+  };
+  ntfy-alertmanager-token = {
+    purpose = "Alertmanager's publish-only ntfy token, write-only on fleet-alerts (#759).";
+    created = "2026-12-02";
+    rotated = "2026-12-02";
+    rotateEvery = "180d";
+    readers = ["unit:alertmanager.service" "unit:ntfy-sh.service"];
+  };
+  ntfy-subscriber-password = {
+    purpose = "The owner's read-only ntfy password for his devices; installed on no host, the owner decrypts it (#759).";
+    created = "2026-12-02";
+    rotated = "2026-12-02";
+    rotateEvery = "180d";
+    readers = [];
+  };
+  ntfy-subscriber-password-hash = {
+    purpose = "bcrypt hash of ntfy's read-only `subscriber` user (#759).";
+    created = "2026-12-02";
+    rotated = "2026-12-02";
+    rotateEvery = "180d";
+    readers = ["unit:ntfy-sh.service"];
+  };
   nix-store-signing-key = {
     purpose = "This host's Nix store signing key; nix-daemon signs what it builds with it (#342).";
     created = "2026-12-01";
