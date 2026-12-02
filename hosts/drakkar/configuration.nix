@@ -124,7 +124,11 @@
   # One microVM per agent session (ADR-0009, #353), the ticket's own host after muninn:
   # `vagent run --slot N --branch B`. drakkar is the cache and the builder, so the slots are
   # capped: 2 at once, 4 GiB and 4 vCPU each (unit caps 5 GiB, 400 %), at most 10 GiB.
-  # Raise N only from the measurements on #353. The way back to a host session is plain
+  # Measured on 2026-12-02 (#649): a slot holds ~4.2 GiB of host RAM from its first minute until
+  # it stops (free page reporting returns nothing with virtiofs' shared memory), so N slots cost
+  # N x ~4.3 GiB. Two at once beside a crate build and other sessions' evals left 16 GiB
+  # available (74 % used), no OOM kill, vcache unchanged; a third would cross 80 % on a busy
+  # day (19 GiB available on 2026-12-01). N stays 2. The way back to a host session is plain
   # `claude`. Rollback: `features.ai.agent-vm.enable = lib.mkForce false;`.
   features.ai.agent-vm = {
     enable = true;

@@ -34,8 +34,12 @@ in
     # the STIG profile restricts (allowed-users), or the nix-daemon probe is down.
     vhealthProbesAsAnAllowedNixUser =
       assay.eq [(has "nix.vhealth") (builtins.elem "vhealth" host.nix.settings.allowed-users) (host.environment.etc ? "vhealth/probes.json")] [true true true];
-    # The first host with agent microVMs (ADR-0009, #353).
-    enablesAgentVm = assay.eq [(has "ai.agent-vm") cfg.features.ai.agent-vm.operators] [true ["tom"]];
+    # The first host with agent microVMs (ADR-0009, #353): 3 slots of 4 GiB, 4 vCPU, the count
+    # measured on #649.
+    enablesAgentVm = let
+      a = cfg.features.ai.agent-vm;
+    in
+      assay.eq [(has "ai.agent-vm") a.operators a.slots a.memory a.vcpu] [true ["tom"] 3 4096 4];
     # muninn is the monitoring standby for when mimir is down.
     monitoringStandby = assay.eq [(has "monitoring.prometheus") (has "monitoring.grafana")] [true true];
     # vposture runs here first (#347, #351).
