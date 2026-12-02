@@ -247,4 +247,25 @@ in
     # The rollback: --no-eval-cache, and no cache asked.
     evalCacheRollsBack =
       assay.eq [(builtins.elem "--no-eval-cache" (argsOf noEvalCache)) (builtins.elem "--eval-cache" (argsOf noEvalCache))] [true false];
+
+    # Build provenance (#376): off in observe mode, warn in deploy mode (stage 1), with vci's
+    # keys from common/fleet.nix and every fleet cache; enforce is one option, and its
+    # rollback is the same option back to warn.
+    attestOffWhenObserving = assay.eq [cfg.features.nix.vdeploy.attest.mode (builtins.elem "--attest" args)] ["off" false];
+    attestWarnsWhenDeploying = assay.eq (dargAfter "--attest") "warn";
+    attestTrustsVciKeys =
+      assay.eq (map (k: lib.hasInfix "--attest-key ${lib.escapeShellArg k}" deployed.systemd.services.vdeploy.serviceConfig.ExecStart) fleetFile.attestKeys) (map (_: true) fleetFile.attestKeys);
+    attestKeysAreVcisOnly = assay.eq deployed.features.nix.vdeploy.attest.keys fleetFile.attestKeys;
+    attestAsksEveryFleetCache =
+      assay.eq (map (c: lib.hasInfix "--attest-cache ${c.url}" deployed.systemd.services.vdeploy.serviceConfig.ExecStart) fleetFile.binaryCaches) (map (_: true) fleetFile.binaryCaches);
+    attestWaitDefaults = assay.eq [(dargAfter "--attest-wait") (dargAfter "--attest-every")] ["45m" "1m"];
+    attestEnforceIsOneOption = let
+      enforced = nixos.eval {modules = [./default.nix base fleet probes {features.nix.vdeploy.mode = "deploy";} {features.nix.vdeploy.attest.mode = "enforce";}];};
+      back = nixos.eval {modules = [./default.nix base fleet probes {features.nix.vdeploy.mode = "deploy";} {features.nix.vdeploy.attest.mode = "enforce";} {features.nix.vdeploy.attest.mode = lib.mkForce "warn";}];};
+    in
+      assay.eq [(argAfterIn enforced "--attest") (argAfterIn back "--attest")] ["enforce" "warn"];
+    attestNeedsKeysAndCaches = let
+      bare = nixos.eval {modules = [./default.nix base fleet probes {features.nix.vdeploy.mode = "deploy";} {features.nix.vdeploy.attest.keys = [];}];};
+    in
+      assay.eq (builtins.any (lib.hasPrefix "features.nix.vdeploy.attest.mode") (failedAssertions bare)) true;
   }

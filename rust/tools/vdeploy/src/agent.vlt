@@ -18,14 +18,16 @@
 import std::time::{Duration, Instant}
 import id_effect::{Effect, HNil, Never, Ref, Schedule, effect, fail, succeed}
 import crate::caps::{BuilderTool, Caps, DifferTool, Running, SourceTool}
+import crate::attest::AttesterTool
 import crate::signature::Signature
 import crate::common::{DeployError, now_secs}
 import crate::dotfiles::{Checkout, state_name}
-import crate::report::{Plan, SAME, json_of, line_of, publish_metrics, publish_plan, publish_totals, totals_in}
+import crate::report::{Attestation, Plan, SAME, json_of, line_of, publish_metrics, publish_plan, publish_totals, skipped_in, superseded, totals_in}
+import crate::attest::{Verdict, is_verified, name_of, why_of}
 import crate::wake::{Wakes, publish_status, reader, waited, wakes}
 import crate::evalcache::{Lookup, cache_said}
 import nix_store_core::veval::Record
-import crate::watch::{cache_fallback_with, cache_hit_with, cache_miss_with}
+import crate::watch::{attest_superseded_with, attest_with, cache_fallback_with, cache_hit_with, cache_miss_with}
 import crate::watch::{Decision, Head, Status, decide, failed_with, finished_with, observed, refused_with, taken, unobserved, woke_still}
 
 -- How the agent runs.
@@ -39,6 +41,9 @@ export data Settings
   , export dotfiles String
   , export deploy bool
   , export require_signed bool
+  , export attest String
+  , export attest_wait u64
+  , export attest_every u64
   }
   deriving (Debug, Clone, PartialEq, Eq)
 
@@ -111,7 +116,7 @@ said s news =
 -- The Status a process starts from: its mode, and the totals the state
 -- directory kept across the last restart (GH-221).
 export started_status : &Settings -> Status
-started_status s = Status { deploy = s.deploy, base = totals_in (s.state_dir.clone ()), ...Status::default () }
+started_status s = Status { deploy = s.deploy, attest = s.attest.clone (), base = totals_in (s.state_dir.clone ()), ...Status::default () }
 
 metered : Settings -> Status -> Effect<(), Never, HNil>
 metered s st =
@@ -229,7 +234,7 @@ planned caps s state head skipped verified =
     let found = ~caps.nix.0.shared(head.sha.clone());
     let (drv, out, how) = ~evaluated(caps.clone(), state.clone(), head.sha.clone(), found);
     let (diff, note) = ~diffed(caps.differ.clone(), running.toplevel.clone(), out.clone());
-    Plan { host: s.host.clone(), commit: head.sha.clone(), commit_time: head.time, signed: head.signed, verified, refused: false, skipped, running_rev: running.rev.clone(), running: running.toplevel.clone(), drv, switch: out != running.toplevel, out, realised: how, diff, note, planned_at: now_secs(), deploy: s.deploy }
+    Plan { host: s.host.clone(), commit: head.sha.clone(), commit_time: head.time, signed: head.signed, verified, refused: false, skipped, running_rev: running.rev.clone(), running: running.toplevel.clone(), drv, switch: out != running.toplevel, out, realised: how, diff, note, planned_at: now_secs(), deploy: s.deploy, attestation: skipped_in(&s.attest) }
 
 -- A plan's failure as a value: one bad commit never stops the agent.
 settled : Effect<Plan, DeployError, HNil> -> Effect<Result<Plan, DeployError>, Never, HNil>
@@ -267,7 +272,7 @@ running_or_unknown caps =
 
 -- The record of a refused head: no derivation, no output, the reason.
 export refusal : &Settings -> &Head -> &Signature -> Running -> u64 -> Plan
-refusal s head sig running skipped = Plan { host = s.host.clone (), commit = head.sha.clone (), commit_time = head.time, signed = head.signed, verified = false, refused = true, skipped, running_rev = running.rev, running = running.toplevel, drv = String::new (), out = String::new (), realised = String::new (), switch = false, diff = None, note = sig.why.clone (), planned_at = now_secs (), deploy = s.deploy }
+refusal s head sig running skipped = Plan { host = s.host.clone (), commit = head.sha.clone (), commit_time = head.time, signed = head.signed, verified = false, refused = true, skipped, running_rev = running.rev, running = running.toplevel, drv = String::new (), out = String::new (), realised = String::new (), switch = false, diff = None, note = sig.why.clone (), planned_at = now_secs (), deploy = s.deploy, attestation = skipped_in (&s.attest) }
 
 -- Refuse `head`: one journal line saying why, the record, the counter.
 refused : Caps -> Settings -> Ref<Status> -> Head -> u64 -> Signature -> Effect<(), Never, HNil>
@@ -293,8 +298,10 @@ plan_cycle caps s state head changes sig =
     let secs = began.elapsed().as_secs_f64();
     let at = now_secs();
     match result {
-      Ok(plan) => {
-        let pending = plan.switch;
+      Ok(planned_plan) => {
+        // Build provenance (#376): checked after the plan, before anything is applied.
+        let plan = ~attested(s.clone(), caps.clone(), state.clone(), planned_plan);
+        let pending = plan.switch && !plan.refused && !superseded(&plan);
         let out = plan.out.clone();
         let target = out.clone();
         ~reported(s.clone(), plan);
@@ -310,6 +317,101 @@ plan_cycle caps s state head changes sig =
         ~state.update::<Never, HNil>(move |st| failed_with(st, at, secs));
       }
     }
+
+-- ---------------------------------------------------------------- build provenance (#376)
+
+-- How long a missing record is waited for: asked every `attest_every`, up to
+-- `attest_wait` in all.
+export attest_asks_of : &Settings -> u64
+attest_asks_of s = s.attest_wait / s.attest_every.max 1
+
+-- The verdict on the plan's toplevel: vci's record, asked for again on a
+-- spaced Schedule while it is missing; a verified record's commit must also
+-- be on main.
+export verdict_for : Caps -> Settings -> Ref<Status> -> String -> String -> Effect<Verdict, Never, HNil>
+verdict_for caps s state sha out =
+  att = caps.attester.clone ()
+  source = caps.source.clone ()
+  waits = Schedule::spaced (Duration::from_secs (s.attest_every.max 1)) |> .intersect (Schedule::recurs (attest_asks_of (&s)))
+  Effect::retry (move \-> asked_unless_moved (att.clone ()) (state.clone ()) (sha.clone ()) (out.clone ())) waits |> .catch (\why -> succeed (Verdict::Missing why)) |> .flat_map (move \v -> on_main source v)
+
+-- One ask, unless main has moved past `sha` (vci is latest-wins too: a commit
+-- it skipped never gets a record). Then the wait ends, Superseded, not retried.
+asked_unless_moved : AttesterTool -> Ref<Status> -> String -> String -> Effect<Verdict, String, HNil>
+asked_unless_moved att state sha out =
+  (state.get () : Effect<Status, String, HNil>) |> .flat_map (move \st -> ask_or_superseded att st sha out)
+
+ask_or_superseded : AttesterTool -> Status -> String -> String -> Effect<Verdict, String, HNil>
+ask_or_superseded att st sha out =
+  case moved_past (&st) (&sha) of
+    Some newer -> succeed (Verdict::Superseded ("main moved to #{short (&newer)}; the newer commit is planned next"))
+    None -> att.0.verdict sha out
+
+-- The head main is at now, when it is no longer `sha`.
+export moved_past : &Status -> &str -> Option<String>
+moved_past st sha =
+  st.watch.head |> .as_ref |> .map (\h -> h.sha.clone ()) |> .filter (\h -> h != sha)
+
+on_main : SourceTool -> Verdict -> Effect<Verdict, Never, HNil>
+on_main source v =
+  case v of
+    Verdict::Verified r ->
+      commit = r.commit.clone ()
+      source.0.verify commit |> .map (move \_ -> Verdict::Verified r) |> .catch (\e -> succeed (Verdict::Invalid ("the record's commit: #{e}")))
+    other -> succeed other
+
+-- The plan with its verdict; refused when enforce says no (pure).
+export with_verdict : Plan -> &Verdict -> bool -> Plan
+with_verdict p v refuse =
+  (cve, builder) = case v of
+    Verdict::Verified r -> (r.cve.clone (), r.builder.clone ())
+    _ -> (String::new (), String::new ())
+  a = Attestation { mode = p.attestation.mode.clone (), verdict = name_of v |> .to_string, why = why_of v, cve, builder }
+  if refuse
+    Plan { refused = true, note = a.why.clone (), attestation = a, ...p }
+  else
+    Plan { attestation = a, ...p }
+
+-- The journal's line for a verdict that does not refuse (a refusal is the plan's own line).
+export attest_said : &Settings -> &Plan -> Option<String>
+attest_said s p =
+  if p.refused || superseded p
+    None
+  else if p.attestation.verdict == "verified"
+    Some ("vdeploy: attestation verified for #{short (&p.commit)} on #{s.host}: #{p.attestation.why}")
+  else
+    Some ("vdeploy: attestation #{p.attestation.verdict} for #{short (&p.commit)} on #{s.host}: #{p.attestation.why} (warn-only: deploying anyway)")
+
+-- A plan that switches, in warn or enforce mode: its verdict, counted and
+-- published at once. Off, or nothing to switch: the plan as it is.
+export attested : Settings -> Caps -> Ref<Status> -> Plan -> Effect<Plan, Never, HNil>
+attested s caps state p =
+  if s.attest == "off" || !p.switch
+    succeed p
+  else
+    eprintln! \-> "vdeploy: checking the build provenance of #{short (&p.commit)} (vci's record; a missing one is asked for every #{s.attest_every}s, up to #{s.attest_wait}s)"
+    sha = p.commit.clone ()
+    out = p.out.clone ()
+    verdict_for caps (s.clone ()) (state.clone ()) sha out |> .flat_map (move \v -> concluded_attest s state p v)
+
+concluded_attest : Settings -> Ref<Status> -> Plan -> Verdict -> Effect<Plan, Never, HNil>
+concluded_attest s state p v =
+  effect!
+    let ok = is_verified(&v);
+    let gone = matches!(v, Verdict::Superseded(_));
+    let refuse = s.attest == "enforce" && !ok && !gone;
+    let q = with_verdict(p, &v, refuse);
+    if let Some(line) = attest_said(&s, &q) {
+      eprintln!("{}", line);
+    }
+    if gone {
+      ~state.update::<Never, HNil>(move |st| attest_superseded_with(st));
+    } else {
+      ~state.update::<Never, HNil>(move |st| attest_with(st, ok, refuse));
+    }
+    let st = ~state.get::<Never, HNil>();
+    ~metered(s, st);
+    q
 
 -- An apply's outcome (from the ledger), into the Status.
 export applied_with : Status -> String -> Status
@@ -409,6 +511,8 @@ judged st =
     fail (DeployError::Eval (.to_string "the plan failed (see above)"))
   else if st.unverified > 0
     fail (DeployError::Unverified (.to_string "main's head is not signed by a trusted key (see above)"))
+  else if st.attest_refused > 0
+    fail (DeployError::Unverified (.to_string "main's head has no build provenance that verifies (see above); the host keeps its generation"))
   else if st.watch.head.is_none ()
     fail (DeployError::Fetch (.to_string "main could not be fetched (see above)"))
   else
@@ -431,7 +535,7 @@ heads n = (1 .. n + 1) |> .map (\i -> "c#{i}") |> .collect
 
 #[cfg(test)]
 settings : u64 -> Settings
-settings quiet = Settings { host = .to_string "machine", interval = 1, quiet_polls = quiet, tick = 1, textfile_dir = None, state_dir = None, dotfiles = .to_string "~/.dotfiles", deploy = false, require_signed = false }
+settings quiet = Settings { host = .to_string "machine", interval = 1, quiet_polls = quiet, tick = 1, textfile_dir = None, state_dir = None, dotfiles = .to_string "~/.dotfiles", deploy = false, require_signed = false, attest = .to_string "off", attest_wait = 600, attest_every = 60 }
 
 #[cfg(test)]
 seconds : u64 -> Schedule<u64, ()>
@@ -682,3 +786,108 @@ test "a record the cache's narinfo contradicts is refused before realising: a lo
   assert_eq! \-> logged (&world.evaluated) \-> .to_vec ([.to_string "c1"])
   assert_eq! \-> logged (&world.started) \-> .to_vec ([.to_string "c1"])
   assert_eq! \-> (st.cache_hits, st.cache_fallbacks, st.failed) \-> (0, 1, 0)
+
+-- Build provenance (#376), end to end on the test clock. Deploy mode,
+-- signatures required; heads switch (the scripted host runs an old system).
+#[cfg(test)]
+attesting : &str -> Settings
+attesting mode = Settings { attest = mode.to_string (), attest_wait = 300, attest_every = 60, ...signed_deploy () }
+
+#[cfg(test)]
+attest_run : crate::caps::Scripted -> &str -> u64 -> Status
+attest_run world mode secs =
+  s = attesting mode
+  state = Ref::new (started_status (&s))
+  exit = id_effect::testing::run_test (agent (crate::caps::scripted (world.clone ())) s (state.clone ()) (seconds secs) (Schedule::spaced (Duration::from_secs 1)))
+  assert! \-> exit |> .into_result |> .is_ok
+  status_of state
+
+#[cfg(test)]
+asks : &crate::caps::Scripted -> u64
+asks w = w.attest_asks.load (std::sync::atomic::Ordering::SeqCst)
+
+test "enforce: a verified record is applied, and counted"
+  world = crate::caps::Scripted { heads = heads 1, build_secs = 1, attested = .to_vec ([.to_string "c1"]), ...crate::caps::Scripted::default () }
+  st = attest_run (world.clone ()) "enforce" 20
+  assert_eq! \-> logged (&world.deployer.log) \-> .to_vec ([.to_string "apply /nix/store/out-c1"])
+  assert_eq! \-> (st.attest_verified, st.attest_failures, st.attest_refused, st.attest_last_ok, st.failed) \-> (1, 0, 0, Some true, 0)
+  assert! \-> crate::report::metrics (&st) |> .contains "\nvdeploy_attest_mode{mode=\"enforce\"} 1\n"
+
+test "enforce: a missing record is asked for until the wait is up, then refused: no apply, no bad mark"
+  world = crate::caps::Scripted { heads = heads 1, build_secs = 1, ...crate::caps::Scripted::default () }
+  st = attest_run (world.clone ()) "enforce" 600
+  assert! \-> logged (&world.deployer.log) |> .is_empty
+  -- The first ask and five more, a minute apart (300 s / 60 s).
+  assert_eq! \-> asks (&world) \-> 6
+  assert_eq! \-> (st.attest_verified, st.attest_failures, st.attest_refused, st.attest_last_ok, st.failed, st.pending) \-> (0, 1, 1, Some false, 0, false)
+  -- Done: not asked again until main moves.
+  assert_eq! \-> st.done \-> Some (.to_string "c1")
+  assert! \-> id_effect::testing::run_test (once (crate::caps::scripted (crate::caps::Scripted { heads = heads 1, ...crate::caps::Scripted::default () })) (attesting "enforce")) |> .into_result |> .is_err
+
+test "enforce: an invalid record is refused at once, without waiting"
+  world = crate::caps::Scripted { heads = heads 1, build_secs = 1, attest_invalid = .to_vec ([.to_string "c1"]), ...crate::caps::Scripted::default () }
+  st = attest_run (world.clone ()) "enforce" 20
+  assert! \-> logged (&world.deployer.log) |> .is_empty
+  assert_eq! \-> asks (&world) \-> 1
+  assert_eq! \-> (st.attest_failures, st.attest_refused) \-> (1, 1)
+
+test "a record that appears while it is waited for is taken"
+  world = crate::caps::Scripted { heads = heads 1, build_secs = 1, attested = .to_vec ([.to_string "c1"]), attest_after = 3, ...crate::caps::Scripted::default () }
+  st = attest_run (world.clone ()) "enforce" 400
+  assert_eq! \-> logged (&world.deployer.log) \-> .to_vec ([.to_string "apply /nix/store/out-c1"])
+  assert_eq! \-> asks (&world) \-> 4
+  assert_eq! \-> (st.attest_verified, st.attest_failures, st.attest_refused) \-> (1, 0, 0)
+
+test "warn: a missing or invalid record is counted and logged, and the switch is applied anyway"
+  world = crate::caps::Scripted { heads = heads 1, build_secs = 1, attest_invalid = .to_vec ([.to_string "c1"]), ...crate::caps::Scripted::default () }
+  st = attest_run (world.clone ()) "warn" 20
+  assert_eq! \-> logged (&world.deployer.log) \-> .to_vec ([.to_string "apply /nix/store/out-c1"])
+  assert_eq! \-> (st.attest_failures, st.attest_refused, st.attest_last_ok) \-> (1, 0, Some false)
+  missing = crate::caps::Scripted { heads = heads 1, build_secs = 1, ...crate::caps::Scripted::default () }
+  st2 = attest_run (missing.clone ()) "warn" 600
+  assert_eq! \-> logged (&missing.deployer.log) \-> .to_vec ([.to_string "apply /nix/store/out-c1"])
+  assert_eq! \-> (st2.attest_failures, st2.attest_refused) \-> (1, 0)
+
+test "off checks nothing; a plan that does not switch is not checked"
+  world = crate::caps::Scripted { heads = heads 1, build_secs = 1, ...crate::caps::Scripted::default () }
+  st = attest_run (world.clone ()) "off" 20
+  assert_eq! \-> (asks (&world), st.attest_failures) \-> (0, 0)
+  assert_eq! \-> logged (&world.deployer.log) \-> .to_vec ([.to_string "apply /nix/store/out-c1"])
+  -- Already running the out: nothing to switch, nothing asked.
+  p = Plan { switch = false, ...refusal (&attesting "enforce") (&Head { sha = .to_string "c1", time = 0, signed = true }) (&crate::signature::unverified "x") (crate::caps::Running { rev = None, toplevel = String::new () }) 0 }
+  q = id_effect::testing::run_test (attested (attesting "enforce") (crate::caps::scripted (world.clone ())) (Ref::new (Status::default ())) (Plan { refused = false, ...p })) |> .into_result |> .expect "plan"
+  assert_eq! \-> (q.attestation.verdict.as_str (), asks (&world)) \-> ("skipped", 0)
+
+test "with_verdict: enforce refuses with the reason, warn keeps the switch; a verified record names its builder and CVE"
+  base = refusal (&attesting "enforce") (&Head { sha = .to_string "c1", time = 0, signed = true }) (&crate::signature::unverified "x") (crate::caps::Running { rev = None, toplevel = String::new () }) 0
+  p = Plan { refused = false, switch = true, note = String::new (), ...base }
+  r = with_verdict (p.clone ()) (&Verdict::Missing (.to_string "no cache has it")) true
+  assert_eq! \-> (r.refused, r.note.as_str (), r.attestation.verdict.as_str (), r.attestation.mode.as_str ()) \-> (true, "no cache has it", "missing", "enforce")
+  w = with_verdict (p.clone ()) (&Verdict::Invalid (.to_string "no trusted signature")) false
+  assert_eq! \-> (w.refused, w.attestation.verdict.as_str ()) \-> (false, "invalid")
+  assert! \-> attest_said (&attesting "warn") (&w) |> .map (\l -> l.ends_with "(warn-only: deploying anyway)") |> .unwrap_or false
+  v = with_verdict p (&Verdict::Verified (Box::new (crate::caps::scripted_attestation "c1" "/nix/store/out-c1"))) false
+  assert_eq! \-> (v.attestation.builder.as_str (), v.attestation.cve.as_str ()) \-> ("vci@scripted", "pass findings=0 critical=0 kev=0 new=0")
+
+test "a record still missing when main moves on: superseded, not applied, no failure; the newer commit is verified and applied"
+  -- Head c1 for the first 3 polls, then c2 (polls are 1 s apart, asks 60 s apart).
+  world = crate::caps::Scripted { heads = .to_vec ([.to_string "c1", .to_string "c1", .to_string "c1", .to_string "c2"]), build_secs = 1, attested = .to_vec ([.to_string "c2"]), ...crate::caps::Scripted::default () }
+  st = attest_run (world.clone ()) "enforce" 400
+  assert_eq! \-> logged (&world.deployer.log) \-> .to_vec ([.to_string "apply /nix/store/out-c2"])
+  assert_eq! \-> (st.attest_superseded, st.attest_failures, st.attest_refused, st.attest_verified, st.failed, st.attest_last_ok) \-> (1, 0, 0, 1, 0, Some true)
+  assert_eq! \-> st.done \-> Some (.to_string "c2")
+  assert! \-> crate::report::metrics (&st) |> .contains "\nvdeploy_attest_superseded_total 1\n"
+
+test "a missing record with main still is missing, as before"
+  world = crate::caps::Scripted { heads = heads 1, build_secs = 1, ...crate::caps::Scripted::default () }
+  st = attest_run (world.clone ()) "warn" 600
+  assert_eq! \-> (st.attest_superseded, st.attest_failures) \-> (0, 1)
+  assert_eq! \-> moved_past (&Status::default ()) "c1" \-> None
+
+test "a superseded plan: its own line, action superseded, never a refusal"
+  base = refusal (&attesting "warn") (&Head { sha = .to_string "c1", time = 0, signed = true }) (&crate::signature::unverified "x") (crate::caps::Running { rev = None, toplevel = String::new () }) 0
+  p = Plan { refused = false, switch = true, note = String::new (), ...base }
+  q = with_verdict p (&Verdict::Superseded (.to_string "main moved to c2; the newer commit is planned next")) false
+  assert_eq! \-> (q.refused, superseded (&q), attest_said (&attesting "warn") (&q)) \-> (false, true, None)
+  assert_eq! \-> line_of (&q) \-> .to_string "vdeploy: not applying c1 on machine: superseded by c2 before its build provenance arrived; planning the newer commit."
+  assert! \-> json_of (&q) false |> .contains "\"action\":\"superseded\""

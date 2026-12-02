@@ -403,6 +403,14 @@ tally_of s =
   counts = counts_of (&s.marks) |> .into_iter |> .map (\c -> c.1) |> .collect : Vec<u64>
   Tally { sha = s.sha.clone (), target = s.target.clone (), host = s.host.clone (), result = s.result.clone (), scan_secs = s.scan_secs, counts, kev = count (in_force.iter () |> .filter (\m -> m.kev)), new = count (in_force.iter () |> .filter (\m -> m.new)), at = s.at }
 
+-- The CVE line of a vattest record (#376): the verdict and the counts in force,
+-- `<result> findings=<n> critical=<n> kev=<n> new=<n>`.
+export cve_summary : &Scanned -> String
+cve_summary s =
+  t = tally_of s
+  crit = t.counts.first () |> .copied |> .unwrap_or 0
+  "#{s.result} findings=#{s.marks.len ()} critical=#{crit} kev=#{t.kev} new=#{t.new}"
+
 -- A tally as one line of JSON.
 export tally_json : &Tally -> String
 tally_json t =

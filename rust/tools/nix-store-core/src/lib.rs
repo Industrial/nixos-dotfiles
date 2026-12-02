@@ -98,6 +98,11 @@ pub mod veval {
     include!(concat!(env!("OUT_DIR"), "/veval.rs"));
 }
 
+// vattest (#376): signed build provenance, written by vci and verified by vdeploy.
+pub mod vattest {
+    include!(concat!(env!("OUT_DIR"), "/vattest.rs"));
+}
+
 // Writing `.drv`s (#457): ATerm, hashDerivationModulo, output and .drv store paths,
 // the inverse of `drv`. Moved from the #417 S1b spike. Voltaic 0.3.0 has no `^=`, so
 // the XOR fold is `x := x ^ y`.

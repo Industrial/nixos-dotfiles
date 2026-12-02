@@ -15,7 +15,7 @@ import nix_store_core::narinfo::{NarInfo, cache_info, fingerprint, render}
 import nix_store_core::signing::{SecretKey, sign}
 import crate::route::{Route, route}
 import crate::store::{PathInfoStore, StoreError}
-import crate::metrics::{Counters, nar_seen, narinfo_seen, veval_seen}
+import crate::metrics::{Counters, nar_seen, narinfo_seen, vattest_seen, veval_seen}
 import nix_store_core::veval::served
 import std::sync::Arc
 
@@ -28,6 +28,7 @@ export data Settings
   , export textfile_dir Option<String>
   , export veval_dir Option<String>
   , export scan_dir Option<String>
+  , export vattest_dir Option<String>
   , export meter Arc<Counters>
   }
   deriving (Clone, Debug)
@@ -135,6 +136,23 @@ veval_effect id =
     veval_seen(&settings.meter, found.is_some());
     veval_page(found)
 
+-- vci's provenance record of a host built for main (#376):
+-- `<dir>/<commit>-<host>.vattest`, served as vci wrote it. Not re-signed: the
+-- record carries vci's attestation signature, which is what vdeploy checks;
+-- this cache's key vouches for store paths, not for builds. None (a 404)
+-- without a directory or such a file.
+export vattest_text : Option<&str> -> &str -> Option<String>
+vattest_text dir name =
+  dir |> .and_then (\d -> std::fs::read_to_string (PathBuf::from d |> .join ("#{name}.vattest")) |> .ok)
+
+vattest_effect : String -> Effect<Response, StoreError, AppEnv>
+vattest_effect name =
+  effect!
+    let settings = ~Settings;
+    let found = vattest_text(settings.vattest_dir.as_deref(), &name);
+    vattest_seen(&settings.meter, found.is_some());
+    veval_page(found)
+
 cache_info_effect : Effect<Response, StoreError, AppEnv>
 cache_info_effect =
   effect!
@@ -169,6 +187,7 @@ answer r =
     Route::Nar hash -> nar_effect hash
     Route::Veval id -> veval_effect id
     Route::Scan host -> scan_effect host
+    Route::Vattest name -> vattest_effect name
     Route::Missing -> succeed (not_found ())
 
 handle : State<AppEnv> -> Uri -> impl std::future::Future<Output = Response> + Send
@@ -196,7 +215,7 @@ sample_info = NarInfo {
 #[cfg(test)]
 test_env : AppEnv
 test_env =
-  settings = Settings { db = String::new (), store_dir = .to_string "/nix/store", priority = 41, sign_key_file = None, textfile_dir = None, veval_dir = None, scan_dir = None, meter = Arc::new (Counters::default ()) }
+  settings = Settings { db = String::new (), store_dir = .to_string "/nix/store", priority = 41, sign_key_file = None, textfile_dir = None, veval_dir = None, scan_dir = None, vattest_dir = None, meter = Arc::new (Counters::default ()) }
   HCons::new (crate::store::memory (.to_vec ([sample_info ()]))) (HCons::new settings (HCons::new (Signer None) HNil))
 
 -- The status a request's effect answers with, run on the test executor.
@@ -276,3 +295,24 @@ test "a scan summary is served as vci wrote it, and is a 404 without one"
 
 test "without a veval directory a record route is a 404"
   assert_eq! \-> status_of (Route::Veval ("0".repeat 64)) \-> Some StatusCode::NOT_FOUND
+
+test "a vattest record is served as vci wrote it, and is a 404 without one (#376)"
+  d = std::env::temp_dir () |> .join ("vcache-vattest-#{std::process::id ()}")
+  std::fs::remove_dir_all (&d) |> .ok
+  std::fs::create_dir_all (&d) |> .ok
+  name = "20456cfc2d62540970eb9c40bc34a840da517ca7-mimir"
+  body = "Version: vattest-1\nSig: vci-attest-1:AAAA\n"
+  std::fs::write (d.join ("#{name}.vattest")) body |> .ok
+  dir = d.to_string_lossy () |> .to_string
+  assert_eq! \-> vattest_text (Some (dir.as_str ())) name \-> Some (body.to_string ())
+  assert_eq! \-> vattest_text (Some (dir.as_str ())) "20456cfc2d62540970eb9c40bc34a840da517ca7-drakkar" \-> None
+  assert_eq! \-> vattest_text None name \-> None
+  -- Without a directory the route is a 404; with one, a 200, counted as a hit.
+  assert_eq! \-> status_of (Route::Vattest (name.to_string ())) \-> Some StatusCode::NOT_FOUND
+  s = Settings { db = String::new (), store_dir = .to_string "/nix/store", priority = 41, sign_key_file = None, textfile_dir = None, veval_dir = None, scan_dir = None, vattest_dir = Some (dir.clone ()), meter = Arc::new (Counters::default ()) }
+  s2 = s.clone ()
+  env = HCons::new (crate::store::memory (Vec::new ())) (HCons::new s2 (HCons::new (Signer None) HNil))
+  served = id_effect::testing::run_test (vattest_effect (name.to_string ()) |> .provide_env env) |> .into_result |> .ok |> .map (\r -> r.status ())
+  assert_eq! \-> served \-> Some StatusCode::OK
+  assert! \-> crate::metrics::text_of (&s.meter) |> .contains "vcache_vattest_requests_total{result=\"hit\"} 1\n"
+  std::fs::remove_dir_all (&d) |> .ok

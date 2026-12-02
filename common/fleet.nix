@@ -38,6 +38,13 @@
 #                  storeKey (features.hardening.storeSigning.publicKeys). Separate from
 #                  cacheKey on purpose: vcache re-signs whatever drakkar's store holds.
 #                  Rotating it means a new key name (-store-2), this line, and the secret.
+#   attestKey    — public half of vci's build-provenance key (#376, ADR-0014), on the host
+#                  vci runs on. The secret half is `vci-attest-key` in
+#                  secrets/hosts/<host>.json (`nix key generate-secret --key-name
+#                  vci-attest-<n>`, piped straight into sops). vdeploy trusts every
+#                  attestKey (`attestKeys`) for provenance and for nothing else; it is never
+#                  a store or cache key. Rotating: generate vci-attest-<n+1> and replace the
+#                  secret and this line in one PR (vsign, #407, takes the lifecycle over).
 #   online       — false for a host that is out of reach for the long term. It keeps
 #                  its roles and its own config, but clients stop using it as a
 #                  remote builder or cache (`builders`, `binaryCaches`): Nix's build
@@ -198,6 +205,9 @@ let
       hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKjps300CEllTD8M5xCBDDlviK1uFiWrT+RvGWxupnGx";
       ageRecipient = "age1j3vhsezvppz4egxf3rde7ageyuyjf0kazcy0s2x4akqldqf6v44qh8xtn4";
       storeKey = "drakkar-store-1:GGd3bIOilFTiTOqFY3awhcIXZbfWps5dXgxtR73z+xI=";
+      # vci signs its build provenance with this (#376, ADR-0014): `vci-attest-key` in
+      # secrets/hosts/drakkar.json, generated straight into sops as storeKey was.
+      attestKey = "vci-attest-1:6Eq2YEROCMebIT0WsU28a1DNqhNNbu8pcdP1IyWaTJ8=";
       builder = {
         maxJobs = 8;
         speedFactor = 2;
@@ -534,4 +544,8 @@ in {
 
   # Public halves of the fleet's store signing keys (#342), in fleet order.
   storeKeys = map (name: hosts.${name}.storeKey) (builtins.filter (name: hosts.${name} ? storeKey) order);
+
+  # Public halves of vci's build-provenance keys (#376), in fleet order: what vdeploy
+  # checks a provenance record's signature against.
+  attestKeys = map (name: hosts.${name}.attestKey) (builtins.filter (name: hosts.${name} ? attestKey) order);
 }

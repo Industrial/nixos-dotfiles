@@ -123,6 +123,11 @@ in {
       }
       // lib.optionalAttrs (scanDir != null) {
         VCACHE_SCAN_DIR = scanDir;
+      }
+      // lib.optionalAttrs (vevalDir != null) {
+        # #376: vci's signed provenance records, served as vci wrote them (vci's key signs
+        # them, never this cache's), at /vattest/<commit>-<host>.vattest.
+        VCACHE_VATTEST_DIR = "/var/lib/vci/vattest";
       };
 
     serviceConfig = {

@@ -1,0 +1,216 @@
+-- Build provenance (#376): before a plan that switches is applied, the
+-- toplevel's vattest record, written by vci and signed with vci's attestation
+-- key, is fetched from the fleet's caches and checked against what is about
+-- to be activated (nix-store-core's `vattest::check`):
+--
+--   the signature        one of `--attest-key` signed it (never a store key);
+--   the commit           the head of main this plan is for, and on main;
+--   the host             this host;
+--   the toplevel         the out this plan realised;
+--   the closure          sha256 over its store paths, from this host's own
+--                        store database (`vattest::closure_digest`);
+--   tree and flake.lock  `git rev-parse <sha>^{tree}` / `<sha>:flake.lock`
+--                        in vdeploy's own clone.
+--
+-- The verdict:
+--
+--   Verified  every check holds;
+--   Missing   no cache has the record (yet): vci writes it after the build and
+--             the CVE scan, so the agent asks again on a Schedule
+--             (`--attest-every`, up to `--attest-wait`) before it says so;
+--   Invalid   a record is there and fails a check, or this host cannot compute
+--             what it checks against. Final at once: waiting changes nothing.
+--
+-- What the agent does with it is the mode's (`--attest`): off, warn (log,
+-- count, deploy anyway) or enforce (refuse: the host keeps its generation).
+
+import std::sync::Arc
+import id_effect::{Effect, HNil, fail, succeed, suspend}
+import nix_store_core::db
+import nix_store_core::signing::PublicKey
+import nix_store_core::vattest::{Expect, Record, check, closure_digest, file_name}
+import nix_store_core::veval::{lock_spec, tree_spec}
+import crate::common::{cmd, first_line, run, strs}
+import crate::evalcache::trusted_of
+
+export const MODES : [&str; 3] = ["off", "warn", "enforce"]
+
+-- `--attest`: off, warn or enforce.
+export mode_of : &str -> Result<String, String>
+mode_of m =
+  if MODES.contains (&m)
+    Ok (m.to_string ())
+  else
+    Err "--attest: off, warn or enforce, not #{m}"
+
+export data Verdict
+  = Verified (Box<Record>)
+  | Missing String
+  | Invalid String
+  | Superseded String
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export name_of : &Verdict -> &'static str
+name_of v =
+  case v of
+    Verified _ -> "verified"
+    Missing _ -> "missing"
+    Invalid _ -> "invalid"
+    Superseded _ -> "superseded"
+
+export why_of : &Verdict -> String
+why_of v =
+  case v of
+    Verified r -> "built by #{r.builder} from #{r.target} at #{r.commit}; CVE: #{r.cve}"
+    Missing why -> why.clone ()
+    Invalid why -> why.clone ()
+    Superseded why -> why.clone ()
+
+export is_verified : &Verdict -> bool
+is_verified v =
+  case v of
+    Verified _ -> true
+    _ -> false
+
+-- The verdict on a record's text, given what this host knows (pure).
+export judged : &[PublicKey] -> Result<Expect, String> -> &str -> Verdict
+judged keys facts text =
+  case facts of
+    Err why -> Invalid ("this host cannot check it: #{why}")
+    Ok e ->
+      case check keys (&e) text of
+        Ok r -> Verified (Box::new r)
+        Err why -> Invalid why
+
+-- The capability: the verdict on (commit, out), failing with the reason
+-- while the record is missing (so a Schedule asks again).
+export class Attester
+  verdict : &self -> String -> String -> Effect<Verdict, String, HNil>
+
+export newtype AttesterTool = AttesterTool (export Arc<dyn Attester + Send + Sync>)
+
+instance Clone AttesterTool
+  clone : &self -> Self
+  clone self = AttesterTool (Arc::clone (&self.0))
+
+-- The live one: the caches at `urls`, asked with `curl`; the facts from the
+-- clone at `repo` and the store database at `db`.
+export data LiveAttester
+  { export curl String
+  , export git String
+  , export repo String
+  , export db String
+  , export urls Vec<String>
+  , export host String
+  , export keys Vec<String>
+  }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export record_url : &str -> &str -> &str -> String
+record_url cache commit host = "#{cache.trim_end_matches '/'}/vattest/#{file_name commit host}"
+
+-- One GET, bounded (an offline tailnet peer drops packets).
+fetched : &LiveAttester -> &str -> Option<String>
+fetched a url =
+  run (&cmd (&a.curl) (strs (&["--silent", "--fail", "--connect-timeout", "3", "--max-time", "10", url]))) |> .ok |> .map (\r -> r.stdout)
+
+-- The first cache that has the record.
+first_found : &LiveAttester -> &str -> Option<String>
+first_found a commit =
+  a.urls |> .iter |> .find_map (\u -> fetched a (&record_url u commit (&a.host)))
+
+rev_parse : &LiveAttester -> &str -> Result<String, String>
+rev_parse a spec =
+  out = (run (&cmd (&a.git) (strs (&["-C", a.repo.as_str (), "rev-parse", "--verify", "--quiet", spec]))) |> .map_err (\e -> "git rev-parse #{spec}: #{e}"))?
+  Ok (first_line (&out.stdout))
+
+closure_of : &str -> &str -> Result<String, String>
+closure_of database out =
+  conn = (db::open database |> .map_err (\e -> "opening #{database}: #{e}"))?
+  paths = (db::closure (&conn) out |> .map_err (\e -> "reading the closure of #{out}: #{e}"))?
+  case paths of
+    Some ps -> Ok (closure_digest (&ps))
+    None -> Err "#{out} is not a valid path in this host's store"
+
+-- What this host checks the record against.
+export facts_of : &LiveAttester -> &str -> &str -> Result<Expect, String>
+facts_of a commit out =
+  tree = (rev_parse a (&tree_spec commit))?
+  lock = (rev_parse a (&lock_spec commit))?
+  closure = (closure_of (&a.db) out)?
+  Ok (Expect { commit = commit.to_string (), host = a.host.clone (), out = out.to_string (), closure = Some closure, tree = Some tree, lock = Some lock })
+
+verdict_now : LiveAttester -> String -> String -> Effect<Verdict, String, HNil>
+verdict_now a commit out =
+  case first_found (&a) (&commit) of
+    None -> fail ("no cache has #{file_name (&commit) (&a.host)} (asked #{a.urls.join ", "})")
+    Some text -> succeed (judged (&trusted_of (&a.keys)) (facts_of (&a) (&commit) (&out)) (&text))
+
+instance Attester LiveAttester
+  verdict : &self -> String -> String -> Effect<Verdict, String, HNil>
+  verdict self commit out =
+    a = self.clone ()
+    suspend (move \-> verdict_now a commit out)
+
+-- Tests: the pure verdict on real records. Keys for the tests only
+-- (`nix key generate-secret --key-name test-attest-1`, and test-store-1).
+
+#[cfg(test)]
+const TEST_SECRET : &str = "test-attest-1:70mEb9/DMpRF0+DrqoZCnE9DDzRZoiihOP5I6FT47gIPcfaVSBnXLqASCEQe/sjSg8sGayJYp0hOE0e1HvbqLg=="
+
+#[cfg(test)]
+const TEST_PUBLIC : &str = "test-attest-1:D3H2lUgZ1y6gEghEHv7I0oPLBmsiWKdIThNHtR726i4="
+
+#[cfg(test)]
+const STORE_SECRET : &str = "test-store-1:JM453Yos1Naoen8rdCWToj6ytHrqV7fwIN5Vtn+Pu1CY4BSwK1JY9HPElV7IU4yZpOtx8wYeiiQrkev2ev2bGw=="
+
+#[cfg(test)]
+sample : Record
+sample = Record { builder = .to_string "vci@drakkar", target = .to_string "main", commit = "a".repeat 40, tree = "b".repeat 40, lock = "c".repeat 40, host = .to_string "mimir", drv = .to_string "/nix/store/vpxys7j0hfbnlqw3nwmxmjrbpw7rlcir-nixos-system-mimir.drv", out = .to_string "/nix/store/znv01c9nzn3ydv9bvr33vanzcdff8bc3-nixos-system-mimir", closure = closure_digest (&[.to_string "/nix/store/znv01c9nzn3ydv9bvr33vanzcdff8bc3-nixos-system-mimir"]), paths = 1, cve = .to_string "pass findings=1 critical=0 kev=0 new=0", built_at = 1, sigs = Vec::new () }
+
+#[cfg(test)]
+signed_by : &str -> String
+signed_by secret =
+  k = nix_store_core::signing::parse_secret_key secret |> .expect "the test key parses"
+  nix_store_core::vattest::render (&nix_store_core::vattest::signed (&k) (sample ()))
+
+#[cfg(test)]
+test_facts : Expect
+test_facts = Expect { commit = "a".repeat 40, host = .to_string "mimir", out = sample ().out, closure = Some (sample ().closure), tree = Some ("b".repeat 40), lock = Some ("c".repeat 40) }
+
+#[cfg(test)]
+test_keys : Vec<PublicKey>
+test_keys = trusted_of (&[TEST_PUBLIC.to_string ()])
+
+test "a record signed by the attestation key, for exactly this toplevel, is verified"
+  v = judged (&test_keys ()) (Ok (test_facts ())) (&signed_by TEST_SECRET)
+  assert_eq! \-> name_of (&v) \-> "verified"
+  assert! \-> why_of (&v) |> .contains "built by vci@drakkar from main"
+
+test "a store key's signature, a tampered record, another toplevel or closure are invalid"
+  assert_eq! \-> name_of (&judged (&test_keys ()) (Ok (test_facts ())) (&signed_by STORE_SECRET)) \-> "invalid"
+  tampered = signed_by TEST_SECRET |> .replace "Cve: pass" "Cve: fail"
+  assert_eq! \-> name_of (&judged (&test_keys ()) (Ok (test_facts ())) (&tampered)) \-> "invalid"
+  other = Expect { out = .to_string "/nix/store/a07qj5z2ix5l034ybiy6xgzh0x3ndr8p-other", ...test_facts () }
+  assert! \-> why_of (&judged (&test_keys ()) (Ok other) (&signed_by TEST_SECRET)) |> .contains "toplevel"
+  wider = Expect { closure = Some (closure_digest (&[.to_string "/nix/store/x"])), ...test_facts () }
+  assert! \-> why_of (&judged (&test_keys ()) (Ok wider) (&signed_by TEST_SECRET)) |> .contains "closure"
+  assert_eq! \-> name_of (&judged (&test_keys ()) (Ok (test_facts ())) "<html>404</html>") \-> "invalid"
+  assert_eq! \-> name_of (&judged (&[]) (Ok (test_facts ())) (&signed_by TEST_SECRET)) \-> "invalid"
+
+test "a host that cannot compute what it checks against says so, and never verifies"
+  v = judged (&test_keys ()) (Err (.to_string "the closure is unreadable")) (&signed_by TEST_SECRET)
+  assert_eq! \-> v \-> Invalid (.to_string "this host cannot check it: the closure is unreadable")
+
+test "modes, names and the record's URL"
+  assert_eq! \-> (mode_of "off", mode_of "enforce") \-> (Ok (.to_string "off"), Ok (.to_string "enforce"))
+  assert! \-> mode_of "deny" |> .is_err
+  a40 = "a".repeat 40
+  want = "http://drakkar:5100/vattest/#{a40}-mimir.vattest"
+  assert_eq! \-> record_url "http://drakkar:5100/" (&a40) "mimir" \-> want
+  assert_eq! \-> (name_of (&Missing (.to_string "x")), is_verified (&Missing (.to_string "x"))) \-> ("missing", false)
+
+test "the live attester: no cache answers is missing, never an error of its own"
+  a = LiveAttester { curl = .to_string "/nonexistent/curl", git = .to_string "git", repo = .to_string "/nonexistent", db = .to_string "/nonexistent", urls = .to_vec ([.to_string "http://127.0.0.1:9"]), host = .to_string "mimir", keys = Vec::new () }
+  r = id_effect::testing::run_test (a.verdict ("a".repeat 40) (.to_string "/nix/store/x")) |> .into_result
+  assert! \-> r.is_err ()

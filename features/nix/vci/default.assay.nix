@@ -171,4 +171,14 @@ in
     issuesOffByDefault = assay.eq [plain.features.nix.vci.scan.issues (scanHas "--scan-issues") (lib.hasInfix "--issues" minterExec)] [false false false];
     issuesOnAskTheToken = assay.eq [(lib.hasInfix "--scan-issues" withIssues.systemd.services.vci.serviceConfig.ExecStart) (lib.hasInfix "--issues" withIssues.systemd.services.vci-token.serviceConfig.ExecStart)] [true true];
     issuesNeedAToken = assay.eq [(failed withIssues) (builtins.length (failed issuesNoToken))] [[] 1];
+
+    # Build provenance (#376): no key, no records and no credential; with one, the key is a
+    # systemd credential (never argv or the environment) beside the status token.
+    attestOffWithoutKey = assay.eq [(lib.hasInfix "--attest-key-file" plain.systemd.services.vci.serviceConfig.ExecStart) (plain.systemd.services.vci.serviceConfig ? LoadCredential)] [false false];
+    attestKeyIsACredential = let
+      c = nixos.eval {modules = [./default.nix {features.nix.vci.attest.keyFile = "/var/lib/secrets/attest";}];};
+      both' = nixos.eval {modules = [./default.nix {features.nix.vci.attest.keyFile = "/var/lib/secrets/attest";} {features.nix.vci.statusTokenFile = "/var/lib/secrets/token";}];};
+    in
+      assay.eq [(lib.hasInfix "--attest-key-file %d/attest-key" c.systemd.services.vci.serviceConfig.ExecStart) c.systemd.services.vci.serviceConfig.LoadCredential both'.systemd.services.vci.serviceConfig.LoadCredential]
+      [true ["attest-key:/var/lib/secrets/attest"] ["status-token:/var/lib/secrets/token" "attest-key:/var/lib/secrets/attest"]];
   }

@@ -34,6 +34,7 @@ import crate::watch::Head
 import crate::signature::{NOT_SIGNED, Signature, checked, scratch_for, unverified}
 import crate::takeover::{DeployerTool, LiveDeployer}
 import crate::evalcache::{Cache, Lookup, lookup}
+import crate::attest::{Attester, AttesterTool, LiveAttester, Verdict}
 import nix_store_core::veval::{Key, Record}
 
 -- The system this host runs: its toplevel store path, and the commit it was
@@ -104,6 +105,7 @@ export data Caps
   , export differ DifferTool
   , export host HostTool
   , export deployer DeployerTool
+  , export attester AttesterTool
   }
   deriving (Clone)
 
@@ -303,7 +305,7 @@ instance Host LiveHost
     suspend (move \-> checked_out d head)
 
 -- The live capabilities.
-export data Wiring { export git String, export gpgv String, export keyring Option<String>, export nix String, export repo String, export url String, export branch String, export host String, export db String, export checkout Option<Dotfiles>, export deployer LiveDeployer, export cache Cache }
+export data Wiring { export git String, export gpgv String, export keyring Option<String>, export nix String, export repo String, export url String, export branch String, export host String, export db String, export checkout Option<Dotfiles>, export deployer LiveDeployer, export cache Cache, export attester LiveAttester }
   deriving (Debug, Clone)
 
 export live : Wiring -> Caps
@@ -315,7 +317,8 @@ live w =
   differ = DifferTool (Arc::new (Vdiff { db = w.db.clone () }))
   host = HostTool (Arc::new (LiveHost { current = .to_string "/run/current-system", nixos_version = .to_string "/run/current-system/sw/bin/nixos-version", checkout = w.checkout.clone () }))
   deployer = DeployerTool (Arc::new (w.deployer.clone ()))
-  Caps { source, nix, fetcher, builder, differ, host, deployer }
+  attester = AttesterTool (Arc::new (w.attester.clone ()))
+  Caps { source, nix, fetcher, builder, differ, host, deployer, attester }
 
 -- A scripted world, for tests. Poll n (from 1) sees `heads[n-1]`, or the
 -- last head once the list runs out: commits that arrive one per poll, then
@@ -338,6 +341,10 @@ export data Scripted
   , export cached Vec<(String, String, String)>
   , export bad_records Vec<String>
   , export evaluated Arc<Mutex<Vec<String>>>
+  , export attested Vec<String>
+  , export attest_invalid Vec<String>
+  , export attest_after u64
+  , export attest_asks Arc<AtomicU64>
   , export deployer crate::takeover::Scripted
   }
   deriving (Clone, Default)
@@ -433,9 +440,26 @@ instance Host Scripted
   dotfiles : &self -> String -> Effect<Checkout, Never, HNil>
   dotfiles self head = succeed (Checkout::UpToDate head)
 
+-- A scripted attester (#376): a head in `attested` has a record that
+-- verifies, once `attest_after` asks have gone unanswered; one in
+-- `attest_invalid` has a record that does not; the rest have none.
+export scripted_attestation : &str -> &str -> nix_store_core::vattest::Record
+scripted_attestation sha out = nix_store_core::vattest::Record { builder = .to_string "vci@scripted", target = .to_string "main", commit = sha.to_string (), tree = "e".repeat 40, lock = "f".repeat 40, host = .to_string "machine", drv = "/nix/store/#{sha}.drv", out = out.to_string (), closure = nix_store_core::vattest::closure_digest (&[out.to_string ()]), paths = 1, cve = .to_string "pass findings=0 critical=0 kev=0 new=0", built_at = 0, sigs = Vec::new () }
+
+instance Attester Scripted
+  verdict : &self -> String -> String -> Effect<Verdict, String, HNil>
+  verdict self sha out =
+    asked = self.attest_asks.fetch_add 1 Ordering::SeqCst
+    if self.attest_invalid.contains (&sha)
+      succeed (Verdict::Invalid (.to_string "no trusted signature (signed by drakkar-store-1)"))
+    else if self.attested.contains (&sha) && asked >= self.attest_after
+      succeed (Verdict::Verified (Box::new (scripted_attestation (&sha) (&out))))
+    else
+      fail ("no cache has #{sha}-machine.vattest")
+
 export scripted : Scripted -> Caps
 scripted s =
-  Caps { source = SourceTool (Arc::new (s.clone ())), nix = NixTool (Arc::new (s.clone ())), fetcher = FetcherTool (Arc::new (s.clone ())), builder = BuilderTool (Arc::new (s.clone ())), differ = DifferTool (Arc::new (s.clone ())), deployer = DeployerTool (Arc::new (s.deployer.clone ())), host = HostTool (Arc::new s) }
+  Caps { source = SourceTool (Arc::new (s.clone ())), nix = NixTool (Arc::new (s.clone ())), fetcher = FetcherTool (Arc::new (s.clone ())), builder = BuilderTool (Arc::new (s.clone ())), differ = DifferTool (Arc::new (s.clone ())), deployer = DeployerTool (Arc::new (s.deployer.clone ())), attester = AttesterTool (Arc::new (s.clone ())), host = HostTool (Arc::new s) }
 
 test "a GitHub-signed commit is told from an unsigned one"
   signed = "tree t\nparent p\nauthor Tom <t@x> 1 +0000\ncommitter GitHub <noreply@github.com> 1 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n -----END PGP SIGNATURE-----\n\nfeat: x\n"

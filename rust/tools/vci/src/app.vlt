@@ -12,8 +12,15 @@ import crate::common::VciError
 import crate::common::VciError::Usage
 import crate::gate::Limits
 
+-- Who a provenance record says built it (#376): `vci@<own host>`, or `vci`.
+export builder_of : Option<&str> -> String
+builder_of own =
+  case own of
+    Some h -> "vci@#{h}"
+    None -> .to_string "vci"
+
 export wiring_of : &Options -> Wiring
-wiring_of o = Wiring { git = o.git.clone (), curl = o.curl.clone (), nix = o.nix.clone (), repo = o.repo.clone (), url = o.url.clone (), branch = o.branch.clone (), pulls_url = o.pulls_url.clone (), repo_slug = o.repo_slug.clone (), state = o.state_dir.clone (), textfile_dir = o.textfile_dir.clone (), db = o.db.clone (), api = o.api.clone (), token_file = o.token_file.clone (), systemctl = o.systemctl.clone (), limits = Limits { max_load = o.max_load, min_free = o.min_free }, scan = LiveScan { sbomnix = o.sbomnix.clone (), vulnxscan = o.vulnxscan.clone (), curl = o.curl.clone (), git = o.git.clone (), repo = o.repo.clone (), state = o.state_dir.clone (), kev_url = o.kev_url.clone (), osv = o.scan_osv }, issues = LiveIssues { curl = o.curl.clone (), api = o.api.clone (), repo_slug = o.repo_slug.clone (), token_file = o.token_file.clone () |> .filter (\_ -> o.scan_issues), state = o.state_dir.clone () } }
+wiring_of o = Wiring { git = o.git.clone (), curl = o.curl.clone (), nix = o.nix.clone (), repo = o.repo.clone (), url = o.url.clone (), branch = o.branch.clone (), pulls_url = o.pulls_url.clone (), repo_slug = o.repo_slug.clone (), state = o.state_dir.clone (), textfile_dir = o.textfile_dir.clone (), db = o.db.clone (), api = o.api.clone (), token_file = o.token_file.clone (), systemctl = o.systemctl.clone (), limits = Limits { max_load = o.max_load, min_free = o.min_free }, scan = LiveScan { sbomnix = o.sbomnix.clone (), vulnxscan = o.vulnxscan.clone (), curl = o.curl.clone (), git = o.git.clone (), repo = o.repo.clone (), state = o.state_dir.clone (), kev_url = o.kev_url.clone (), osv = o.scan_osv }, issues = LiveIssues { curl = o.curl.clone (), api = o.api.clone (), repo_slug = o.repo_slug.clone (), token_file = o.token_file.clone () |> .filter (\_ -> o.scan_issues), state = o.state_dir.clone () }, attest_key_file = o.attest_key_file.clone (), builder = builder_of (o.own_host.as_deref ()) }
 
 -- The hosts in build order: `--own-host` first (GH-287).
 export settings_of : &Options -> Settings
@@ -63,3 +70,9 @@ test "the options become the live wiring and the settings"
   -- The host vci runs on is built first (GH-287).
   own = Options { own_host = Some (.to_string "b"), ...o.clone () }
   assert_eq! \-> settings_of (&own) \-> Settings { hosts = .to_vec ([.to_string "b", .to_string "a"]), interval = 30, scan_hosts = Vec::new () }
+
+test "the attestation key and the builder reach the wiring (#376)"
+  o = parse_args (&[.to_string "--host", .to_string "a", .to_string "--own-host", .to_string "drakkar", .to_string "--attest-key-file", .to_string "/k"]) |> .expect "options"
+  w = wiring_of (&o)
+  assert_eq! \-> (w.attest_key_file.clone (), w.builder.as_str ()) \-> (Some (.to_string "/k"), "vci@drakkar")
+  assert_eq! \-> builder_of None \-> .to_string "vci"

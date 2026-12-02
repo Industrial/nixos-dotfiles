@@ -87,6 +87,25 @@ host, or a commit without a `flake.lock`, has no record. Records older than two 
 removed at the start of a step. Nothing here can fail a step: a record that is missing is
 a consumer's miss.
 
+## Build provenance (vattest, #376)
+
+With `--attest-key-file FILE` (vci's attestation key in Nix's secret key format,
+`vci-attest-<n>`, from sops through `LoadCredential`; read at every write), every host built
+for **main** (never a PR) gets a signed provenance record,
+`/var/lib/vci/vattest/<commit>-<host>.vattest` (nix-store-core's `vattest`, 0644): the builder
+(`vci@<own host>`), the ref, the commit, its tree and `flake.lock` blob, the host, the drv,
+the out, `sha256:` over the out's closure paths (from the store database, `--db`), how many
+paths, the CVE line and the time, signed with the attestation key. vcache serves it as written
+at `GET /vattest/<commit>-<host>.vattest`; vdeploy verifies it before it activates the out.
+
+The CVE line is the host's scan of that commit, `<result> findings=<n> critical=<n> kev=<n>
+new=<n>` (`scan-failed …` included), written right after that host's own scan; a host that is
+not scanned gets `not-scanned`, written as soon as every host is built and before the scans
+start. The nightly re-scan writes none. Without the key, a failed build, or anything that
+cannot be read (the key, git, the database), there is no record: one journal line,
+`vci: vattest <host>: …`, and the step goes on. Records older than two weeks are pruned with
+the veval records.
+
 ## CVE scan (off by default, #345)
 
 Decided in `docs/adr/0011-sbom-cve-scanner.md`. With `--scan-host NAME` (the feature's

@@ -43,8 +43,40 @@ export data Plan
   , export note String
   , export planned_at u64
   , export deploy bool
+  , export attestation Attestation
   }
   deriving (Debug, Clone, PartialEq, Eq)
+
+-- A plan's build provenance (#376): the mode it ran in, the verdict
+-- (verified, missing, invalid; skipped when off or nothing switches), why, and
+-- from a verified record its CVE summary and builder.
+export data Attestation { export mode String, export verdict String, export why String, export cve String, export builder String }
+  deriving (Debug, Clone, Default, PartialEq, Eq)
+
+-- Nothing checked, in `mode`.
+export skipped_in : &str -> Attestation
+skipped_in mode = Attestation { mode = mode.to_string (), verdict = .to_string "skipped", why = String::new (), cve = String::new (), builder = String::new () }
+
+-- Whether a refused plan was refused for its attestation (not its signature).
+export refused_for_attestation : &Plan -> bool
+refused_for_attestation p = p.refused && (p.attestation.verdict == "missing" || p.attestation.verdict == "invalid")
+
+-- Whether a plan was left unapplied because main moved on while its build
+-- provenance was awaited (#376).
+export superseded : &Plan -> bool
+superseded p = p.attestation.verdict == "superseded"
+
+attestation_json : &Attestation -> String
+attestation_json a =
+  mode = if a.mode.is_empty ()
+    "off"
+  else
+    a.mode.as_str ()
+  verdict = if a.verdict.is_empty ()
+    "skipped"
+  else
+    a.verdict.as_str ()
+  "{\"mode\":#{quote mode},\"verdict\":#{quote verdict},\"why\":#{quote (&a.why)},\"cve\":#{quote (&a.cve)},\"builder\":#{quote (&a.builder)}}"
 
 -- A JSON string literal.
 quote : &str -> String
@@ -98,7 +130,12 @@ line_of p =
     " (#{p.skipped} newer commit(s) skipped since the last plan)"
   else
     String::new ()
-  if p.refused
+  if superseded p
+    newer = p.attestation.why.strip_prefix "main moved to " |> .and_then (\r -> r.split ';' |> .next) |> .unwrap_or "a newer commit"
+    "vdeploy: not applying #{short (&p.commit)} on #{p.host}: superseded by #{newer} before its build provenance arrived; planning the newer commit."
+  else if refused_for_attestation p
+    "vdeploy: not deploying #{short (&p.commit)} to #{p.host}: attestation #{p.attestation.verdict}: #{p.note}. Keeping the current generation."
+  else if p.refused
     "vdeploy: not deploying #{short (&p.commit)} to #{p.host}: its signature does not verify (#{p.note}). No bad mark; the next verified commit on main is deployed as usual."
   else if p.switch && p.deploy
     "vdeploy: switching #{p.host} from #{from} to #{short (&p.commit)}#{skipped}: #{p.out} (#{p.realised}); #{diff_words p}. Deploy mode: applying, with a health check."
@@ -119,6 +156,8 @@ export json_of : &Plan -> bool -> String
 json_of p full =
   action = if p.refused
     "refused"
+  else if superseded p
+    "superseded"
   else if p.switch
     "switch"
   else
@@ -131,7 +170,7 @@ json_of p full =
     "deploy"
   else
     "observe"
-  "{\"schema\":1,\"mode\":\"#{mode}\",\"host\":#{quote (&p.host)},\"commit\":#{quote (&p.commit)},\"commitTime\":#{p.commit_time},\"signedByGithub\":#{p.signed},\"signatureVerified\":#{p.verified},\"skipped\":#{p.skipped},\"running\":{\"rev\":#{quote_opt (&p.running_rev)},\"toplevel\":#{quote (&p.running)}},\"drv\":#{quote (&p.drv)},\"out\":#{quote (&p.out)},\"realised\":#{quote (&p.realised)},\"action\":\"#{action}\",\"wouldRun\":#{quote (&"#{p.out}/bin/switch-to-configuration switch")},\"diff\":#{diff},\"note\":#{quote (&p.note)},\"plannedAt\":#{p.planned_at}}"
+  "{\"schema\":1,\"mode\":\"#{mode}\",\"host\":#{quote (&p.host)},\"commit\":#{quote (&p.commit)},\"commitTime\":#{p.commit_time},\"signedByGithub\":#{p.signed},\"signatureVerified\":#{p.verified},\"skipped\":#{p.skipped},\"running\":{\"rev\":#{quote_opt (&p.running_rev)},\"toplevel\":#{quote (&p.running)}},\"drv\":#{quote (&p.drv)},\"out\":#{quote (&p.out)},\"realised\":#{quote (&p.realised)},\"action\":\"#{action}\",\"wouldRun\":#{quote (&"#{p.out}/bin/switch-to-configuration switch")},\"diff\":#{diff},\"note\":#{quote (&p.note)},\"attestation\":#{attestation_json (&p.attestation)},\"plannedAt\":#{p.planned_at}}"
 
 gauge : &str -> &str -> String -> String
 gauge name help value = "# HELP #{name} #{help}\n# TYPE #{name} gauge\n#{name} #{value}\n"
@@ -173,6 +212,19 @@ metrics st =
   out.push_str (&counter "vdeploy_eval_cache_misses_total" "Plans that found no usable record and evaluated (no record, unsigned, badly signed, another key, the out not cached)." t.cache_misses)
   out.push_str (&counter "vdeploy_eval_cache_fallbacks_total" "Records refused after they were accepted (the narinfo or the realised path disagreed): evaluated instead." t.cache_fallbacks)
   out.push_str (&counter "vdeploy_eval_seconds_saved_total" "Evaluation seconds the hits saved: vci's own eval time for each record taken." t.cache_saved)
+  out.push_str (&counter "vdeploy_attest_verified_total" "Switching plans whose vci build-provenance record verified (#376)." t.attest_verified)
+  out.push_str (&counter "vdeploy_attest_failures_total" "Switching plans whose build-provenance record was missing or invalid, in warn or enforce mode (#376)." t.attest_failures)
+  out.push_str (&counter "vdeploy_attest_refused_total" "Switches refused in enforce mode for their build provenance: the host kept its generation (#376)." t.attest_refused)
+  out.push_str (&counter "vdeploy_attest_superseded_total" "Switching plans not applied because main moved on while their build provenance was awaited; the newer commit is planned next (#376)." t.attest_superseded)
+  out.push_str "# HELP vdeploy_attest_mode Build-provenance checking (#376): 1 for the current mode.\n# TYPE vdeploy_attest_mode gauge\n"
+  mode = if st.attest.is_empty ()
+    "off"
+  else
+    st.attest.as_str ()
+  for m in crate::attest::MODES
+    out.push_str (&"vdeploy_attest_mode{mode=\"#{m}\"} #{flag (mode == m)}\n")
+  if st.attest_last_ok is Some ok
+    out.push_str (&gauge "vdeploy_attest_last_ok" "1 when the last switching plan's build-provenance record verified (#376)." (flag ok))
   out.push_str "# HELP vdeploy_dotfiles_state The user's dotfiles checkout after the last poll (1 for the current state).\n# TYPE vdeploy_dotfiles_state gauge\n"
   current = st.dotfiles |> .as_ref |> .map (\c -> state_name c)
   for s in STATES
@@ -201,7 +253,7 @@ publish_metrics dir st =
 
 -- The totals as counters.json (schema 1).
 export totals_text : &Totals -> String
-totals_text t = "{\"schema\":1,\"polls\":#{t.polls},\"pollFailures\":#{t.poll_failures},\"headChanges\":#{t.head_changes},\"plansStarted\":#{t.started},\"plansFinished\":#{t.finished},\"plansFailed\":#{t.failed},\"commitsSkipped\":#{t.skipped},\"commitsUnverified\":#{t.unverified},\"evalCacheHits\":#{t.cache_hits},\"evalCacheMisses\":#{t.cache_misses},\"evalCacheFallbacks\":#{t.cache_fallbacks},\"evalSecondsSaved\":#{t.cache_saved}}\n"
+totals_text t = "{\"schema\":1,\"polls\":#{t.polls},\"pollFailures\":#{t.poll_failures},\"headChanges\":#{t.head_changes},\"plansStarted\":#{t.started},\"plansFinished\":#{t.finished},\"plansFailed\":#{t.failed},\"commitsSkipped\":#{t.skipped},\"commitsUnverified\":#{t.unverified},\"evalCacheHits\":#{t.cache_hits},\"evalCacheMisses\":#{t.cache_misses},\"evalCacheFallbacks\":#{t.cache_fallbacks},\"evalSecondsSaved\":#{t.cache_saved},\"attestVerified\":#{t.attest_verified},\"attestFailures\":#{t.attest_failures},\"attestRefused\":#{t.attest_refused},\"attestSuperseded\":#{t.attest_superseded}}\n"
 
 field : &Value -> &str -> u64
 field doc key = doc.get key |> .and_then (\v -> v.as_u64 ()) |> .unwrap_or 0
@@ -214,7 +266,7 @@ totals_from text =
   if schema != Some 1
     Err (.to_string "not schema 1")
   else
-    Ok (Totals { polls = field (&doc) "polls", poll_failures = field (&doc) "pollFailures", head_changes = field (&doc) "headChanges", started = field (&doc) "plansStarted", finished = field (&doc) "plansFinished", failed = field (&doc) "plansFailed", skipped = field (&doc) "commitsSkipped", unverified = field (&doc) "commitsUnverified", cache_hits = field (&doc) "evalCacheHits", cache_misses = field (&doc) "evalCacheMisses", cache_fallbacks = field (&doc) "evalCacheFallbacks", cache_saved = field (&doc) "evalSecondsSaved" })
+    Ok (Totals { polls = field (&doc) "polls", poll_failures = field (&doc) "pollFailures", head_changes = field (&doc) "headChanges", started = field (&doc) "plansStarted", finished = field (&doc) "plansFinished", failed = field (&doc) "plansFailed", skipped = field (&doc) "commitsSkipped", unverified = field (&doc) "commitsUnverified", cache_hits = field (&doc) "evalCacheHits", cache_misses = field (&doc) "evalCacheMisses", cache_fallbacks = field (&doc) "evalCacheFallbacks", cache_saved = field (&doc) "evalSecondsSaved", attest_verified = field (&doc) "attestVerified", attest_failures = field (&doc) "attestFailures", attest_refused = field (&doc) "attestRefused", attest_superseded = field (&doc) "attestSuperseded" })
 
 -- The totals a restart starts from: counters.json, or zero when there is none
 -- yet. One that cannot be read is said and counted from zero (a reset the
@@ -261,7 +313,7 @@ publish_plan dir p =
 
 #[cfg(test)]
 sample : Plan
-sample = Plan { host = .to_string "drakkar", commit = .to_string "0123456789abcdef", commit_time = 7, signed = true, verified = true, refused = false, skipped = 2, running_rev = Some (.to_string "fedcba9876543210"), running = .to_string "/nix/store/old", drv = .to_string "/nix/store/new.drv", out = .to_string "/nix/store/new", realised = .to_string "fetched", switch = true, deploy = false, diff = Some (.to_string "{\"schema\":1,\"changed\":[{\"name\":\"hello\"}],\"selectionChanged\":[],\"added\":[],\"removed\":[{\"name\":\"gone\"}],\"closure\":{\"pathsAdded\":3,\"pathsRemoved\":2,\"narSizeDelta\":2048}}"), note = String::new (), planned_at = 9 }
+sample = Plan { host = .to_string "drakkar", commit = .to_string "0123456789abcdef", commit_time = 7, signed = true, verified = true, refused = false, skipped = 2, running_rev = Some (.to_string "fedcba9876543210"), running = .to_string "/nix/store/old", drv = .to_string "/nix/store/new.drv", out = .to_string "/nix/store/new", realised = .to_string "fetched", switch = true, deploy = false, diff = Some (.to_string "{\"schema\":1,\"changed\":[{\"name\":\"hello\"}],\"selectionChanged\":[],\"added\":[],\"removed\":[{\"name\":\"gone\"}],\"closure\":{\"pathsAdded\":3,\"pathsRemoved\":2,\"narSizeDelta\":2048}}"), note = String::new (), planned_at = 9, attestation = skipped_in "off" }
 
 test "a plan that would switch says so, with the diff, and that it does not"
   l = line_of (&sample ())
@@ -366,3 +418,20 @@ test "the eval cache's counters (GH-243): in the metrics, and through counters.j
   -- A counters.json from before GH-243 reads as zero hits.
   old = totals_from "{\"schema\":1,\"polls\":3}" |> .expect "old file"
   assert_eq! \-> (old.polls, old.cache_hits) \-> (3, 0)
+
+test "build provenance (#376): the plan's JSON says it, a refusal for it says so, the totals and metrics count it"
+  v = serde_json::from_str (&json_of (&sample ()) false) |> .ok : Option<Value>
+  a = v |> .as_ref |> .and_then (\d -> d.get "attestation")
+  assert_eq! \-> a |> .and_then (\x -> x.get "verdict") |> .and_then (\x -> x.as_str ()) \-> Some "skipped"
+  assert_eq! \-> a |> .and_then (\x -> x.get "mode") |> .and_then (\x -> x.as_str ()) \-> Some "off"
+  no = Plan { refused = true, note = .to_string "no cache has it", attestation = Attestation { verdict = .to_string "missing", why = .to_string "no cache has it", ...skipped_in "enforce" }, ...sample () }
+  assert_eq! \-> line_of (&no) \-> .to_string "vdeploy: not deploying 012345678 to drakkar: attestation missing: no cache has it. Keeping the current generation."
+  assert! \-> json_of (&no) false |> .contains "\"action\":\"refused\""
+  t = Totals { attest_verified = 2, attest_failures = 1, attest_refused = 1, attest_superseded = 4, ...Totals::default () }
+  assert_eq! \-> totals_from (&totals_text (&t)) \-> Ok (t.clone ())
+  st = Status { attest = .to_string "warn", attest_failures = 1, attest_last_ok = Some false, ...Status::default () }
+  m = metrics (&st)
+  for line in ["\nvdeploy_attest_mode{mode=\"warn\"} 1\n", "\nvdeploy_attest_mode{mode=\"enforce\"} 0\n", "\nvdeploy_attest_failures_total 1\n", "\nvdeploy_attest_last_ok 0\n", "\nvdeploy_attest_refused_total 0\n"]
+    assert! \-> m.contains line
+  assert! \-> !(metrics (&Status::default ()) |> .contains "vdeploy_attest_last_ok")
+  assert! \-> metrics (&Status::default ()) |> .contains "vdeploy_attest_mode{mode=\"off\"} 1\n"

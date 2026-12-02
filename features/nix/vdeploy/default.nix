@@ -73,6 +73,16 @@
 # vdeploy_eval_seconds_saved_total count it. Rollback, for vdeploy and vswitch together:
 # `features.nix.vdeploy.evalCache.enable = lib.mkForce false;` (--no-eval-cache).
 #
+# Build provenance (#376, ADR-0014): before a switching plan is applied, vci's signed record of
+# this host's toplevel at the commit (vci writes it, vcache serves it at /vattest/) is checked:
+# vci's key (common/fleet.nix attestKey), this host, commit, toplevel, closure, tree and
+# flake.lock, and the commit on main. `attest.mode`: warn on every deploy host (stage 1:
+# applied anyway, counted, alerted), enforce host by host (stage 2: refused, the host keeps
+# its generation). Rollback of enforce: `features.nix.vdeploy.attest.mode = lib.mkForce
+# "warn";` on the host.
+#   journalctl -u vdeploy -o cat | grep attestation | tail -n 3; \
+#     grep "^vdeploy_attest" /var/lib/prometheus-node-exporter-text/vdeploy.prom
+#
 # Observe-mode rollback: `features.nix.vdeploy.enable = lib.mkForce false;` removes the unit.
 #
 # Health probe (on the host, no root needed):
@@ -166,6 +176,13 @@
       lib.concatMap (c: ["--eval-cache" c.url "--eval-cache-key" c.publicKey]) cfg.evalCache.caches
       ++ ["--curl" "${pkgs.curl}/bin/curl"]
     else ["--no-eval-cache"];
+  # #376: build provenance, checked before a switch (off: no flags, as before).
+  attests = cfg.attest.mode != "off";
+  attestArgs = lib.optionals attests (
+    ["--attest" cfg.attest.mode "--attest-wait" cfg.attest.wait "--attest-every" cfg.attest.every "--curl" "${pkgs.curl}/bin/curl"]
+    ++ lib.concatMap (k: ["--attest-key" k]) cfg.attest.keys
+    ++ lib.concatMap (c: ["--attest-cache" c]) cfg.attest.caches
+  );
 in {
   imports = [../../monitoring/textfile-collector.nix];
 
@@ -272,6 +289,54 @@ in {
         description = "The caches asked, in order, and the key each signs its records with.";
       };
     };
+    # #376: vci's signed build provenance, checked before a switch.
+    attest = {
+      mode = lib.mkOption {
+        type = lib.types.enum ["off" "warn" "enforce"];
+        default =
+          if deploy
+          then "warn"
+          else "off";
+        defaultText = lib.literalExpression ''if mode == "deploy" then "warn" else "off"'';
+        description = ''
+          Before a plan that switches is applied, fetch vci's provenance record of this
+          host's toplevel at the commit (`GET <cache>/vattest/<commit>-<host>.vattest`) and
+          check it: signed by one of `keys`, the record of exactly this host, commit,
+          toplevel, closure, tree and flake.lock, and the commit on main. A missing record is
+          asked for again every `every`, up to `wait` (vci writes it after the build and the
+          CVE scan).
+
+          warn (every deploy host, stage 1): apply anyway; a failure is a journal line,
+          vdeploy_attest_failures_total and the VdeployAttestationFailed alert. enforce
+          (stage 2, host by host in hosts/<host>/configuration.nix): a missing or invalid
+          record is refused, nothing is applied and the host keeps its generation
+          (vdeploy_attest_refused_total, the VdeployAttestationRefused alert). The rollback of
+          enforce is this one option: `lib.mkForce "warn"`.
+        '';
+      };
+      keys = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = fleet.attestKeys;
+        defaultText = lib.literalExpression "(import common/fleet.nix).attestKeys";
+        description = "Public keys (Nix's format) a provenance record may be signed with: vci's, never a store or cache key.";
+      };
+      caches = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = map (c: c.url) fleet.binaryCaches;
+        defaultText = lib.literalExpression "map (c: c.url) (import common/fleet.nix).binaryCaches";
+        description = "The caches the record is fetched from, in order (vcache serves vci's records on the cache host).";
+      };
+      wait = lib.mkOption {
+        type = lib.types.strMatching "[0-9]+[smhd]?";
+        default = "45m";
+        description = "How long a missing record is waited for before the verdict is `missing`.";
+      };
+      every = lib.mkOption {
+        type = lib.types.strMatching "[0-9]+[smhd]?";
+        default = "1m";
+        description = "How often a missing record is asked for again.";
+      };
+    };
     # GH-246: let an operator make vdeploy poll main now (`vdeploy wake`, `fleet deploy`).
     wake = {
       enable = lib.mkOption {
@@ -333,6 +398,10 @@ in {
           assertion = cfg.requireSignedCommits -> verifies;
           message = "features.nix.vdeploy.requireSignedCommits needs at least one key in features.nix.vdeploy.trustedSigningKeys.";
         }
+        {
+          assertion = attests -> (cfg.attest.keys != [] && cfg.attest.caches != []);
+          message = "features.nix.vdeploy.attest.mode = \"${cfg.attest.mode}\" needs at least one key (attest.keys, common/fleet.nix attestKey) and one cache (attest.caches).";
+        }
       ];
 
       environment.systemPackages = [vdeploy];
@@ -389,6 +458,7 @@ in {
             ]
             ++ lib.optional cfg.requireSignedCommits "--require-signed"
             ++ evalCacheArgs
+            ++ attestArgs
             ++ lib.optionals deploy ([
                 "--mode"
                 "deploy"

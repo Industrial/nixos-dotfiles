@@ -8,6 +8,7 @@
 {
   lib,
   rustPlatform,
+  git,
 }:
 rustPlatform.buildRustPackage {
   pname = "vci";
@@ -41,6 +42,13 @@ rustPlatform.buildRustPackage {
   # is not among the build inputs (`ld: cannot find -lsqlite3`); build the
   # bundled sources instead, as vdeploy and vcache do.
   dontCargoUseSystemLibs = true;
+
+  # The provenance test (#376) writes a record from a scratch git repository: git, and a
+  # HOME it can read.
+  nativeCheckInputs = [git];
+  preCheck = ''
+    export HOME="$TMPDIR"
+  '';
 
   meta = {
     description = "Fleet CI on the cache host: every fleet host built for main and open PRs, into the store vcache serves";
