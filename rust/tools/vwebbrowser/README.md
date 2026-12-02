@@ -366,6 +366,13 @@ It also writes `https_only` and `clear_on_exit` from
 Set `hardware_acceleration = "never"` on a display without GL. With `always`,
 pages render blank there.
 
+With `never`, pages get no View Transitions API (`document.startViewTransition`).
+WebKitGTK 2.54 aborts the web process when a page starts a view transition
+without acceleration, and YouTube starts one on every watch page. It has no
+switch for the API, so a script removes it from every page before the page's
+own scripts run (`src/viewtransition.vlt`, #566). Sites check for it first
+and go on without the animation.
+
 ### Search engines
 
 ```toml
@@ -1081,10 +1088,6 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
   check proves the lists' YouTube rules run in the real page (an ad-laden
   player response assigned the way YouTube ships it comes out pruned), not
   that a pre-roll was skipped. A signed-in profile was not tested.
-- **Hardware acceleration off on YouTube.** With
-  `VWEBBROWSER_HARDWARE_ACCELERATION=never`, YouTube's
-  `document.startViewTransition` aborts WebKitGTK 2.54.3's web process.
-
 - **Proxies.** No proxy credentials, no per-container list of hosts that
   skip the proxy, and the Default container and private windows only ever
   use the system's proxy. The VM test covers SOCKS5; HTTP proxies use the
