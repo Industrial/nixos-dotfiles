@@ -97,6 +97,15 @@ in {
         vci's summary.json (schema 1) for this host, read for the CVE counts: a file, or an
         http:// URL fetched with curl each run (the unit may then reach that one address).'';
     };
+    leakReport = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default =
+        if lib.attrByPath ["features" "security" "vleak" "enable"] false config
+        then "${textfileDir}/vleak.json"
+        else null;
+      defaultText = lib.literalExpression ''"/var/lib/prometheus-node-exporter-text/vleak.json" where features.security.vleak runs; else null'';
+      description = "vleak's report (#367), read for the store's open credential findings (`store.credential_leaks`).";
+    };
   };
 
   config = {
@@ -123,6 +132,7 @@ in {
           ]
           ++ lib.optionals ssh.enable ["--ssh-audit" "${pkgs.ssh-audit}/bin/ssh-audit" "--ssh-port" (toString (builtins.head ssh.ports))]
           ++ lib.optionals (cfg.cveSummary != null) ["--cve-summary" cfg.cveSummary]
+          ++ lib.optionals (cfg.leakReport != null) ["--leak-report" cfg.leakReport]
           ++ lib.optionals fetched ["--curl" "${pkgs.curl}/bin/curl"]);
         # A host switched out of vposture exports nothing stale.
         ExecStopPost = "${pkgs.coreutils}/bin/rm -f ${textfileDir}/vposture.prom ${textfileDir}/vposture.json";

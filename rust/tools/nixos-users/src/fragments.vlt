@@ -78,6 +78,13 @@ vci_token _ out =
   define out (&USERS) NORMAL (named "vci-token" (system_user "vci" "vci-token, the GitHub App token vci posts statuses with"))
   Ok ()
 
+-- features/security/vleak: the store's credential scanner (#367).
+vleak : &View -> &mut Out -> Result<(), EvalError>
+vleak _ out =
+  define out (&USERS) NORMAL (named "vleak" (system_user "vleak" "vleak, scans the Nix store for credentials"))
+  define out (&GROUPS) NORMAL (named "vleak" (Group::default ()))
+  Ok ()
+
 -- features/security/vwatch: the upstream security-baseline watcher (#348).
 vwatch : &View -> &mut Out -> Result<(), EvalError>
 vwatch _ out =
@@ -167,6 +174,7 @@ fragments =
     fragment("vci-token", "features/nix/vci", vec![USERS.path], vci_token),
     fragment("vexporter", "features/monitoring/vexporter", both.clone(), vexporter),
     fragment("vhealth", "features/nix/vhealth", both.clone(), vhealth),
+    fragment("vleak", "features/security/vleak", both.clone(), vleak),
     fragment("vposture", "features/monitoring/vposture", both.clone(), vposture),
     fragment("vpush", "features/nix/vpush", both.clone(), vpush),
     fragment("vwatch", "features/security/vwatch", both, vwatch),

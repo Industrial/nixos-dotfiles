@@ -12,6 +12,8 @@
 --   cve          vci's summary.json (schema 1, #345) for this host: a file on
 --                the scan host (drakkar), elsewhere an http:// URL fetched with
 --                curl from the scan host's vcache (#673)
+--   leak         vleak's report (vleak.json, #367): open credential findings in
+--                the store, and the paths its store pass has not reached yet
 --
 -- Generation age and the deploy lag are vexporter's (vexporter_on_main,
 -- vexporter_deploy_lag_seconds, vexporter_reboot_pending): not measured again.
@@ -27,7 +29,7 @@ import crate::exposure::{Socket, distinct, sockets_of, users_of}
 -- The EFI global variable GUID.
 export const EFI_GLOBAL : &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
 
-export data Paths { export root String, export ssh_audit Option<String>, export ssh_port u16, export cve_summary Option<String>, export curl Option<String> }
+export data Paths { export root String, export ssh_audit Option<String>, export ssh_port u16, export cve_summary Option<String>, export curl Option<String>, export leak_report Option<String> }
   deriving (Debug, Clone)
 
 export data Readings
@@ -37,6 +39,7 @@ export data Readings
   , export cmdline Result<String, String>
   , export ssh_audit Result<Value, String>
   , export cve Result<Option<Value>, String>
+  , export leak Result<Option<Value>, String>
   }
   deriving (Debug, Clone)
 
@@ -88,6 +91,14 @@ cve_checks v =
   at = "vci scan of #{sha}: #{result}"
   .to_vec ([fewer "cve.critical" (band v "critical") (at.clone ()), fewer "cve.high" (band v "high") (at.clone ()), fewer "cve.kev" kev at, info "cve.medium" (Some (band v "medium")) (String::new ())])
 
+-- vleak's report (vleak.json, #367): credential findings in the store that no
+-- allowlist entry in force covers, and how much of the store is not scanned yet.
+export leak_checks : &Value -> Vec<Check>
+leak_checks v =
+  open = v.get "open" |> .and_then (\n -> n.as_i64 ()) |> .unwrap_or 0
+  pending = v.get "pending_paths" |> .and_then (\n -> n.as_i64 ()) |> .unwrap_or 0
+  .to_vec ([fewer "store.credential_leaks" open (.to_string "vleak: open findings in the world-readable store (paths and rules in vleak.json)"), info "store.unscanned_paths" (Some pending) (String::new ())])
+
 -- Every observed check from the readings and the declared kernel parameters.
 export observed_checks : &Readings -> &[String] -> i64 -> Vec<Check>
 observed_checks r params unlisted =
@@ -118,6 +129,8 @@ observed_checks r params unlisted =
       out.push (unknown "ssh_audit.kex_pq_only" (why.clone ()))
   if &r.cve is Ok (Some v)
     out.extend (cve_checks v)
+  if &r.leak is Ok (Some v)
+    out.extend (leak_checks v)
   if r.sockets.is_ok ()
     out.push (fewer "exposure.unlisted" unlisted (.to_string "non-loopback listening sockets no allowlist entry names"))
   else
@@ -215,10 +228,10 @@ cve_now source curl =
       (serde_json::from_str (&text) |> .map_err (\e -> "#{f}: #{e}")) |> .map Some
 
 export read_all : &Paths -> Readings
-read_all p = Readings { sockets = sockets_now (&p.root), secure_boot = secure_boot_now (&p.root), tpm = tpm_now (&p.root), cmdline = read (&p.root) "/proc/cmdline", ssh_audit = ssh_audit_now (&p.ssh_audit) p.ssh_port, cve = cve_now (&p.cve_summary) (&p.curl) }
+read_all p = Readings { sockets = sockets_now (&p.root), secure_boot = secure_boot_now (&p.root), tpm = tpm_now (&p.root), cmdline = read (&p.root) "/proc/cmdline", ssh_audit = ssh_audit_now (&p.ssh_audit) p.ssh_port, cve = cve_now (&p.cve_summary) (&p.curl), leak = cve_now (&p.leak_report) (&None) }
 
 export sources_of : &Readings -> Vec<(String, bool)>
-sources_of r = .to_vec ([(.to_string "sockets", r.sockets.is_ok ()), (.to_string "secureboot", r.secure_boot.is_ok ()), (.to_string "tpm", r.tpm.is_ok ()), (.to_string "cmdline", r.cmdline.is_ok ()), (.to_string "ssh_audit", r.ssh_audit.is_ok ()), (.to_string "cve", r.cve.is_ok ())])
+sources_of r = .to_vec ([(.to_string "sockets", r.sockets.is_ok ()), (.to_string "secureboot", r.secure_boot.is_ok ()), (.to_string "tpm", r.tpm.is_ok ()), (.to_string "cmdline", r.cmdline.is_ok ()), (.to_string "ssh_audit", r.ssh_audit.is_ok ()), (.to_string "cve", r.cve.is_ok ()), (.to_string "leak", r.leak.is_ok ())])
 
 #[cfg(test)]
 by_id : &[Check] -> &str -> Check
@@ -255,7 +268,7 @@ test "the live readings from a tree, one source failing without stopping the res
   fs::write (d.join "proc/net/tcp") "  sl local rem st\n   0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 2 1\n" |> .ok
   fs::write (d.join "proc/cmdline") "audit=1\n" |> .ok
   fs::write (d.join "etc/passwd") "root:x:0:0::/root:/bin/sh\n" |> .ok
-  p = Paths { root = d.to_string_lossy () |> .to_string, ssh_audit = None, ssh_port = 22, cve_summary = None, curl = None }
+  p = Paths { root = d.to_string_lossy () |> .to_string, ssh_audit = None, ssh_port = 22, cve_summary = None, curl = None, leak_report = None }
   r = read_all (&p)
   assert_eq! \-> r.sockets |> .clone |> .map (\s -> s.len ()) \-> Ok 1
   assert! \-> r.secure_boot.is_err () && r.ssh_audit.is_err ()
@@ -271,3 +284,13 @@ test "vci's summary from a URL: fetched with curl, bounded, and down without one
   assert! \-> cve_now (&Some (.to_string "http://h/x.json")) (&None) |> .is_err
   assert! \-> cve_now (&Some (.to_string "http://h/x.json")) (&Some (.to_string "/nonexistent/curl")) |> .is_err
   assert_eq! \-> cve_now (&None) (&None) \-> Ok None
+
+test "vleak's report: open findings are a lower-is-better count; unscanned paths are info"
+  v = serde_json::from_str "{\"schema\":1,\"open\":2,\"pending_paths\":7,\"findings\":[]}" |> .expect "json" : Value
+  c = leak_checks (&v)
+  assert_eq! \-> ((by_id (&c) "store.credential_leaks").value, (by_id (&c) "store.credential_leaks").pass) \-> (Some 2, Some false)
+  assert_eq! \-> (by_id (&c) "store.unscanned_paths").value \-> Some 7
+  clean = serde_json::from_str "{\"schema\":1,\"open\":0,\"pending_paths\":0}" |> .expect "json" : Value
+  assert_eq! \-> (by_id (&leak_checks (&clean)) "store.credential_leaks").pass \-> Some true
+  -- A report that is not there yet (the first pass) is the source down, never clean.
+  assert! \-> cve_now (&Some (.to_string "/nonexistent/vleak.json")) (&None) |> .is_err
