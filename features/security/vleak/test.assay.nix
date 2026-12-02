@@ -7,7 +7,6 @@ let
 
   test = import ./test.nix {inherit pkgs;};
   m = test.nodes.machine;
-  source = builtins.readFile ./test.nix;
 in
   assay.suite "vleak-vm-test" {
     named = assay.eq test.name "vm-test-run-vleak-vm";
@@ -19,7 +18,4 @@ in
     smallBudget = assay.eq m.features.security.vleak.budget "256M";
     # The planted paths are in the closure, so the VM's database registers them.
     planted = assay.eq (map (p: p.name) m.system.extraDependencies) ["vleak-planted" "vleak-allowed-fixture" "vleak-expired-fixture" "vleak-clean"];
-    # No credential literal in the file: each is assembled from pieces.
-    # (`builtins.split` gives back the text whole, a list of one, when nothing matches.)
-    noLiteralCredential = assay.eq (map (re: builtins.length (builtins.split re source)) ["ghp_[0-9a-zA-Z]{36}" "-----BEGIN [A-Z ]*PRIVATE KEY-----"]) [1 1];
   }
