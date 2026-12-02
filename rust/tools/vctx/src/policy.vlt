@@ -10,48 +10,106 @@ import std::path::{Component, Path, PathBuf}
 import globset::{GlobBuilder, GlobSet, GlobSetBuilder}
 import serde_json::Value
 
--- The built-in deny globs. `~/` is the home directory. A glob ending in `/**`
--- also denies the directory itself. Kept in step with the native deny rules of
--- Industrial/claude-setup#5, whose list this extends.
+-- The built-in deny globs: the one list of credential locations for every agent
+-- read path (#660). vctx serves it; `vctx export` renders it as Claude Code's
+-- Read(...) deny rules and sandbox entries, and `vctx hook pre-tool-use` checks
+-- every other tool call against it (it replaced claude-setup's
+-- credential-paths.txt and guard-credential-reads.sh).
+--
+-- Three forms: `~/X` under the home directory, `/X` absolute, `**/X` at any
+-- depth (an "anywhere" glob). A glob ending in `/**` also denies the directory
+-- itself.
 export builtin_deny : Vec<String>
 builtin_deny =
   .to_vec ([
+    -- SSH, GPG, age and sops keys
     "~/.ssh/**",
     "~/.gnupg/**",
-    "~/.config/gh/**",
     "~/.config/sops/**",
     "~/.config/sops-nix/**",
-    "~/.lean-ctx/**",
-    "~/.local/state/vctx/**",
-    "~/.claude/.credentials.json",
-    "~/.claude.json",
-    "~/.netrc",
-    "~/.git-credentials",
-    "~/.aws/**",
-    "~/.docker/config.json",
-    "~/.kube/config",
-    "~/.password-store/**",
-    "~/.local/share/keyrings/**",
-    "**/.credentials.json",
+    "~/.config/age/**",
+    "~/.age/**",
+    "/etc/ssh/ssh_host_*_key",
     "**/id_rsa*",
-    "**/id_ed25519*",
-    "**/id_ecdsa*",
     "**/id_dsa*",
-    "**/*.pem",
+    "**/id_ecdsa*",
+    "**/id_ed25519*",
     "**/*.key",
+    "**/*.pem",
     "**/*.p12",
     "**/*.pfx",
     "**/*.age",
+    -- forge, registry and cloud tokens
+    "~/.config/gh/**",
+    "~/.netrc",
+    "~/.git-credentials",
+    "~/.config/git/credentials",
+    "~/.npmrc",
+    "~/.cargo/credentials",
+    "~/.cargo/credentials.toml",
+    "~/.docker/config.json",
+    "~/.kube/**",
+    "~/.aws/**",
+    "~/.azure/**",
+    "~/.pulumi/credentials.json",
+    "~/.terraform.d/credentials.tfrc.json",
+    "~/.config/cachix/**",
+    "~/.config/ngrok/**",
+    -- agent and AI tool credentials, and what agent tools keep
+    "**/.credentials.json",
+    "**/.hermes/auth.json",
+    "~/.claude.json",
+    "~/.gemini/oauth_creds.json",
+    "~/.codex/auth.json",
+    "~/.local/share/opencode/auth.json",
+    "~/.lean-ctx/**",
+    "~/.local/state/vctx/**",
+    -- environment files (committed templates are excepted, see builtin_except)
     "**/.env",
     "**/.env.*",
-    "**/.hermes/auth.json",
-    "/run/secrets/**",
-    "/run/agenix/**",
+    -- decrypted secrets (sops-nix, agenix) and plaintext dumps
+    "/run/secrets*/**",
+    "/run/agenix*/**",
     "/var/lib/sops-nix/**",
+    "**/*.decrypted*",
     "/etc/shadow",
     "/etc/gshadow",
-    "/etc/ssh/ssh_host_*_key"
+    -- keyrings and password stores
+    "~/.local/share/keyrings/**",
+    "~/.password-store/**",
+    "~/.pki/**",
+    -- browser profiles (cookies, saved logins, session tokens)
+    "~/.mozilla/**",
+    "~/.librewolf/**",
+    "~/.zen/**",
+    "~/.config/chromium/**",
+    "~/.config/google-chrome/**",
+    "~/.config/BraveSoftware/**",
+    "~/.config/vivaldi/**",
+    "~/.config/epiphany/**",
+    "~/.local/share/epiphany/**",
+    "~/.local/share/qutebrowser/**",
+    "~/.local/share/vwebbrowser/**",
+    "~/.config/Claude/**",
+    -- chat apps (session tokens in Local Storage)
+    "~/.config/Signal/**",
+    "~/.config/discord/**",
+    "~/.config/vesktop/**",
+    "~/.config/legcord/**",
+    "~/.config/Equicord/**"
   ]) |> .iter |> .map (\s -> s.to_string ()) |> .collect
+
+-- Names carved out of the anywhere globs (`**/...`) only: committed env
+-- templates are not credentials (claude-setup #22). A template name that is a
+-- symlink to a real `.env` is still denied, because the resolved path is judged
+-- too. Built in, never extended by a policy file (a file only adds denials).
+export builtin_except : Vec<String>
+builtin_except = .to_vec (["**/.env*.example", "**/.env*.sample", "**/.env*.template"]) |> .iter |> .map (\s -> s.to_string ()) |> .collect
+
+-- Whether a deny glob is an anywhere glob (`**/X`): in a command's text it
+-- counts only when the file exists, and exceptions apply to it.
+export anywhere : &str -> bool
+anywhere glob = glob.starts_with "**/"
 
 -- The allowed roots when no policy file sets them. The working directory of
 -- the session is always added.
@@ -74,6 +132,7 @@ export data Policy
   , export roots Vec<String>
   , export deny Vec<String>
   , globs GlobSet
+  , except GlobSet
   }
   deriving (Debug, Clone)
 
@@ -104,8 +163,9 @@ build home roots extra =
   for p in extra
     deny.extend (spelled (expand home p))
   globs = (compiled (&deny))?
+  except = (compiled (&builtin_except ()))?
   rs = roots.iter () |> .map (\r -> real (&lexical home "/" r)) |> .collect : Vec<String>
-  Ok (Policy { home = home.to_string (), roots = rs, deny, globs })
+  Ok (Policy { home = home.to_string (), roots = rs, deny, globs, except })
 
 -- The same policy with one more allowed root (the session's working directory).
 export with_root : Policy -> &str -> Policy
@@ -188,11 +248,31 @@ real lex =
         else
           "#{up}/#{name}"
 
+-- Every deny glob a path matches, in list order. An anywhere glob does not
+-- count for a name its exceptions carve out.
+export hits : &Policy -> &str -> Vec<String>
+hits p path =
+  carved = p.except.is_match path
+  p.globs.matches path |> .into_iter |> .filter_map (\i -> p.deny.get i) |> .filter (\g -> !(carved && anywhere g)) |> .cloned |> .collect
+
 -- The deny glob a path matches, if any.
 export denied_by : &Policy -> &str -> Option<String>
-denied_by p path =
-  hits = p.globs.matches path
-  hits.first () |> .and_then (\i -> p.deny.get (*i)) |> .cloned
+denied_by p path = hits p path |> .into_iter |> .next
+
+-- Whether `path` is at or above a denied directory (`/`, `~`, `~/.config`, ...),
+-- so a walk rooted there would reach it: the directory glob, if so. Anywhere
+-- globs are left out: every directory is above some `**/.env`.
+export covering : &Policy -> &str -> Option<String>
+covering p path =
+  root = path.trim_end_matches '/'
+  p.deny.iter () |> .find (\g -> !(anywhere g) && below root g) |> .cloned
+
+-- Whether directory glob `g` (`dir/**`) lies under `root`.
+below : &str -> &str -> bool
+below root g =
+  case g.strip_suffix "/**" of
+    Some dir -> root.is_empty () || dir.starts_with (&"#{root}/")
+    None -> false
 
 -- Inside an allowed root (no roots: everywhere).
 export within_roots : &Policy -> &str -> bool
@@ -299,6 +379,26 @@ test "the usual credentials are denied wherever they are"
     assert! \-> denied_by (&p) path |> .is_some
   for path in ["/home/u/proj/src/main.rs", "/home/u/.ssh-notes.md", "/home/u/proj/env.nix", "/home/u/.config/ghostty/config", "/etc/ssh/ssh_config"]
     assert! \-> denied_by (&p) path |> .is_none
+
+test "committed env templates are carved out of the anywhere globs only (claude-setup #22)"
+  p = build "/home/u" (&Vec::new ()) (&Vec::new ()) |> .expect "policy"
+  for path in ["/home/u/proj/.env.example", "/home/u/proj/.env.local.example", "/home/u/proj/.env.sample", "/home/u/proj/.env.template"]
+    assert! \-> denied_by (&p) path |> .is_none \-> "#{path}"
+  for path in ["/home/u/proj/.env", "/home/u/proj/.env.local", "/home/u/proj/.env.production", "/home/u/proj/.env.example.bak", "/home/u/.ssh/.env.example", "/home/u/.config/gh/.env.example"]
+    assert! \-> denied_by (&p) path |> .is_some \-> "#{path}"
+
+test "the claude-setup#5 list is all here: browsers, chat apps, tokens, decrypted dumps"
+  p = build "/home/u" (&Vec::new ()) (&Vec::new ()) |> .expect "policy"
+  for path in ["/home/u/.mozilla/firefox/p/cookies.sqlite", "/home/u/.config/Signal/config.json", "/home/u/.npmrc", "/home/u/.kube/config", "/home/u/.pki/nssdb/cert9.db", "/home/u/repo/secrets/db.decrypted.yaml", "/run/secrets-for-users/tom", "/home/u/.local/share/opencode/auth.json", "/home/u/.config/age/keys.txt"]
+    assert! \-> denied_by (&p) path |> .is_some \-> "#{path}"
+
+test "covering: a root at or above a denied directory, never for anywhere globs"
+  p = build "/home/u" (&Vec::new ()) (&Vec::new ()) |> .expect "policy"
+  assert! \-> covering (&p) "/" |> .is_some
+  assert! \-> covering (&p) "/home/u" |> .is_some
+  assert! \-> covering (&p) "/home/u/.config/" |> .is_some
+  assert! \-> covering (&p) "/home/u/proj" |> .is_none
+  assert! \-> covering (&p) "/home/u/.config/ghostty" |> .is_none
 
 test "roots: inside is served, outside is refused"
   p = build "/home/u" (&.to_vec ([.to_string "~"])) (&Vec::new ()) |> .expect "policy"
