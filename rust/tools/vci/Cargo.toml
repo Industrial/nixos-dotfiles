@@ -45,3 +45,8 @@ path = "src/main.rs"
 [[bin]]
 name = "vci-token"
 path = "src/token_main.rs"
+
+# Test store databases with Nix's schema (nix-store-core's `testdb`), for the
+# vattest record's closure (#376).
+[dev-dependencies]
+nix-store-core = { path = "../nix-store-core", features = ["test-support"] }

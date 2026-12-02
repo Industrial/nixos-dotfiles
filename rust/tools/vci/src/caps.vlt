@@ -37,6 +37,8 @@ import crate::refs::{Target, main_of, pulls_of, refspecs}
 import crate::report::{Built, Summary, metrics, record_json, record_of}
 import crate::gate::{Limits, available_of, busy_of, load_of}
 import nix_store_core::veval::{Key, Record, file_name, key_of, lock_spec, render, tree_spec}
+import nix_store_core::vattest::{closure_digest, record_problem}
+import nix_store_core::signing::parse_secret_key
 import std::collections::BTreeSet
 import crate::scan::{ALLOWLIST_PATH, ISSUE_LABEL, Allow, Baseline, Finding, Scanned, Tally, issue_number_of, issue_title, queued, allowlist_of, baseline_of, findings_of, kev_of, scan_metrics, summary_json, tally_json, tally_of, tally_of_line}
 
@@ -127,7 +129,7 @@ instance Clone IssuesTool
   clone : &self -> Self
   clone self = IssuesTool (Arc::clone (&self.0))
 -- Everything vci needs, wired once at the edge.
-export data Caps { export forge ForgeTool, export nix NixTool, export store StoreTool, export ledger LedgerTool, export status StatusTool, export gate GateTool, export evals EvalsTool, export scan ScanTool, export issues IssuesTool }
+export data Caps { export forge ForgeTool, export nix NixTool, export store StoreTool, export ledger LedgerTool, export status StatusTool, export gate GateTool, export evals EvalsTool, export scan ScanTool, export issues IssuesTool, export attest AttestTool }
   deriving (Clone)
 
 -- ---------------------------------------------------------------- live
@@ -488,6 +490,87 @@ pruned_now dir =
     eprintln! \-> "vci: veval: dropped #{n} record(s) older than #{RETAIN_SECS / 86400} days"
   succeed (())
 
+-- ---------------------------------------------------------------- vattest
+
+-- Build provenance (#376): for a host built for main, a record of the commit,
+-- its tree and flake.lock, the drv, the out, its closure's digest and the CVE
+-- summary, signed with vci's attestation key, for vcache to serve as written
+-- and vdeploy to verify before it activates the out. Best effort, like veval:
+-- a record that is not there is the consumer's refusal (or, in warn-only
+-- mode, its warning), never vci's failure.
+export class Attest
+  write : &self -> String -> String -> String -> String -> String -> Effect<(), Never, HNil>
+  prune : &self -> Effect<(), Never, HNil>
+
+export newtype AttestTool = AttestTool (export Arc<dyn Attest + Send + Sync>)
+
+instance Clone AttestTool
+  clone : &self -> Self
+  clone self = AttestTool (Arc::clone (&self.0))
+
+-- Live Attest: `git rev-parse` in vci's clone, the closure from the store
+-- database at `db`, the key read from `key_file` at every write (None: off,
+-- nothing is written), the records in `dir` (`<state>/vattest`).
+export data LiveAttest { export git String, export repo String, export db String, export dir String, export key_file Option<String>, export builder String }
+  deriving (Debug, Clone)
+
+git_rev : &LiveAttest -> String -> Result<String, String>
+git_rev a spec =
+  r = (run (&cmd (&a.git) (strs (&["-C", a.repo.as_str (), "rev-parse", "--verify", "--quiet", spec.as_str ()]))))?
+  Ok (r.stdout.trim () |> .to_string)
+
+-- The signed record of `out`, built for main at `sha` (pure but for the reads).
+#[allow(clippy::too_many_arguments)]
+export attested : &LiveAttest -> &str -> &str -> &str -> &str -> &str -> &str -> u64 -> Result<nix_store_core::vattest::Record, String>
+attested a key_file sha host drv out cve now =
+  text = (fs::read_to_string key_file |> .map_err (\e -> "reading the key #{key_file}: #{e}"))?
+  secret = (parse_secret_key (&text) |> .map_err (\e -> "the key #{key_file}: #{e}"))?
+  tree = (git_rev a (tree_spec sha))?
+  lock = (git_rev a (lock_spec sha))?
+  conn = (nix_store_core::db::open (&a.db) |> .map_err (\e -> "opening #{a.db}: #{e}"))?
+  found = (nix_store_core::db::closure (&conn) out |> .map_err (\e -> "the closure of #{out}: #{e}"))?
+  paths = (found |> .ok_or ("#{out} is not a valid path in #{a.db}"))?
+  r = nix_store_core::vattest::Record { builder = a.builder.clone (), target = .to_string "main", commit = sha.to_string (), tree, lock, host = host.to_string (), drv = drv.to_string (), out = out.to_string (), closure = closure_digest (&paths), paths = u64::try_from (paths.len ()) |> .unwrap_or u64::MAX, cve = cve.to_string (), built_at = now, sigs = Vec::new () }
+  if record_problem (&r) is Some why
+    return Err why
+  Ok (nix_store_core::vattest::signed (&secret) r)
+
+-- The record into `dir`, atomically and world-readable (vcache reads it).
+attest_written : &str -> &nix_store_core::vattest::Record -> std::io::Result<String>
+attest_written dir r =
+  (fs::create_dir_all dir)?
+  file = Path::new dir |> .join (nix_store_core::vattest::file_name (&r.commit) (&r.host))
+  (write_atomic (&file) (&nix_store_core::vattest::render r))?
+  (fs::set_permissions (&file) (std::os::unix::fs::PermissionsExt::from_mode 0o644))?
+  Ok (file.to_string_lossy () |> .to_string)
+
+export attest_now : LiveAttest -> String -> String -> String -> String -> String -> Effect<(), Never, HNil>
+attest_now a sha host drv out cve =
+  case &a.key_file of
+    None -> succeed (())
+    Some key_file ->
+      case attested (&a) key_file (&sha) (&host) (&drv) (&out) (&cve) (now_secs ()) |> .and_then (\r -> attest_written (&a.dir) (&r) |> .map_err (\e -> "writing into #{a.dir}: #{e}")) of
+        Ok file -> eprintln! \-> "vci: vattest #{host}: recorded #{crate::refs::short (&sha)} (#{cve}): #{file}"
+        Err why -> eprintln! \-> "vci: vattest #{host}: no record for #{crate::refs::short (&sha)}: #{why}"
+      succeed (())
+
+attest_pruned : String -> Effect<(), Never, HNil>
+attest_pruned dir =
+  n = pruned_records (&dir) (now_secs ())
+  if n > 0
+    eprintln! \-> "vci: vattest: dropped #{n} record(s) older than #{RETAIN_SECS / 86400} days"
+  succeed (())
+
+instance Attest LiveAttest
+  write : &self -> String -> String -> String -> String -> String -> Effect<(), Never, HNil>
+  write self sha host drv out cve =
+    a = self.clone ()
+    suspend (move \-> attest_now a sha host drv out cve)
+  prune : &self -> Effect<(), Never, HNil>
+  prune self =
+    dir = self.dir.clone ()
+    suspend (move \-> attest_pruned dir)
+
 -- ---------------------------------------------------------------- scan
 
 -- Live Scan (#345, ADR-0011): sbomnix and vulnxscan (vulnxscan runs vulnix
@@ -775,6 +858,8 @@ export data Wiring
   , export limits Limits
   , export scan LiveScan
   , export issues LiveIssues
+  , export attest_key_file Option<String>
+  , export builder String
   }
   deriving (Debug, Clone)
 
@@ -784,6 +869,10 @@ roots_dir state = Path::new state |> .join "roots" |> .to_string_lossy () |> .to
 -- Where vci writes its veval records (GH-243), and vcache reads them.
 export veval_dir : &str -> String
 veval_dir state = Path::new state |> .join "veval" |> .to_string_lossy () |> .to_string
+
+-- Where vci writes its provenance records (#376), and vcache reads them.
+export vattest_dir : &str -> String
+vattest_dir state = Path::new state |> .join "vattest" |> .to_string_lossy () |> .to_string
 
 export live : Wiring -> Caps
 live w =
@@ -796,7 +885,8 @@ live w =
   evals = EvalsTool (Arc::new (LiveEvals { git = w.git.clone (), nix = w.nix.clone (), repo = w.repo.clone (), dir = veval_dir (&w.state) }))
   scan = ScanTool (Arc::new (w.scan.clone ()))
   issues = IssuesTool (Arc::new (w.issues.clone ()))
-  Caps { forge, nix, store, ledger, status, gate, evals, scan, issues }
+  attest = AttestTool (Arc::new (LiveAttest { git = w.git.clone (), repo = w.repo.clone (), db = w.db.clone (), dir = vattest_dir (&w.state), key_file = w.attest_key_file.clone (), builder = w.builder.clone () }))
+  Caps { forge, nix, store, ledger, status, gate, evals, scan, issues, attest }
 
 -- ---------------------------------------------------------------- scripted
 
@@ -830,6 +920,8 @@ export data Scripted
   , export unfiled Arc<Mutex<Vec<(String, String)>>>
   , export nightlies Arc<Mutex<Vec<u64>>>
   , export last_nightly u64
+  , export attests Arc<Mutex<Vec<(String, String, String)>>>
+  , export attest_off bool
   }
   deriving (Clone, Default)
 
@@ -944,6 +1036,20 @@ instance Evals Scripted
   prune : &self -> Effect<(), Never, HNil>
   prune self = succeed (())
 
+-- Scripted provenance (#376): (sha, host, cve) of every record written, none
+-- with `attest_off` (no key configured).
+instance Attest Scripted
+  write : &self -> String -> String -> String -> String -> String -> Effect<(), Never, HNil>
+  write self sha host _drv _out cve =
+    if !self.attest_off
+      noted (&self.log) ("vattest #{crate::refs::short (&sha)} #{host} #{cve}")
+      if self.attests.lock () is Ok held
+        mut v = held
+        v.push ((sha, host, cve))
+    succeed (())
+  prune : &self -> Effect<(), Never, HNil>
+  prune self = succeed (())
+
 instance Status Scripted
   post : &self -> String -> String -> String -> String -> Effect<(), Never, HNil>
   post self sha host state description =
@@ -1027,7 +1133,7 @@ scripted_keys s = s.marks.iter () |> .map (\m -> crate::scan::key_of (&m.finding
 export scripted_caps : Scripted -> Caps
 scripted_caps w =
   a = Arc::new w
-  Caps { forge = ForgeTool (a.clone ()), nix = NixTool (a.clone ()), store = StoreTool (a.clone ()), ledger = LedgerTool (a.clone ()), status = StatusTool (a.clone ()), gate = GateTool (a.clone ()), evals = EvalsTool (a.clone ()), scan = ScanTool (a.clone ()), issues = IssuesTool a }
+  Caps { forge = ForgeTool (a.clone ()), nix = NixTool (a.clone ()), store = StoreTool (a.clone ()), ledger = LedgerTool (a.clone ()), status = StatusTool (a.clone ()), gate = GateTool (a.clone ()), evals = EvalsTool (a.clone ()), scan = ScanTool (a.clone ()), attest = AttestTool (a.clone ()), issues = IssuesTool a }
 
 test "a status body is GitHub's, and posting without a token file does nothing"
   body = status_body "success" "built in 3s" "vci/drakkar"
@@ -1076,6 +1182,48 @@ test "veval records: written world-readable under their key id, parsed back, and
   assert_eq! \-> pruned_records (&d) (now_secs ()) \-> 0
   assert_eq! \-> pruned_records (&d) (now_secs () + RETAIN_SECS + 60) \-> 1
   assert! \-> !(file.exists ())
+  fs::remove_dir_all (&dir) |> .ok
+
+test "vattest: a record written for main verifies against the key's public half; without a key, none"
+  dir = std::env::temp_dir () |> .join ("vci-vattest-#{std::process::id ()}")
+  fs::remove_dir_all (&dir) |> .ok
+  fs::create_dir_all (dir.join "repo") |> .expect "scratch"
+  root = dir.to_string_lossy () |> .to_string
+  repo = "#{root}/repo"
+  mut c = cmd "sh" (strs (&["-c", "git init -q -b main . && echo '{}' > flake.lock && git add flake.lock && git commit -qm one"]))
+  c.cwd := Some (repo.clone ())
+  for kv in [("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")]
+    c.env.push ((kv.0.to_string (), kv.1.to_string ()))
+  run (&c) |> .expect "repo"
+  sha = run (&cmd "git" (strs (&["-C", repo.as_str (), "rev-parse", "HEAD"]))) |> .map (\r -> r.stdout.trim () |> .to_string) |> .expect "sha"
+  out = "/nix/store/znv01c9nzn3ydv9bvr33vanzcdff8bc3-nixos-system-mimir"
+  dep = "/nix/store/a07qj5z2ix5l034ybiy6xgzh0x3ndr8p-glibc"
+  db = "#{root}/db.sqlite"
+  conn = nix_store_core::testdb::schema_db (&db)
+  for p in [out, dep]
+    conn.execute "INSERT INTO ValidPaths (path, hash, registrationTime, narSize) VALUES (?1, 'sha256:00', 0, 8)" ([p]) |> .expect "a path"
+  conn.execute "INSERT INTO Refs (referrer, reference) SELECT a.id, b.id FROM ValidPaths a, ValidPaths b WHERE a.path = ?1 AND b.path = ?2" ([out, dep]) |> .expect "a reference"
+  drop conn
+  key = "#{root}/attest-key"
+  fs::write (&key) "test-vcache-1:2kDtNwcDPPeTWBkV+9ETrTMKazto/WkPmn96l6drwlg4JEOzCseS8/jfEJpvdqohsbpOPuVkamCK2c73bhibHg==" |> .expect "key"
+  a = LiveAttest { git = .to_string "git", repo = repo.clone (), db = db.clone (), dir = "#{root}/vattest", key_file = Some (key.clone ()), builder = .to_string "vci@drakkar" }
+  drv = "/nix/store/vpxys7j0hfbnlqw3nwmxmjrbpw7rlcir-nixos-system-mimir.drv"
+  id_effect::testing::run_test (attest_now (a.clone ()) (sha.clone ()) (.to_string "mimir") (drv.to_string ()) (out.to_string ()) (.to_string "pass findings=1 critical=0 kev=0 new=0")) |> .into_result |> .ok
+  file = dir.join "vattest" |> .join (nix_store_core::vattest::file_name (&sha) "mimir")
+  text = fs::read_to_string (&file) |> .expect "the record"
+  mode = fs::metadata (&file) |> .map (\m -> std::os::unix::fs::PermissionsExt::mode (&m.permissions ()) % 0o1000) |> .unwrap_or 0
+  assert_eq! \-> mode \-> 0o644
+  public = nix_store_core::signing::parse_public_key "test-vcache-1:OCRDswrHkvP43xCab3aqIbG6Tj7lZGpgitnO924Ymx4=" |> .expect "public"
+  want = nix_store_core::vattest::Expect { commit = sha.clone (), host = .to_string "mimir", out = out.to_string (), closure = Some (closure_digest (&[out.to_string (), dep.to_string ()])), tree = None, lock = None }
+  r = nix_store_core::vattest::check (&[public]) (&want) (&text) |> .expect "it verifies"
+  assert_eq! \-> (r.builder.as_str (), r.target.as_str (), r.drv.as_str (), r.paths, r.cve.as_str ()) \-> ("vci@drakkar", "main", drv, 2, "pass findings=1 critical=0 kev=0 new=0")
+  assert_eq! \-> r.lock.len () \-> 40
+  -- No key configured: nothing written. A path not in the store: nothing written.
+  off = LiveAttest { key_file = None, dir = "#{root}/off", ...a.clone () }
+  id_effect::testing::run_test (attest_now off (sha.clone ()) (.to_string "mimir") (drv.to_string ()) (out.to_string ()) (.to_string "not-scanned")) |> .into_result |> .ok
+  assert! \-> !(dir.join "off" |> .exists)
+  id_effect::testing::run_test (attest_now a (sha.clone ()) (.to_string "drakkar") (drv.to_string ()) (.to_string "/nix/store/00000000000000000000000000000000-x") (.to_string "not-scanned")) |> .into_result |> .ok
+  assert! \-> !(dir.join "vattest" |> .join (nix_store_core::vattest::file_name (&sha) "drakkar") |> .exists)
   fs::remove_dir_all (&dir) |> .ok
 
 test "scan commands: SBOM into the commit's directory, scratch elsewhere, osv.dev skipped by default"
