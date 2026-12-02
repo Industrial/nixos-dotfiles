@@ -1,0 +1,351 @@
+-- The program: one pass as an effect, run once (`--once`) or rerun on an
+-- id_effect Schedule (the daemon). `main` parses argv and runs it under
+-- id_effect_cli's `run_main`, so the exit code follows the 0 / 1 / 101 / 130
+-- taxonomy and Ctrl-C (or systemd's SIGINT) interrupts with finalizers.
+--
+-- A pass, one blocking `suspend`: the state; auditd's log from where the
+-- last pass stopped, every record counted into the day it belongs to (a
+-- record of a later day closes the day before: its report is written
+-- complete, and the next one starts); the wall clock's day; the journal's
+-- notices after the last cursor; today's report so far, against the prior
+-- days for anomalies; the store pruned; the state saved. Then the metrics
+-- and vaudit.json are published. A source that cannot be read is reported
+-- (vaudit_source_up 0) and the pass goes on; only the state failing stops
+-- it.
+
+import std::collections::BTreeMap
+import std::path::Path
+import std::time::{Duration, Instant, SystemTime, UNIX_EPOCH}
+import id_effect::{Effect, HNil, Never, Schedule, effect, fail, sleep, succeed, suspend}
+import crate::cli::{Options, USAGE, parse_args}
+import crate::day::{add, add_gap, add_kernel, anomalies, day_of, kernel_kind, names_of, utc_day}
+import crate::record::parse_line
+import crate::render::{METRICS_FILE, Public, SCHEMA, SUMMARY_FILE, keys_listed, metrics, public_json, report_of, summary_of}
+import crate::source::{Position, entry_of, journal_text, log_files, plan_of, read_chunk}
+import crate::store::{State, load_state, prior_counts, prune, save_state, write_atomic, write_report}
+
+-- How many prior days anomalies are judged against.
+export const PRIOR_DAYS : usize = 7
+
+-- Why a pass, or the program, stopped.
+export errors AuditError
+  Usage String     "#{0}"
+  State String     "state: #{0}"
+  Publish String   "publishing: #{0}"
+  Unread String    "auditd's log was not read: #{0}"
+
+-- An effect for a computed result: the planned failure stays typed.
+lifted : given <A: Send + 'static> Result<A, AuditError> -> Effect<A, AuditError, HNil>
+lifted r =
+  case r of
+    Ok a -> succeed a
+    Err e -> fail e
+
+now_ms : u64
+now_ms =
+  SystemTime::now () |> .duration_since UNIX_EPOCH |> .map (\d -> u64::try_from (d.as_millis ()) |> .unwrap_or 0) |> .unwrap_or 0
+
+-- A finished pass.
+export data Outcome { export public Public, export totals crate::day::Totals, export keys Vec<String>, export log_error Option<String> }
+  deriving (Clone, Debug)
+
+-- Close the day being counted (its report written complete), then count
+-- into `next`. `partial` is for a first day only.
+roll : &Options -> &mut State -> &str -> bool -> Result<(), String>
+roll o st next partial =
+  current = st.day |> .as_ref |> .map (\d -> d.day.clone ())
+  case current of
+    None ->
+      st.day := Some (day_of next partial)
+      Ok ()
+    Some c ->
+      if next > c.as_str ()
+        (close o st)?
+        st.day := Some (day_of next false)
+      Ok ()
+
+close : &Options -> &mut State -> Result<(), String>
+close o st =
+  if (st.day.as_ref ()) is Some d
+    prior = prior_counts (&o.state_dir) (&d.day) PRIOR_DAYS
+    r = report_of (&o.host) d true (&o.controls) (anomalies d (&prior)) o.top
+    (write_report (&o.state_dir) (&r))?
+    st.previous := Some (summary_of (&r))
+  Ok ()
+
+-- auditd's log after the state's position: whether there was a gap.
+count_log : &Options -> &mut State -> &BTreeMap<String, String> -> Result<bool, String>
+count_log o st names =
+  first = st.position.is_none ()
+  files = (log_files (&o.log_dir))?
+  plan = plan_of (&files) (&st.position)
+  for chunk in &plan.chunks
+    (text, end) = (read_chunk chunk)?
+    for line in text.lines ()
+      if (parse_line line) is Some r
+        (roll o st (&utc_day r.ts_ms) first)?
+        if (st.day.as_mut ()) is Some d
+          add d (&mut st.totals) (&r) names
+    st.position := Some (Position { inode = chunk.inode, offset = end })
+  Ok plan.gap
+
+-- The journal's notices after the state's cursor (on a first pass, since
+-- the start of today).
+count_journal : &Options -> &mut State -> u64 -> Result<(), String>
+count_journal o st now =
+  case &o.journalctl of
+    None -> Ok ()
+    Some program ->
+      since = now / 86400000 * 86400
+      text = (journal_text program (&st.cursor) since)?
+      for line in text.lines ()
+        if (entry_of line) is Some e
+          (cursor, identifier, message) = e
+          st.cursor := Some cursor
+          if (kernel_kind (&identifier) (&message)) is Some kind
+            if (st.day.as_mut ()) is Some d
+              add_kernel d (&mut st.totals) kind
+      Ok ()
+
+-- Every key the metrics carry: configured, seen today, or ever counted.
+keys_of_state : &Options -> &State -> Vec<String>
+keys_of_state o st =
+  mut keys = case &st.day of
+    Some d -> keys_listed d (&o.controls)
+    None -> o.controls.keys () |> .cloned |> .collect
+  for k in st.totals.events.keys ()
+    if !(keys.contains k)
+      keys.push (k.clone ())
+  keys.sort ()
+  keys
+
+-- One pass, blocking: everything but publishing.
+export run_pass : &Options -> u64 -> Result<Outcome, AuditError>
+run_pass o now =
+  mut st = (load_state (&o.state_dir) |> .map_err State)?
+  first = st.position.is_none ()
+  names = std::fs::read_to_string (&o.passwd) |> .map (\t -> names_of (&t)) |> .unwrap_or_default
+  log = count_log o (&mut st) (&names)
+  today = utc_day now
+  (roll o (&mut st) (&today) first |> .map_err State)?
+  if log == Ok true
+    if (st.day.as_mut ()) is Some d
+      add_gap d (&mut st.totals)
+  journal = count_journal o (&mut st) now
+  if (journal.as_ref ().err ()) is Some why
+    eprintln! \-> "vaudit: the journal was not read: #{why}"
+  d = (st.day.clone () |> .ok_or (State (.to_string "no day after a pass")))?
+  prior = prior_counts (&o.state_dir) (&d.day) PRIOR_DAYS
+  r = report_of (&o.host) (&d) false (&o.controls) (anomalies (&d) (&prior)) o.top
+  (write_report (&o.state_dir) (&r) |> .map_err State)?
+  (stored, bytes) = prune (&o.state_dir) now o.retention_days o.max_store_bytes (&d.day)
+  (save_state (&o.state_dir) (&st) |> .map_err State)?
+  mut sources = BTreeMap::from ([(.to_string "audit_log", log.is_ok ())])
+  if o.journalctl.is_some ()
+    sources.insert (.to_string "journal") (journal.is_ok ())
+  public = Public { schema = SCHEMA, host = o.host.clone (), finished = now / 1000, interval = o.interval, sources, today = summary_of (&r), previous = st.previous.clone (), reports_stored = stored, store_bytes = bytes }
+  Ok (Outcome { public, totals = st.totals.clone (), keys = keys_of_state o (&st), log_error = log.err () })
+
+-- The metrics and vaudit.json into the textfile directory, when asked for.
+published : Outcome -> Option<String> -> f64 -> Result<Outcome, AuditError>
+published out textfile_dir duration =
+  if textfile_dir is Some dir
+    text = metrics (&out.totals) (&out.public) (&out.keys) duration
+    prom = Path::new (&dir) |> .join METRICS_FILE
+    json = Path::new (&dir) |> .join SUMMARY_FILE
+    (write_atomic (&prom) (&text) |> .map_err Publish)?
+    (write_atomic (&json) (&public_json (&out.public)) |> .map_err Publish)?
+  Ok out
+
+-- One pass.
+export pass : Options -> Effect<Outcome, AuditError, HNil>
+pass o =
+  effect!
+    let started = Instant::now();
+    let opts = o.clone();
+    let out = ~suspend(move || lifted(run_pass(&opts, now_ms())));
+    let t = &out.public.today;
+    eprintln!("vaudit: {} {}: {} records, {} events, {} failures, {} auth failures, {} anomalies{}", t.day, if t.partial { "(partial)" } else { "" }, t.records, t.events, t.failures, t.auth_failures, t.anomalies.len(), out.log_error.as_ref().map(|e| format!("; log unread: {e}")).unwrap_or_default());
+    ~lifted(published(out, o.textfile_dir.clone(), started.elapsed().as_secs_f64()))
+
+-- `--once`: one pass, failing when auditd's log was not read.
+export once : Options -> Effect<(), AuditError, HNil>
+once o =
+  pass o |> .flat_map (\out -> judged (out.log_error))
+
+judged : Option<String> -> Effect<(), AuditError, HNil>
+judged e =
+  case e of
+    None -> succeed (())
+    Some why -> fail (Unread why)
+
+-- A daemon pass never stops the daemon: its error is logged, and the next
+-- pass is still scheduled.
+logged : AuditError -> Effect<(), Never, HNil>
+logged e =
+  eprintln! \-> "vaudit: pass failed: #{e}"
+  succeed (())
+
+guarded : Options -> Effect<(), Never, HNil>
+guarded o = pass o |> .map (\_ -> ()) |> .catch logged
+
+-- After `first`, run `make ()` and rerun it as `schedule` allows. The
+-- repetition is the Schedule's, on the executor's clock: no timer loop.
+export rerun : given <F: Fn() -> Effect<(), Never, HNil> + Send + Sync + 'static> Duration -> Schedule<u64, ()> -> F -> Effect<u64, Never, HNil>
+rerun first schedule make =
+  (sleep first : Effect<(), Never, HNil>) |> .then (Effect::repeat make schedule)
+
+-- The daemon: a pass at start, then one every interval.
+export daemon : Options -> Effect<u64, Never, HNil>
+daemon o =
+  effect!
+    eprintln!("vaudit: reading {}, a pass now and every {}s", o.log_dir, o.interval);
+    let opts = o.clone();
+    ~rerun(Duration::from_secs(0), Schedule::spaced(Duration::from_secs(o.interval)), move || guarded(opts.clone()))
+
+-- The program for parsed options (or the usage error).
+export program : Result<Options, String> -> Effect<(), AuditError, HNil>
+program parsed =
+  case parsed of
+    Err why -> fail (Usage ("#{why}\n#{USAGE}"))
+    Ok o -> if o.once
+      once o
+    else
+      daemon o |> .map (\_ -> ()) |> .widen
+
+-- On a fiber of the runtime's executor (see rust/tools/vverify/src/app.vlt):
+-- `run_main` polls its root fiber outside the tokio context.
+supervised : Effect<(), AuditError, HNil> -> Effect<(), AuditError, HNil>
+supervised eff =
+  effect!
+    let child = ~eff.fork();
+    ~child.join::<HNil>()
+
+-- A failure as run_main prints it (`error: <this>`), not as Debug.
+export data Failed { message Box<str> }
+
+instance std::fmt::Debug Failed
+  fmt : &self -> &mut std::fmt::Formatter -> std::fmt::Result
+  fmt self f = f.write_str (&self.message)
+
+export failed : AuditError -> Failed
+failed e = Failed { message = "vaudit: #{e}" |> .into_boxed_str }
+
+-- The process.
+export main_code : std::process::ExitCode
+main_code =
+  args = std::env::args () |> .skip 1 |> .collect : Vec<String>
+  id_effect_cli::run_main (supervised (program (parse_args (&args))) |> .map_err failed) HNil (id_effect_cli::RunMainConfig::default ())
+
+#[cfg(test)]
+data Tree { dir std::path::PathBuf, options Options }
+
+#[cfg(test)]
+tree : &str -> Tree
+tree name =
+  dir = std::env::temp_dir () |> .join (format! \-> "vaudit-app-#{name}-#{std::process::id ()}")
+  std::fs::remove_dir_all (&dir) |> .ok
+  std::fs::create_dir_all (dir.join "log") |> .expect "a log dir"
+  std::fs::create_dir_all (dir.join "state") |> .expect "a state dir"
+  std::fs::create_dir_all (dir.join "text") |> .expect "a textfile dir"
+  std::fs::write (dir.join "passwd") "tom:x:1000:100::/home/tom:/bin/sh\n" |> .expect "passwd"
+  d = dir.to_string_lossy () |> .into_owned
+  argv = ["--once", "--host", "h", "--state-dir", &"#{d}/state", "--log-dir", &"#{d}/log", "--passwd", &"#{d}/passwd", "--textfile-dir", &"#{d}/text", "--control", "delete=V-268095", "--control", "identity=V-268167"] |> .map (\s -> s.to_string ())
+  options = parse_args (&argv) |> .expect "options"
+  Tree { dir, options }
+
+#[cfg(test)]
+line : u64 -> u64 -> &str -> String
+line secs serial key = "type=SYSCALL msg=audit(#{secs}.000:#{serial}): syscall=263 success=yes auid=1000 exe=\"/bin/rm\" key=\"#{key}\"\n"
+
+#[cfg(test)]
+append : &std::path::Path -> &str -> ()
+append file text =
+  mut f = std::fs::OpenOptions::new () |> .create true |> .append true |> .open file |> .expect "open"
+  std::io::Write::write_all (&mut f) (text.as_bytes ()) |> .expect "append"
+  ()
+
+#[cfg(test)]
+read_json : &std::path::Path -> serde_json::Value
+read_json file =
+  text = std::fs::read_to_string file |> .expect "a file"
+  serde_json::from_str (&text) |> .expect "JSON"
+
+-- 2026-11-30 23:59:00 and 2026-12-01 00:01:00 UTC.
+#[cfg(test)]
+const NOV30 : u64 = 1796083140
+#[cfg(test)]
+const DEC01 : u64 = 1796083260
+
+test "records are counted per day; a later day closes the one before; nothing is counted twice"
+  t = tree "days"
+  log = t.dir.join "log/audit.log"
+  append (&log) (&line NOV30 1 "delete")
+  append (&log) (&line NOV30 2 "delete")
+  out = run_pass (&t.options) (DEC01 * 1000) |> .expect "a pass"
+  -- The first day vaudit sees is partial; Nov 30 closed when the clock moved on.
+  closed = read_json (&t.dir.join "state/reports/2026-11-30.json")
+  assert_eq! \-> (closed["complete"].clone (), closed["partial"].clone ()) \-> (serde_json::json! \-> true, serde_json::json! \-> true)
+  assert_eq! \-> closed["keys"][0]["key"] \-> "delete"
+  assert_eq! \-> closed["keys"][0]["events"] \-> 2
+  assert_eq! \-> closed["keys"][0]["top_users"][0]["name"] \-> "tom"
+  assert_eq! \-> out.public.today.day \-> "2026-12-01"
+  assert! \-> !out.public.today.partial
+  assert_eq! \-> out.public.previous |> .map (\p -> p.events) \-> Some 2
+  -- More records: only the new ones count.
+  append (&log) (&line DEC01 3 "identity")
+  again = run_pass (&t.options) (DEC01 * 1000 + 1000) |> .expect "a pass"
+  assert_eq! \-> again.totals.events.get "delete" \-> Some (&2)
+  assert_eq! \-> again.totals.events.get "identity" \-> Some (&1)
+  assert_eq! \-> again.public.today.events \-> 1
+  assert_eq! \-> again.public.today.anomalies.len () \-> 1
+  today = std::fs::read_to_string (t.dir.join "state/reports/2026-12-01.md") |> .expect "markdown"
+  assert! \-> today.contains "| V-268167 | identity | 1 | 0 |"
+  std::fs::remove_dir_all (&t.dir) |> .ok
+
+test "a position rotated away is a gap: counted, and the day is partial"
+  t = tree "gap"
+  log = t.dir.join "log/audit.log"
+  append (&log) (&line DEC01 1 "delete")
+  run_pass (&t.options) (DEC01 * 1000) |> .expect "a pass"
+  -- auditd rotated twice and dropped the file vaudit was reading.
+  std::fs::remove_file (&log) |> .expect "rm"
+  append (&t.dir.join "log/audit.log.1") (&line DEC01 2 "delete")
+  append (&log) (&line DEC01 3 "delete")
+  out = run_pass (&t.options) (DEC01 * 1000) |> .expect "a pass"
+  assert_eq! \-> out.totals.gaps \-> 1
+  assert! \-> out.public.today.partial
+  assert_eq! \-> out.totals.events.get "delete" \-> Some (&3)
+  std::fs::remove_dir_all (&t.dir) |> .ok
+
+test "an unreadable log is a source down, not a failed pass; --once fails on it"
+  t = tree "down"
+  out = run_pass (&t.options) (DEC01 * 1000) |> .expect "a pass"
+  assert_eq! \-> out.public.sources.get "audit_log" \-> Some (&false)
+  assert! \-> out.log_error.is_some ()
+  exit = id_effect::testing::run_test (once (t.options.clone ()))
+  assert! \-> exit |> .into_result |> .is_err
+  std::fs::remove_dir_all (&t.dir) |> .ok
+
+test "--once publishes the metrics and vaudit.json"
+  t = tree "publish"
+  append (&t.dir.join "log/audit.log") (&line DEC01 1 "delete")
+  exit = id_effect::testing::run_test (once (t.options.clone ()))
+  assert! \-> exit |> .into_result |> .is_ok
+  prom = std::fs::read_to_string (t.dir.join "text/vaudit.prom") |> .expect "metrics"
+  assert! \-> prom.contains "\nvaudit_events_total{key=\"delete\"} 1\n"
+  assert! \-> prom.contains "\nvaudit_source_up{source=\"audit_log\"} 1\n"
+  public = read_json (&t.dir.join "text/vaudit.json")
+  assert_eq! \-> public["today"]["keys"][0]["key"] \-> "delete"
+  assert! \-> !(std::fs::read_to_string (t.dir.join "text/vaudit.json") |> .expect "json" |> .contains "/bin/rm")
+  std::fs::remove_dir_all (&t.dir) |> .ok
+
+test "a usage error carries the usage line"
+  exit = id_effect::testing::run_test (program (Err (.to_string "--state-dir is required")))
+  err = exit |> .into_result |> .err |> .and_then (\c -> c.fail_option ()) |> .map (\e -> e.to_string ())
+  assert! \-> err |> .map (\e -> e.contains USAGE) |> .unwrap_or false
+
+test "a failure prints as its message, not as Debug"
+  f = failed (Unread (.to_string "x"))
+  shown = format! \-> "#{f:?}"
+  assert_eq! \-> shown \-> "vaudit: auditd's log was not read: x"

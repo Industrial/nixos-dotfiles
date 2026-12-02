@@ -1,0 +1,206 @@
+-- Where the records come from.
+--
+-- auditd's log: `audit.log` and its rotations `audit.log.1` … `audit.log.N`
+-- (max_log_file_action = ROTATE renames each one up; the oldest is
+-- dropped). A pass resumes at a Position, the inode and byte offset where
+-- the last one stopped: rotation renames a file without changing its inode,
+-- so the file is found again under its new name, and only what follows the
+-- offset is read, then every newer file whole. A position whose inode is
+-- gone was rotated away before it was finished: that is a gap, and the pass
+-- reads everything still there. Only complete lines are taken; a line being
+-- written is read on the next pass.
+--
+-- The journal: `journalctl -o json` for the kernel's audit messages and
+-- auditd's own (SYSLOG_IDENTIFIER=auditd), after the cursor the last pass
+-- stopped at.
+
+import std::fs
+import std::io::{Read, Seek, SeekFrom}
+import std::os::unix::fs::MetadataExt
+import std::path::PathBuf
+import std::process::{Command, Stdio}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+export data Position { export inode u64, export offset u64 }
+
+-- A log file to read: its path, inode, and the offset to read from.
+export data Chunk { export path PathBuf, export inode u64, export from u64 }
+  deriving (Debug, Clone, PartialEq)
+
+-- What a pass reads from the log: the chunks in order, and whether the last
+-- position was lost to rotation.
+export data Plan { export chunks Vec<Chunk>, export gap bool }
+  deriving (Debug, Clone, PartialEq)
+
+-- The rotation number of a log file name: 0 for audit.log, n for
+-- audit.log.n, None for anything else.
+export rotation : &str -> Option<u64>
+rotation name =
+  if name == "audit.log"
+    Some 0
+  else
+    name.strip_prefix "audit.log." |> .and_then (\n -> (n.parse () : Result<u64, std::num::ParseIntError>) |> .ok)
+
+-- The log files, oldest first, with their inodes and sizes.
+export log_files : &str -> Result<Vec<(PathBuf, u64, u64)>, String>
+log_files dir =
+  entries = (fs::read_dir dir |> .map_err (\e -> "#{dir}: #{e}"))?
+  mut found = Vec::new () : Vec<(u64, PathBuf, u64, u64)>
+  for entry in entries
+    if entry is Ok e
+      name = e.file_name () |> .to_string_lossy |> .into_owned
+      if (rotation (&name)) is Some n
+        if (fs::metadata (e.path ())) is Ok m
+          if m.is_file ()
+            found.push ((n, e.path (), m.ino (), m.len ()))
+  if found.is_empty ()
+    return Err "#{dir}: no audit.log"
+  found.sort_by_key (\f -> std::cmp::Reverse f.0)
+  Ok (found.into_iter () |> .map (\f -> (f.1, f.2, f.3)) |> .collect)
+
+-- What to read after `pos`, given the files oldest first.
+export plan_of : &[(PathBuf, u64, u64)] -> &Option<Position> -> Plan
+plan_of files pos =
+  whole = \from -> files.iter () |> .skip from |> .map (\f -> Chunk { path = f.0.clone (), inode = f.1, from = 0 }) |> .collect : Vec<Chunk>
+  case pos of
+    None -> Plan { chunks = whole 0, gap = false }
+    Some p ->
+      case files.iter () |> .position (\f -> f.1 == p.inode) of
+        None -> Plan { chunks = whole 0, gap = true }
+        Some i ->
+          (path, inode, size) = &files[i]
+          if *size < p.offset
+            -- Truncated in place: start it again, and say so.
+            Plan { chunks = whole i, gap = true }
+          else
+            mut chunks = .to_vec ([Chunk { path = path.clone (), inode = *inode, from = p.offset }])
+            chunks.extend (whole (i + 1))
+            Plan { chunks, gap = false }
+
+-- The complete lines of a file from `from`, and the offset after the last
+-- one.
+export read_chunk : &Chunk -> Result<(String, u64), String>
+read_chunk c =
+  shown = c.path.display ()
+  mut f = (fs::File::open (&c.path) |> .map_err (\e -> "#{shown}: #{e}"))?
+  (f.seek (SeekFrom::Start c.from) |> .map_err (\e -> "#{shown}: #{e}"))?
+  mut bytes = Vec::new () : Vec<u8>
+  (f.read_to_end (&mut bytes) |> .map_err (\e -> "#{shown}: #{e}"))?
+  complete = bytes.iter () |> .rposition (\b -> *b == 10) |> .map (\i -> i + 1) |> .unwrap_or 0
+  bytes.truncate complete
+  consumed = u64::try_from complete |> .unwrap_or 0
+  Ok ((String::from_utf8_lossy (&bytes) |> .into_owned, c.from + consumed))
+
+-- journalctl's arguments: the kernel's and auditd's messages that mention
+-- audit, after `cursor`, or since `since` (Unix seconds) on a first pass.
+export journal_args : &Option<String> -> u64 -> Vec<String>
+journal_args cursor since =
+  start = case cursor of
+    Some c -> "--after-cursor=#{c}"
+    None -> "--since=@#{since}"
+  .to_vec ([.to_string "--no-pager", .to_string "--quiet", .to_string "--output=json", .to_string "--output-fields=MESSAGE,SYSLOG_IDENTIFIER,_TRANSPORT", .to_string "--grep=audit|backlog limit|rate limit|kauditd", start, .to_string "_TRANSPORT=kernel", .to_string "+", .to_string "SYSLOG_IDENTIFIER=auditd"])
+
+-- One journal entry: (cursor, the identifier — "kernel" for the kernel —,
+-- the message). Entries without a text message are skipped. The kernel's
+-- own lines keep their "audit: " prefix; a line written to /dev/kmsg from
+-- user space has it parsed off as its syslog identifier, and gets it back.
+export entry_of : &str -> Option<(String, String, String)>
+entry_of line =
+  v = (serde_json::from_str line : Result<serde_json::Value, serde_json::Error>) |> .ok
+  e = v?
+  cursor = (e.get "__CURSOR" |> .and_then (\c -> c.as_str ()))?
+  message = (e.get "MESSAGE" |> .and_then (\m -> m.as_str ()))?
+  transport = e.get "_TRANSPORT" |> .and_then (\t -> t.as_str ()) |> .unwrap_or ""
+  syslog = e.get "SYSLOG_IDENTIFIER" |> .and_then (\s -> s.as_str ()) |> .unwrap_or ""
+  if transport != "kernel"
+    return Some ((cursor.to_string (), syslog.to_string (), message.to_string ()))
+  text = if syslog == "audit"
+    "audit: #{message}"
+  else
+    message.to_string ()
+  Some ((cursor.to_string (), .to_string "kernel", text))
+
+-- journalctl's output after `cursor`. "No entries" is an empty output.
+export journal_text : &str -> &Option<String> -> u64 -> Result<String, String>
+journal_text program cursor since =
+  out = (Command::new program |> .args (journal_args cursor since) |> .stdin (Stdio::null ()) |> .stderr (Stdio::piped ()) |> .output () |> .map_err (\e -> "#{program}: #{e}"))?
+  -- 1 with no output is journalctl's "no entries matched" (with --grep).
+  no_entries = out.stdout.is_empty () && out.status.code () == Some 1 && out.stderr.is_empty ()
+  if !(out.status.success () || no_entries)
+    why = String::from_utf8_lossy (&out.stderr) |> .trim |> .to_string
+    return Err "#{program}: #{out.status}: #{why}"
+  Ok (String::from_utf8_lossy (&out.stdout) |> .into_owned)
+
+#[cfg(test)]
+scratch : &str -> PathBuf
+scratch name =
+  d = std::env::temp_dir () |> .join (format! \-> "vaudit-source-#{name}-#{std::process::id ()}")
+  fs::remove_dir_all (&d) |> .ok
+  fs::create_dir_all (&d) |> .expect "a temp dir"
+  d
+
+#[cfg(test)]
+text_of : &Plan -> String
+text_of p =
+  parts = p.chunks.iter () |> .map (\c -> (read_chunk c |> .expect "read").0) |> .collect : Vec<String>
+  parts.concat ()
+
+test "rotation numbers"
+  assert_eq! \-> (rotation "audit.log", rotation "audit.log.3", rotation "audit.log.x", rotation "other") \-> (Some 0, Some 3, None, None)
+
+test "a first pass reads every file oldest first; the next resumes, across a rotation"
+  d = scratch "rotate"
+  dir = d.to_string_lossy () |> .into_owned
+  fs::write (d.join "audit.log.1") "old 1\nold 2\n" |> .expect "write"
+  fs::write (d.join "audit.log") "new 1\npartial" |> .expect "write"
+  files = log_files (&dir) |> .expect "files"
+  first = plan_of (&files) (&None)
+  assert! \-> !first.gap
+  assert_eq! \-> text_of (&first) \-> "old 1\nold 2\nnew 1\n"
+  last = first.chunks.last () |> .expect "a chunk"
+  (_, end) = read_chunk last |> .expect "read"
+  pos = Some (Position { inode = last.inode, offset = end })
+  -- The line is finished, then auditd rotates: audit.log -> audit.log.1
+  -- (same inode), audit.log.1 -> audit.log.2, and a new audit.log.
+  mut f = fs::OpenOptions::new () |> .append true |> .open (d.join "audit.log") |> .expect "open"
+  std::io::Write::write_all (&mut f) (" line\nnew 2\n".as_bytes ()) |> .expect "append"
+  fs::rename (d.join "audit.log.1") (d.join "audit.log.2") |> .expect "rename"
+  fs::rename (d.join "audit.log") (d.join "audit.log.1") |> .expect "rename"
+  fs::write (d.join "audit.log") "newest\n" |> .expect "write"
+  files2 = log_files (&dir) |> .expect "files"
+  next = plan_of (&files2) (&pos)
+  assert! \-> !next.gap
+  assert_eq! \-> text_of (&next) \-> "partial line\nnew 2\nnewest\n"
+  fs::remove_dir_all (&d) |> .ok
+
+test "a position rotated away is a gap, and everything still there is read"
+  files = .to_vec ([(PathBuf::from "/x/audit.log.1", 11, 10), (PathBuf::from "/x/audit.log", 12, 5)])
+  p = plan_of (&files) (&Some (Position { inode = 3, offset = 7 }))
+  assert! \-> p.gap
+  assert_eq! \-> p.chunks.len () \-> 2
+  truncated = plan_of (&files) (&Some (Position { inode = 12, offset = 9 }))
+  assert! \-> truncated.gap
+  assert_eq! \-> truncated.chunks \-> .to_vec ([Chunk { path = PathBuf::from "/x/audit.log", inode = 12, from = 0 }])
+  resumed = plan_of (&files) (&Some (Position { inode = 11, offset = 4 }))
+  froms = resumed.chunks.iter () |> .map (\c -> c.from) |> .collect : Vec<u64>
+  assert_eq! \-> froms \-> .to_vec ([4, 0])
+
+test "no log is an error naming the directory"
+  d = scratch "empty"
+  dir = d.to_string_lossy () |> .into_owned
+  assert! \-> log_files (&dir) |> .unwrap_err |> .contains "no audit.log"
+  fs::remove_dir_all (&d) |> .ok
+
+test "journal arguments and entries"
+  a = journal_args (&None) 100
+  assert! \-> a.contains (&.to_string "--since=@100") && a.contains (&.to_string "SYSLOG_IDENTIFIER=auditd")
+  b = journal_args (&Some (.to_string "s=1;i=2")) 100
+  assert! \-> b.contains (&.to_string "--after-cursor=s=1;i=2")
+  k = entry_of "{\"__CURSOR\":\"c1\",\"_TRANSPORT\":\"kernel\",\"MESSAGE\":\"audit: backlog limit exceeded\"}"
+  assert_eq! \-> k \-> Some ((.to_string "c1", .to_string "kernel", .to_string "audit: backlog limit exceeded"))
+  s = entry_of "{\"__CURSOR\":\"c2\",\"_TRANSPORT\":\"syslog\",\"SYSLOG_IDENTIFIER\":\"auditd\",\"MESSAGE\":\"Audit daemon is low on disk space for logging\"}"
+  assert_eq! \-> s |> .map (\e -> e.1) \-> Some (.to_string "auditd")
+  assert_eq! \-> entry_of "{\"__CURSOR\":\"c3\",\"MESSAGE\":[1,2]}" \-> None
+  -- Written to /dev/kmsg from user space: the identifier was parsed off.
+  u = entry_of "{\"__CURSOR\":\"c4\",\"_TRANSPORT\":\"kernel\",\"SYSLOG_IDENTIFIER\":\"audit\",\"MESSAGE\":\"backlog limit exceeded\"}"
+  assert_eq! \-> u |> .map (\e -> (e.1, e.2)) \-> Some ((.to_string "kernel", .to_string "audit: backlog limit exceeded"))
