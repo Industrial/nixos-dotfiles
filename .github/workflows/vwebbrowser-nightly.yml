@@ -12,6 +12,9 @@ on:
     # 02:37 UTC: off the hour, after the European evening's merges.
     - cron: '37 2 * * *'
   workflow_dispatch:
+  # TEMPORARY (proof runs for #709, never merged): workflow_dispatch needs the file on main.
+  push:
+    branches: [ci/vwebbrowser-nightly-proof, ci/vwebbrowser-nightly-red]
 permissions:
   contents: read
 concurrency:
