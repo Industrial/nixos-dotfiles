@@ -39,6 +39,11 @@
 # Once a day it re-scans main's roots with refreshed databases; `scan.issues` (off by default,
 # needs the status token with "issues: write") files the new findings as one issue per host.
 #
+# `attest.keyFile` (#376, ADR-0014): vci's build-provenance key, set by features/security/sops
+# where the host's secrets file has `vci-attest-key` (drakkar). Every host built for main then
+# gets a signed record in /var/lib/vci/vattest/<commit>-<host>.vattest, served by vcache at
+# /vattest/ and checked by vdeploy before it switches (features.nix.vdeploy.attest).
+#
 # Runs as its own static user `vci`: allowed to use the Nix daemon (never trusted-users),
 # niced to idle CPU and I/O, memory-capped for the evaluations (`memoryMax`), file system
 # read-only except its state and the textfile directory. Builds run in the daemon's
@@ -75,6 +80,8 @@
   restricted = lib.attrByPath ["features" "nixos" "users" "enable"] false config || cfg.restrictedNixUsers;
   minted = cfg.statusApp.privateKeyFile != null;
   scan = cfg.scan.enable && cfg.scan.hosts != [];
+  # #376: vci's build-provenance key (features/security/sops sets it from the host's file).
+  attests = cfg.attest.keyFile != null;
   # The scan's arguments (#345): every scanned host, the scanners by absolute path, the
   # KEV feed; osv.dev only when asked for (ADR-0011).
   scanArgs =
@@ -138,7 +145,8 @@
     ++ lib.optionals (cfg.pullsUrl != null) ["--pulls-url" cfg.pullsUrl]
     ++ lib.optionals (cfg.statusTokenFile != null) ["--status-token-file" "%d/status-token"]
     ++ lib.optionals minted ["--status-token-file" mintedToken]
-    ++ lib.optionals scan scanArgs;
+    ++ lib.optionals scan scanArgs
+    ++ lib.optionals attests ["--attest-key-file" "%d/attest-key"];
 in {
   imports = [../../monitoring/textfile-collector.nix];
 
@@ -298,6 +306,21 @@ in {
         description = "The scanner (the VM test stubs it). It runs vulnix and grype from the unit's PATH.";
       };
     };
+    attest.keyFile = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = ''
+        vci's build-provenance key (#376, ADR-0014), in Nix's secret key format
+        (`vci-attest-<n>`). Set, every host vci builds for main gets a signed record in
+        /var/lib/vci/vattest/<commit>-<host>.vattest (builder, commit, tree, flake.lock, drv,
+        toplevel, closure digest, CVE summary), which vcache serves and vdeploy checks before
+        it switches. features/security/sops sets it to the decrypted `vci-attest-key` where the
+        host's secrets file has one (root-only); it is handed to the unit with LoadCredential
+        and read at every write. null: no records. Rollback: `lib.mkForce null` (vdeploy in
+        warn mode logs and counts the missing records; in enforce mode it refuses, so put
+        those hosts back to warn first).
+      '';
+    };
     restrictedNixUsers = mkOption {
       type = types.bool;
       default = false;
@@ -412,8 +435,10 @@ in {
           RestrictSUIDSGID = true;
           LockPersonality = true;
         }
-        // lib.optionalAttrs (cfg.statusTokenFile != null) {
-          LoadCredential = ["status-token:${cfg.statusTokenFile}"];
+        // lib.optionalAttrs (cfg.statusTokenFile != null || attests) {
+          LoadCredential =
+            lib.optional (cfg.statusTokenFile != null) "status-token:${cfg.statusTokenFile}"
+            ++ lib.optional attests "attest-key:${cfg.attest.keyFile}";
         };
     };
   };

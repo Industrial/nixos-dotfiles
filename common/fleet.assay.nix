@@ -128,6 +128,14 @@ in
     storeKeysInFleetOrder = assay.eq fleet.storeKeys (map (n: fleet.hosts.${n}.storeKey) (lib.filter (n: fleet.hosts.${n} ? storeKey) fleet.order));
     storeKeySecretsInTheHostFiles =
       assay.eq (lib.all (n: (lib.importJSON (../secrets/hosts + "/${n}.json")) ? nix-store-signing-key) fleet.sopsHosts) true;
+    # #376: vci's provenance key sits on the host vci runs on (the cache host), its secret
+    # in that host's sops file, and it is neither a store nor a cache key.
+    attestKeysOnTheCacheHost = assay.eq (lib.filter (n: fleet.hosts.${n} ? attestKey) fleet.order) (lib.filter (fleet.isCacheIn fleet.hosts) fleet.order);
+    attestKeySecretsInTheHostFiles =
+      assay.eq (lib.all (n: (lib.importJSON (../secrets/hosts + "/${n}.json")) ? vci-attest-key) (lib.filter (n: fleet.hosts.${n} ? attestKey) fleet.order)) true;
+    attestKeysAreNeitherStoreNorCacheKeys =
+      assay.eq (lib.filter (k: builtins.elem k (fleet.storeKeys ++ map (n: fleet.hosts.${n}.cacheKey or null) fleet.names)) fleet.attestKeys) [];
+    attestKeysPinned = assay.eq fleet.attestKeys ["vci-attest-1:6Eq2YEROCMebIT0WsU28a1DNqhNNbu8pcdP1IyWaTJ8="];
     storeKeysAreNotCacheKeys =
       assay.eq (lib.filter (k: builtins.elem k (map (n: fleet.hosts.${n}.cacheKey or null) fleet.names)) fleet.storeKeys) [];
   }

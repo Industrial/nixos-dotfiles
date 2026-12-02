@@ -52,6 +52,11 @@
   storeKey = "nix-store-signing-key";
   hasStoreKey = hasHostFile && (lib.importJSON hostFile) ? ${storeKey};
   signingOn = config.features.hardening.storeSigning.enable or false;
+  # vci's build-provenance key (#376): `vci-attest-key` in the host's own file only, delivered
+  # where vci runs (the cache host).
+  attestKey = "vci-attest-key";
+  hasAttestKey = hasHostFile && (lib.importJSON hostFile) ? ${attestKey};
+  vciOn = config.features.nix.vci.enable or false;
   storeKeyFileIsOverridden = options.features.security.sops.storeSigningKey.sopsFile.highestPrio < (lib.mkOptionDefault null).priority;
   # A VM test points sopsFile at a fixture (a build output, unreadable at evaluation).
   passwordFileIsOverridden = options.features.security.sops.operatorPassword.sopsFile.highestPrio < (lib.mkOptionDefault null).priority;
@@ -157,6 +162,19 @@ in {
       };
       # At sops-nix's default path, /run/secrets/${storeKey}: storeSigning.secretKeyFile's
       # default (features/nixos/users), so neither module sets the other's options.
+    })
+
+    (lib.mkIf (vciOn && hasAttestKey) {
+      # Root-owned, 0400: vci reads it only through LoadCredential (features/nix/vci).
+      sops.secrets.${attestKey} = {
+        owner = "root";
+        mode = "0400";
+        restartUnits = ["vci.service"];
+      };
+    })
+    # Where vci's module is imported (every fleet host; not every test node).
+    (lib.optionalAttrs (options ? features && options.features ? nix && options.features.nix ? vci) {
+      features.nix.vci.attest.keyFile = lib.mkIf (vciOn && hasAttestKey) config.sops.secrets.${attestKey}.path;
     })
 
     (lib.mkIf cfg.operatorPassword.enable {

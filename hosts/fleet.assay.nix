@@ -108,6 +108,17 @@ in
         mimir = "deploy";
         muninn = "deploy";
       });
+    # Build provenance (#376, ADR-0014), pinned host by host: stage 1 is warn on every deploy
+    # host; stage 2 moves one host at a time to enforce (muninn, drakkar, mimir).
+    vattestModePinned = assay.eq (forAll (c: c.features.nix.vdeploy.attest.mode)) (onAll "off"
+      // {
+        drakkar = "warn";
+        mimir = "warn";
+        muninn = "warn";
+      });
+    # vci signs its records on the cache host only, with the sops key, never a store path.
+    vattestKeyOnlyOnTheCacheHost = assay.eq (forAll (c: c.features.nix.vci.attest.keyFile != null)) (onAll false // {drakkar = true;});
+    vattestKeyOutsideTheStore = assay.eq (lib.hasPrefix "/nix/store" (toString cfgs.drakkar.features.nix.vci.attest.keyFile)) false;
     # comin is gone where vdeploy deploys (GH-225): no comin.service at all, not even the
     # take-over's tombstone. huginn (offline) still runs the real comin.
     cominUnitOnlyWhereCominRuns = assay.eq (forAll (c: c.systemd.services ? comin)) (onAll true
@@ -132,7 +143,7 @@ in
     sopsSecretsArePinned = assay.eq (forAll (c: lib.attrNames c.sops.secrets)) (onAll []
       // {
         muninn = ["canary" "grafana-admin-password" "grafana-secret-key" "nix-store-signing-key" "operator-password-hash"];
-        drakkar = ["canary" "nix-store-signing-key" "operator-password-hash"];
+        drakkar = ["canary" "nix-store-signing-key" "operator-password-hash" "vci-attest-key"];
         mimir = ["canary" "grafana-admin-password" "grafana-secret-key" "nix-store-signing-key" "operator-password-hash"];
       });
     # #342 AC: neither the operator nor @wheel is a trusted user, host by host (muninn,
