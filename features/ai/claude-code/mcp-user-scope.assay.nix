@@ -11,7 +11,11 @@ in
   assay.suite "claude-mcp-user-scope" {
     # A oneshot of the user manager at login, skipped for users without the harness.
     oneshotAtLogin = assay.eq [svc.serviceConfig.Type svc.wantedBy] ["oneshot" ["default.target"]];
-    skippedWithoutTheHarness = assay.eq svc.unitConfig.ConditionPathExists "%h/.claude/mcp.json";
+    skippedWithoutTheHarness = assay.eq svc.unitConfig.ConditionPathExists ["|%h/.claude/mcp.json" "|%h/.dotfiles/.claude/mcp.json"];
+    # The submodule's declaration is the fallback where ~/.claude is not the checkout (#758).
+    fallsBackToTheSubmodule = assay.eq (nixos.lib.hasInfix ''[ -r "$src" ] || src="$HOME/.dotfiles/.claude/mcp.json"'' tool.text) true;
+    # A changed declaration re-registers, with no login needed.
+    rerunsOnChange = assay.eq cfg.systemd.user.paths.claude-mcp-user-scope.pathConfig.PathChanged ["%h/.claude/mcp.json" "%h/.dotfiles/.claude/mcp.json"];
     # The unit runs the same tool the operator can run by hand.
     toolInstalled = assay.eq (tool != null) true;
     runsTheInstalledTool = assay.eq svc.serviceConfig.ExecStart "${tool}/bin/claude-mcp-user-scope";
