@@ -1,0 +1,348 @@
+-- The rules: gitleaks' configuration format, read as data.
+--
+-- vleak does not carry a rule set of its own making. It reads gitleaks'
+-- default configuration (`config/gitleaks.toml` in gitleaks' source, the
+-- version nixpkgs pins) and vleak's overlay (`rules/vleak.toml`: the
+-- store-specific rules, in the same format), and compiles them:
+--
+--   [[rules]]   id, regex, path, secretGroup, entropy, keywords, and
+--               [[rules.allowlists]] (regexes, regexTarget, stopwords, paths,
+--               condition); a rule with a path and no regex matches a file
+--               by its path alone
+--   [allowlist] the global one: paths, regexes, stopwords
+--   disabled    (vleak's extension) rule ids an overlay switches off
+--   unless      (vleak's extension, per rule) the rule only fires on a file
+--               whose content does NOT match this regex (sops ciphertext)
+--
+-- A later file's rule replaces an earlier one with the same id. A regex
+-- that does not compile (gitleaks is Go's RE2; vleak is Rust's regex over
+-- bytes with Unicode off, the same dialect but for a few corners) skips its
+-- rule, and the skip is reported, never hidden.
+
+import std::collections::BTreeMap
+import std::sync::Arc
+import aho_corasick::{AhoCorasick, AhoCorasickBuilder}
+import regex::bytes::{Regex, RegexBuilder}
+import toml::Value
+
+-- What an allowlist's regexes are matched against.
+export data Target = Secret | Match | Line
+  deriving (Clone, Debug, PartialEq)
+
+-- One allowlist: a global one, or one of a rule's.
+export data Allowlist
+  { export paths Vec<Regex>
+  , export regexes Vec<Regex>
+  , export stopwords Vec<String>
+  , export target Target
+  , export all bool
+  }
+  deriving (Clone, Debug)
+
+-- One compiled rule.
+export data Rule
+  { export id String
+  , export regex Option<Regex>
+  , export path Option<Regex>
+  , export secret_group usize
+  , export entropy Option<f64>
+  , export keywords Vec<String>
+  , export allowlists Vec<Allowlist>
+  , export unless Option<Regex>
+  }
+  deriving (Clone, Debug)
+
+-- A rule that was not loaded, and why.
+export data Skipped { export id String, export why String }
+  deriving (Clone, Debug, PartialEq)
+
+-- The compiled set: the rules, the global allowlist, one keyword automaton
+-- over every rule's keywords (`owners[k]` is the rule of keyword k), and the
+-- rules with no keyword, which always run.
+export data RuleSet
+  { export rules Vec<Rule>
+  , export global Allowlist
+  , export keywords AhoCorasick
+  , export owners Vec<usize>
+  , export always Vec<usize>
+  , export skipped Vec<Skipped>
+  , export digest String
+  }
+  deriving (Clone, Debug)
+
+export type Rules = Arc<RuleSet>
+
+-- Compiled program size per regex. gitleaks' larger rules (`(?i)` over long
+-- alternations) need more than the crate's 10 MB default; this is per rule,
+-- and allocated once.
+const SIZE_LIMIT : usize = 64 * 1024 * 1024
+
+-- The lazy DFA's cache, per rule and per thread that runs it (the crate's
+-- default is 2 MB). Matching runs on every executor thread, so this is what
+-- bounds the cache memory of 200-odd rules; a full cache only means a slower
+-- match, never a different one.
+const DFA_LIMIT : usize = 256 * 1024
+
+-- A regex in gitleaks' dialect: RE2 over bytes, `\w` `\s` `\d` ASCII.
+export compile : &str -> Result<Regex, String>
+compile pattern =
+  RegexBuilder::new (&re2 pattern) |> .unicode false |> .size_limit SIZE_LIMIT |> .dfa_size_limit DFA_LIMIT |> .build |> .map_err (\e -> e.to_string ())
+
+-- Whether the `{` at `i` opens a repetition (`{n}`, `{n,}`, `{n,m}`).
+repetition : &[char] -> usize -> bool
+repetition chars i =
+  mut j = i + 1
+  mut digits = 0
+  while j < chars.len () && chars[j].is_ascii_digit ()
+    j += 1
+    digits += 1
+  if j < chars.len () && chars[j] == ','
+    j += 1
+    while j < chars.len () && chars[j].is_ascii_digit ()
+      j += 1
+  digits > 0 && j < chars.len () && chars[j] == '}'
+
+-- RE2 reads a `{` that opens no repetition as a literal; Rust's regex
+-- refuses it. Escape those (outside character classes), and nothing else.
+export re2 : &str -> String
+re2 pattern =
+  chars = pattern.chars () |> .collect : Vec<char>
+  mut out = String::with_capacity (pattern.len ())
+  mut i = 0
+  mut in_class = false
+  while i < chars.len ()
+    c = chars[i]
+    if c == '\\' && i + 1 < chars.len ()
+      out.push c
+      out.push (chars[i + 1])
+      i += 2
+    else
+      if in_class
+        if c == ']'
+          in_class := false
+      else if c == '['
+        in_class := true
+      if !in_class && c == '{' && !(repetition (&chars) i)
+        out.push_str "\\{"
+      else
+        out.push c
+      i += 1
+  out
+
+-- A rule as the TOML has it, before compiling.
+data Raw
+  { id String
+  , regex Option<String>
+  , path Option<String>
+  , secret_group usize
+  , entropy Option<f64>
+  , keywords Vec<String>
+  , allowlists Vec<Value>
+  , unless Option<String>
+  }
+  deriving (Clone, Debug)
+
+strings : Option<&Value> -> Vec<String>
+strings v =
+  v |> .and_then (\x -> x.as_array ()) |> .map (\xs -> xs.iter () |> .filter_map (\s -> s.as_str () |> .map (\t -> t.to_string ())) |> .collect) |> .unwrap_or_default
+
+text : &Value -> &str -> Option<String>
+text v key = v.get key |> .and_then (\x -> x.as_str ()) |> .map (\s -> s.to_string ())
+
+number : &Value -> &str -> Option<f64>
+number v key =
+  case v.get key of
+    Some (Value::Float f) -> Some (*f)
+    Some (Value::Integer i) -> Some ((i.to_string ()).parse () |> .unwrap_or 0.0)
+    _ -> None
+
+raw_of : &Value -> Option<Raw>
+raw_of v =
+  id = (text v "id")?
+  group = v.get "secretGroup" |> .and_then (\g -> g.as_integer ()) |> .and_then (\g -> usize::try_from g |> .ok) |> .unwrap_or 0
+  allowlists = v.get "allowlists" |> .and_then (\a -> a.as_array ()) |> .cloned |> .unwrap_or_default
+  Some (Raw { id, regex = text v "regex", path = text v "path", secret_group = group, entropy = number v "entropy", keywords = strings (v.get "keywords") |> .into_iter |> .map (\k -> k.to_lowercase ()) |> .collect, allowlists, unless = text v "unless" })
+
+-- An allowlist table, compiled.
+allowlist_of : &Value -> Result<Allowlist, String>
+allowlist_of v =
+  mut paths = Vec::new () : Vec<Regex>
+  for p in strings (v.get "paths")
+    paths.push ((compile (&p))?)
+  mut regexes = Vec::new () : Vec<Regex>
+  for r in strings (v.get "regexes")
+    regexes.push ((compile (&r))?)
+  target = case text v "regexTarget" |> .as_deref of
+    Some "match" -> Target::Match
+    Some "line" -> Target::Line
+    _ -> Target::Secret
+  all = text v "condition" |> .map (\c -> c.eq_ignore_ascii_case "AND") |> .unwrap_or false
+  Ok (Allowlist { paths, regexes, stopwords = strings (v.get "stopwords") |> .into_iter |> .map (\s -> s.to_lowercase ()) |> .collect, target, all })
+
+optional : Option<String> -> Result<Option<Regex>, String>
+optional p =
+  case p of
+    None -> Ok None
+    Some s -> compile (&s) |> .map Some
+
+rule_of : Raw -> Result<Rule, String>
+rule_of r =
+  regex = (optional r.regex)?
+  path = (optional r.path)?
+  unless = (optional r.unless)?
+  if regex.is_none () && path.is_none ()
+    Err (.to_string "neither a regex nor a path")
+  else
+    mut allowlists = Vec::new () : Vec<Allowlist>
+    for a in r.allowlists.iter ()
+      allowlists.push ((allowlist_of a)?)
+    Ok (Rule { id = r.id, regex, path, secret_group = r.secret_group, entropy = r.entropy, keywords = r.keywords, allowlists, unless })
+
+-- One configuration file, parsed: its rules (raw), its global allowlist (if
+-- any) and the ids it disables.
+data Parsed { rules Vec<Raw>, global Option<Value>, disabled Vec<String> }
+
+parse : &str -> Result<Parsed, String>
+parse source =
+  v = (source.parse () |> .map_err (\e -> "not TOML: #{e}"))? : Value
+  rules = v.get "rules" |> .and_then (\r -> r.as_array ()) |> .map (\rs -> rs.iter () |> .filter_map raw_of |> .collect) |> .unwrap_or_default
+  Ok (Parsed { rules, global = v.get "allowlist" |> .cloned, disabled = strings (v.get "disabled") })
+
+empty_allowlist : Allowlist
+empty_allowlist = Allowlist { paths = Vec::new (), regexes = Vec::new (), stopwords = Vec::new (), target = Target::Secret, all = false }
+
+-- Merge two global allowlists: every entry of both.
+merged : Allowlist -> Allowlist -> Allowlist
+merged a b =
+  mut out = a
+  out.paths.extend b.paths
+  out.regexes.extend b.regexes
+  out.stopwords.extend b.stopwords
+  out
+
+-- A short digest of the rule sources: a change of rules is a rescan.
+export digest_of : &[String] -> String
+digest_of sources =
+  mut h = sha2::Sha256::default ()
+  for s in sources
+    sha2::Digest::update (&mut h) (s.as_bytes ())
+    sha2::Digest::update (&mut h) (b"\0")
+  bytes = sha2::Digest::finalize h
+  hex (&bytes) |> .chars |> .take 16 |> .collect
+
+-- Lower-case hex.
+export hex : &[u8] -> String
+hex bytes = bytes.iter () |> .map (\b -> format! \-> "#{b:02x}") |> .collect
+
+-- The rule set from the sources' text, in order (a later rule with the same
+-- id replaces an earlier one; `disabled` in any file removes an id).
+export rule_set : &[String] -> Result<RuleSet, String>
+rule_set sources =
+  mut order = Vec::new () : Vec<String>
+  mut by_id = BTreeMap::new () : BTreeMap<String, Raw>
+  mut disabled = Vec::new () : Vec<String>
+  mut global = empty_allowlist ()
+  for s in sources
+    p = (parse s)?
+    if p.global is Some g
+      global := merged global ((allowlist_of (&g) |> .map_err (\e -> "the global allowlist: #{e}"))?)
+    disabled.extend p.disabled
+    for r in p.rules
+      if !(by_id.contains_key (&r.id))
+        order.push (r.id.clone ())
+      by_id.insert (r.id.clone ()) r
+  mut rules = Vec::new () : Vec<Rule>
+  mut skipped = Vec::new () : Vec<Skipped>
+  for id in order
+    if disabled.contains (&id)
+      skipped.push (Skipped { id = id.clone (), why = .to_string "disabled" })
+    else if by_id.remove (&id) is Some raw
+      case rule_of raw of
+        Ok r -> rules.push r
+        Err why -> skipped.push (Skipped { id, why })
+  mut patterns = Vec::new () : Vec<String>
+  mut owners = Vec::new () : Vec<usize>
+  mut always = Vec::new () : Vec<usize>
+  for pair in rules.iter () |> .enumerate
+    i = pair.0
+    if pair.1.keywords.is_empty ()
+      always.push i
+    for k in pair.1.keywords.iter ()
+      patterns.push (k.clone ())
+      owners.push i
+  keywords = (AhoCorasickBuilder::new () |> .ascii_case_insensitive true |> .build (&patterns) |> .map_err (\e -> "the keyword automaton: #{e}"))?
+  Ok (RuleSet { rules, global, keywords, owners, always, skipped, digest = digest_of sources })
+
+-- The rule set from files.
+export load : &[String] -> Result<RuleSet, String>
+load files =
+  mut sources = Vec::new () : Vec<String>
+  for f in files
+    sources.push ((std::fs::read_to_string f |> .map_err (\e -> "reading the rules #{f}: #{e}"))?)
+  rule_set (&sources)
+
+-- Shannon entropy of bytes, in bits per byte (gitleaks' measure).
+export entropy : &[u8] -> f64
+entropy bytes =
+  if bytes.is_empty ()
+    0.0
+  else
+    mut counts = [0u32; 256]
+    for b in bytes
+      counts[usize::from (*b)] += 1
+    n = f64::from (u32::try_from (bytes.len ()) |> .unwrap_or u32::MAX)
+    counts.iter () |> .filter (\c -> **c > 0) |> .map (\c -> f64::from (*c) / n) |> .map (\p -> 0.0 - p * p.log2 ()) |> .sum
+
+#[cfg(test)]
+sample : String
+sample = fixture "rules.toml"
+
+-- A test fixture's text (testdata/, beside src/).
+#[cfg(test)]
+export fixture : &str -> String
+fixture name =
+  dir = env! \-> "CARGO_MANIFEST_DIR"
+  std::fs::read_to_string (std::path::Path::new dir |> .join "testdata" |> .join name) |> .expect "a test fixture"
+
+test "a configuration compiles; a rule whose regex is not RE2 is skipped and named"
+  s = rule_set (&[sample ()]) |> .expect "rules"
+  ids = s.rules.iter () |> .map (\r -> r.id.as_str ()) |> .collect : Vec<&str>
+  assert_eq! \-> ids \-> .to_vec (["github-pat", "pkcs12-file"])
+  assert_eq! \-> s.skipped.len () \-> 1
+  assert_eq! \-> s.skipped[0].id \-> "broken"
+  assert_eq! \-> s.always \-> .to_vec ([1])
+  assert_eq! \-> s.global.stopwords \-> .to_vec ([.to_string "example"])
+
+test "a later file replaces a rule by id, and can disable one"
+  overlay = .to_string "disabled = [\"pkcs12-file\"]\n[[rules]]\nid = \"github-pat\"\nregex = '''ghp_x'''\n"
+  s = rule_set (&[sample (), overlay]) |> .expect "rules"
+  assert_eq! \-> s.rules.len () \-> 1
+  assert_eq! \-> s.rules[0].regex.as_ref () |> .map (\r -> r.as_str ().to_string ()) \-> Some (.to_string "ghp_x")
+  assert! \-> s.rules[0].keywords.is_empty ()
+  assert! \-> s.skipped.iter () |> .any (\k -> k.id == "pkcs12-file" && k.why == "disabled")
+
+test "the digest follows the sources"
+  assert_eq! \-> digest_of (&[.to_string "a"]) \-> digest_of (&[.to_string "a"])
+  assert! \-> digest_of (&[.to_string "a"]) != digest_of (&[.to_string "b"])
+  d = digest_of (&[.to_string "a"])
+  assert_eq! \-> d.len () \-> 16
+
+test "entropy is gitleaks' Shannon measure"
+  assert_eq! \-> entropy b"" \-> 0.0
+  assert_eq! \-> entropy b"aaaa" \-> 0.0
+  assert_eq! \-> entropy b"ab" \-> 1.0
+  assert! \-> entropy b"0123456789abcdef" > 3.99
+
+test "RE2's literal braces are escaped; repetitions and classes are kept"
+  -- Braces in a literal inside assert_eq! are escaped by codegen: bind first.
+  literal = re2 "^\\$(?:\\d+|{\\d+})$"
+  literal_want = "^\\$(?:\\d+|\\{\\d+})$"
+  assert_eq! \-> literal \-> literal_want
+  reps = "a{2,3}b{4}c{5,}"
+  assert_eq! \-> re2 reps \-> reps
+  in_class = "[{]x\\{"
+  assert_eq! \-> re2 in_class \-> in_class
+  assert! \-> compile "^\\{\\{[ \\t]*[\\w ().|]+[ \\t]*}}$" |> .is_ok
+
+test "not TOML is an error"
+  assert! \-> rule_set (&[.to_string "[[rules"]) |> .is_err

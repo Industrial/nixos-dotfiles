@@ -1,0 +1,76 @@
+# vleak's overlay on gitleaks' default rules (#367), in gitleaks' own format, read after
+# gitleaks' config/gitleaks.toml. A rule here with an id gitleaks also has replaces
+# gitleaks' rule. Two keys are vleak's own: `disabled` (rule ids switched off) and a
+# rule's `unless` (the rule fires only on a file whose content does NOT match it).
+#
+# What the store adds to gitleaks' view of a source tree: whole files that are credentials
+# by name, and copies of working trees (#266: a `path:` flake evaluation copied a checkout,
+# `.git` and a Claude login included, into the world-readable store).
+
+# generic-api-key is gitleaks' heuristic for assignments of high-entropy strings to names
+# like "token" or "secret". Over a source diff it is useful; over a Nix store, which holds
+# the source of every package (hashes, test vectors, example configs), it buries every
+# real finding. The specific token rules below and in gitleaks cover the credentials the
+# fleet holds; `.env` and other credential files are caught by name.
+disabled = ["generic-api-key"]
+
+[allowlist]
+description = "vleak: store files that are public by construction"
+paths = [
+  # Nix's own metadata of a derivation's inputs: hashes, not secrets.
+  '''(?:^|/)nix-support/(?:propagated-build-inputs|setup-hook)$''',
+]
+
+# gitleaks' sourcegraph-access-token also matches any bare 40-digit hex string in a file
+# that mentions Sourcegraph: every git commit id in nixpkgs' source does. Narrowed to the
+# token's own `sgp_` forms (the id is kept, so this replaces gitleaks' rule).
+[[rules]]
+id = "sourcegraph-access-token"
+description = "A Sourcegraph access token (sgp_ forms only; a bare 40-hex string is a git commit id far more often)."
+regex = '''\b(sgp_(?:[a-fA-F0-9]{16}|local)_[a-fA-F0-9]{40}|sgp_[a-fA-F0-9]{40})\b'''
+entropy = 3
+keywords = ["sgp_"]
+
+[[rules]]
+id = "tailscale-key"
+description = "A Tailscale auth, API or OAuth client key."
+regex = '''\b(tskey-(?:auth|api|client|scim|webhook)-[0-9A-Za-z]{6,}-[0-9A-Za-z]{16,})\b'''
+keywords = ["tskey-"]
+
+[[rules]]
+id = "git-directory"
+description = "A .git directory: a working tree copied whole (a path: evaluation, #266), with its config and history."
+path = '''(?:^|/)\.git/(?:config|HEAD)$'''
+
+[[rules]]
+id = "env-file"
+description = "A .env file: environment secrets by convention. Templates (.env.example, .env.sample, .env.template, .env.dist) are not matched."
+path = '''(?:^|/)\.env(?:\.(?:local|prod|production|dev|development|staging|test|secret|secrets))?$'''
+
+[[rules]]
+id = "claude-credentials"
+description = "Claude Code's login (.credentials.json), the credential #266 exposed."
+path = '''(?:^|/)\.credentials\.json$'''
+
+[[rules]]
+id = "gh-hosts-token"
+description = "The GitHub CLI's hosts.yml with a token in it."
+path = '''(?:^|/)gh/hosts\.ya?ml$'''
+regex = '''oauth_token:\s*([^\s'"]{20,})'''
+keywords = ["oauth_token"]
+
+[[rules]]
+id = "ssh-private-key-file"
+description = "An OpenSSH private key file by its conventional name, whatever its format."
+path = '''(?:^|/)(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|ssh_host_[a-z0-9]+_key)$'''
+
+[[rules]]
+id = "age-key-file"
+description = "An age identity file by its conventional name (sops' keys.txt under sops/age)."
+path = '''(?:^|/)sops/age/keys\.txt$'''
+
+[[rules]]
+id = "sops-plaintext"
+description = "A file in a secrets/ directory that is not sops ciphertext: a decrypted secret, or one never encrypted."
+path = '''(?:^|/)secrets/[^/]+\.(?:ya?ml|json|env|ini|txt)$'''
+unless = '''ENC\[(?:AES256_GCM|AES256_GCM_SIV),'''

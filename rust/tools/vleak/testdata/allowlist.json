@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "entries": [
+    {
+      "rule": "private-key",
+      "path": "^openssl-[0-9.]+/share/doc/",
+      "reason": "public test vector",
+      "expires": "2027-01-01"
+    },
+    {
+      "rule": "env-file",
+      "path": "^source/\\.env$",
+      "hash": "bbbb",
+      "reason": "pinned",
+      "expires": "2027-01-01"
+    }
+  ]
+}
