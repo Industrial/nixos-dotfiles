@@ -157,6 +157,23 @@ with the output `out`. vci writes one per (commit, host) it builds, vcache serve
 | `served : &SecretKey -> &str -> &str -> Option<String>` | the cache's side: the file's record signed, only when it is the record of the id asked for |
 | `accept : &[PublicKey] -> &Key -> &str -> Result<Record, String>` | the consumer's side: parses, is the record of exactly this key, and a trusted key signed it. `Err` is a miss, with its reason |
 
+### `vattest`: signed build provenance (#376)
+
+A record says that vci built a fleet host's toplevel from a commit of main: SLSA Provenance
+v1's fields in veval's `Field: value` text (ADR-0014), signed with vci's attestation key
+(`vci-attest-<n>`, never a store or cache key). vci writes one per (commit, host) of main,
+vcache serves it as written (`GET /vattest/<commit>-<host>.vattest`), and vdeploy checks it
+before it activates the toplevel.
+
+| Item | Meaning |
+|---|---|
+| `Record { builder, target, commit, tree, lock, host, drv, out, closure, paths, cve, built_at, sigs }` | `Builder`, `Ref`, `Commit`, `Tree`, `Lock` (flake.lock's blob id), `Host`, `Drv`, `Out`, `Closure`, `ClosurePaths`, `Cve`, `BuiltAt`, then `Sig` lines |
+| `closure_digest : &[String] -> String` | `sha256:<base16>` over the closure's store paths, sorted and de-duplicated, one per line |
+| `fingerprint : &Record -> String`, `render`, `parse` | the fingerprint is every field but `Sig`, in a fixed order; `parse` refuses unknown, missing and repeated fields and another version |
+| `signed`, `trusted` | sign with, and verify against, keys in Nix's format |
+| `file_name : &str -> &str -> String`, `is_name : &str -> bool` | `<commit>-<host>.vattest` |
+| `Expect { commit, host, out, closure, tree, lock }`, `check : &[PublicKey] -> &Expect -> &str -> Result<Record, String>` | the consumer's side: a trusted signature first, then every field equal to what is about to be activated (`closure`, `tree`, `lock` when given). `Err` is the refusal's reason |
+
 ### `drv`: store derivations (ATerm)
 
 | Item | Meaning |

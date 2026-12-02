@@ -1,0 +1,367 @@
+-- vattest (#376): signed build provenance for a fleet host's toplevel. vci
+-- writes one record per (commit of main, host) it built; vdeploy verifies it
+-- before it activates that toplevel.
+--
+-- The format (docs/adr/0014-vattest-build-provenance.md) carries SLSA
+-- Provenance v1's fields in veval's signed `Field: value` text, not an
+-- in-toto/DSSE JSON envelope: one parser, one canonical form, and the same
+-- ed25519 keys in Nix's format (signing.vlt) as every other record here.
+--
+--   Version       vattest-1 (the predicate type; a new one never verifies an old one)
+--   Builder       builder.id: who built it (`vci@<host>`)
+--   Ref           externalParameters: the ref vci built (`main`)
+--   Commit        resolvedDependencies: the git revision,
+--   Tree          its tree id, and
+--   Lock          flake.lock's blob id at the commit (the inputs' lock hash)
+--   Host          externalParameters: the nixosConfigurations attribute
+--   Drv           the toplevel's derivation
+--   Out           subject: the toplevel store path
+--   Closure       subject digest: sha256 over the closure's store paths (`closure_digest`)
+--   ClosurePaths  how many paths that is
+--   Cve           vci's CVE scan of the toplevel (#345), one line, or `not-scanned`
+--   BuiltAt       metadata.finishedOn, Unix seconds
+--   Sig           `<key name>:<base64>`, ed25519 over `fingerprint`
+--
+-- The key that signs is vci's attestation key (`vci-attest-<n>`), never a
+-- store or cache key: a record says "the fleet's CI built this from that
+-- commit", which no store key vouches for. Every function here is pure.
+
+import crate::hash::{digest, to_base16}
+import crate::signing::{PublicKey, SecretKey, sign, verify}
+import crate::storepath::{in_store, is_derivation}
+import crate::veval::{is_host_name, is_object_id}
+
+export const VERSION : &str = "vattest-1"
+
+-- The file suffix, under vci's `vattest/` and the cache's `/vattest/`.
+export const SUFFIX : &str = ".vattest"
+
+-- What `Cve` says for a host vci does not scan.
+export const NOT_SCANNED : &str = "not-scanned"
+
+-- One provenance record.
+export data Record
+  { export builder String
+  , export target String
+  , export commit String
+  , export tree String
+  , export lock String
+  , export host String
+  , export drv String
+  , export out String
+  , export closure String
+  , export paths u64
+  , export cve String
+  , export built_at u64
+  , export sigs Vec<String>
+  }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- The closure's digest: sha256 (base16) over its store paths, sorted, one per
+-- line. Store paths are input-addressed, so every host that has the closure
+-- computes the same digest; the contents behind each path are what Nix's own
+-- narinfo signatures vouch for (#342) when the path is substituted.
+export closure_digest : &[String] -> String
+closure_digest paths =
+  mut sorted = paths.to_vec ()
+  sorted.sort ()
+  sorted.dedup ()
+  mut text = String::with_capacity (sorted.len () * 80)
+  for p in &sorted
+    text.push_str p
+    text.push '\n'
+  "sha256:#{to_base16 (&digest (text.as_bytes ()))}"
+
+-- Lowercase hex digits only.
+is_hex : &str -> bool
+is_hex s = s.chars () |> .all (\c -> c.is_ascii_hexdigit () && !(c.is_ascii_uppercase ()))
+
+-- `sha256:` and 64 lowercase hex digits.
+export is_digest : &str -> bool
+is_digest s =
+  case s.strip_prefix "sha256:" of
+    Some h -> h.len () == 64 && is_hex h
+    None -> false
+
+-- One line of printable text, trimmed, not empty, at most 300 characters.
+is_line : &str -> bool
+is_line s =
+  ok = s.chars () |> .all (\c -> !(c.is_control ()))
+  !(s.is_empty ()) && s.len () <= 300 && s == s.trim () && ok
+
+-- A ref as vci names one: `main`, `pull/12`.
+is_ref : &str -> bool
+is_ref s =
+  ok = s.chars () |> .all (\c -> c.is_ascii_alphanumeric () || c == '/' || c == '-' || c == '_' || c == '.')
+  !(s.is_empty ()) && s.len () <= 100 && ok
+
+-- The record's file name: `<commit>-<host>.vattest`.
+export file_name : &str -> &str -> String
+file_name commit host = "#{commit}-#{host}#{SUFFIX}"
+
+-- Whether `name` (without the suffix) names a record: `<commit>-<host>`.
+export is_name : &str -> bool
+is_name name =
+  case name.split_once '-' of
+    Some (commit, host) -> is_object_id commit && is_host_name host
+    None -> false
+
+-- Why a record is not one, if it is not.
+export record_problem : &Record -> Option<String>
+record_problem r =
+  if !(is_line (&r.builder))
+    Some ("builder #{r.builder:?} is not one plain line")
+  else if !(is_ref (&r.target))
+    Some ("ref #{r.target:?} is not a ref")
+  else if !(is_object_id (&r.commit))
+    Some ("commit #{r.commit:?} is not a git object id")
+  else if !(is_object_id (&r.tree))
+    Some ("tree #{r.tree:?} is not a git object id")
+  else if !(is_object_id (&r.lock))
+    Some ("flake.lock #{r.lock:?} is not a git object id")
+  else if !(is_host_name (&r.host))
+    Some ("host #{r.host:?} is not a host name")
+  else if !(in_store (&r.drv)) || !(is_derivation (&r.drv))
+    Some ("#{r.drv:?} is not a derivation in the store")
+  else if !(in_store (&r.out)) || is_derivation (&r.out)
+    Some ("#{r.out:?} is not an output in the store")
+  else if !(is_digest (&r.closure))
+    Some ("closure #{r.closure:?} is not a sha256 digest")
+  else if r.paths == 0
+    Some (.to_string "a closure has at least one path")
+  else if !(is_line (&r.cve))
+    Some ("CVE summary #{r.cve:?} is not one plain line")
+  else
+    None
+
+-- Every field but the signatures, in a fixed order: what a signature covers.
+export fingerprint : &Record -> String
+fingerprint r =
+  mut out = String::with_capacity 900
+  out.push_str (&"Version: #{VERSION}\n")
+  out.push_str (&"Builder: #{r.builder}\n")
+  out.push_str (&"Ref: #{r.target}\n")
+  out.push_str (&"Commit: #{r.commit}\n")
+  out.push_str (&"Tree: #{r.tree}\n")
+  out.push_str (&"Lock: #{r.lock}\n")
+  out.push_str (&"Host: #{r.host}\n")
+  out.push_str (&"Drv: #{r.drv}\n")
+  out.push_str (&"Out: #{r.out}\n")
+  out.push_str (&"Closure: #{r.closure}\n")
+  out.push_str (&"ClosurePaths: #{r.paths}\n")
+  out.push_str (&"Cve: #{r.cve}\n")
+  out.push_str (&"BuiltAt: #{r.built_at}\n")
+  out
+
+-- The record's text: the fingerprint, then its signatures.
+export render : &Record -> String
+render r =
+  mut out = fingerprint r
+  for s in &r.sigs
+    out.push_str (&"Sig: #{s}\n")
+  out
+
+need : Option<String> -> &str -> Result<String, String>
+need v field = v |> .ok_or ("a vattest record needs #{field}")
+
+number : Option<String> -> &str -> Result<u64, String>
+number v field =
+  text = (need v field)?
+  (text.parse () : Result<u64, std::num::ParseIntError>) |> .map_err (\e -> "#{field}: #{e}")
+
+-- Parse a record. Every field is required once, `Version` must be this
+-- module's, and the record must be valid (`record_problem`). Unknown and
+-- repeated fields are refused: a record is this module's text and nothing else.
+export parse : &str -> Result<Record, String>
+parse text =
+  mut fields = std::collections::BTreeMap::new () : std::collections::BTreeMap<String, String>
+  mut sigs = Vec::new () : Vec<String>
+  known = ["Version", "Builder", "Ref", "Commit", "Tree", "Lock", "Host", "Drv", "Out", "Closure", "ClosurePaths", "Cve", "BuiltAt"]
+  for line in text.lines ()
+    if !(line.trim ().is_empty ())
+      (field, raw) = (line.split_once ':' |> .ok_or ("not a `Field: value` line: #{line}"))?
+      value = raw.trim ().to_string ()
+      if field == "Sig"
+        sigs.push value
+      else if !(known.contains (&field))
+        return Err ("unknown field #{field:?}")
+      else if fields.insert (field.to_string ()) value |> .is_some
+        return Err ("field #{field:?} given twice")
+  v = (need (fields.remove "Version") "Version")?
+  if v != VERSION
+    return Err ("version #{v:?}, not #{VERSION}")
+  r = Record { builder = (need (fields.remove "Builder") "Builder")?, target = (need (fields.remove "Ref") "Ref")?, commit = (need (fields.remove "Commit") "Commit")?, tree = (need (fields.remove "Tree") "Tree")?, lock = (need (fields.remove "Lock") "Lock")?, host = (need (fields.remove "Host") "Host")?, drv = (need (fields.remove "Drv") "Drv")?, out = (need (fields.remove "Out") "Out")?, closure = (need (fields.remove "Closure") "Closure")?, paths = (number (fields.remove "ClosurePaths") "ClosurePaths")?, cve = (need (fields.remove "Cve") "Cve")?, built_at = (number (fields.remove "BuiltAt") "BuiltAt")?, sigs }
+  if record_problem (&r) is Some why
+    return Err why
+  Ok r
+
+-- The record with `secret`'s signature added (its other signatures kept).
+export signed : &SecretKey -> Record -> Record
+signed secret r =
+  sig = sign secret (&fingerprint (&r))
+  mut out = r
+  out.sigs.push sig
+  out
+
+-- Whether one of `keys` signed the record.
+export trusted : &[PublicKey] -> &Record -> bool
+trusted keys r =
+  fp = fingerprint r
+  r.sigs |> .iter |> .any (\s -> keys.iter () |> .any (\k -> verify k (&fp) s))
+
+-- What the consumer is about to activate, and what it knows of the commit.
+-- `closure`, `tree` and `lock` are checked when given.
+export data Expect
+  { export commit String
+  , export host String
+  , export out String
+  , export closure Option<String>
+  , export tree Option<String>
+  , export lock Option<String>
+  }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- The names of the signatures' keys, for a refusal's reason.
+signers : &Record -> String
+signers r =
+  names = r.sigs |> .iter |> .map (\s -> s.split_once ':' |> .map (\p -> p.0) |> .unwrap_or "?") |> .collect : Vec<&str>
+  if names.is_empty ()
+    .to_string "unsigned"
+  else
+    "signed by #{names.join ", "}"
+
+mismatch : &str -> &str -> Option<&String> -> Option<String>
+mismatch field got want =
+  case want of
+    Some w -> if got != w.as_str ()
+      Some ("the record's #{field} is #{got}, not #{w}")
+    else
+      None
+    None -> None
+
+-- What a consumer accepts: the text parses, one of `keys` signed it, and it is
+-- the record of exactly what is about to be activated. Anything else is
+-- refused with its reason. The signature is checked before any field, so a
+-- field changed under a good signature says "no trusted signature".
+export check : &[PublicKey] -> &Expect -> &str -> Result<Record, String>
+check keys want text =
+  r = (parse text)?
+  if !(trusted keys (&r))
+    return Err ("no trusted signature (#{signers (&r)})")
+  checks = [mismatch "host" (&r.host) (Some (&want.host)), mismatch "commit" (&r.commit) (Some (&want.commit)), mismatch "toplevel" (&r.out) (Some (&want.out)), mismatch "closure" (&r.closure) (want.closure.as_ref ()), mismatch "tree" (&r.tree) (want.tree.as_ref ()), mismatch "flake.lock" (&r.lock) (want.lock.as_ref ())]
+  for c in checks
+    if c is Some why
+      return Err why
+  Ok r
+
+-- Golden tests.
+
+#[cfg(test)]
+import base64::Engine
+
+#[cfg(test)]
+key_from : String -> u8 -> SecretKey
+key_from name byte =
+  seed = [byte; 32] : [u8; 32]
+  sk = ed25519_dalek::SigningKey::from_bytes (&seed)
+  mut both = seed.to_vec ()
+  both.extend_from_slice (&sk.verifying_key ().to_bytes ())
+  text = "#{name}:#{base64::engine::general_purpose::STANDARD.encode (&both)}"
+  crate::signing::parse_secret_key (&text) |> .expect "the test key parses"
+
+#[cfg(test)]
+attest_key : SecretKey
+attest_key = key_from (.to_string "vci-attest-1") 11
+
+#[cfg(test)]
+store_key : SecretKey
+store_key = key_from (.to_string "drakkar-store-1") 12
+
+#[cfg(test)]
+trusted_keys : Vec<PublicKey>
+trusted_keys = .to_vec ([crate::signing::public_of (&attest_key ())])
+
+#[cfg(test)]
+sample : Record
+sample = Record {
+    builder = .to_string "vci@drakkar"
+    , target = .to_string "main"
+    , commit = .to_string "20456cfc2d62540970eb9c40bc34a840da517ca7"
+    , tree = .to_string "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    , lock = .to_string "8f2a1c0a51a0a2a9b4a3e5d1e7c1c0b8a7f6e5d4"
+    , host = .to_string "mimir"
+    , drv = .to_string "/nix/store/vpxys7j0hfbnlqw3nwmxmjrbpw7rlcir-nixos-system-mimir-26.11.drv"
+    , out = .to_string "/nix/store/znv01c9nzn3ydv9bvr33vanzcdff8bc3-nixos-system-mimir-26.11"
+    , closure = closure_digest (&[.to_string "/nix/store/znv01c9nzn3ydv9bvr33vanzcdff8bc3-nixos-system-mimir-26.11", .to_string "/nix/store/a07qj5z2ix5l034ybiy6xgzh0x3ndr8p-glibc"])
+    , paths = 2
+    , cve = .to_string "pass findings=787 critical=37 kev=1 new=0"
+    , built_at = 1796213703
+    , sigs = Vec::new ()
+    }
+
+#[cfg(test)]
+expect : Expect
+expect = Expect { commit = sample ().commit, host = sample ().host, out = sample ().out, closure = Some (sample ().closure), tree = Some (sample ().tree), lock = Some (sample ().lock) }
+
+#[cfg(test)]
+signed_text : String
+signed_text = render (&signed (&attest_key ()) (sample ()))
+
+test "golden: the closure digest is the sorted, de-duplicated paths, one per line"
+  -- `printf '/nix/store/a\n/nix/store/b\n' | sha256sum`
+  assert_eq! \-> closure_digest (&[.to_string "/nix/store/b", .to_string "/nix/store/a", .to_string "/nix/store/b"]) \-> "sha256:333b7769a8fbeabddbf750d5a1033a638194096f3b54d4fd218307118e54aef5".to_string ()
+
+test "a rendered record parses back to itself, and the name is commit and host"
+  r = signed (&attest_key ()) (sample ())
+  assert_eq! \-> parse (&render (&r)) \-> Ok (r.clone ())
+  assert_eq! \-> file_name (&r.commit) (&r.host) \-> "20456cfc2d62540970eb9c40bc34a840da517ca7-mimir.vattest".to_string ()
+  assert! \-> is_name "20456cfc2d62540970eb9c40bc34a840da517ca7-mimir"
+  assert! \-> !(is_name "20456cfc2d62540970eb9c40bc34a840da517ca7-../etc")
+  assert! \-> !(is_name "HEAD-mimir")
+  assert! \-> !(is_name "20456cfc2d62540970eb9c40bc34a840da517ca7")
+
+test "a record signed by the attestation key for exactly this toplevel is accepted"
+  assert_eq! \-> check (&trusted_keys ()) (&expect ()) (&signed_text ()) |> .map (\r -> r.out) \-> Ok (sample ().out)
+  -- Without the optional facts, the same record is still accepted.
+  bare = Expect { closure = None, tree = None, lock = None, ...expect () }
+  assert! \-> check (&trusted_keys ()) (&bare) (&signed_text ()) |> .is_ok
+
+test "unsigned, store-key-signed, renamed and tampered records are refused"
+  e = expect ()
+  unsigned = render (&sample ())
+  assert_eq! \-> check (&trusted_keys ()) (&e) (&unsigned) \-> Err (.to_string "no trusted signature (unsigned)")
+  -- A store key is not the attestation key, whatever it signs.
+  by_store = render (&signed (&store_key ()) (sample ()))
+  assert! \-> check (&trusted_keys ()) (&e) (&by_store) |> .err |> .map (\w -> w.contains "drakkar-store-1") |> .unwrap_or false
+  -- The attestation key's name over another key's bytes.
+  forged = render (&signed (&key_from (.to_string "vci-attest-1") 13) (sample ()))
+  assert! \-> check (&trusted_keys ()) (&e) (&forged) |> .is_err
+  -- A good signature, then a field changed under it.
+  text = signed_text ()
+  for pair in [("znv01c9nzn3ydv9bvr33vanzcdff8bc3", "a07qj5z2ix5l034ybiy6xgzh0x3ndr8p"), ("Cve: pass", "Cve: fail"), ("Ref: main", "Ref: pull/1"), ("BuiltAt: 1796213703", "BuiltAt: 1796213704"), ("ClosurePaths: 2", "ClosurePaths: 3")]
+    tampered = text.replace pair.0 pair.1
+    assert! \-> tampered != text
+    assert! \-> check (&trusted_keys ()) (&e) (&tampered) |> .err |> .map (\w -> w.starts_with "no trusted signature") |> .unwrap_or false
+  assert! \-> check (&[]) (&e) (&text) |> .is_err
+
+test "a good record for another host, commit, toplevel, closure, tree or lock is refused"
+  text = signed_text ()
+  e = expect ()
+  others = .to_vec ([Expect { host = .to_string "drakkar", ...e.clone () }, Expect { commit = .to_string "20456cfc2d62540970eb9c40bc34a840da517ca8", ...e.clone () }, Expect { out = .to_string "/nix/store/a07qj5z2ix5l034ybiy6xgzh0x3ndr8p-other", ...e.clone () }, Expect { closure = Some (closure_digest (&[.to_string "/nix/store/x"])), ...e.clone () }, Expect { tree = Some ("0".repeat 40), ...e.clone () }, Expect { lock = Some ("0".repeat 40), ...e.clone () }]) : Vec<Expect>
+  for o in &others
+    assert! \-> check (&trusted_keys ()) o (&text) |> .is_err
+  assert_eq! \-> check (&trusted_keys ()) (&others[0]) (&text) |> .err \-> Some (.to_string "the record's host is mimir, not drakkar")
+
+test "garbage, a wrong version, a missing, repeated or unknown field are refused"
+  text = signed_text ()
+  e = expect ()
+  for bad in ["", "<html>404</html>", "Version: vattest-1\n"]
+    assert! \-> check (&trusted_keys ()) (&e) bad |> .is_err
+  assert! \-> parse (&text.replace "Version: vattest-1" "Version: vattest-2") |> .is_err
+  assert! \-> parse (&"#{text}Extra: 1\n") |> .is_err
+  assert! \-> parse (&"#{text}Host: drakkar\n") |> .is_err
+  assert! \-> parse (&text.replace "Cve: pass findings=787 critical=37 kev=1 new=0\n" "") |> .is_err
+  assert! \-> parse (&text.replace "Drv: /nix/store/" "Drv: /tmp/") |> .is_err
+  assert! \-> parse (&text.replace "Closure: sha256:" "Closure: md5:") |> .is_err
+  assert! \-> parse (&text.replace "ClosurePaths: 2" "ClosurePaths: 0") |> .is_err
+  assert! \-> parse (&text.replace "Ref: main" "Ref: ma in") |> .is_err
