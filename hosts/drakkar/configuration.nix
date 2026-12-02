@@ -62,6 +62,9 @@
   # vposture (#347, #351): the security scorecard and the exposure check, after muninn.
   # It reads vci's CVE summary for this host (the scan host). Rollback: delete this line.
   features.monitoring.vposture.enable = true;
+  # vleak (#367): the store scanned for credentials, as its own unprivileged user; vci's
+  # leak check of every built closure follows it. After muninn. Rollback: delete this line.
+  features.security.vleak.enable = true;
   features.nixos.graphics.amd.enable = true;
   # The fleet binary cache (GH-147); its cacheKey in common/fleet.nix is filled in
   # from the first start's journal.
