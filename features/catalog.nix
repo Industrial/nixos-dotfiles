@@ -230,7 +230,12 @@
   ./security/stig/profiles/external-evidence.nix
   ./security/stig/profiles/test-host.nix
   ./security/veracrypt
+<<<<<<< HEAD
   ./security/vfim
+||||||| parent of 50753af3 (feat(security): vleak as a feature, with its VM test (#367))
+=======
+  ./security/vleak
+>>>>>>> 50753af3 (feat(security): vleak as a feature, with its VM test (#367))
   ./security/vwatch
   ./security/yubikey
 
