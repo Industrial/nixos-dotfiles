@@ -119,7 +119,11 @@ children), or between two to reorder; dropping below the rows makes it the
 last top-level tab, and a tab cannot go under its own descendants. Branches
 fold and unfold with the row's expander. A double-click on the sidebar's
 empty space, below the rows, opens a new tab, as Ctrl+T does. Back and
-Forward are enabled only while the selected tab has history.
+Forward are enabled only while the selected tab has history. A right-click
+or a long-press on either lists that direction's history (newest first, at
+most 15 entries, by title or else address); picking one goes there.
+Shift+Alt+Left and Shift+Alt+Right open the same menus from the keyboard
+(arrows and Enter pick, Escape closes).
 
 Closing a tab promotes its children in its place. Closing runs the page's
 `beforeunload` handler first: a page that asks shows WebKit's leave-page
@@ -158,6 +162,8 @@ work.
 | F5, Ctrl+R | Reload |
 | Alt+Left | Back |
 | Alt+Right | Forward |
+| Shift+Alt+Left | Back's history menu, newest first (a right-click or long-press on Back does the same) |
+| Shift+Alt+Right | Forward's history menu (a right-click or long-press on Forward does the same) |
 | Alt+Home | The homepage, in the selected tab |
 | Ctrl+Tab, Ctrl+PgDn | Next tab, depth-first through the tree (the last wraps to the first) |
 | Ctrl+Shift+Tab, Ctrl+PgUp | Previous tab (the first wraps to the last) |
@@ -227,7 +233,7 @@ each error on its action (a save with an error writes nothing). A saved
 change applies at once, without a restart.
 
 The actions, in the table's order: `new_tab`, `close_tab`,
-`reopen_closed`, `new_window`, `new_private_window`, `focus_address`, `reload`, `back`, `forward`, `home`,
+`reopen_closed`, `new_window`, `new_private_window`, `focus_address`, `reload`, `back`, `forward`, `back_menu`, `forward_menu`, `home`,
 `next_tab`, `prev_tab`, `select_tab_1`, `select_tab_2`, `select_tab_3`,
 `select_tab_4`, `select_tab_5`, `select_tab_6`, `select_tab_7`,
 `select_tab_8`, `select_last`, `mute`, `pin`, `history`, `bookmark`, `bookmarks`,

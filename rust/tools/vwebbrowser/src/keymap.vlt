@@ -41,6 +41,8 @@ export data Action
   | Reload
   | Back
   | Forward
+  | BackMenu
+  | ForwardMenu
   | Home
   | NextTab
   | PrevTab
@@ -104,6 +106,9 @@ with_ctrl_shift key = chord true true false key
 with_alt : &str -> Chord
 with_alt key = chord false false true key
 
+with_alt_shift : &str -> Chord
+with_alt_shift key = chord false true true key
+
 bind : Action -> Vec<Chord> -> Vec<Chord> -> Phase -> &str -> Binding
 bind action keys aliases phase doc = Binding { action, keys, aliases, phase, doc = .to_string doc }
 
@@ -130,6 +135,8 @@ bindings =
   out.push (reserved Action::Reload (.to_vec ([bare "F5", with_ctrl "r"])) "Reload")
   out.push (reserved Action::Back (.to_vec ([with_alt "Left"])) "Back")
   out.push (reserved Action::Forward (.to_vec ([with_alt "Right"])) "Forward")
+  out.push (page_first Action::BackMenu (.to_vec ([with_alt_shift "Left"])) "Back's history menu, newest first (a right-click or long-press on Back does the same)")
+  out.push (page_first Action::ForwardMenu (.to_vec ([with_alt_shift "Right"])) "Forward's history menu (a right-click or long-press on Forward does the same)")
   out.push (reserved Action::Home (.to_vec ([with_alt "Home"])) "The homepage, in the selected tab")
   out.push (bind Action::NextTab (.to_vec ([with_ctrl "Tab", with_ctrl "Page_Down"])) (Vec::new ()) Phase::Capture "Next tab, depth-first through the tree (the last wraps to the first)")
   out.push (bind Action::PrevTab (.to_vec ([with_ctrl_shift "Tab", with_ctrl "Page_Up"])) (.to_vec ([with_ctrl_shift "ISO_Left_Tab"])) Phase::Capture "Previous tab (the first wraps to the last)")
@@ -497,6 +504,8 @@ test "the palette is ours before the page's; f / Shift+F go to the page first, s
   assert_eq! \-> keys_of Action::ClearData \-> Some ((.to_vec ([.to_string "Ctrl+Shift+Delete"]), Phase::Capture))
   assert_eq! \-> keys_of Action::Hints \-> Some ((.to_vec ([.to_string "F"]), Phase::Bubble))
   assert_eq! \-> keys_of Action::HintsChild \-> Some ((.to_vec ([.to_string "Shift+F"]), Phase::Bubble))
+  assert_eq! \-> keys_of Action::BackMenu \-> Some ((.to_vec ([.to_string "Shift+Alt+Left"]), Phase::Bubble))
+  assert_eq! \-> keys_of Action::ForwardMenu \-> Some ((.to_vec ([.to_string "Shift+Alt+Right"]), Phase::Bubble))
 
 test "labels: modifiers in order, letters in capitals, PgUp / PgDn"
   assert_eq! \-> label (&with_ctrl_shift "t") \-> "Ctrl+Shift+T"

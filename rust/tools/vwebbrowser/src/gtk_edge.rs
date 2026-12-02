@@ -33,6 +33,7 @@ mod cosmetic;
 mod downloads;
 mod failures;
 mod hints;
+mod historymenu;
 mod injection;
 mod internal;
 mod linkmenu;
@@ -127,6 +128,8 @@ struct Widgets {
     /// Back and Forward: on only while the selected tab has history.
     back: gtk::Button,
     forward: gtk::Button,
+    /// Their history menus (right-click, long-press, Shift+Alt+Left/Right).
+    history: historymenu::Menus,
     reload: gtk::Button,
     shield: gtk::ToggleButton,
     /// The bookmark star and its popover.
@@ -1154,6 +1157,9 @@ fn act(s: &Shared, action: Action) -> bool {
         Action::Reload => s.emit_for_selected(UiEvent::ReloadRequested),
         Action::Back => s.emit_for_selected(UiEvent::BackRequested),
         Action::Forward => s.emit_for_selected(UiEvent::ForwardRequested),
+        // Nothing to list: the key goes on.
+        Action::BackMenu => return historymenu::open_on(s, true),
+        Action::ForwardMenu => return historymenu::open_on(s, false),
         Action::Home => s.emit_for_selected(UiEvent::HomeRequested),
         Action::NextTab => s.outbox.emit(UiEvent::NextTabRequested),
         Action::PrevTab => s.outbox.emit(UiEvent::PrevTabRequested),
@@ -1402,6 +1408,7 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
     back.connect_clicked(move |_| s.emit_for_selected(UiEvent::BackRequested));
     let s = Rc::clone(shared);
     forward.connect_clicked(move |_| s.emit_for_selected(UiEvent::ForwardRequested));
+    let history = historymenu::Menus::build(shared, &back, &forward);
     let s = Rc::clone(shared);
     reload.connect_clicked(move |_| {
         if s.loading.get() {
@@ -1558,6 +1565,7 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
         entry,
         back,
         forward,
+        history,
         reload,
         shield,
         star,
