@@ -35,9 +35,7 @@ jobs:
       fail-fast: false
       matrix:
         check:
-          - vwebbrowser-vm
           - vwebbrowser-egress-vm
-          - vwebbrowser-live-switch
     env:
       CHECK: ${{ matrix.check }}
     steps:

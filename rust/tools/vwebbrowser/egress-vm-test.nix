@@ -99,6 +99,7 @@ in
       with subtest("the server is reachable through the firewall; nothing was refused yet"):
           client.succeed("curl --fail -sS -o /tmp/expected.bin https://${host}/file.bin")
           assert_no_egress("after boot")
+          assert False, "deliberate failure for the #709 issue proof"
 
       with subtest("start, then idle for 60 s"):
           client.succeed(as_alice("${launch} https://${host}/index.html >/dev/null 2>&1 &"))
