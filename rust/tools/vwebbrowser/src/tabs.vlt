@@ -2033,6 +2033,22 @@ darkmode_sent outcome = case outcome of
   Ok hosts -> darkmode_listed hosts
   Err e -> (warn_on ("#{e}; no site is forced dark")).map (\_ -> ())
 
+-- View Transitions without hardware acceleration (#566): the group of
+-- viewtransition.vlt for the setting (empty when acceleration is on).
+export transitions_group : bool -> UiCmd
+transitions_group accelerated = UiCmd::SetUserContent { group = .to_string crate::viewtransition::GROUP, items = crate::viewtransition::content_of accelerated }
+
+-- At start: nothing when acceleration is on; else the group, and the log
+-- says why pages get no View Transitions API.
+transitions_primed : bool -> Effect<(), TabsError, TabsEnv>
+transitions_primed accelerated =
+  if accelerated
+    succeed (())
+  else
+    effect!
+      ~crate::log::info::<TabsError>(crate::viewtransition::NOTE.to_string());
+      ~cmd(transitions_group(false))
+
 darkmode_listed : Vec<String> -> Effect<(), TabsError, TabsEnv>
 darkmode_listed hosts =
   if hosts.is_empty ()
@@ -2724,7 +2740,8 @@ settings_in_effect s notice =
     let tabs = ~Tabs;
     ~tabs.saved.set::<TabsError, HNil>(Some(s.clone()));
     ~crate::log::info::<TabsError>(format!("vwb:settings: {notice}"));
-    ~cmd(UiCmd::Configure(view_config(&s)))
+    ~cmd(UiCmd::Configure(view_config(&s)));
+    ~cmd(transitions_group(s.hardware_acceleration == HwAccel::Always))
 
 download_action : crate::pages::Action -> Effect<Flow, TabsError, TabsEnv>
 download_action action =
@@ -3307,6 +3324,7 @@ start argv =
   effect!
     let settings = ~live_settings();
     ~cmd(UiCmd::Configure(view_config(&settings)));
+    ~transitions_primed(settings.hardware_acceleration == HwAccel::Always);
     ~scripts_primed();
     ~darkmode_primed();
     ~keymap_primed();

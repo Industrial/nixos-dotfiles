@@ -69,5 +69,6 @@ voltaic!(hints);
 voltaic!(containers);
 voltaic!(cheatsheet);
 voltaic!(cleardata);
+voltaic!(viewtransition);
 
 pub mod gtk_edge;
