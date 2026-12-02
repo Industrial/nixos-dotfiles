@@ -418,6 +418,7 @@ fn tab_of(cmd: &UiCmd) -> Option<TabId> {
         | UiCmd::Stop(t)
         | UiCmd::GoBack(t)
         | UiCmd::GoForward(t)
+        | UiCmd::GoToHistory(t, _)
         | UiCmd::Select(t)
         | UiCmd::SetAddress(t, _)
         | UiCmd::SetProgress(t, _)
@@ -626,6 +627,12 @@ fn command_in(reg: &mut Registry, at: WindowId, cmd: UiCmd) {
         UiCmd::Stop(tab) => view_of(reg, tab).iter().for_each(|v| v.stop_loading()),
         UiCmd::GoBack(tab) => view_of(reg, tab).iter().for_each(|v| v.go_back()),
         UiCmd::GoForward(tab) => view_of(reg, tab).iter().for_each(|v| v.go_forward()),
+        UiCmd::GoToHistory(tab, steps) => view_of(reg, tab).iter().for_each(|v| {
+            let item = v.back_forward_list().and_then(|l| l.nth_item(steps));
+            if let Some(item) = item {
+                v.go_to_back_forward_list_item(&item);
+            }
+        }),
         UiCmd::SetHistory { tab, back, forward } => {
             shared.history.borrow_mut().insert(tab, (back, forward));
             if shared.selected.get() == Some(tab) {

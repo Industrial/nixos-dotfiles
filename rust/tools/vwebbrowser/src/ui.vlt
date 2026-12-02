@@ -269,6 +269,8 @@ export data LinkTarget
 --   SetMuted       the tab's web view muted or not (WebKit's is-muted); a
 --                  new view for a muted tab gets it again after its OpenTab
 --   Navigate, Reload, Stop, GoBack, GoForward: the tab's web view
+--   GoToHistory    the entry `steps` away in the tab's back/forward list
+--                  (negative: back); nothing when there is none
 --   SetHistory     whether the tab can go back / forward: the Back and
 --                  Forward buttons follow it while the tab is selected
 --                  (both off for a tab it was never sent for)
@@ -388,6 +390,7 @@ export data UiCmd
   | Stop TabId
   | GoBack TabId
   | GoForward TabId
+  | GoToHistory TabId i32
   | SetHistory { tab TabId, back bool, forward bool }
   | Select TabId
   | RenderTree TreeSnapshot
@@ -533,7 +536,8 @@ export data UiCmd
 -- which means the end of the top-level tabs). CollapseToggled is the user
 -- folding (true) or unfolding a tab's branch in the sidebar. HistoryState
 -- is the tab's back-forward list after a change: whether it can go back,
--- and forward.
+-- and forward. HistoryStep is an entry picked in the Back or Forward
+-- button's history menu, `steps` away (negative: back).
 --
 -- Closing: PageClosed is the page agreeing to close (after TryClose, or a
 -- script's window.close()). CloseAsked is the page's beforeunload asking
@@ -665,6 +669,7 @@ export data UiEvent
   | MoveRequested { tab TabId, target Option<TabId>, place DropPlace }
   | CollapseToggled TabId bool
   | HistoryState { tab TabId, can_back bool, can_forward bool }
+  | HistoryStep { tab TabId, steps i32 }
   | CloseAsked TabId
   | CloseOverdue TabId
   | RetryDue TabId String
