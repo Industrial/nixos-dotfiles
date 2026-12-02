@@ -61,10 +61,10 @@ modules:
       # uBlock Origin's own lists (uAssets, #565), includes expanded by the
       # same script default.nix runs.
       - bash uassets-lists.sh "$FLATPAK_BUILDER_BUILDDIR/uassets" "$FLATPAK_BUILDER_BUILDDIR/lists"
-      - target/release/vwebbrowser-filtergen /app/share/vwebbrowser/filters "easylist=$FLATPAK_BUILDER_BUILDDIR/lists/easylist.txt" "easyprivacy=$FLATPAK_BUILDER_BUILDDIR/lists/easyprivacy.txt" "ublock-filters=$FLATPAK_BUILDER_BUILDDIR/lists/ublock-filters.txt" "ublock-quick-fixes=$FLATPAK_BUILDER_BUILDDIR/lists/ublock-quick-fixes.txt" "ublock-unbreak=$FLATPAK_BUILDER_BUILDDIR/lists/ublock-unbreak.txt" "ublock-privacy=$FLATPAK_BUILDER_BUILDDIR/lists/ublock-privacy.txt"
+      - target/release/vwebbrowser-filtergen /app/share/vwebbrowser/filters "easylist=$FLATPAK_BUILDER_BUILDDIR/easylist/easylist.txt" "easyprivacy=$FLATPAK_BUILDER_BUILDDIR/easylist/easyprivacy.txt" "ublock-filters=$FLATPAK_BUILDER_BUILDDIR/lists/ublock-filters.txt" "ublock-quick-fixes=$FLATPAK_BUILDER_BUILDDIR/lists/ublock-quick-fixes.txt" "ublock-unbreak=$FLATPAK_BUILDER_BUILDDIR/lists/ublock-unbreak.txt" "ublock-privacy=$FLATPAK_BUILDER_BUILDDIR/lists/ublock-privacy.txt"
       # The raw lists and uBlock Origin's scriptlets, for the cosmetic engine
       # (src/cosmetic.vlt); uBlock Origin's own lists in trusted/, and only they.
-      - install -Dm644 -t /app/share/vwebbrowser/filters/cosmetic "$FLATPAK_BUILDER_BUILDDIR"/lists/easylist.txt "$FLATPAK_BUILDER_BUILDDIR"/lists/easyprivacy.txt
+      - install -Dm644 -t /app/share/vwebbrowser/filters/cosmetic "$FLATPAK_BUILDER_BUILDDIR"/easylist/easylist.txt "$FLATPAK_BUILDER_BUILDDIR"/easylist/easyprivacy.txt
       - install -Dm644 -t /app/share/vwebbrowser/filters/cosmetic/trusted "$FLATPAK_BUILDER_BUILDDIR"/lists/ublock-*.txt
       - node scriptlets.mjs "$FLATPAK_BUILDER_BUILDDIR/ublock" /app/share/vwebbrowser/filters/cosmetic/scriptlets.json
       - install -Dm644 -t /app/share/applications flatpak/io.github.Industrial.vwebbrowser.desktop
@@ -81,15 +81,14 @@ modules:
       # Every crate in Cargo.lock, from crates.io with its sha256
       # (flatpak-cargo-generator, README "Flatpak").
       - cargo-sources.json
-      # EasyList and EasyPrivacy at default.nix's listsRev (same hashes).
-      - type: file
-        url: https://raw.githubusercontent.com/easylist/easylist/17264acfa8ccd8161b9653ec529da59db6c7ad81/easylist.txt
-        sha256: 19434a04090df136ed814be8ab2cb2ff0b2b4b29ea96678ebc38738b8a8b4b2e
-        dest: lists
-      - type: file
-        url: https://raw.githubusercontent.com/easylist/easylist/17264acfa8ccd8161b9653ec529da59db6c7ad81/easyprivacy.txt
-        sha256: 068f71eac3424a2b0637ab2d14cda62e41c2c3c0c23d96d7182aba3705a1c4f0
-        dest: lists
+      # EasyList and EasyPrivacy (easylist/easylist's gh-pages branch) at
+      # flake.lock's vwebbrowser-easylist rev, the commit default.nix builds
+      # (#708). vbump moves that input weekly; this mirror moves at each
+      # release, as uAssets does.
+      - type: archive
+        url: https://github.com/easylist/easylist/archive/6d2fc671e3c7566501aaba1b92bb92d2e6ed16bd.tar.gz
+        sha256: 8f020578cf009b05e60c8d779eb54f94c3cfdf04c9704efab7ec18a8fc802213
+        dest: easylist
       # uBlock Origin's lists (uAssets, GPL-3.0) at flake.lock's
       # vwebbrowser-uassets rev, the commit default.nix builds. vbump moves
       # that input weekly; this mirror moves at each release (README
