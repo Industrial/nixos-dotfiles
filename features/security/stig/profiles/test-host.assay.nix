@@ -56,10 +56,10 @@ in
     # --- composition ---
     buildsOnBaseSafe = assay.eq (builtins.elem "base-safe.nix" (map baseName mod.imports)) true;
     addsOnlyWhatBaseSafeLacks = assay.eq (builtins.filter (id: builtins.elem id baseIds) ownIds) [];
-    # The 16 are drawn from the `full` set, and are pinned so that adding or dropping one is
+    # The 17 are drawn from the `full` set, and are pinned so that adding or dropping one is
     # a deliberate edit here and in ADR-0008.
     addsOnlyControlsFromFull = assay.eq (builtins.filter (id: !builtins.elem id fullOnlyIds) ownIds) [];
-    addsExactlyTheSixteen =
+    addsExactlyTheSeventeen =
       assay.eq (sorted ownIds)
       [
         "V-268081"
@@ -74,29 +74,30 @@ in
         "V-268135"
         "V-268136"
         "V-268152"
+        "V-268153"
         "V-268155"
         "V-268170"
         "V-268172"
         "V-268174"
       ];
-    carriesEightyFour = assay.eq (builtins.length carried) 84;
+    carriesEightyFive = assay.eq (builtins.length carried) 85;
     # mkForce-wrapped, because base-safe also labels the profile.
     declaresProfileName = assay.eq stig.profile.content "test-host";
     overridesTheBaseLabel = assay.eq (stig.profile._type or null) "override";
     everyImportExists = assay.eq (builtins.all builtins.pathExists mod.imports) true;
-    # Nothing excluded has a reboot to wait for, and none of the 16 is a kernel parameter:
+    # Nothing excluded has a reboot to wait for, and none of the 17 is a kernel parameter:
     # both registries are base-safe's, untouched.
     addsNoRebootOrDeferredEntries = assay.eq [(stig ? requiresReboot) (stig ? deferredVerification)] [false false];
 
     # --- the exclusions must be justified, not blank ---
-    excludesEighteen = assay.eq (builtins.length excluded) 18;
+    excludesSeventeen = assay.eq (builtins.length excluded) 17;
     everyExclusionIsJustified =
       assay.eq (builtins.filter (id: builtins.stringLength stig.exclude.${id} <= 80) excluded) [];
     # The three procedural controls carry the shared text, so `full` and this profile give an
     # assessor the same reason.
     proceduralExclusionsAreShared =
       assay.eq (lib.filterAttrs (id: _: procedural ? ${id}) stig.exclude) procedural;
-    # The 15 that are not procedural say that they were not applied.
+    # The 14 that are not procedural say that they were not applied.
     hostExclusionsSayNotApplied =
       assay.eq (builtins.filter (id: !(procedural ? ${id}) && builtins.match "Not applied.*" stig.exclude.${id} == null) excluded) [];
     # Exclusions that wait on the owner say so in the text an assessor reads.
@@ -130,7 +131,7 @@ in
     # The site-input controls are excluded, not carried: carried without their inputs they
     # are failing assertions, and muninn would not build.
     siteInputControlsAreExcluded =
-      assay.eq (builtins.filter (id: !(stig.exclude ? ${id})) ["V-268108" "V-268109" "V-268124" "V-268139" "V-268153" "V-268178"]) [];
+      assay.eq (builtins.filter (id: !(stig.exclude ? ${id})) ["V-268108" "V-268109" "V-268124" "V-268139" "V-268178"]) [];
     # The controls that would take the laptop off the network, off its peripherals or out of
     # its own account are not carried.
     lockoutControlsAreNotCarried =

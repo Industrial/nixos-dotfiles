@@ -1,0 +1,194 @@
+-- The signed baseline: every observed path at the time it was taken, with
+-- the system generation it belongs to, signed with the host's vfim key.
+--
+-- The file is text: a JSON header line, one JSON array per entry in path
+-- order, and a last line `sig <name>:<base64>`, an ed25519 signature (in
+-- Nix's key format, nix-store-core's `signing`) over everything before it.
+-- A baseline whose signature does not verify is never used and never
+-- silently replaced: it is reported, and only `--accept` writes a new one.
+--
+-- The key is `<state>/key`, created on first use from 32 bytes of
+-- /dev/urandom and readable by the vfim service alone. It makes a baseline
+-- edited without the key evident; an intruder who holds the service's
+-- privileges holds the key too, which an off-host key (vsign, #407) would
+-- close.
+
+import std::io::Read
+import std::os::unix::fs::PermissionsExt
+import std::path::Path
+import base64::Engine
+import base64::engine::general_purpose::STANDARD
+import nix_store_core::signing
+import nix_store_core::signing::{PublicKey, SecretKey}
+import crate::scan::Entry
+
+export const KEY_NAME : &str = "vfim"
+export const KEY_FILE : &str = "key"
+export const BASELINE_FILE : &str = "baseline"
+
+-- A baseline: when it was taken (Unix seconds), the generation it belongs to
+-- (the `--generation` link's target, empty when there is none), and the
+-- entries, in path order.
+export data Baseline { export created u64, export generation String, export entries Vec<Entry> }
+  deriving (Clone, Debug, PartialEq)
+
+-- A JSON string literal.
+export quote : &str -> String
+quote s = serde_json::to_string s |> .unwrap_or_else (\_ -> .to_string "\"\"")
+
+entry_line : &Entry -> String
+entry_line e = "[#{quote (&e.path)},#{quote (&e.kind)},#{e.mode},#{e.uid},#{e.gid},#{quote (&e.content)}]\n"
+
+-- The signed text.
+export body : &Baseline -> String
+body b =
+  mut out = "{\"vfim_baseline\":1,\"created\":#{b.created},\"generation\":#{quote (&b.generation)}}\n"
+  for e in &b.entries
+    out.push_str (&entry_line e)
+  out
+
+-- The file's contents: the body and its signature.
+export render : &Baseline -> &SecretKey -> String
+render b key =
+  text = body b
+  sig = signing::sign key (&text)
+  "#{text}sig #{sig}\n"
+
+text_at : &serde_json::Value -> usize -> Result<String, String>
+text_at v i =
+  v[i].as_str () |> .map (\s -> s.to_string ()) |> .ok_or ("entry field #{i} is not a string")
+
+number_at : &serde_json::Value -> usize -> Result<u32, String>
+number_at v i =
+  n = (v[i].as_u64 () |> .ok_or ("entry field #{i} is not a number"))?
+  u32::try_from n |> .map_err (\_ -> "entry field #{i} is out of range")
+
+parse_entry : &str -> Result<Entry, String>
+parse_entry line =
+  parsed = serde_json::from_str line : Result<serde_json::Value, serde_json::Error>
+  v = (parsed |> .map_err (\e -> "entry: #{e}"))?
+  Ok (Entry { path = (text_at (&v) 0)?, kind = (text_at (&v) 1)?, mode = (number_at (&v) 2)?, uid = (number_at (&v) 3)?, gid = (number_at (&v) 4)?, content = (text_at (&v) 5)? })
+
+-- The signature line and what it signs.
+split_signature : &str -> Result<(String, String), String>
+split_signature text =
+  trimmed = (text.strip_suffix "\n" |> .ok_or (.to_string "the file does not end in a newline"))?
+  (signed, last) = (trimmed.rsplit_once '\n' |> .ok_or (.to_string "no signature line"))?
+  sig = (last.strip_prefix "sig " |> .ok_or (.to_string "no signature line"))?
+  Ok (("#{signed}\n", sig.to_string ()))
+
+-- A baseline file's contents, verified with `key` before anything in it is
+-- read.
+export parse : &str -> &PublicKey -> Result<Baseline, String>
+parse text key =
+  (signed, sig) = (split_signature text)?
+  if !(signing::verify key (&signed) (&sig))
+    return Err (.to_string "its signature does not verify with this host's vfim key")
+  mut lines = signed.lines ()
+  first = (lines.next () |> .ok_or (.to_string "no header"))?
+  parsed = serde_json::from_str first : Result<serde_json::Value, serde_json::Error>
+  header = (parsed |> .map_err (\e -> "header: #{e}"))?
+  if header["vfim_baseline"].as_u64 () != Some 1
+    return Err (.to_string "header: not a version 1 vfim baseline")
+  created = (header["created"].as_u64 () |> .ok_or (.to_string "header: no creation time"))?
+  generation_text = (header["generation"].as_str () |> .ok_or (.to_string "header: no generation"))?
+  mut entries = Vec::new () : Vec<Entry>
+  for line in lines
+    entries.push ((parse_entry line)?)
+  Ok (Baseline { created, generation = generation_text.to_string (), entries })
+
+-- The baseline in `dir`: none yet, or the verified baseline, or why it is
+-- not to be trusted.
+export load : &str -> &PublicKey -> Result<Option<Baseline>, String>
+load dir key =
+  file = Path::new dir |> .join BASELINE_FILE
+  case std::fs::read_to_string (&file) of
+    Err e -> absent (&file) e
+    Ok text -> parse (&text) key |> .map Some
+
+-- No baseline file is no baseline yet; any other read error is a problem.
+absent : &Path -> std::io::Error -> Result<Option<Baseline>, String>
+absent file e =
+  if e.kind () == std::io::ErrorKind::NotFound
+    Ok None
+  else
+    Err ("reading #{file.display ()}: #{e}")
+
+random_seed : Result<[u8; 32], String>
+random_seed =
+  mut buf = Vec::new () : Vec<u8>
+  source = (std::fs::File::open "/dev/urandom" |> .map_err (\e -> "/dev/urandom: #{e}"))?
+  (source.take 32 |> .read_to_end (&mut buf) |> .map_err (\e -> "/dev/urandom: #{e}"))?
+  buf.try_into () |> .map_err (\_ -> .to_string "/dev/urandom: short read")
+
+-- A key in Nix's secret key format, from a seed.
+export key_text : &[u8; 32] -> String
+key_text seed =
+  pair = ed25519_dalek::SigningKey::from_bytes seed |> .to_keypair_bytes
+  "#{KEY_NAME}:#{STANDARD.encode pair}"
+
+-- The host's vfim key in `dir`, created (mode 0600) when there is none.
+export key : &str -> Result<SecretKey, String>
+key dir =
+  file = Path::new dir |> .join KEY_FILE
+  if file.exists ()
+    text = (std::fs::read_to_string (&file) |> .map_err (\e -> "reading #{file.display ()}: #{e}"))?
+    signing::parse_secret_key (&text) |> .map_err (\e -> "#{file.display ()}: #{e}")
+  else
+    seed = (random_seed ())?
+    text = key_text (&seed)
+    (crate::report::write_atomic (&file) (&"#{text}\n") |> .map_err (\e -> "writing #{file.display ()}: #{e}"))?
+    (std::fs::set_permissions (&file) (std::fs::Permissions::from_mode 0o600) |> .map_err (\e -> "#{file.display ()}: #{e}"))?
+    signing::parse_secret_key (&text)
+
+-- Replace the baseline in `dir`.
+export store : &str -> &Baseline -> &SecretKey -> Result<(), String>
+store dir b k =
+  file = Path::new dir |> .join BASELINE_FILE
+  crate::report::write_atomic (&file) (&render b k) |> .map_err (\e -> "writing #{file.display ()}: #{e}")
+
+#[cfg(test)]
+test_key : SecretKey
+test_key = signing::parse_secret_key (&key_text (&[7; 32])) |> .expect "a key"
+
+#[cfg(test)]
+sample : Baseline
+sample =
+  entries = .to_vec ([Entry { path = .to_string "/etc/a \"quoted\"", kind = .to_string "file", mode = 0o644, uid = 0, gid = 0, content = .to_string "sha256:abc" }, Entry { path = .to_string "/etc/l", kind = .to_string "symlink", mode = 0o777, uid = 0, gid = 0, content = .to_string "/etc/static/l" }])
+  Baseline { created = 1700000000, generation = .to_string "/nix/store/x-nixos-system", entries }
+
+test "a rendered baseline parses back, verified"
+  k = test_key ()
+  text = render (&sample ()) (&k)
+  assert! \-> text.lines () |> .last |> .map (\l -> l.starts_with "sig vfim:") |> .unwrap_or false
+  assert_eq! \-> parse (&text) (&signing::public_of (&k)) \-> Ok (sample ())
+
+test "an edited baseline does not verify"
+  k = test_key ()
+  text = render (&sample ()) (&k) |> .replace "sha256:abc" "sha256:abd"
+  assert! \-> parse (&text) (&signing::public_of (&k)) |> .is_err
+
+test "another key's baseline does not verify"
+  k = test_key ()
+  other = signing::parse_secret_key (&key_text (&[9; 32])) |> .expect "a key"
+  text = render (&sample ()) (&other)
+  assert! \-> parse (&text) (&signing::public_of (&k)) |> .is_err
+
+test "an unsigned file is refused"
+  k = test_key ()
+  assert! \-> parse (&body (&sample ())) (&signing::public_of (&k)) |> .is_err
+  assert! \-> parse "" (&signing::public_of (&k)) |> .is_err
+
+test "a key is created once, private, and read back"
+  dir = std::env::temp_dir () |> .join (format! \-> "vfim-key-#{std::process::id ()}")
+  std::fs::create_dir_all (&dir) |> .expect "a temp dir"
+  d = dir.to_string_lossy () |> .into_owned
+  first = key (&d) |> .expect "a new key"
+  again = key (&d) |> .expect "the same key"
+  assert_eq! \-> signing::public_key (&first) \-> signing::public_key (&again)
+  mode = std::fs::metadata (dir.join KEY_FILE) |> .expect "the key file" |> .permissions |> .mode
+  assert_eq! \-> mode & 0o777 \-> 0o600
+  assert_eq! \-> load (&d) (&signing::public_of (&first)) \-> Ok None
+  assert_eq! \-> store (&d) (&sample ()) (&first) \-> Ok ()
+  assert_eq! \-> load (&d) (&signing::public_of (&first)) \-> Ok (Some (sample ()))
+  std::fs::remove_dir_all (&dir) |> .expect "cleanup"

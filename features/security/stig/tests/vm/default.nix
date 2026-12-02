@@ -4,7 +4,7 @@
 #
 # Spec groups are added here as they are written. Wave 2 starts with the seven controls that
 # cannot be verified any other way (deferred.nix); the remaining checks follow by subsystem.
-# test-host.nix is the 15 controls muninn's test-host profile adds to base-safe (ADR-0008).
+# test-host.nix is the 16 controls muninn's test-host profile adds to base-safe (ADR-0008).
 {
   pkgs,
   lib,

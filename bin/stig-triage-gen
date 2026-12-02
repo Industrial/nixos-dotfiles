@@ -139,7 +139,7 @@ CLASSIFICATION = {
     # --- supply chain / software installation ---
     "V-268152": (D, FULL, "`nix.settings.allowed-users = [ \"root\" \"@wheel\" ]` — any non-wheel user loses the nix daemon"),
     "V-268154": (Z, BASE, "`nix.settings.require-sigs = true` — already the nixpkgs default"),
-    "V-268153": (D, FULL, "Notification on unauthorised baseline change; needs a destination and an integrity monitor that reports (vfim #375, valert #381). vverify checks the store weekly on muninn but notifies nobody"),
+    "V-268153": (D, FULL, "Notification on unauthorised baseline change. Met by vfim (#375) in place of the AIDE the check names: a signed baseline of /etc and /boot, hourly, alerting through Prometheus and Alertmanager to ntfy (#672); configured on muninn (test-host). AIDE is the one rollback (vfim off plus `security.stig.aideMailTo`)"),
     # --- misc ---
     "V-268131": (Z, BASE, "telnet package absent — nothing in this repo installs it"),
     "V-268173": (Z, BASE, "`security.apparmor.enable` — already on via features/security/apparmor"),
@@ -252,7 +252,7 @@ lines += [
     "| `V-268147` | `features/nixos/bluetooth` (imported by `profiles/base.nix`) | STIG disables Bluetooth; the profile enables it |",
     "| `V-268086` | Hyprland / `features/window-manager` | Fix text assumes GDM + GNOME dconf paths; this fleet has no GNOME session |",
     "| `V-268139` | `features/security/yubikey` | usbguard blocks unknown USB devices, including the YubiKey it would authenticate with |",
-    "| `V-268153` | `features/nix/vdeploy` (comin before #437) | Control wants notification on unauthorised baseline change; the deployer's whole job is applying baseline changes |",
+    "| `V-268153` | `features/nix/vdeploy` (comin before #437) | Control wants notification on unauthorised baseline change; the deployer's whole job is applying baseline changes. Resolved by vfim (#375): a new system generation takes a new baseline |",
     "| `V-268152` | `features/cli/*` nix tooling | Restricting the nix daemon to `root` + `@wheel` breaks nix for any non-wheel user |",
     "| `V-268168` | everything | FIPS mode on NixOS is partial; treat as the last control to attempt, if ever |",
     "",

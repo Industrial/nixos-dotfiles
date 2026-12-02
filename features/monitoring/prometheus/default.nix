@@ -60,6 +60,42 @@ in {
                 }
               ];
             }
+            # #375: integrity. vfim (features/security/vfim) is STIG V-268153's monitor: a
+            # file outside the store that differs from the signed baseline, or a baseline
+            # whose signature fails, notifies at once (no `for`: a pass is hourly and its
+            # result stands until the next). vverify (features/nix/vverify) is the store's.
+            {
+              name = "integrity";
+              rules = [
+                {
+                  alert = "VfimBaselineChanged";
+                  expr = "vfim_files_changed + vfim_files_added + vfim_files_removed > 0";
+                  labels.severity = "critical";
+                  annotations = {
+                    summary = "{{ $labels.host }}: {{ $value }} path(s) outside the store differ from the integrity baseline";
+                    description = "/var/lib/prometheus-node-exporter-text/vfim.json on {{ $labels.host }} names them and what differs. A deploy takes a new baseline by itself; anything else is an unauthorised change (STIG V-268153). Investigate, then `systemctl start vfim-accept` to accept it.";
+                  };
+                }
+                {
+                  alert = "VfimBaselineUntrusted";
+                  expr = "vfim_baseline_trusted == 0";
+                  labels.severity = "critical";
+                  annotations = {
+                    summary = "{{ $labels.host }}: vfim's integrity baseline fails its signature check";
+                    description = "The baseline in /var/lib/private/vfim on {{ $labels.host }} was changed without the host's vfim key, or the key was replaced. Investigate, then `systemctl start vfim-accept` to take a new one.";
+                  };
+                }
+                {
+                  alert = "VverifyStoreFault";
+                  expr = "vverify_paths_corrupt + vverify_paths_missing + vverify_paths_unreadable > 0";
+                  labels.severity = "critical";
+                  annotations = {
+                    summary = "{{ $labels.host }}: {{ $value }} Nix store path(s) corrupt, missing or unreadable";
+                    description = "/var/lib/prometheus-node-exporter-text/vverify.json on {{ $labels.host }} names them. `nix store repair` re-fetches a corrupt path from a substituter.";
+                  };
+                }
+              ];
+            }
           ];
         })
       ];

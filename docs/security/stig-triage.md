@@ -117,7 +117,7 @@ its check passes and nothing enforces a minimum password age.
 | `V-268150` | CAT II | NixOS must synchronize internal information system clocks to the authoritative time source when the time difference is greater than one second. | `zero-cost` | `base` | Step the clock when drift exceeds one second |
 | `V-268151` | CAT II | NixOS must have time synchronization enabled. | `zero-cost` | `base` | `services.timesyncd.enable = true` |
 | `V-268152` | CAT II | NixOS must prohibit user installation of system software without explicit privileged status. | `disruptive` | `full` | `nix.settings.allowed-users = [ "root" "@wheel" ]` — any non-wheel user loses the nix daemon |
-| `V-268153` | CAT II | NixOS must notify designated personnel if baseline configurations are changed in an unauthorized manner. | `disruptive` | `full` | Notification on unauthorised baseline change; needs a destination and an integrity monitor that reports (vfim #375, valert #381). vverify checks the store weekly on muninn but notifies nobody |
+| `V-268153` | CAT II | NixOS must notify designated personnel if baseline configurations are changed in an unauthorized manner. | `disruptive` | `full` | Notification on unauthorised baseline change. Met by vfim (#375) in place of the AIDE the check names: a signed baseline of /etc and /boot, hourly, alerting through Prometheus and Alertmanager to ntfy (#672); configured on muninn (test-host). AIDE is the one rollback (vfim off plus `security.stig.aideMailTo`) |
 | `V-268154` | CAT I | NixOS must prevent the installation of patches, service packs, device drivers, or operating system components without verification they have been digitally signed using a certificate that is recognized and approved by the organization. | `zero-cost` | `base` | `nix.settings.require-sigs = true` — already the nixpkgs default |
 | `V-268155` | CAT II | NixOS must require users to reauthenticate for privilege escalation. | `disruptive` | `full` | Reauthentication required for privilege escalation; any NOPASSWD sudo rule has to go |
 | `V-268156` | CAT II | NixOS must require users to reauthenticate when changing roles. | `zero-cost` | `base` | `security.sudo.wheelNeedsPassword = true` — already the evaluated value on all four hosts |
@@ -174,7 +174,7 @@ Found while classifying; each needs a decision before the relevant control is im
 | `V-268147` | `features/nixos/bluetooth` (imported by `profiles/base.nix`) | STIG disables Bluetooth; the profile enables it |
 | `V-268086` | Hyprland / `features/window-manager` | Fix text assumes GDM + GNOME dconf paths; this fleet has no GNOME session |
 | `V-268139` | `features/security/yubikey` | usbguard blocks unknown USB devices, including the YubiKey it would authenticate with |
-| `V-268153` | `features/nix/vdeploy` (comin before #437) | Control wants notification on unauthorised baseline change; the deployer's whole job is applying baseline changes |
+| `V-268153` | `features/nix/vdeploy` (comin before #437) | Control wants notification on unauthorised baseline change; the deployer's whole job is applying baseline changes. Resolved by vfim (#375): a new system generation takes a new baseline |
 | `V-268152` | `features/cli/*` nix tooling | Restricting the nix daemon to `root` + `@wheel` breaks nix for any non-wheel user |
 | `V-268168` | everything | FIPS mode on NixOS is partial; treat as the last control to attempt, if ever |
 

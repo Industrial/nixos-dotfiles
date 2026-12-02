@@ -12,7 +12,7 @@
 # for the control to be applied.
 #
 # Composition: base-safe's 68 controls by import, never by a second copy of its list, plus the
-# 16 below. `implemented` is a list, so the two profiles' contributions concatenate.
+# 17 below. `implemented` is a list, so the two profiles' contributions concatenate.
 {lib, ...}: let
   baseSafeProfile = ./base-safe.nix;
 
@@ -53,6 +53,11 @@
     ../controls/V-268136.nix # PKCS#11 token support (package only)
     ../controls/V-268152.nix # nix daemon limited to root + wheel
     ../controls/V-268155.nix # no sudo credential cache
+
+    # Integrity. V-268153 runs on vfim (#375): a signed baseline of /etc and /boot, rechecked
+    # every hour, alerting through Prometheus and Alertmanager to ntfy (#672). The control
+    # imports features/security/vfim; AIDE stays in it as the one rollback.
+    ../controls/V-268153.nix # notify on unauthorised baseline change
   ];
 
   idOf = path: builtins.head (builtins.match "(V-[0-9]+)\\.nix" (builtins.baseNameOf (toString path)));
@@ -64,16 +69,16 @@ in {
     # report reads this label to say which baseline a host carries.
     profile = lib.mkForce "test-host";
 
-    # base-safe's 68 plus these 16. Derived from the import list, never hand-listed.
+    # base-safe's 68 plus these 17. Derived from the import list, never hand-listed.
     implemented = map idOf testHostModules;
 
-    # `requiresReboot` and `deferredVerification` come from base-safe unchanged. None of the 16
+    # `requiresReboot` and `deferredVerification` come from base-safe unchanged. None of the 17
     # controls above is a kernel parameter or runtime-only state, and an excluded control has
     # nothing to defer.
 
     # Not applied on this host, each with the reason. The first three are the benchmark's
     # procedural controls and are excluded wherever the benchmark is carried. The other
-    # fourteen are decisions about this machine, each carrying the owner's ruling (2026-11-29,
+    # thirteen are decisions about this machine, each carrying the owner's ruling (2026-11-29,
     # #349).
     #
     # One more, V-268132, is here under ADR-0008's decision 4: a control whose module is
@@ -105,7 +110,6 @@ in {
         "V-268132" = "Not applied: nothing on this system enforces a minimum password age, so carrying the control would report one that does not exist. The fix writes PASS_MIN_DAYS 1 to /etc/login.defs and the published check, a grep of that file, passes. shadow 4.20.3 no longer implements the setting: useradd leaves the minimum-age field of a new account empty, chage has no --mindays and passwd no -n, and NixOS has no option that sets the field for a declared user. Written into /etc/shadow by hand the field is honoured by pam_unix, which keeps the old password and says 'You must wait longer to change your password', but passwd then prints 'password updated successfully' and exits 0, because pam_unix is 'sufficient' in the password stack nixpkgs renders. The VM test stig-V-268132 pins each of these observations; the control returns when one of them changes.";
 
         # --- integrity, devices, accounts, network ---
-        "V-268153" = "Not applied until vfim (#375) and an alert route (#381) exist, by the owner's ruling (2026-11-29, #349). The control mails AIDE integrity reports to designated personnel, and this host has no mail transport and no address to deliver to (security.stig.aideMailTo has no default by design). Unauthorised change to the system closure is prevented by the read-only Nix store with signature checking (V-268154). features/nix/vverify checks the store against its database once a week on this host (#437) and exports the result as a metric, but it notifies nobody, so it does not meet the control either.";
         "V-268139" = "Not applied, by the owner's ruling (2026-11-29, #349). usbguard blocks every USB device that is not in its policy, and the policy has to be generated on the device with the operator's real peripherals attached (usbguard generate-policy). That is a root action at the laptop; until services.usbguard.rules holds that policy, enabling the service would block those peripherals.";
         "V-268138" = "Not applied, by the owner's decision (2026-12-01, #349), which replaces the ruling of 2026-11-29 to apply it once #340 and #341 landed. The fix is users.mutableUsers = false, which makes the declared hash authoritative: passwd stops working and the next activation undoes any change made with it. The precondition now holds (the operator's hash comes from sops, #341, ADR-0013), and the owner decided against applying it anyway. Users stay mutable here, so the operator's password is changed on the host with passwd and the sops hash applies only when the account is created (ADR-0013). Direct root logon, which the requirement names, is closed without it: root's password is locked by declaration and sshd refuses root (V-268137).";
         "V-268158" = "Not applied. The published rule refuses SSH traffic above 1 MB/s from a single source address. The fleet moves Nix store paths over SSH (nix copy on deploy, remote builds; this host runs the remote-builder server), so the limit would refuse the host's own deploy and build traffic.";

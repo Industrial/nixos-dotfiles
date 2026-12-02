@@ -1,4 +1,4 @@
-# VM test specs for the 15 controls muninn's test-host profile adds to base-safe (ADR-0008).
+# VM test specs for the 16 controls muninn's test-host profile adds to base-safe (ADR-0008).
 #
 # Every spec boots the real profiles/test-host.nix, so each test also proves the composition
 # the host actually carries: base-safe's 68 controls plus these 15 evaluate together, boot,
@@ -383,6 +383,45 @@ in [
       )
       machine.fail("journalctl -u nix-daemon --no-pager | grep -F \"user 'stigadmin' is not allowed\"")
     '')
+
+  (spec "V-268153" "a change to the baseline configuration is detected and reported for alerting" ''
+    # The check asks `systemctl is-active aide.service` and accepts any monitor "configured
+    # to alert on file system changes". vfim is that monitor here (#375): the same question,
+    # of its unit, then the behaviour the check stands for.
+    machine.wait_for_unit("vfim.service")
+    machine.succeed("systemctl is-active vfim.service")
+    t.assertFalse(machine.execute("systemctl cat aide.service")[0] == 0, "AIDE is the rollback, not the default")
+
+    prom = "/var/lib/prometheus-node-exporter-text/vfim.prom"
+    import json
+
+    def metric(name):
+        for line in machine.succeed(f"cat {prom}").splitlines():
+            if line.startswith(name + " "):
+                return float(line.split()[1])
+        raise Exception(f"{name} not in {prom}")
+
+    machine.wait_until_succeeds(f"grep -q '^vfim_files_total ' {prom}", timeout=120)
+    assert metric("vfim_files_total") > 50, "/etc was not walked"
+    assert metric("vfim_baseline_trusted") == 1
+    assert metric("vfim_files_changed") + metric("vfim_files_added") + metric("vfim_files_removed") == 0
+    # Root's files are read through the one capability: /etc/shadow, the sudoers file. Only
+    # a root that does not exist in this VM (no bootloader, so no /boot) is unreadable.
+    missing = 0 if machine.execute("test -e /boot")[0] == 0 else 1
+    assert metric("vfim_files_unreadable") == missing, machine.succeed(f"cat {prom}")
+
+    # An unauthorised change, outside any deploy: a root-only file edited, a file planted.
+    machine.succeed("echo 'Defaults:root !lecture' >> /etc/sudoers")
+    machine.succeed("echo planted > /etc/stig-intruder")
+    machine.succeed("systemctl restart vfim.service")
+    machine.wait_until_succeeds(f"grep -qx 'vfim_files_changed 1' {prom}", timeout=120)
+    assert metric("vfim_files_added") == 1
+    report = json.loads(machine.succeed("cat /var/lib/prometheus-node-exporter-text/vfim.json"))
+    assert report["changed"] == [{"path": "/etc/sudoers", "what": "content"}], report
+    assert report["added"] == ["/etc/stig-intruder"], report
+    # The report names paths only, never a hash of a root-only file.
+    assert "sha256" not in json.dumps(report)
+  '')
 
   (specWith [
       ({lib, ...}: {

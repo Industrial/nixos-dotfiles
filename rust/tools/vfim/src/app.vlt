@@ -1,0 +1,273 @@
+-- The program: one pass as an effect, run once (`--once`) or rerun on an
+-- id_effect Schedule (the daemon). `main` parses argv and runs it under
+-- id_effect_cli's `run_main`, so the exit code follows the 0 / 1 / 101 / 130
+-- taxonomy and Ctrl-C (or systemd's SIGINT) interrupts with finalizers.
+--
+-- A pass: the host key, the walk, every path observed `jobs` at a time
+-- (`for_each_par` under `Concurrency::Bounded`, one blocking `suspend` per
+-- path), the baseline loaded and verified, the decision (`check::settle`),
+-- the new baseline written when one was taken, and the metrics and the
+-- report published.
+
+import std::time::{Duration, Instant, SystemTime, UNIX_EPOCH}
+import id_effect::{Concurrency, Effect, HNil, Never, Schedule, effect, fail, for_each_par, sleep, succeed, suspend}
+import nix_store_core::signing
+import nix_store_core::signing::SecretKey
+import crate::baseline
+import crate::check::{settle, switching}
+import crate::cli::{Options, USAGE, parse_args}
+import crate::report::{Pass, faults, json, publish}
+import crate::scan::{Entry, is_unreadable, observe, walk}
+
+-- Why a pass, or the program, stopped.
+export errors FimError
+  Usage String     "#{0}"
+  State String     "state: #{0}"
+  Publish String   "publishing: #{0}"
+  Faults usize     "#{0} path(s) differ from the baseline, or the baseline is not trusted"
+
+-- An effect for a computed result: the planned failure stays typed.
+lifted : given <A: Send + 'static> Result<A, FimError> -> Effect<A, FimError, HNil>
+lifted r =
+  case r of
+    Ok a -> succeed a
+    Err e -> fail e
+
+now_secs : u64
+now_secs =
+  SystemTime::now () |> .duration_since UNIX_EPOCH |> .map (\d -> d.as_secs ()) |> .unwrap_or 0
+
+-- The generation link's target, or empty when there is no link to read.
+export generation_of : Option<String> -> String
+generation_of link =
+  link |> .and_then (\l -> std::fs::read_link l |> .ok) |> .map (\t -> t.to_string_lossy () |> .into_owned) |> .unwrap_or_default
+
+host_key : String -> Effect<SecretKey, FimError, HNil>
+host_key dir = suspend (move \-> lifted (baseline::key (&dir) |> .map_err State))
+
+listing : Vec<String> -> Vec<String> -> Effect<Vec<String>, FimError, HNil>
+listing roots excludes = suspend (move \-> succeed (walk (&roots) (&excludes)))
+
+observed : String -> Effect<Entry, FimError, HNil>
+observed path = suspend (move \-> succeed (observe path))
+
+-- Every path, `jobs` at a time.
+observed_all : usize -> Vec<String> -> Effect<Vec<Entry>, FimError, HNil>
+observed_all jobs paths =
+  for_each_par paths observed (Concurrency::Bounded jobs)
+
+-- Load and verify the baseline, decide, and write the new baseline if one
+-- was taken. `before` and `generation` are the generation link's target
+-- before and after the walk: when they differ, a switch ran during it.
+settled : Options -> SecretKey -> Vec<Entry> -> String -> String -> u64 -> Result<crate::check::Settled, FimError>
+settled o key entries before generation now =
+  if before != generation && !o.accept
+    return Ok (switching ())
+  loaded = baseline::load (&o.state_dir) (&signing::public_of (&key))
+  s = settle o.accept loaded entries generation now
+  (stored (&o.state_dir) (&s.write) (&key))?
+  Ok s
+
+stored : &str -> &Option<baseline::Baseline> -> &SecretKey -> Result<(), FimError>
+stored dir taken key =
+  case taken of
+    Some b -> baseline::store dir b key |> .map_err State
+    None -> Ok ()
+
+published : Pass -> Option<String> -> Option<String> -> Result<Pass, FimError>
+published p textfile_dir report_file =
+  (publish (&p) textfile_dir report_file |> .map_err Publish)?
+  println! \-> "#{json (&p)}"
+  Ok p
+
+-- One pass.
+export pass : Options -> Effect<Pass, FimError, HNil>
+pass o =
+  effect!
+    let started = Instant::now();
+    let key = ~host_key(o.state_dir.clone());
+    let before = generation_of(o.generation.clone());
+    let paths = ~listing(o.roots.clone(), o.excludes.clone());
+    let entries = ~observed_all(o.jobs, paths);
+    let files = entries.len() as u64;
+    let unreadable = entries.iter().filter(|e| is_unreadable(e)).count() as u64;
+    let generation = generation_of(o.generation.clone());
+    let s = ~lifted(settled(o.clone(), key, entries, before, generation.clone(), now_secs()));
+    let p = Pass { finished: now_secs(), duration: started.elapsed().as_secs_f64(), generation, files, unreadable, settled: s };
+    eprintln!("vfim: {} paths in {:.2}s: {}, {} changed, {} added, {} removed", p.files, p.duration, p.settled.status, p.settled.findings.changed.len(), p.settled.findings.added.len(), p.settled.findings.removed.len());
+    ~lifted(published(p, o.textfile_dir.clone(), o.report.clone()))
+
+-- `--once`: one pass, failing when something differs or the baseline is not
+-- trusted.
+export once : Options -> Effect<(), FimError, HNil>
+once o =
+  pass o |> .flat_map (\p -> judged (faults (&p)))
+
+judged : usize -> Effect<(), FimError, HNil>
+judged n =
+  if n == 0
+    succeed (())
+  else
+    fail (Faults n)
+
+-- A daemon pass never stops the daemon: its error is logged, and the next
+-- pass is still scheduled. Findings are not errors here; they are in the
+-- metrics, and Prometheus alerts on them.
+logged : FimError -> Effect<(), Never, HNil>
+logged e =
+  eprintln! \-> "vfim: pass failed: #{e}"
+  succeed (())
+
+guarded : Options -> Effect<(), Never, HNil>
+guarded o = pass o |> .map (\_ -> ()) |> .catch logged
+
+-- After `first`, run `make ()` and rerun it as `schedule` allows. The
+-- repetition is the Schedule's, on the executor's clock: no timer loop.
+export rerun : given <F: Fn() -> Effect<(), Never, HNil> + Send + Sync + 'static> Duration -> Schedule<u64, ()> -> F -> Effect<u64, Never, HNil>
+rerun first schedule make =
+  (sleep first : Effect<(), Never, HNil>) |> .then (Effect::repeat make schedule)
+
+-- The daemon: a pass at start (a pass is cheap, and a start is usually a
+-- switch whose new generation wants a baseline), then one every interval.
+export daemon : Options -> Effect<u64, Never, HNil>
+daemon o =
+  effect!
+    eprintln!("vfim: watching {} root(s), a pass now and every {}s", o.roots.len(), o.interval);
+    let opts = o.clone();
+    ~rerun(Duration::from_secs(0), Schedule::spaced(Duration::from_secs(o.interval)), move || guarded(opts.clone()))
+
+-- The program for parsed options (or the usage error).
+export program : Result<Options, String> -> Effect<(), FimError, HNil>
+program parsed =
+  case parsed of
+    Err why -> fail (Usage ("#{why}\n#{USAGE}"))
+    Ok o -> if o.once
+      once o
+    else
+      daemon o |> .map (\_ -> ()) |> .widen
+
+-- On a fiber of the runtime's executor (see rust/tools/vverify/src/app.vlt):
+-- `run_main` polls its root fiber outside the tokio context the parallel
+-- children need, so the program runs as the root's child.
+supervised : Effect<(), FimError, HNil> -> Effect<(), FimError, HNil>
+supervised eff =
+  effect!
+    let child = ~eff.fork();
+    ~child.join::<HNil>()
+
+cpus : usize
+cpus = std::thread::available_parallelism () |> .map (\n -> n.get ()) |> .unwrap_or 2
+
+-- A failure as run_main prints it (`error: <this>`), not as Debug.
+export data Failed { message Box<str> }
+
+instance std::fmt::Debug Failed
+  fmt : &self -> &mut std::fmt::Formatter -> std::fmt::Result
+  fmt self f = f.write_str (&self.message)
+
+export failed : FimError -> Failed
+failed e = Failed { message = "vfim: #{e}" |> .into_boxed_str }
+
+-- The process.
+export main_code : std::process::ExitCode
+main_code =
+  args = std::env::args () |> .skip 1 |> .collect : Vec<String>
+  id_effect_cli::run_main (supervised (program (parse_args (&args) (cpus ()))) |> .map_err failed) HNil (id_effect_cli::RunMainConfig::default ())
+
+#[cfg(test)]
+tree : &str -> (std::path::PathBuf, Options)
+tree name =
+  dir = std::env::temp_dir () |> .join (format! \-> "vfim-app-#{name}-#{std::process::id ()}")
+  std::fs::create_dir_all (dir.join "etc") |> .expect "a root"
+  std::fs::create_dir_all (dir.join "state") |> .expect "a state dir"
+  std::fs::write (dir.join "etc/passwd") "root:x:0:0\n" |> .expect "a file"
+  std::fs::write (dir.join "etc/resolv.conf") "nameserver 1.1.1.1\n" |> .expect "a file"
+  d = dir.to_string_lossy () |> .into_owned
+  o = parse_args (&[.to_string "--once", .to_string "--state-dir", "#{d}/state", .to_string "--exclude", "#{d}/etc/resolv.conf", .to_string "--report", "#{d}/state/report.json", "#{d}/etc"]) 2 |> .expect "options"
+  (dir, o)
+
+#[cfg(test)]
+ran : Options -> bool
+ran o = id_effect::testing::run_test (once o) |> .into_result |> .is_ok
+
+#[cfg(test)]
+reported : &std::path::Path -> serde_json::Value
+reported dir =
+  text = std::fs::read_to_string (dir.join "state/report.json") |> .expect "a report"
+  serde_json::from_str (&text) |> .expect "JSON"
+
+test "the first pass takes the baseline, a modified file then fails the next"
+  (dir, o) = tree "modify"
+  assert! \-> ran (o.clone ())
+  first = reported (&dir)
+  assert_eq! \-> first["status"] \-> "initialised"
+  assert! \-> ran (o.clone ())
+  second = reported (&dir)
+  assert_eq! \-> second["status"] \-> "checked"
+  std::fs::write (dir.join "etc/passwd") "root:x:0:0\nevil:x:0:0\n" |> .expect "a change"
+  std::fs::write (dir.join "etc/resolv.conf") "nameserver 9.9.9.9\n" |> .expect "an excluded change"
+  assert! \-> !(ran (o.clone ()))
+  r = reported (&dir)
+  assert_eq! \-> r["changed"][0]["what"] \-> "content"
+  assert_eq! \-> r["changed"] |> .as_array |> .map (\a -> a.len ()) \-> Some 1
+  -- Still reported on the next pass: the baseline is kept.
+  assert! \-> !(ran (o.clone ()))
+  mut accepting = o.clone ()
+  accepting.accept := true
+  assert! \-> ran (accepting)
+  assert! \-> ran (o.clone ())
+  std::fs::remove_dir_all (&dir) |> .expect "cleanup"
+
+test "a tampered baseline is not trusted, and stays so until accepted"
+  (dir, o) = tree "tamper"
+  assert! \-> ran (o.clone ())
+  file = dir.join "state/baseline"
+  text = std::fs::read_to_string (&file) |> .expect "the baseline"
+  std::fs::write (&file) (text.replace "passwd" "passwe") |> .expect "an edit"
+  assert! \-> !(ran (o.clone ()))
+  tampered = reported (&dir)
+  assert_eq! \-> tampered["baseline_trusted"] \-> false
+  assert! \-> !(ran (o.clone ()))
+  mut accepting = o.clone ()
+  accepting.accept := true
+  assert! \-> ran (accepting)
+  assert! \-> ran (o.clone ())
+  std::fs::remove_dir_all (&dir) |> .expect "cleanup"
+
+test "a usage error carries the usage line"
+  exit = id_effect::testing::run_test (program (Err (.to_string "no root to watch")))
+  err = exit |> .into_result |> .err |> .and_then (\c -> c.fail_option ()) |> .map (\e -> e.to_string ())
+  assert! \-> err |> .map (\e -> e.contains USAGE) |> .unwrap_or false
+
+test "a failure prints as its message, not as Debug"
+  shown = format! \-> "#{failed (Faults 2):?}"
+  assert_eq! \-> shown \-> "vfim: 2 path(s) differ from the baseline, or the baseline is not trusted"
+
+test "no generation link is the empty generation"
+  assert_eq! \-> generation_of None \-> ""
+  assert_eq! \-> generation_of (Some (.to_string "/nonexistent/vfim-gen")) \-> ""
+
+test "a switch during the walk is neither compared nor taken as the baseline"
+  (dir, o) = tree "switch"
+  k = baseline::key (&o.state_dir) |> .expect "a key"
+  s = settled (o.clone ()) k (.to_vec ([])) (.to_string "/nix/store/old") (.to_string "/nix/store/new") 1 |> .expect "settled"
+  assert_eq! \-> s.status \-> "switching"
+  assert! \-> !(dir.join "state/baseline" |> .exists)
+  std::fs::remove_dir_all (&dir) |> .expect "cleanup"
+
+test "a new generation link target takes a new baseline"
+  (dir, o0) = tree "generation"
+  link = dir.join "current-system"
+  std::os::unix::fs::symlink "/nix/store/gen-1" (&link) |> .expect "a link"
+  mut o = o0
+  o.generation := Some (link.to_string_lossy () |> .into_owned)
+  assert! \-> ran (o.clone ())
+  std::fs::write (dir.join "etc/passwd") "changed by the switch\n" |> .expect "a change"
+  std::fs::remove_file (&link) |> .expect "unlink"
+  std::os::unix::fs::symlink "/nix/store/gen-2" (&link) |> .expect "a new link"
+  assert! \-> ran (o.clone ())
+  r = reported (&dir)
+  assert_eq! \-> r["status"] \-> "rebaselined"
+  assert_eq! \-> r["generation"] \-> "/nix/store/gen-2"
+  assert! \-> ran (o.clone ())
+  std::fs::remove_dir_all (&dir) |> .expect "cleanup"

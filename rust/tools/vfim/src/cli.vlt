@@ -1,0 +1,145 @@
+-- vfim's command line, parsed into `Options` by a pure function.
+--
+--   vfim --state-dir DIR [--once] [--accept] [--jobs N] [--interval DURATION]
+--        [--generation LINK] [--exclude PATH]... [--textfile-dir DIR]
+--        [--report FILE] ROOT...
+--
+-- Every ROOT (a directory or a file) is watched, with everything under it on
+-- the same filesystem, except the `--exclude`d paths and what is under
+-- them. `--generation` names a link (/run/current-system) whose target is
+-- recorded in the baseline: when it changes, the system was switched, and a
+-- new baseline is taken. `--accept` takes a new baseline now, whatever the
+-- old one says. `--once` runs one pass and exits: 0 when nothing differs
+-- from the baseline, 1 when something does or the baseline is not trusted.
+-- Without it vfim is a daemon that reruns the pass every `--interval`
+-- (default an hour; `s`, `m`, `h`, `d` and `w` suffixes, or bare seconds).
+
+export const USAGE : &str = "usage: vfim --state-dir DIR [--once] [--accept] [--jobs N] [--interval DURATION] [--generation LINK] [--exclude PATH]... [--textfile-dir DIR] [--report FILE] ROOT..."
+
+export const HOUR : u64 = 3600
+
+export data Options
+  { export once bool
+  , export accept bool
+  , export jobs usize
+  , export interval u64
+  , export state_dir String
+  , export generation Option<String>
+  , export excludes Vec<String>
+  , export textfile_dir Option<String>
+  , export report Option<String>
+  , export roots Vec<String>
+  }
+  deriving (Clone, Debug, PartialEq)
+
+-- Half the CPUs, at least one.
+export default_jobs : usize -> usize
+default_jobs cpus = (cpus / 2).max 1
+
+defaults : usize -> Options
+defaults cpus = Options { once = false, accept = false, jobs = default_jobs cpus, interval = HOUR, state_dir = String::new (), generation = None, excludes = Vec::new (), textfile_dir = None, report = None, roots = Vec::new () }
+
+-- A duration in seconds: bare seconds, or a number with s/m/h/d/w.
+export parse_interval : &str -> Option<u64>
+parse_interval s =
+  (digits, unit) = case s.char_indices () |> .find (\ic -> !(ic.1.is_ascii_digit ())) of
+    Some (i, _) -> s.split_at i
+    None -> (s, "")
+  n = (digits.parse () : Result<u64, std::num::ParseIntError>) |> .ok
+  scale = case unit of
+    "" -> Some 1
+    "s" -> Some 1
+    "m" -> Some 60
+    "h" -> Some HOUR
+    "d" -> Some 86400
+    "w" -> Some 604800
+    _ -> None
+  n |> .zip scale |> .and_then (\p -> p.0.checked_mul p.1) |> .filter (\secs -> *secs > 0)
+
+value : Option<&String> -> &str -> Result<String, String>
+value v flag =
+  case v of
+    Some s -> Ok (s.clone ())
+    None -> Err "#{flag} needs a value"
+
+without_trailing_slash : &str -> String
+without_trailing_slash p =
+  if p.len () > 1
+    p.trim_end_matches '/' |> .to_string
+  else
+    p.to_string ()
+
+-- A path vfim compares by prefix: absolute, without a trailing slash.
+absolute : String -> &str -> Result<String, String>
+absolute p what =
+  trimmed = without_trailing_slash (&p)
+  if trimmed.starts_with '/'
+    Ok trimmed
+  else
+    Err "#{what}: not an absolute path: #{p}"
+
+-- The options in `args` (argv without the program name), on a machine with
+-- `cpus` CPUs.
+export parse_args : &[String] -> usize -> Result<Options, String>
+parse_args args cpus =
+  mut o = defaults cpus
+  mut it = args.iter ()
+  while it.next () is Some a
+    case a.as_str () of
+      "--once" ->
+        o.once := true
+      "--accept" ->
+        o.accept := true
+      "--jobs" ->
+        v = (value (it.next ()) "--jobs")?
+        n = (v.parse () : Result<usize, std::num::ParseIntError>) |> .ok |> .filter (\n -> *n > 0)
+        o.jobs := (n.ok_or ("--jobs: not a positive number: #{v}"))?
+      "--interval" ->
+        v = (value (it.next ()) "--interval")?
+        o.interval := (parse_interval (&v) |> .ok_or ("--interval: not a duration: #{v}"))?
+      "--state-dir" ->
+        o.state_dir := (value (it.next ()) "--state-dir")?
+      "--generation" ->
+        o.generation := Some ((value (it.next ()) "--generation")?)
+      "--exclude" ->
+        v = (value (it.next ()) "--exclude")?
+        o.excludes.push ((absolute v "--exclude")?)
+      "--textfile-dir" ->
+        o.textfile_dir := Some ((value (it.next ()) "--textfile-dir")?)
+      "--report" ->
+        o.report := Some ((value (it.next ()) "--report")?)
+      other ->
+        if other.starts_with "--"
+          return Err "unknown argument: #{other}"
+        o.roots.push ((absolute (other.to_string ()) "root")?)
+  if o.state_dir.is_empty ()
+    return Err (.to_string "--state-dir is required")
+  if o.roots.is_empty ()
+    return Err (.to_string "no root to watch")
+  Ok o
+
+#[cfg(test)]
+args : &[&str] -> Vec<String>
+args xs = xs.iter () |> .map (\s -> s.to_string ()) |> .collect
+
+test "a state directory and a root is an hourly daemon"
+  o = parse_args (&args (&["--state-dir", "/var/lib/vfim", "/etc"])) 8 |> .expect "options"
+  assert_eq! \-> (o.once, o.accept, o.jobs, o.interval) \-> (false, false, 4, HOUR)
+  assert_eq! \-> o.roots \-> .to_vec ([.to_string "/etc"])
+
+test "every option is read"
+  o = parse_args (&args (&["--once", "--accept", "--jobs", "3", "--interval", "5m", "--state-dir", "/s", "--generation", "/run/current-system", "--exclude", "/etc/resolv.conf", "--exclude", "/boot/loader/", "--textfile-dir", "/t", "--report", "/t/vfim.json", "/etc", "/boot/"])) 8 |> .expect "options"
+  want = Options { once = true, accept = true, jobs = 3, interval = 300, state_dir = .to_string "/s", generation = Some (.to_string "/run/current-system"), excludes = .to_vec ([.to_string "/etc/resolv.conf", .to_string "/boot/loader"]), textfile_dir = Some (.to_string "/t"), report = Some (.to_string "/t/vfim.json"), roots = .to_vec ([.to_string "/etc", .to_string "/boot"]) }
+  assert_eq! \-> o \-> want
+
+test "bad arguments are refused with the reason"
+  assert_eq! \-> parse_args (&args (&["/etc"])) 4 \-> Err (.to_string "--state-dir is required")
+  assert_eq! \-> parse_args (&args (&["--state-dir", "/s"])) 4 \-> Err (.to_string "no root to watch")
+  assert_eq! \-> parse_args (&args (&["--state-dir", "/s", "etc"])) 4 \-> Err (.to_string "root: not an absolute path: etc")
+  assert_eq! \-> parse_args (&args (&["--state-dir", "/s", "--verbose", "/etc"])) 4 \-> Err (.to_string "unknown argument: --verbose")
+  assert_eq! \-> parse_args (&args (&["--state-dir", "/s", "--interval", "0", "/etc"])) 4 \-> Err (.to_string "--interval: not a duration: 0")
+
+test "intervals take a unit, or are seconds"
+  assert_eq! \-> parse_interval "1h" \-> Some HOUR
+  assert_eq! \-> parse_interval "90" \-> Some 90
+  assert_eq! \-> parse_interval "1y" \-> None

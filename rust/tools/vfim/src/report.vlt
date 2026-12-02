@@ -1,0 +1,157 @@
+-- What a pass reports: a JSON document (every changed, added and removed
+-- path) and node_exporter textfile metrics (the counts), which Prometheus
+-- turns into the VfimBaselineChanged and VfimBaselineUntrusted alerts
+-- (features/monitoring/prometheus). Rendering is pure; `publish` is the one
+-- write, and it is atomic: the text goes to a temporary file in the same
+-- directory, is synced, and is renamed over the old file, so the textfile
+-- collector never reads half a file.
+--
+-- Neither carries a hash: the report is world-readable, and some watched
+-- files are secrets (ssh host keys, /etc/shadow). It names the path and
+-- what differs.
+
+import std::fs
+import std::io::Write
+import std::path::{Path, PathBuf}
+import crate::baseline::quote
+import crate::check::{Change, Settled, count}
+
+-- The metrics file node_exporter's textfile collector reads (`*.prom`).
+export const METRICS_FILE : &str = "vfim.prom"
+
+-- A finished pass: when it ended (Unix seconds), how long it took, the
+-- generation it saw, how many paths it observed and could not read, and
+-- what it settled on.
+export data Pass
+  { export finished u64
+  , export duration f64
+  , export generation String
+  , export files u64
+  , export unreadable u64
+  , export settled Settled
+  }
+  deriving (Clone, Debug, PartialEq)
+
+change_json : &Change -> String
+change_json c = "{\"path\":#{quote (&c.path)},\"what\":#{quote (&c.what)}}"
+
+joined : Vec<String> -> String
+joined items =
+  inner = items.join ","
+  "[#{inner}]"
+
+problem_json : &Option<String> -> String
+problem_json p =
+  case p of
+    Some why -> quote why
+    None -> .to_string "null"
+
+-- The report: one line of JSON.
+export json : &Pass -> String
+json p =
+  s = &p.settled
+  f = &s.findings
+  changed = joined (f.changed.iter () |> .map change_json |> .collect)
+  added = joined (f.added.iter () |> .map (\x -> quote x) |> .collect)
+  removed = joined (f.removed.iter () |> .map (\x -> quote x) |> .collect)
+  "{\"status\":#{quote (&s.status)},\"finished\":#{p.finished},\"duration_seconds\":#{p.duration:.3},\"generation\":#{quote (&p.generation)},\"baseline_created\":#{s.baseline_created},\"baseline_trusted\":#{s.trusted},\"baseline_problem\":#{problem_json (&s.problem)},\"files_total\":#{p.files},\"files_unreadable\":#{p.unreadable},\"changed\":#{changed},\"added\":#{added},\"removed\":#{removed}}"
+
+gauge : &str -> &str -> String -> String
+gauge name help value = "# HELP #{name} #{help}\n# TYPE #{name} gauge\n#{name} #{value}\n"
+
+flag : bool -> String
+flag b =
+  if b
+    .to_string "1"
+  else
+    .to_string "0"
+
+-- The textfile metrics, in the Prometheus text exposition format.
+export metrics : &Pass -> String
+metrics p =
+  s = &p.settled
+  f = &s.findings
+  .concat ([gauge "vfim_files_total" "Paths observed by the last vfim pass." (p.files.to_string ()), gauge "vfim_files_changed" "Paths whose kind, content, mode or owner differs from the baseline." (f.changed.len ().to_string ()), gauge "vfim_files_added" "Paths that are not in the baseline." (f.added.len ().to_string ()), gauge "vfim_files_removed" "Baseline paths that are gone." (f.removed.len ().to_string ()), gauge "vfim_files_unreadable" "Paths vfim could not read in full." (p.unreadable.to_string ()), gauge "vfim_baseline_trusted" "1 when the baseline's signature verifies, 0 when it does not." (flag s.trusted), gauge "vfim_baseline_timestamp_seconds" "Unix time the baseline in use was taken." (s.baseline_created.to_string ()), gauge "vfim_last_run_timestamp_seconds" "Unix time the last vfim pass finished." (p.finished.to_string ()), gauge "vfim_duration_seconds" "Wall time of the last vfim pass." ("#{p.duration:.3}")])
+
+-- How many paths need an operator: changed, added or removed, or an
+-- untrusted baseline (counted as one).
+export faults : &Pass -> usize
+faults p =
+  count (&p.settled.findings) + usize::from (!p.settled.trusted)
+
+-- Replace `file` with `text`, atomically.
+export write_atomic : &Path -> &str -> std::io::Result<()>
+write_atomic file text =
+  dir = file.parent () |> .unwrap_or (Path::new ".")
+  name = file.file_name () |> .map (\n -> n.to_string_lossy () |> .into_owned) |> .unwrap_or_default
+  tmp = dir.join (".#{name}.tmp")
+  mut out = (fs::File::create (&tmp))?
+  (out.write_all (text.as_bytes ()))?
+  (out.sync_all ())?
+  fs::rename (&tmp) file
+
+-- Where a pass's metrics go in a textfile directory.
+export metrics_path : &str -> PathBuf
+metrics_path dir = Path::new dir |> .join METRICS_FILE
+
+-- Publish a pass: the metrics into the textfile directory and the JSON
+-- report into its file, when either was asked for.
+export publish : &Pass -> Option<String> -> Option<String> -> Result<(), String>
+publish p textfile_dir report_file =
+  if textfile_dir is Some dir
+    target = metrics_path (&dir)
+    (write_atomic (&target) (&metrics p) |> .map_err (\e -> "writing #{target.display ()}: #{e}"))?
+  if report_file is Some file
+    (write_atomic (Path::new (&file)) (&"#{json p}\n") |> .map_err (\e -> "writing #{file}: #{e}"))?
+  Ok ()
+
+#[cfg(test)]
+sample : Pass
+sample =
+  mut f = crate::check::Findings::default ()
+  f.changed := .to_vec ([Change { path = .to_string "/etc/a\"b", what = .to_string "content" }])
+  f.added := .to_vec ([.to_string "/etc/new"])
+  settled = Settled { status = .to_string "checked", findings = f, trusted = true, problem = None, baseline_created = 1699999000, write = None }
+  Pass { finished = 1700000000, duration = 0.25, generation = .to_string "/nix/store/g", files = 300, unreadable = 2, settled }
+
+test "the metrics carry every gauge, one sample each"
+  m = metrics (&sample ())
+  assert! \-> m.contains "\nvfim_files_total 300\n"
+  assert! \-> m.contains "\nvfim_files_changed 1\n"
+  assert! \-> m.contains "\nvfim_files_added 1\n"
+  assert! \-> m.contains "\nvfim_files_removed 0\n"
+  assert! \-> m.contains "\nvfim_files_unreadable 2\n"
+  assert! \-> m.contains "\nvfim_baseline_trusted 1\n"
+  assert! \-> m.contains "\nvfim_baseline_timestamp_seconds 1699999000\n"
+  assert! \-> m.contains "\nvfim_last_run_timestamp_seconds 1700000000\n"
+  assert_eq! \-> m.matches "# TYPE " |> .count \-> 9
+
+test "the report is JSON, names the paths and carries no hash"
+  text = json (&sample ())
+  parsed = serde_json::from_str (&text) : Result<serde_json::Value, serde_json::Error>
+  v = parsed |> .expect "valid JSON"
+  assert_eq! \-> v["status"] \-> "checked"
+  assert_eq! \-> v["changed"][0]["path"] \-> "/etc/a\"b"
+  assert_eq! \-> v["added"][0] \-> "/etc/new"
+  assert_eq! \-> v["baseline_problem"] \-> serde_json::Value::Null
+  assert! \-> !(text.contains "sha256")
+
+test "an untrusted baseline is a fault of its own"
+  mut p = sample ()
+  assert_eq! \-> faults (&p) \-> 2
+  p.settled.trusted := false
+  assert_eq! \-> faults (&p) \-> 3
+  assert! \-> metrics (&p) |> .contains "\nvfim_baseline_trusted 0\n"
+
+test "publishing replaces the files whole and leaves no temporary behind"
+  dir = std::env::temp_dir () |> .join (format! \-> "vfim-publish-#{std::process::id ()}")
+  fs::create_dir_all (&dir) |> .expect "a temp dir"
+  d = dir.to_string_lossy () |> .into_owned
+  report = dir.join "vfim.json" |> .to_string_lossy |> .into_owned
+  fs::write (metrics_path (&d)) "stale" |> .expect "an old file"
+  assert_eq! \-> publish (&sample ()) (Some (d.clone ())) (Some (report.clone ())) \-> Ok ()
+  written = fs::read_to_string (metrics_path (&d)) |> .expect "the metrics"
+  assert_eq! \-> written \-> metrics (&sample ())
+  names = fs::read_dir (&dir) |> .expect "the dir" |> .filter_map (\e -> e.ok ()) |> .map (\e -> e.file_name ().to_string_lossy ().into_owned ()) |> .collect : Vec<String>
+  assert! \-> names.iter () |> .all (\n -> !(n.ends_with ".tmp"))
+  fs::remove_dir_all (&dir) |> .expect "cleanup"
