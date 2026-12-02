@@ -43,6 +43,13 @@ in
     };
     vwebbrowserUassetsLocked =
       assay.eq [lock.nodes.vwebbrowser-uassets.locked.owner lock.nodes.vwebbrowser-uassets.locked.repo (lock.nodes.vwebbrowser-uassets.locked.narHash != "")] ["uBlockOrigin" "uAssets" true];
+    # EasyList and EasyPrivacy (#708): the same, on the lists' published branch.
+    hasVwebbrowserEasylist = assay.eq inputs.vwebbrowser-easylist {
+      url = "github:easylist/easylist/gh-pages";
+      flake = false;
+    };
+    vwebbrowserEasylistLocked =
+      assay.eq [lock.nodes.vwebbrowser-easylist.locked.owner lock.nodes.vwebbrowser-easylist.locked.repo lock.nodes.vwebbrowser-easylist.original.ref (lock.nodes.vwebbrowser-easylist.locked.narHash != "")] ["easylist" "easylist" "gh-pages" true];
     # The fleet's own Rust tools come from the checkout, as plain sources. oomkiller is the
     # last one still on a path: input; the rest (nixos-update-notifier since GH-207) are
     # callPackage'd with a lib.fileset source.

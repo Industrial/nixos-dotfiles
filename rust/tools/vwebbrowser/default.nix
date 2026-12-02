@@ -18,7 +18,6 @@
   glib-networking,
   libsoup_3,
   gst_all_1,
-  fetchurl,
   fetchFromGitHub,
   runCommand,
   nodejs,
@@ -31,21 +30,27 @@
   # or a dictionary in ~/.config/enchant/hunspell; spell_languages picks.
   spellDictionaries ? [hunspellDicts.en_US],
 }: let
-  # Ad and tracker blocking (src/blocker.vlt): EasyList and EasyPrivacy,
-  # pinned to one commit of the lists' published branch, converted to WebKit
-  # content-blocker JSON at build time. Nothing is fetched at run time. To
-  # update: a newer gh-pages commit of easylist/easylist, and its hashes.
-  listsRev = "17264acfa8ccd8161b9653ec529da59db6c7ad81"; # 2026-11-28, version 202611281841
-  filterList = name: hash:
-    fetchurl {
-      name = "${name}-${builtins.substring 0 8 listsRev}.txt";
-      url = "https://raw.githubusercontent.com/easylist/easylist/${listsRev}/${name}.txt";
-      inherit hash;
+  # The filter lists' pins are root flake inputs, read from flake.lock (a
+  # commit and its NAR hash) rather than through `inputs`, so the package
+  # builds the same from the flake or on its own, and vbump's weekly
+  # per-input PR (.github/workflows/vbump.yml) keeps each fresh, built and
+  # gated by CI like every other input. Bump by hand:
+  # `nix flake update vwebbrowser-easylist` (or `vwebbrowser-uassets`).
+  lockedInput = input: let
+    lock = builtins.fromJSON (builtins.readFile ../../../flake.lock);
+    inherit (lock.nodes.${lock.nodes.root.inputs.${input}}) locked;
+  in
+    fetchFromGitHub {
+      inherit (locked) owner repo rev;
+      hash = locked.narHash;
     };
-  filterLists = {
-    easylist = filterList "easylist" "sha256-GUNKBAkN8TbtgUvoqyyy/wsrSynqlmeOvDhzi4qLSy4=";
-    easyprivacy = filterList "easyprivacy" "sha256-Bo9x6sNCSisGN6stFM2mLkHCw8DCPZbXGCq6NwWhxPA=";
-  };
+
+  # Ad and tracker blocking (src/blocker.vlt): EasyList and EasyPrivacy from
+  # the lists' published branch (gh-pages of easylist/easylist) at the
+  # `vwebbrowser-easylist` input's commit (#708), converted to WebKit
+  # content-blocker JSON at build time. Nothing is fetched at run time.
+  easylist = lockedInput "vwebbrowser-easylist";
+  filterLists = lib.genAttrs ["easylist" "easyprivacy"] (name: "${easylist}/${name}.txt");
 
   # uBlock Origin's own lists (#565): "uBlock filters", its quick fixes,
   # unbreak and privacy lists, from the uAssets repository at one commit.
@@ -57,19 +62,8 @@
   # They are uBlock Origin's trusted lists, and only they may call its
   # trusted scriptlets (cosmetic.vlt: filters/cosmetic/trusted). uAssets is
   # GPL-3.0, like this crate. Nothing is fetched at run time.
-  #
-  # The pin is the root flake's `vwebbrowser-uassets` input, read from
-  # flake.lock (a commit and its NAR hash), so vbump's weekly per-input PR
-  # (.github/workflows/vbump.yml) keeps it fresh, built and gated by CI like
-  # every other input. Bump by hand: `nix flake update vwebbrowser-uassets`.
-  uassetsLock = let
-    lock = builtins.fromJSON (builtins.readFile ../../../flake.lock);
-  in
-    lock.nodes.${lock.nodes.root.inputs.vwebbrowser-uassets}.locked;
-  uassets = fetchFromGitHub {
-    inherit (uassetsLock) owner repo rev;
-    hash = uassetsLock.narHash;
-  };
+  # The pin is the root flake's `vwebbrowser-uassets` input (`lockedInput`).
+  uassets = lockedInput "vwebbrowser-uassets";
   uassetsNames = ["filters" "quick-fixes" "unbreak" "privacy"];
   # The four lists, `!#include`s expanded (uassets-lists.sh, shared with the
   # Flatpak manifest).
@@ -177,7 +171,7 @@ in
       gappsWrapperArgs+=(--suffix XDG_DATA_DIRS : ${lib.makeSearchPath "share" spellDictionaries})
     '';
 
-    passthru = {inherit filterLists uassets uassetsLists trustedLists ublock scriptletResources spellDictionaries readability;};
+    passthru = {inherit easylist filterLists uassets uassetsLists trustedLists ublock scriptletResources spellDictionaries readability;};
 
     meta = {
       description = "A minimal WebKitGTK browser on Voltaic + id_effect";

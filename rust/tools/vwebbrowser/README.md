@@ -436,8 +436,8 @@ uAssets repository) as WebKit content
 filters. EasyList has next to nothing for YouTube, whose ads come from its
 own servers: uBlock Origin's lists remove them from the player response
 with scriptlets (`set`, `json-prune-fetch-response`, `trusted-*`). The lists
-are pinned (`default.nix`, and for uAssets the root flake's
-`vwebbrowser-uassets` input in `flake.lock`) and converted to WebKit's
+are pinned (the root flake's `vwebbrowser-easylist` and
+`vwebbrowser-uassets` inputs in `flake.lock`) and converted to WebKit's
 content-blocker JSON at build time by `vwebbrowser-filtergen` (Brave's
 `adblock` engine), into `share/vwebbrowser/filters/`. Nothing is fetched at
 run time. Network rules and cosmetic rules (element hiding) are converted.
@@ -492,16 +492,22 @@ when it is unset.
 ### Keeping the lists fresh
 
 YouTube changes its countermeasures every few weeks, and uBlock Origin's
-lists follow within days, so a pin goes stale quickly. The uAssets pin is the
-root flake's `vwebbrowser-uassets` input (tracking uAssets' master), which
-`default.nix` reads from `flake.lock`. vbump (`.github/workflows/vbump.yml`,
-Mondays) opens one pull request per input, so this input gets its own: the
-new commit and NAR hash, every host dry-built against it, merged by itself
-once CI is green and deployed by the next switch. By hand:
-`nix flake update vwebbrowser-uassets`. Nothing is fetched at run time. The
-Flatpak manifest mirrors the pin as a tarball and its sha256; it moves at
-each release (see [Flatpak](#flatpak)). EasyList and EasyPrivacy are still
-bumped by hand (`listsRev` in `default.nix`).
+lists follow within days, so a pin goes stale quickly. Every list is pinned
+by a root flake input that `default.nix` reads from `flake.lock` (its commit
+and NAR hash):
+
+- `vwebbrowser-uassets`: uBlock Origin's lists, tracking uAssets' master;
+- `vwebbrowser-easylist`: EasyList and EasyPrivacy, tracking the
+  `gh-pages` branch of easylist/easylist, where the built lists are
+  published (#708; about 2 MB as a tarball).
+
+vbump (`.github/workflows/vbump.yml`, Mondays) opens one pull request per
+input, so each gets its own: the new commit and NAR hash, every host
+dry-built against it, merged by itself once CI is green and deployed by the
+next switch. By hand: `nix flake update vwebbrowser-easylist` (or
+`vwebbrowser-uassets`). Nothing is fetched at run time. The Flatpak manifest
+mirrors both pins as tarballs and their sha256; they move at each release
+(see [Flatpak](#flatpak)).
 
 ## Downloads
 
@@ -950,8 +956,8 @@ Outside NixOS, vwebbrowser installs as the Flatpak
   all named after the app id.
 
 Every source is pinned and checksummed: the crates, EasyList and EasyPrivacy
-at `default.nix`'s `listsRev` (same hashes), uBlock Origin's uAssets at
-`flake.lock`'s `vwebbrowser-uassets` rev (its tarball's sha256), and uBlock
+at `flake.lock`'s `vwebbrowser-easylist` rev and uBlock Origin's uAssets at
+its `vwebbrowser-uassets` rev (each tarball's sha256), and uBlock
 Origin's release
 tarball at `default.nix`'s tag. flatpak-builder builds without network, the
 lists are converted at build time exactly as `default.nix` does, and nothing
@@ -966,8 +972,8 @@ flatpak run io.github.Industrial.vwebbrowser https://example.org
 
 When `Cargo.lock` changes, regenerate the crate sources:
 `python3 flatpak-cargo-generator.py Cargo.lock -o flatpak/cargo-sources.json`.
-When `listsRev` or the uBlock Origin tag changes in `default.nix`, or at a
-release after vbump moved `vwebbrowser-uassets`, change the
+When the uBlock Origin tag changes in `default.nix`, or at a release after
+vbump moved `vwebbrowser-easylist` or `vwebbrowser-uassets`, change the
 same URL and sha256 in the manifest.
 
 ### Sandbox permissions
