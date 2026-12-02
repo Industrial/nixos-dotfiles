@@ -1,0 +1,485 @@
+-- Clear browsing data (#636): `vwb:clear` is a form (a time range and the
+-- kinds of data), Ctrl+Shift+Delete opens it (keymap Action::ClearData, and
+-- so the palette), and vwb:history and vwb:settings link to it. Its GET form
+-- goes to vwb-action:clear/clear through the internal-page gate.
+--
+--   range     the last hour, today (since local midnight), the last 7 days
+--             or everything; `since_of` is where it starts (Unix seconds,
+--             0 for everything), from the store's clock (CLOCK_SQL: now and
+--             the start of today in local time)
+--   history   the `visits` rows from then on (HISTORY_SQL)
+--   downloads the `downloads` rows from then on that are not running
+--             (DOWNLOADS_SQL; the files stay), and their rows in the Book
+--   perms     the remembered permissions of the sites whose settings
+--             changed from then on (PERMISSIONS_SQL; the site's other
+--             settings stay)
+--   cookies   cookies and site data (storage, service workers, HSTS, ...);
+--             the cookies themselves for all time, whatever the range
+--             (WebKitGTK's soup backend cannot delete them by age)
+--   cache     the memory and disk caches; these two are WebKit's: the edge
+--             clears them on EVERY network session (Default, each
+--             container's, the private one when open), for `span_of` seconds
+--             back (0: all of it)
+--
+-- Bookmarks, settings, the saved session (pinned tabs included) and the open
+-- tabs are never touched; the tabs keep working. Afterwards the tab shows the
+-- form again with what was cleared (`result_address`: the range and kinds
+-- are in the address, so no text from anywhere is echoed).
+
+
+import id_effect::{Effect, HNil, effect, fail, succeed, suspend}
+import id_effect_sql::{SqlRow, SqlValue}
+import crate::pages::{Action, Html, el, join, link, text, void}
+import crate::state::{State, StateEnv, StateError}
+
+-- The page's name (vwb:clear) and its form's verb.
+export const PAGE : &str = "clear"
+export const VERB : &str = "clear"
+
+-- Where a form with no kind ticked goes.
+export const NOTHING_ADDRESS : &str = "vwb:clear?nothing=1"
+
+-- The store's clock: now and the start of today (local time), Unix seconds.
+export const CLOCK_SQL : &str = "SELECT CAST(strftime('%s', 'now') AS INTEGER) AS now, CAST(strftime('%s', 'now', 'localtime', 'start of day', 'utc') AS INTEGER) AS midnight"
+
+-- The visits from ?1 (Unix seconds) on.
+export const HISTORY_SQL : &str = "DELETE FROM visits WHERE visited_at >= strftime('%Y-%m-%dT%H:%M:%fZ', ?1, 'unixepoch')"
+
+-- The finished, failed and cancelled downloads started from ?1 on.
+export const DOWNLOADS_SQL : &str = "DELETE FROM downloads WHERE status <> 'active' AND started_at >= strftime('%Y-%m-%dT%H:%M:%fZ', ?1, 'unixepoch') RETURNING id"
+
+-- The remembered permissions of the sites whose settings changed from ?1 on.
+export const PERMISSIONS_SQL : &str = "UPDATE site_settings SET json = json_set(json, '$.permissions', json_object()) WHERE updated_at >= strftime('%Y-%m-%dT%H:%M:%fZ', ?1, 'unixepoch') AND json_extract(json, '$.permissions') IS NOT NULL"
+
+rust """
+  /// How far back a clear reaches.
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  pub enum Range {
+      Hour,
+      Today,
+      Week,
+      All,
+  }
+
+  /// The ranges in the form's order (the first is the default).
+  pub const RANGES: [Range; 4] = [Range::Hour, Range::Today, Range::Week, Range::All];
+
+  /// A range's word in the address (`range=`).
+  pub fn range_word(r: Range) -> &'static str {
+      match r {
+          Range::Hour => "hour",
+          Range::Today => "today",
+          Range::Week => "week",
+          Range::All => "all",
+      }
+  }
+
+  /// A range's words in the form.
+  pub fn range_label(r: Range) -> &'static str {
+      match r {
+          Range::Hour => "The last hour",
+          Range::Today => "Today",
+          Range::Week => "The last 7 days",
+          Range::All => "Everything",
+      }
+  }
+
+  fn range_phrase(r: Range) -> &'static str {
+      match r {
+          Range::Hour => "from the last hour",
+          Range::Today => "from today",
+          Range::Week => "from the last 7 days",
+          Range::All => "from all time",
+      }
+  }
+
+  /// The range a word names.
+  pub fn range_named(word: &str) -> Option<Range> {
+      RANGES.iter().copied().find(|r| range_word(*r) == word)
+  }
+
+  /// What a clear removes.
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+  pub struct Kinds {
+      pub history: bool,
+      pub cookies: bool,
+      pub cache: bool,
+      pub downloads: bool,
+      pub permissions: bool,
+  }
+
+  /// The form's boxes: name, label, in page order.
+  pub const KINDS: [(&str, &str); 5] = [
+      ("history", "Browsing history"),
+      ("cookies", "Cookies and site data (every container's, and the private windows')"),
+      ("cache", "Cached images and files"),
+      ("downloads", "The downloads list (the downloaded files stay)"),
+      ("permissions", "Remembered site permissions"),
+  ];
+
+  /// What the form ticks when its address names nothing.
+  pub const DEFAULT_KINDS: Kinds = Kinds { history: true, cookies: true, cache: true, downloads: false, permissions: false };
+
+  /// Whether `k` has the kind `name`.
+  pub fn has(k: &Kinds, name: &str) -> bool {
+      match name {
+          "history" => k.history,
+          "cookies" => k.cookies,
+          "cache" => k.cache,
+          "downloads" => k.downloads,
+          "permissions" => k.permissions,
+          _ => false,
+      }
+  }
+
+  fn with(k: Kinds, name: &str) -> Kinds {
+      match name {
+          "history" => Kinds { history: true, ..k },
+          "cookies" => Kinds { cookies: true, ..k },
+          "cache" => Kinds { cache: true, ..k },
+          "downloads" => Kinds { downloads: true, ..k },
+          "permissions" => Kinds { permissions: true, ..k },
+          _ => k,
+      }
+  }
+
+  /// Whether `k` clears anything.
+  pub fn any(k: &Kinds) -> bool {
+      KINDS.iter().any(|(n, _)| has(k, n))
+  }
+
+  /// The kinds `arg` (a query argument's value by name) ticks (`name=on`).
+  fn kinds_by(arg: impl Fn(&str) -> Option<String>) -> Kinds {
+      KINDS
+          .iter()
+          .filter(|(n, _)| arg(n).is_some_and(|v| v == "on"))
+          .fold(Kinds::default(), |k, (n, _)| with(k, n))
+  }
+
+  /// A submitted form: its range and kinds. None when it names no known
+  /// range or ticks nothing.
+  pub fn choice_of(action: &Action) -> Option<(Range, Kinds)> {
+      let range = range_named(action.args.get("range")?)?;
+      let kinds = kinds_by(|n| action.args.get(n).cloned());
+      any(&kinds).then_some((range, kinds))
+  }
+
+  /// Where `range` starts, in Unix seconds, given now and the start of
+  /// today (local time); 0 for everything.
+  pub fn since_of(range: Range, now: i64, midnight: i64) -> i64 {
+      match range {
+          Range::Hour => now - 3600,
+          Range::Today => midnight.min(now),
+          Range::Week => now - 7 * 86400,
+          Range::All => 0,
+      }
+  }
+
+  /// WebKit's timespan for `range` in seconds back from now: at least one
+  /// second; 0 (everything) for Range::All.
+  pub fn span_of(range: Range, since: i64, now: i64) -> u64 {
+      match range {
+          Range::All => 0,
+          _ => u64::try_from(now - since).unwrap_or(0).max(1),
+      }
+  }
+
+  fn phrase(name: &str) -> &'static str {
+      match name {
+          "history" => "browsing history",
+          "cookies" => "cookies and site data",
+          "cache" => "cached images and files",
+          "downloads" => "the downloads list",
+          "permissions" => "remembered site permissions",
+          _ => "",
+      }
+  }
+
+  /// "a", "a and b", "a, b and c".
+  fn listed(words: &[&str]) -> String {
+      match words {
+          [] => String::new(),
+          [one] => one.to_string(),
+          [rest @ .., last] => [rest.join(", ").as_str(), " and ", last].concat(),
+      }
+  }
+
+  /// What a clear did, in words.
+  pub fn note(range: Range, k: &Kinds) -> String {
+      let words: Vec<&str> = KINDS.iter().filter(|(n, _)| has(k, n)).map(|(n, _)| phrase(n)).collect();
+      ["Cleared ", listed(&words).as_str(), " ", range_phrase(range), "."].concat()
+  }
+
+  fn query_of(range: Range, k: &Kinds) -> String {
+      let mut parts = vec![["range=", range_word(range)].concat()];
+      parts.extend(KINDS.iter().filter(|(n, _)| has(k, n)).map(|(n, _)| [*n, "=on"].concat()));
+      parts.join("&")
+  }
+
+  /// The page after a clear: the same choices, and what was cleared
+  /// (`failed`: WebKit's part did not finish).
+  pub fn result_address(range: Range, k: &Kinds, failed: bool) -> String {
+      let tail = if failed { "&failed=1" } else { "" };
+      ["vwb:clear?done=1&", query_of(range, k).as_str(), tail].concat()
+  }
+
+  /// The address of the form with these choices ticked.
+  pub fn address_of(range: Range, k: &Kinds) -> String {
+      ["vwb:clear?", query_of(range, k).as_str()].concat()
+  }
+
+  fn attr(name: &'static str, value: &str) -> (&'static str, String) {
+      (name, value.to_string())
+  }
+
+  fn div(class: &str, children: Vec<Html>) -> Html {
+      el("div", vec![attr("class", class)], children)
+  }
+
+  fn option(r: Range, chosen: Range) -> Html {
+      let mut attrs = vec![attr("value", range_word(r))];
+      if r == chosen {
+          attrs.push(attr("selected", "selected"));
+      }
+      el("option", attrs, vec![text(range_label(r))])
+  }
+
+  fn tick(name: &'static str, label: &str, on: bool) -> Html {
+      let id = ["clear-", name].concat();
+      let mut attrs = vec![attr("type", "checkbox"), attr("name", name), attr("value", "on"), attr("id", &id)];
+      if on {
+          attrs.push(attr("checked", "checked"));
+      }
+      div("field", vec![void("input", attrs), el("label", vec![attr("for", &id), attr("class", "tick")], vec![text(label)])])
+  }
+
+  /// The page's title: after a clear, whether it all went.
+  pub fn title_of(done: bool, failed: bool) -> &'static str {
+      match (done, failed) {
+          (true, false) => "Clear browsing data: cleared",
+          (true, true) => "Clear browsing data: not all cleared",
+          _ => "Clear browsing data",
+      }
+  }
+
+  /// vwb:clear for its address: the form with the address's choices (the
+  /// defaults when it names none), and the last clear's outcome after one.
+  pub fn page(uri: &str) -> String {
+      let arg = |n: &str| crate::pages::query_arg(uri, n);
+      let range = arg("range").and_then(|w| range_named(&w)).unwrap_or(Range::Hour);
+      let named = kinds_by(arg);
+      let kinds = if any(&named) { named } else { DEFAULT_KINDS };
+      let done = arg("done").is_some();
+      let failed = arg("failed").is_some();
+      let mut body = vec![el("h1", Vec::new(), vec![text("Clear browsing data")])];
+      if done && failed {
+          body.push(div("error", vec![text(&[note(range, &kinds).as_str(), " Not all of the cookies, site data or cache could be removed; the log says why."].concat())]));
+      } else if done {
+          body.push(div("notice", vec![text(&note(range, &kinds))]));
+      } else if arg("nothing").is_some() {
+          body.push(div("error", vec![text("Tick at least one kind of data to clear.")]));
+      }
+      let mut fields = vec![div(
+          "field",
+          vec![
+              el("label", vec![attr("for", "clear-range")], vec![text("Time range")]),
+              el("select", vec![attr("name", "range"), attr("id", "clear-range")], RANGES.iter().map(|r| option(*r, range)).collect()),
+          ],
+      )];
+      fields.extend(KINDS.iter().map(|(n, l)| tick(n, l, has(&kinds, n))));
+      fields.push(el("button", vec![attr("type", "submit"), attr("autofocus", "autofocus")], vec![text("Clear data")]));
+      let target = crate::pages::action_href(PAGE, VERB, Vec::new());
+      body.push(el("form", vec![attr("action", crate::pages::href_text(&target)), attr("method", "get"), attr("class", "settings")], fields));
+      body.push(div("meta", vec![text("Cookies go for all time whatever the range: WebKitGTK cannot remove them by age. Bookmarks, settings and the open tabs (pinned ones included) are never touched. The browser keeps no passwords.")]));
+      crate::pages::document(title_of(done, failed), join(body), None)
+  }
+
+  /// A link to vwb:clear, for the pages that offer it.
+  pub fn offered() -> Html {
+      div("meta", vec![link(text("Clear browsing data…"), crate::pages::page_href(PAGE))])
+  }
+
+  /// CLOCK_SQL's answer: (now, start of today).
+  pub fn clock_of(rows: &[SqlRow]) -> Result<(i64, i64), StateError> {
+      let row = rows.first().ok_or_else(|| StateError::Sql { detail: "the store's clock answered nothing".to_string() })?;
+      Ok((row.get("now")?, row.get("midnight")?))
+  }
+
+  /// The ids DOWNLOADS_SQL removed.
+  pub fn ids_of(rows: &[SqlRow]) -> Vec<u64> {
+      rows.iter()
+          .filter_map(|r| r.get::<i64>("id").ok())
+          .filter_map(|id| u64::try_from(id).ok())
+          .collect()
+  }
+"""
+
+-- The Effect face (the store's part; WebKit's is the edge's, tabs.vlt).
+
+lifted : given <A: Send + 'static> Result<A, StateError> -> Effect<A, StateError, HNil>
+lifted r = case r of
+  Ok a -> succeed a
+  Err e -> fail e
+
+-- Now and the start of today (local time), by the store's clock.
+export clock : given <E: From<StateError> + Send + 'static> Effect<(i64, i64), E, StateEnv>
+clock =
+  effect!
+    let st = ~State;
+    let rows = ~crate::state::client_of(&st).query(CLOCK_SQL, &[]).map_err(StateError::from);
+    ~suspend(move || lifted(clock_of(&rows)))
+
+-- The store's kinds of `kinds` from `since` on; the ids of the download
+-- rows that went (empty unless downloads are cleared).
+export removed : given <E: From<StateError> + Send + 'static> Kinds -> i64 -> Effect<Vec<u64>, E, StateEnv>
+removed kinds since =
+  effect!
+    ~executed_if::<E>(kinds.history, HISTORY_SQL, since);
+    ~executed_if::<E>(kinds.permissions, PERMISSIONS_SQL, since);
+    ~downloads_if::<E>(kinds.downloads, since)
+
+executed_if : given <E: From<StateError> + Send + 'static> bool -> &'static str -> i64 -> Effect<(), E, StateEnv>
+executed_if on sql since =
+  if on
+    executed sql since
+  else
+    succeed (())
+
+executed : given <E: From<StateError> + Send + 'static> &'static str -> i64 -> Effect<(), E, StateEnv>
+executed sql since =
+  effect!
+    let st = ~State;
+    ~crate::state::client_of(&st).execute(sql, &[SqlValue::I64(since)]).map_err(StateError::from);
+    ()
+
+downloads_if : given <E: From<StateError> + Send + 'static> bool -> i64 -> Effect<Vec<u64>, E, StateEnv>
+downloads_if on since =
+  if on
+    downloads_gone since
+  else
+    succeed (Vec::new ())
+
+downloads_gone : given <E: From<StateError> + Send + 'static> i64 -> Effect<Vec<u64>, E, StateEnv>
+downloads_gone since =
+  effect!
+    let st = ~State;
+    let rows = ~crate::state::client_of(&st).query(DOWNLOADS_SQL, &[SqlValue::I64(since)]).map_err(StateError::from);
+    ids_of(&rows)
+
+-- Tests (pure core; the service is tested through the app, app.vlt, and
+-- the SQL against SQLite below).
+
+#[cfg(test)]
+import id_effect::Exit
+
+#[cfg(test)]
+import id_effect_tokio::TokioRuntime
+
+#[cfg(test)]
+picked : &str -> Option<(Range, Kinds)>
+picked uri = crate::pages::action_of uri |> .and_then (\a -> choice_of (&a))
+
+test "each range starts where it says; everything is 0, and WebKit's span follows"
+  now = 1767272400
+  midnight = 1767225600
+  assert_eq! \-> since_of Range::Hour now midnight \-> now - 3600
+  assert_eq! \-> since_of Range::Today now midnight \-> midnight
+  assert_eq! \-> since_of Range::Week now midnight \-> now - 604800
+  assert_eq! \-> since_of Range::All now midnight \-> 0
+  assert_eq! \-> span_of Range::Hour (now - 3600) now \-> 3600
+  assert_eq! \-> span_of Range::Today midnight now \-> 46800
+  assert_eq! \-> span_of Range::Week (now - 604800) now \-> 604800
+  assert_eq! \-> span_of Range::All 0 now \-> 0
+  -- just after midnight, today still reaches back a second at least
+  assert_eq! \-> span_of Range::Today midnight midnight \-> 1
+
+test "a form names its range and kinds; no range or no kind is no clear"
+  assert_eq! \-> picked "vwb-action:clear/clear?range=hour&history=on&cookies=on&cache=on&downloads=on&permissions=on" \-> Some ((Range::Hour, Kinds { history = true, cookies = true, cache = true, downloads = true, permissions = true }))
+  assert_eq! \-> picked "vwb-action:clear/clear?range=week&cache=on" \-> Some ((Range::Week, Kinds { cache = true, ...Kinds::default () }))
+  assert_eq! \-> picked "vwb-action:clear/clear?range=all&history=on&bookmarks=on" \-> Some ((Range::All, Kinds { history = true, ...Kinds::default () }))
+  assert_eq! \-> picked "vwb-action:clear/clear?range=hour" \-> None
+  assert_eq! \-> picked "vwb-action:clear/clear?history=on" \-> None
+  assert_eq! \-> picked "vwb-action:clear/clear?range=year&history=on" \-> None
+  assert_eq! \-> picked "vwb-action:clear/clear?range=hour&history=yes" \-> None
+
+test "the page ticks the address's choices (else the defaults) and says what a clear did"
+  plain = page "vwb:clear"
+  assert! \-> plain.contains "<title>Clear browsing data</title>"
+  assert! \-> plain.contains "action=\"vwb-action:clear/clear\""
+  assert! \-> plain.contains "<option value=\"hour\" selected=\"selected\">"
+  assert! \-> plain.contains "name=\"history\" value=\"on\" id=\"clear-history\" checked=\"checked\""
+  assert! \-> plain.contains "name=\"downloads\" value=\"on\" id=\"clear-downloads\">"
+  assert! \-> plain.contains "autofocus"
+  all = Kinds { history = true, cookies = true, cache = true, downloads = true, permissions = true }
+  after = page (&(result_address Range::Week (&all) false))
+  assert! \-> after.contains "<title>Clear browsing data: cleared</title>"
+  assert! \-> after.contains "<option value=\"week\" selected=\"selected\">"
+  assert! \-> after.contains "name=\"downloads\" value=\"on\" id=\"clear-downloads\" checked=\"checked\""
+  assert! \-> after.contains "Cleared browsing history, cookies and site data, cached images and files, the downloads list and remembered site permissions from the last 7 days."
+  failed = page (&(result_address Range::Hour (&DEFAULT_KINDS) true))
+  assert! \-> failed.contains "<title>Clear browsing data: not all cleared</title>"
+  assert! \-> (page NOTHING_ADDRESS).contains "Tick at least one kind"
+  assert_eq! \-> address_of Range::All (&Kinds { cache = true, ...Kinds::default () }) \-> "vwb:clear?range=all&cache=on"
+  assert_eq! \-> note Range::Today (&Kinds { cookies = true, ...Kinds::default () }) \-> "Cleared cookies and site data from today."
+
+#[cfg(test)]
+data Left { gone Vec<u64>, urls Vec<String>, downloads Vec<u64>, sites Vec<String>, marks i64, clock (i64, i64) }
+
+#[cfg(test)]
+const SEED_SQL : &str = "INSERT INTO visits (url, title, visited_at) VALUES ('https://old.test/', 'old', '2026-01-01T00:00:00.000Z'), ('https://new.test/', 'new', '2026-06-01T00:00:00.000Z'); INSERT INTO downloads (id, uri, name, status, started_at) VALUES (1, 'https://a.test/x', 'x', 'done', '2026-01-01T00:00:00.000Z'), (2, 'https://a.test/y', 'y', 'done', '2026-06-01T00:00:00.000Z'), (3, 'https://a.test/z', 'z', 'active', '2026-06-01T00:00:00.000Z'); INSERT INTO bookmarks (url, title) VALUES ('https://new.test/', 'b')"
+
+rust """
+  /// A site's settings at `zoom`, with notifications allowed (tests).
+  #[cfg(test)]
+  fn remembered(zoom: f64) -> crate::state::SiteSettings {
+      let mut s = crate::state::SiteSettings::default();
+      s.zoom = zoom;
+      s.permissions.insert("notifications".to_string(), true);
+      s
+  }
+"""
+
+-- Seeded, then everything but WebKit's kinds cleared from 2026-03-01.
+#[cfg(test)]
+cleared_in_store : Effect<Left, StateError, StateEnv>
+cleared_in_store =
+  effect!
+    let st = ~State;
+    let client = crate::state::client_of(&st);
+    ~client.execute(SEED_SQL, &[]).map_err(StateError::from);
+    ~crate::state::put_site_settings::<StateError>("old.test".to_string(), remembered(1.5));
+    ~client.execute("UPDATE site_settings SET updated_at = '2026-01-01T00:00:00.000Z' WHERE host = 'old.test'", &[]).map_err(StateError::from);
+    ~crate::state::put_site_settings::<StateError>("new.test".to_string(), remembered(2.0));
+    ~client.execute("UPDATE site_settings SET updated_at = '2026-06-01T00:00:00.000Z' WHERE host = 'new.test'", &[]).map_err(StateError::from);
+    let everything = Kinds { history: true, downloads: true, permissions: true, ..Kinds::default() };
+    let gone = ~removed::<StateError>(everything, 1772323200);
+    let visits = ~client.query("SELECT url FROM visits ORDER BY url", &[]).map_err(StateError::from);
+    let rows = ~client.query("SELECT id FROM downloads ORDER BY id", &[]).map_err(StateError::from);
+    let sites = ~client.query("SELECT json FROM site_settings ORDER BY host", &[]).map_err(StateError::from);
+    let marks = ~client.query("SELECT count(*) AS n FROM bookmarks", &[]).map_err(StateError::from);
+    let clock = ~clock::<StateError>();
+    Left {
+        gone,
+        urls: visits.iter().filter_map(|r| r.get::<String>("url").ok()).collect(),
+        downloads: ids_of(&rows),
+        sites: sites.iter().filter_map(|r| r.get::<String>("json").ok()).collect(),
+        marks: marks[0].get::<i64>("n").unwrap_or(-1),
+        clock,
+    }
+
+-- The SQL against a real SQLite (migrated): rows before `since` stay,
+-- running downloads stay, bookmarks and a site's other settings stay.
+test "the store's part removes only what is in range: visits, finished downloads, permissions"
+  program = (cleared_in_store ()).provide_layer (crate::state::temp_file_layer ())
+  rt = TokioRuntime::new_current_thread () |> .expect "a tokio runtime"
+  got = case rt.block_on (rt.run program) of
+    Exit::Success f -> f
+    Exit::Failure cause -> panic! \-> "expected success, got #{cause:?}"
+  assert_eq! \-> got.gone \-> .to_vec ([2])
+  assert_eq! \-> got.urls \-> .to_vec ([.to_string "https://old.test/"])
+  assert_eq! \-> got.downloads \-> .to_vec ([1, 3])
+  assert! \-> got.sites[0].contains "\"zoom\":2.0" \-> "#{got.sites[0]}"
+  assert! \-> !(got.sites[0].contains "notifications") \-> "#{got.sites[0]}"
+  assert! \-> got.sites[1].contains "notifications" \-> "#{got.sites[1]}"
+  assert_eq! \-> got.marks \-> 1
+  assert! \-> got.clock.1 <= got.clock.0 && got.clock.0 - got.clock.1 <= 86400 \-> "#{got.clock:?}"

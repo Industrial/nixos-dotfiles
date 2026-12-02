@@ -161,7 +161,7 @@ page visits q =
     el "p" (.to_vec ([("class", .to_string "empty")])) (.to_vec ([text (empty_line q)]))
   else
     join (days visits)
-  crate::pages::document (&(title_of (visits.len ()) q)) (join (.to_vec ([heading, search_form q, listed]))) None
+  crate::pages::document (&(title_of (visits.len ()) q)) (join (.to_vec ([heading, search_form q, crate::cleardata::offered (), listed]))) None
 
 rust """
   /// A stored row as a Visit.

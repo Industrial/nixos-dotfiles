@@ -364,6 +364,128 @@ fn cleared_except(
     );
 }
 
+/// What Clear browsing data (#636) removes in WebKit: `cookies` is the
+/// cookies and every kind of site data (storage, databases, service
+/// workers, HSTS, ...), `cache` the memory and disk caches.
+pub(super) fn data_types(cookies: bool, cache: bool) -> WebsiteDataTypes {
+    let caches = WebsiteDataTypes::MEMORY_CACHE | WebsiteDataTypes::DISK_CACHE;
+    let mut types = WebsiteDataTypes::empty();
+    if cookies {
+        types |= WebsiteDataTypes::ALL - caches;
+    }
+    if cache {
+        types |= caches;
+    }
+    types
+}
+
+/// The clears ClearBrowsingData makes on each session: (types, seconds
+/// back, 0 for all time). WebKitGTK's soup backend cannot delete cookies
+/// "modified since" a time (it logs "not supported yet" and deletes
+/// none), so cookies always go for all time; everything else keeps `span`.
+pub(super) fn clear_plan(types: WebsiteDataTypes, span: u64) -> Vec<(WebsiteDataTypes, u64)> {
+    let cookies = types & WebsiteDataTypes::COOKIES;
+    let rest = types - WebsiteDataTypes::COOKIES;
+    if span == 0 || cookies.is_empty() {
+        return vec![(types, span)]
+            .into_iter()
+            .filter(|(t, _)| !t.is_empty())
+            .collect();
+    }
+    [(cookies, 0), (rest, span)]
+        .into_iter()
+        .filter(|(t, _)| !t.is_empty())
+        .collect()
+}
+
+/// ClearBrowsingData: `types` changed in the last `span` seconds (0: all
+/// of it; cookies always all, `clear_plan`) removed from every session;
+/// answered with one BrowsingDataCleared for `tab` (carrying `done`) once
+/// all have answered, with the first error.
+pub(super) fn clear_span(
+    shared: &Rc<Shared>,
+    sessions: Vec<NetworkSession>,
+    types: WebsiteDataTypes,
+    span: u64,
+    tab: TabId,
+    done: String,
+) {
+    struct Tally {
+        left: usize,
+        error: Option<String>,
+        done: String,
+    }
+    let managers: Vec<WebsiteDataManager> = sessions
+        .iter()
+        .filter_map(|s| s.website_data_manager())
+        .collect();
+    let plan = clear_plan(types, span);
+    if managers.is_empty() || plan.is_empty() {
+        shared.outbox.emit(UiEvent::BrowsingDataCleared {
+            tab,
+            done,
+            error: None,
+        });
+        return;
+    }
+    let tally = Rc::new(RefCell::new(Tally {
+        left: managers.len(),
+        error: None,
+        done,
+    }));
+    for manager in managers {
+        let (s, t) = (Rc::clone(shared), Rc::clone(&tally));
+        clear_steps(
+            manager,
+            plan.clone(),
+            None,
+            Box::new(move |error| {
+                let mut t = t.borrow_mut();
+                t.left -= 1;
+                if t.error.is_none() {
+                    t.error = error;
+                }
+                if t.left == 0 {
+                    s.outbox.emit(UiEvent::BrowsingDataCleared {
+                        tab,
+                        done: std::mem::take(&mut t.done),
+                        error: t.error.take(),
+                    });
+                }
+            }),
+        );
+    }
+}
+
+/// One session's clears, one after another (never two at once on a
+/// manager); `finished` with the first error once the last has answered.
+fn clear_steps(
+    manager: WebsiteDataManager,
+    mut steps: Vec<(WebsiteDataTypes, u64)>,
+    error: Option<String>,
+    finished: Box<dyn FnOnce(Option<String>)>,
+) {
+    if steps.is_empty() {
+        return finished(error);
+    }
+    let (types, span) = steps.remove(0);
+    let timespan =
+        glib::TimeSpan::from_seconds(i64::try_from(span).unwrap_or(i64::MAX / 1_000_000));
+    // WebKit calls back on this (the GTK) thread; the guard makes the
+    // closure Send as the binding asks.
+    let guard = glib::thread_guard::ThreadGuard::new((manager.clone(), steps, finished));
+    manager.clear(
+        types,
+        timespan,
+        None::<&gtk::gio::Cancellable>,
+        move |result| {
+            let (manager, steps, finished) = guard.into_inner();
+            let error = error.or_else(|| result.err().map(|e| e.to_string()));
+            clear_steps(manager, steps, error, finished)
+        },
+    );
+}
+
 type Removed = Box<dyn FnOnce(Result<(), glib::Error>)>;
 
 /// webkit_website_data_manager_remove, which webkit6 0.6 does not bind
@@ -425,6 +547,35 @@ fn remove(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_browsing_data_splits_cookies_and_site_data_from_the_caches() {
+        let caches = WebsiteDataTypes::MEMORY_CACHE | WebsiteDataTypes::DISK_CACHE;
+        assert_eq!(data_types(false, false), WebsiteDataTypes::empty());
+        assert_eq!(data_types(false, true), caches);
+        let site = data_types(true, false);
+        assert!(site.contains(WebsiteDataTypes::COOKIES | WebsiteDataTypes::LOCAL_STORAGE));
+        assert!(site.contains(
+            WebsiteDataTypes::INDEXEDDB_DATABASES | WebsiteDataTypes::SERVICE_WORKER_REGISTRATIONS
+        ));
+        assert!(!site.intersects(caches));
+        assert_eq!(data_types(true, true), WebsiteDataTypes::ALL);
+    }
+
+    #[test]
+    fn cookies_go_for_all_time_the_rest_keeps_its_range() {
+        let cookies = WebsiteDataTypes::COOKIES;
+        let site = data_types(true, false);
+        assert_eq!(
+            clear_plan(site, 3600),
+            vec![(cookies, 0), (site - cookies, 3600)]
+        );
+        assert_eq!(clear_plan(site, 0), vec![(site, 0)]);
+        let cache = data_types(false, true);
+        assert_eq!(clear_plan(cache, 3600), vec![(cache, 3600)]);
+        assert_eq!(clear_plan(cookies, 60), vec![(cookies, 0)]);
+        assert!(clear_plan(WebsiteDataTypes::empty(), 60).is_empty());
+    }
 
     #[test]
     fn a_record_belongs_to_its_site_and_the_sites_under_it_only() {

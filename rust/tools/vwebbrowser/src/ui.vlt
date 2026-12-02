@@ -331,6 +331,12 @@ export data LinkTarget
 --                  each listed one, each one used); answered by one
 --                  ExitDataCleared (the sums over them). Sent once,
 --                  as the program ends, before Quit
+--   ClearBrowsingData  remove WebKit's cookies and site data (`cookies`)
+--                  and its memory and disk caches (`cache`) changed in the
+--                  last `span` seconds (0: all of it), in EVERY session
+--                  (Default, each listed container's, each one used, the
+--                  private one when open; #636); answered by one
+--                  BrowsingDataCleared for `tab` carrying `done` back
 --   SetUserContent the scripts and style sheets of `group` (the whole set,
 --                  replacing that group's last one; other groups keep
 --                  theirs) on every view, open and future. Applies from
@@ -408,6 +414,7 @@ export data UiCmd
   | ClearSiteData { host String, container String }
   | AllowHttp String
   | ClearOnExit (Vec<String>)
+  | ClearBrowsingData { tab TabId, cookies bool, cache bool, span u64, done String }
   | SetUserContent { group String, items Vec<UserContent> }
   | SetKeymap (Vec<crate::keymap::Binding>)
   | CosmeticDone String
@@ -450,6 +457,9 @@ export data UiCmd
 -- ShowInFolder could not run. DownloadsRequested: Ctrl+J or the indicator.
 --
 -- ReopenClosedRequested: Ctrl+Shift+T. HistoryRequested: Ctrl+H. ShortcutsRequested: Ctrl+? (vwb:shortcuts, #630).
+-- ClearDataRequested: Ctrl+Shift+Delete (vwb:clear, #636). BrowsingDataCleared
+-- answers ClearBrowsingData: `done` is the command's, `error` why WebKit's
+-- part did not finish on every session.
 -- NewTabInRequested: the container menu (or the palette) asks for a new
 -- tab in the container `key`; ReopenInRequested: the palette asks for the
 -- tab's address again, in a new tab in `container`.
@@ -587,6 +597,8 @@ export data UiEvent
   | ReopenClosedRequested
   | HistoryRequested
   | ShortcutsRequested
+  | ClearDataRequested
+  | BrowsingDataCleared { tab TabId, done String, error Option<String> }
   | SelectRequested TabId
   | NextTabRequested
   | PrevTabRequested

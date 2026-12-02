@@ -742,6 +742,7 @@ rust """
       body.push(el("form", vec![attr("action", crate::pages::href_text(&target)), attr("method", "get"), attr("class", "settings")], fields));
       let file = src.user_path.unwrap_or_else(|| "no file: there is no home directory".to_string());
       body.push(div("meta", vec![text(&["Saved to ", &file, ". The environment and system settings (/etc/xdg) win over this page."].concat())]));
+      body.push(crate::cleardata::offered());
       crate::pages::document(title_of(form), join(body), None)
   }
 """

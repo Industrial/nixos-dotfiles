@@ -167,6 +167,14 @@ without book id =
   rows.remove (&id)
   Book { rows, next = book.next }
 
+-- `book` without the rows `ids`.
+export without_all : &Book -> &[u64] -> Book
+without_all book ids =
+  mut rows = book.rows.clone ()
+  for id in ids
+    rows.remove id
+  Book { rows, next = book.next }
+
 -- A download the edge started (under `key`) for `uri` (`private`: in a
 -- private window): a new active row.
 export started_in : &Book -> u64 -> String -> bool -> (Book, Download)
@@ -683,6 +691,14 @@ removed book id =
   effect!
     ~keep::<E>(without(&book, id));
     ~forget::<E>(id)
+
+-- Clear browsing data (#636): the rows `ids`, already out of the store, out
+-- of the Book too; the indicator follows.
+export dropped : given <E: From<UiError> + Send + 'static> Vec<u64> -> Effect<(), E, DownloadsEnv>
+dropped ids =
+  effect!
+    let book = ~book_now::<E>();
+    ~keep::<E>(without_all(&book, &ids))
 
 -- The page, now.
 export page_now : given <E: Send + 'static> Effect<String, E, DownloadsEnv>

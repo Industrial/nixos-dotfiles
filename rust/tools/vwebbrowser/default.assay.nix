@@ -14,8 +14,8 @@ in
   assay.suite "vwebbrowser-package" {
     nameIsTheCrateName = assay.eq pkg.pname manifest.package.name;
     versionIsTheCrateVersion = assay.eq pkg.version manifest.package.version;
-    # The release this tree is (#625, #626, #627; tag vwebbrowser-v0.4.2).
-    releasedAs = assay.eq pkg.version "0.4.2";
+    # The release this tree is (#630 to #636; tag vwebbrowser-v0.5.0).
+    releasedAs = assay.eq pkg.version "0.5.0";
     mainProgramIsVwebbrowser = assay.eq pkg.meta.mainProgram "vwebbrowser";
 
     # Voltaic and id_effect are pinned exactly: Voltaic's surface still moves

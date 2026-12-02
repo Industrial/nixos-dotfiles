@@ -80,7 +80,7 @@ rust """
           | Action::Deny
           | Action::Remember => Group::Page,
           Action::NewWindow | Action::NewPrivateWindow | Action::Fullscreen => Group::Windows,
-          Action::Downloads | Action::Inspector | Action::Palette | Action::Shortcuts => Group::Tools,
+          Action::Downloads | Action::ClearData | Action::Inspector | Action::Palette | Action::Shortcuts => Group::Tools,
       }
   }
 

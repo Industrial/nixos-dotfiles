@@ -21,7 +21,25 @@ and X11 WM class), and the desktop entry is named after it:
 `hosts/drakkar/configuration.nix`. On the next deploy the links are removed
 and the user's own choice (LibreWolf) is the default again.
 
-## Features (0.4.2)
+## Features (0.5.0)
+
+New in 0.5.0, from the gap list (#628):
+
+- A shortcut cheat sheet, `vwb:shortcuts` (Ctrl+?), generated from the
+  keymap in effect, remaps included (#630).
+- Mute a tab (Ctrl+M, or the speaker in its sidebar row), which also shows
+  which tabs play audio (#631).
+- Middle-click a link for a background child tab, or a sidebar row to close
+  it, and a link context menu: open in a child tab, in a container, in a
+  private window (#632).
+- The mouse's back and forward buttons, and touchpad swipe and pinch
+  gestures (#633).
+- Pinned tabs, first in the tree and never unloaded (Ctrl+Shift+K, or the
+  row's right-click menu; see [Pinned tabs](#pinned-tabs)) (#634).
+- Search keywords: several search engines, each with a keyword (`ddg foo`),
+  managed on `vwb:settings` (#635).
+- Clear browsing data by time range (Ctrl+Shift+Delete, `vwb:clear`; see
+  [Clear browsing data](#clear-browsing-data)) (#636).
 
 New in 0.4.2: the address bar's suggestions hang from the bar at exactly its
 width, a double-click on the sidebar's empty space opens a new tab, and the
@@ -151,6 +169,7 @@ work.
 | Ctrl+D | Bookmark the page, or edit its bookmark (the star does the same) |
 | Ctrl+Shift+O | Bookmarks (`vwb:bookmarks`) |
 | Ctrl+J | Downloads (`vwb:downloads`) |
+| Ctrl+Shift+Delete | Clear browsing data: history, cookies and site data, cache, the downloads list or permissions, by time range (`vwb:clear`) |
 | Ctrl+F | Find in page (Enter: next, Shift+Enter: previous, Escape closes) |
 | F3 | Next match (opens the find bar when it is closed) |
 | Shift+F3 | Previous match |
@@ -212,7 +231,7 @@ The actions, in the table's order: `new_tab`, `close_tab`,
 `next_tab`, `prev_tab`, `select_tab_1`, `select_tab_2`, `select_tab_3`,
 `select_tab_4`, `select_tab_5`, `select_tab_6`, `select_tab_7`,
 `select_tab_8`, `select_last`, `mute`, `pin`, `history`, `bookmark`, `bookmarks`,
-`downloads`, `find`, `find_next`, `find_prev`, `zoom_in`, `zoom_out`,
+`downloads`, `clear_data`, `find`, `find_next`, `find_prev`, `zoom_in`, `zoom_out`,
 `zoom_reset`, `print`, `source`, `reader`, `download_page`,
 `open_externally`, `site_panel`, `fullscreen`, `inspector`,
 `escape`, `allow`, `deny`, `remember`, `palette`, `tab_search`, `shortcuts`, `hints`, `hints_child`.
@@ -756,7 +775,7 @@ script world, out of the page's scripts' reach.
 
 The browser's own pages use the `vwb:` scheme (`vwb:downloads`,
 `vwb:history`, `vwb:bookmarks`, `vwb:source?tab=N`, `vwb:settings`,
-`vwb:scripts`, `vwb:import`, `vwb:shortcuts`). Their links and forms to actions use
+`vwb:scripts`, `vwb:import`, `vwb:shortcuts`, `vwb:clear`). Their links and forms to actions use
 `vwb-action:<page>/<verb>?<args>` (`src/pages.vlt`). A web page cannot open,
 frame or read a `vwb:` page, and cannot follow a `vwb-action:` link: every
 navigation passes a gate in WebKit's `decide-policy`, and the scheme is
@@ -853,6 +872,33 @@ site settings and the session are the browser's own SQLite store, so they
 stay. Exit waits at most 5 s for WebKit (an id_effect timeout). Past that,
 or if the clear fails, the log says so and the browser exits normally. If
 the store cannot list the kept sites, nothing is cleared (logged).
+
+## Clear browsing data
+
+Ctrl+Shift+Delete (also in the command palette, and linked from
+`vwb:history` and `vwb:settings`) opens `vwb:clear`: a time range (the last
+hour, today since local midnight, the last 7 days, or everything) and what
+to clear:
+
+- **Browsing history**: the visits from then on (`visits`).
+- **Cookies and site data**: WebKit's local storage, IndexedDB, service
+  workers, HSTS records and the rest, changed from then on, and every
+  cookie whatever the range (WebKitGTK cannot delete cookies by age: its
+  soup backend logs "not supported yet" and deletes none).
+- **Cached images and files**: WebKit's memory and disk caches.
+- **The downloads list**: the rows of downloads started from then on that
+  are not still running. The downloaded files stay where they are.
+- **Remembered site permissions**: the allow and deny answers of the sites
+  whose settings changed from then on. Their other settings (zoom,
+  JavaScript, blocking) stay.
+
+Cookies, site data and the cache are cleared in every network session at
+once: the Default container, each container's, and the private windows'
+when one is open. Bookmarks, settings, the saved session (pinned tabs
+included) and the open tabs are never touched, and the open tabs keep
+working. The page then says what was cleared (or, if WebKit could not
+finish, that not everything was, with the reason in the log). The browser
+keeps no passwords, so there are none to clear.
 
 ## Error pages and sign-in
 
@@ -957,8 +1003,8 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
    ```yaml
    - type: git
      url: https://github.com/Industrial/nixos-dotfiles.git
-     tag: vwebbrowser-v0.4.2
-     commit: <the tag's commit, `git rev-list -n1 vwebbrowser-v0.4.2`>
+     tag: vwebbrowser-v0.5.0
+     commit: <the tag's commit, `git rev-list -n1 vwebbrowser-v0.5.0`>
    ```
 5. Optionally, a `flathub.json` with `{"only-arches": ["x86_64"]}`, for
    x86_64 only (the build is tested there and nowhere else).
@@ -1016,8 +1062,17 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
   After each step, as the user: `xdg-mime query default`, `gio mime`, and
   `xdg-open` starting the right browser.
 
-## Known gaps (0.4.2)
+## Known gaps (0.5.0)
 
+- **No WebRTC.** Video and voice calls (Meet, Jitsi, Teams) do not work:
+  nixpkgs builds WebKitGTK without its experimental features, WebRTC among
+  them, and turning it on means building WebKitGTK ourselves. It was left
+  out of 0.5.0 (gap list #628).
+- **Clear browsing data's ranges.** Cookies are cleared for all time
+  whatever the range (WebKitGTK 2.54 cannot delete cookies by age). The
+  range for remembered permissions goes by when the site's settings last
+  changed, not by when each answer was given. The list of recently closed
+  tabs (Ctrl+Shift+T) is kept.
 - **Exceptions across lists.** WebKit applies a list's exceptions to that
   list only, so uBlock Origin's unbreak list cannot lift an EasyList rule,
   and its exceptions without a rule of their own are dropped (above).
