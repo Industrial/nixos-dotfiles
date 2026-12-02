@@ -113,6 +113,10 @@
 # With VWEBBROWSER_UNLOAD_AFTER_MINUTES=1 a background tab is unloaded (the
 # log says so, and one WebKitWebProcess fewer runs); Ctrl+Tab back loads it
 # again (one more request for its page).
+# History and scroll (#710): scroll.html scrolled to y = 2000 comes back
+# there (SCROLL-AT-2000, within 50 px) when its unloaded tab is selected, and
+# Alt+Left goes to the page before it (HOME-OK); the same after a restart.
+# A private window's scroll.html?private is never in session_tabs.
 #
 # Clear browsing data (#636): with a cookie set in Default and in a Work
 # tab, Ctrl+Shift+Delete opens vwb:clear, and the last hour with every box
@@ -1069,6 +1073,64 @@ in
           wait_title("HOME-OK")
           assert requests_for("/home.html") == homes + 1, "the unloaded tab did not load again"
           close_and_wait("HOME-OK")
+
+      def logged_count(text: str) -> int:
+          return int(client.succeed(f"grep -cF '{text}' {vwb_log} || true").strip() or "0")
+
+      def wait_logged_more(text: str, seen: int, timeout: int = 60) -> None:
+          client.wait_until_succeeds(f"test $(grep -cF '{text}' {vwb_log}) -gt {seen}", timeout=timeout)
+
+      with subtest("history and scroll: an unloaded tab comes back where it was scrolled, and Back goes to the page before; the same after a restart; a private tab's state is never saved (#710)"):
+          as_alice_sql("delete from session_tabs")
+          unloads = logged_count("tab #1: unloaded while idle")
+          client.succeed(as_alice("VWEBBROWSER_UNLOAD_AFTER_MINUTES=1 ${launch} https://${host}/home.html >/dev/null 2>&1 &"))
+          wait_title("HOME-OK")
+          key("ctrl+l")
+          client.succeed(as_alice("xdotool type --delay 20 https://${host}/scroll.html"))
+          key("Return")
+          wait_title("SCROLL-0")
+          key("s")
+          wait_title("SCROLL-AT-2000")
+          key("ctrl+t")
+          client.succeed(as_alice("xdotool type --delay 20 https://${host}/tree.html"))
+          key("Return")
+          wait_title("T-r")
+          wait_logged_more("tab #1: unloaded while idle", unloads, timeout=240)
+          # Woken: WebKit's saved state, not a fresh load of the address.
+          key("ctrl+Tab")
+          wait_title("SCROLL-AT-2000", timeout=60)
+          client.screenshot("scroll-woken")
+          key("alt+Left")
+          wait_title("HOME-OK")
+          key("alt+Right")
+          wait_title("SCROLL-AT-2000", timeout=60)
+          close_and_wait("SCROLL-AT-2000")
+          assert as_alice_sql("select count(*) from session_tabs where url like '%/scroll.html' and length(state) > 0") == "1", as_alice_sql("select url, length(state) from session_tabs")
+          # Restarted: the selected tab restores its history and position.
+          client.succeed(as_alice("${launch} >/dev/null 2>&1 &"))
+          wait_title("SCROLL-AT-2000", timeout=60)
+          client.screenshot("scroll-restarted")
+          key("alt+Left")
+          wait_title("HOME-OK")
+          # A private window's tab: its state stays in memory.
+          privates = logged_count("opened (private)")
+          key("ctrl+shift+n")
+          wait_logged_more("opened (private)", privates)
+          client.sleep(2)
+          key("ctrl+l")
+          client.succeed(as_alice("xdotool type --delay 20 'https://${host}/scroll.html?private'"))
+          key("Return")
+          wait_title("SCROLL-0 (private)", timeout=60)
+          key("s")
+          wait_title("SCROLL-AT-2000 (private)")
+          client.sleep(3)
+          assert as_alice_sql("select count(*) from session_tabs where url like '%?private%'") == "0"
+          private_closed = logged_count("window 2 closed")
+          key("ctrl+w")
+          wait_logged_more("window 2 closed", private_closed)
+          close_and_wait("HOME-OK")
+          assert as_alice_sql("select count(*) from session_tabs where url like '%?private%'") == "0"
+          assert as_alice_sql("select count(*) from session_tabs where length(state) > 0") != "0"
 
       # The client has no sound card, and WebKit plays nothing without a sink:
       # audio.html never fires `playing`, so is-playing-audio stays off (the
