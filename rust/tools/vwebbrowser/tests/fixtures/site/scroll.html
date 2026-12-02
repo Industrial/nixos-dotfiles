@@ -1,0 +1,28 @@
+<!doctype html>
+<!-- History and scroll across unload and restart (#710): a tall page whose
+     title is where it is scrolled. SCROLL-0 at the top; the key `s`
+     scrolls to y = 2000, and anywhere within 50 px of it is
+     SCROLL-AT-2000. The title follows every scroll, and is set again
+     1.5 s after the load (after WebKit restored a saved position). -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>SCROLL-LOADING</title>
+<style>
+  html, body { margin: 0; }
+  body { height: 8000px; background: linear-gradient(white, steelblue); font: 24px sans-serif; }
+</style>
+</head>
+<body>
+<p>Press s to scroll to 2000.</p>
+<script>
+  const shown = () => {
+    const y = Math.round(window.scrollY);
+    document.title = Math.abs(y - 2000) <= 50 ? 'SCROLL-AT-2000' : 'SCROLL-' + y;
+  };
+  addEventListener('scroll', shown);
+  addEventListener('keydown', (e) => { if (e.key === 's') window.scrollTo(0, 2000); });
+  addEventListener('load', () => setTimeout(shown, 1500));
+</script>
+</body>
+</html>

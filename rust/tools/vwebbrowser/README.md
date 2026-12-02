@@ -559,6 +559,17 @@ last closed tab (up to 25 are remembered for the run) at its old index under
 its parent, or among the top-level tabs when the parent is gone. Folded
 branches stay folded after a restart (`session_tabs.collapsed`).
 
+Each tab also keeps its back/forward history and where each of its pages
+was scrolled (#710): WebKit's own session state, saved with the tab
+(`session_tabs.state`, opaque bytes, at most 256 KiB a tab; a tab over it
+loads its address from scratch). It is captured when a page finishes
+loading, just before a tab is unloaded, and for every tab as the last
+window closes. After a restart, or when an unloaded tab is selected, the tab
+comes back on the same page at the same position, and Back and Forward go
+where they went before. If WebKit refuses saved bytes (its format can
+change with a WebKit upgrade) the tab loads its address instead, and the log
+says so. A private window's tabs keep theirs in memory only.
+
 ### Containers
 
 A container is a separate cookie jar: its own WebKit network session, with
@@ -672,9 +683,10 @@ A background tab that has not been selected for `unload_after_minutes`
 its web view goes, and with it the web process and the page's memory. The
 tab keeps its address, title, favicon and place in the tree, is dimmed in
 the sidebar, and is saved with the session as before. Selecting it makes a
-new view and loads the address again (back/forward history and scroll
-position are not kept). Never unloaded: the selected tab, a pinned tab, a tab playing
-audio, one that is loading, closing or asking for a permission, and one
+new view and brings the page back with its back/forward history and its
+scroll position (see [Session and history](#session-and-history)). Never
+unloaded: the selected tab, a pinned tab, a tab playing audio, one that is
+loading, closing or asking for a permission, and one
 whose page holds form input it has not sent (a field, box or choice changed
 from what the page loaded with; a page that cannot be asked, e.g. between
 loads, counts as holding some). Such a tab is asked again a period later.
