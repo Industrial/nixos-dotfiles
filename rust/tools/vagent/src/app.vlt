@@ -16,7 +16,7 @@ import id_effect::{Effect, HNil, Never, acquire_use_release, effect, fail, succe
 import crate::common::AgentError
 import crate::common::AgentError::{Start, Usage}
 import crate::cli::{Command, Options, USAGE, parse_args}
-import crate::plan::{Session, bundle_remote, copy_transcripts_command, env_file, export_ref, fetch_command, key_path, keygen_command, push_command, session_id, ssh_command, start_command, state_of, stop_command, unit_of, validate}
+import crate::plan::{Session, bundle_remote, copy_transcripts_command, env_file, export_ref, fetch_command, key_path, keygen_command, push_command, session_id, ssh_command, start_command, state_of, stop_command, transcripts_source, unit_of, validate}
 import crate::world::{WorldTool, live}
 
 -- The session for parsed options, at start time `epoch`, with the operator's
@@ -73,7 +73,11 @@ released w s =
   effect!
     let unit = unit_of(s.slot);
     ~w.0.run(stop_command(&s)).catch(move |e| { eprintln!("vagent: stopping {}: {}", unit, e); id_effect::succeed(()) });
-    ~w.0.run(copy_transcripts_command(&s)).catch(|_| id_effect::succeed(()));
+    // A session that never ran claude has no transcripts: nothing to copy, nothing to say.
+    let present = ~w.0.exists(transcripts_source(&s));
+    if present {
+      ~w.0.run(copy_transcripts_command(&s)).catch(|_| id_effect::succeed(()));
+    }
     ~w.0.remove_dir(s.runtime.clone());
     ()
 
@@ -140,7 +144,7 @@ ran_in w s = id_effect::testing::run_test (session (WorldTool (Arc::new w)) s) |
 
 #[cfg(test)]
 scripted : Vec<&str> -> Scripted
-scripted failing = Scripted { failing = failing.iter () |> .map (\f -> f.to_string ()) |> .collect, log = Arc::new (Mutex::new (Vec::new ())) }
+scripted failing = Scripted { failing = failing.iter () |> .map (\f -> f.to_string ()) |> .collect, absent = Vec::new (), log = Arc::new (Mutex::new (Vec::new ())) }
 
 #[cfg(test)]
 index_of : &[String] -> &str -> usize
@@ -174,6 +178,15 @@ test "a failing --command fails the session and still tears it down"
   w = scripted ([("false-probe")].to_vec ())
   assert! \-> ran_in (w.clone ()) s |> .is_err
   assert! \-> index_of (&log_of (&w)) "systemctl stop" < usize::MAX
+
+test "a session that never ran claude copies no transcripts (#649)"
+  mut w = scripted (Vec::new ())
+  w.absent := [(.to_string "/.claude/projects")].to_vec ()
+  assert! \-> ran_in (w.clone ()) (sample ()) |> .is_ok
+  log = log_of (&w)
+  assert! \-> index_of (&log) "exists /var/lib/microvm-host/agent-2/work/home/.claude/projects" < usize::MAX
+  assert_eq! \-> index_of (&log) "--no-dereference" \-> usize::MAX
+  assert! \-> index_of (&log) "rmdir /run/user/1/vagent/s2-100" < usize::MAX
 
 test "an interactive session that exits non-zero is still a session"
   w = scripted ([("vsock-mux")].to_vec ())

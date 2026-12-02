@@ -91,8 +91,15 @@
   # One microVM per agent session (ADR-0009, #353): three slots, `vagent run --slot N --branch
   # B`. muninn is the first host (#419, 2026-11-27). The way back to a host session is plain
   # `claude`. Rollback: `features.ai.agent-vm.enable = lib.mkForce false;`.
+  # Measured on 2026-12-02 (#649): three slots at once, each building a crate, held 12.4 GiB of
+  # VMM + virtiofsd RSS and left 13 GiB of 31 available (58 % used), no OOM kill. A fourth
+  # (~4.3 GiB more) would pass 70 %; 3 of 4 GiB stays.
+  # (Dotted, not an attribute set: bin/ci/feature-reachability reads `….enable = true`.)
   features.ai.agent-vm.enable = true;
   features.ai.agent-vm.operators = ["tom"];
+  features.ai.agent-vm.slots = 3;
+  features.ai.agent-vm.memory = 4096;
+  features.ai.agent-vm.vcpu = 4;
   # Secure Boot through lanzaboote (GH-184, ADR-0007 "Runbook: Secure Boot"). muninn goes
   # first, before drakkar (#208). lzbt replaces the Python systemd-boot installer and writes
   # signed UKIs; Secure Boot itself stays off in firmware until the keys are enrolled at the

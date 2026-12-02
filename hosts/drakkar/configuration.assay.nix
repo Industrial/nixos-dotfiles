@@ -78,7 +78,8 @@ in
       assay.eq (builtins.elem "security.vwatch" (features.enabledFeatures off)) false;
     # /etc on the overlay, mutable, state carried across (GH-185).
     etcOnTheOverlay = assay.eq (has "nixos.etc-overlay") true;
-    # Agent microVMs (ADR-0009, #353), capped for the cache and builder: 2 slots of 4 GiB, 4 vCPU.
+    # Agent microVMs (ADR-0009, #353), capped for the cache and builder: 2 slots of 4 GiB, 4 vCPU,
+    # the count measured on #649.
     enablesAgentVm = let
       a = cfg.features.ai.agent-vm;
     in

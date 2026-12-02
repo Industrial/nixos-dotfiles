@@ -4,6 +4,7 @@
 --   run          a command with this terminal's stdio (systemctl, ssh, git, cp)
 --   write        a file, replaced atomically, readable by the slot's user
 --   read         a file's text (the session key's public half)
+--   exists       whether a path is there, without following a link the guest left
 --   private_dir  a directory only this user can read (the session's key)
 --   remove_dir   that directory, gone however the session ended
 --   now_ms       a monotonic clock, for the start-up time
@@ -26,6 +27,7 @@ export class World
   run : &self -> Vec<String> -> Effect<(), AgentError, HNil>
   write : &self -> String -> String -> Effect<(), AgentError, HNil>
   read : &self -> String -> Effect<String, AgentError, HNil>
+  exists : &self -> String -> Effect<bool, Never, HNil>
   private_dir : &self -> String -> Effect<(), AgentError, HNil>
   remove_dir : &self -> String -> Effect<(), Never, HNil>
   now_ms : &self -> Effect<u128, Never, HNil>
@@ -91,6 +93,9 @@ instance World Live
   read : &self -> String -> Effect<String, AgentError, HNil>
   read self path =
     suspend (move \-> lifted (fs::read_to_string (&path) |> .map_err (\e -> Session ("reading #{path}: #{e}"))))
+  exists : &self -> String -> Effect<bool, Never, HNil>
+  exists self path =
+    suspend (move \-> succeed (fs::symlink_metadata (&path) |> .is_ok))
   private_dir : &self -> String -> Effect<(), AgentError, HNil>
   private_dir self dir =
     suspend (move \-> lifted (made_private (&dir) |> .map_err (\e -> Session (e))))
@@ -106,9 +111,11 @@ instance World Live
     suspend (move \-> said line)
 
 -- A scripted host, for tests: a run of a command containing a word in
--- `failing` fails, and every call is logged.
+-- `failing` fails, a path containing a word in `absent` is not there, and
+-- every call is logged.
 export data Scripted
   { export failing Vec<String>
+  , export absent Vec<String>
   , export log Arc<Mutex<Vec<String>>>
   }
   deriving (Clone, Default)
@@ -140,6 +147,10 @@ instance World Scripted
   read self path =
     noted (&self.log) ("read #{path}")
     succeed (.to_string "ssh-ed25519 AAAA vagent")
+  exists : &self -> String -> Effect<bool, Never, HNil>
+  exists self path =
+    noted (&self.log) ("exists #{path}")
+    succeed (!(self.absent.iter () |> .any (\w -> path.contains (w.as_str ()))))
   private_dir : &self -> String -> Effect<(), AgentError, HNil>
   private_dir self dir =
     noted (&self.log) ("mkdir #{dir}")
