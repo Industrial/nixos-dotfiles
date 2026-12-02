@@ -14,3 +14,6 @@ features/games/wow-forever/Interface/AddOns/idAutomation/**
 # Research helpers are throwaway measurement expressions that evaluate the whole flake (the
 # #417 option census); their output is the committed report, not configuration.
 docs/research/**
+# Lifecycle declarations (#368): data, one per sops file; secrets/lifecycle.assay.nix checks
+# every one of them against its sops file.
+secrets/*.lifecycle.nix
