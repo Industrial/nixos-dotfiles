@@ -22,6 +22,8 @@ export data Counters
   , export nar_bytes AtomicU64
   , export veval_hit AtomicU64
   , export veval_miss AtomicU64
+  , export vattest_hit AtomicU64
+  , export vattest_miss AtomicU64
   }
   deriving (Debug, Default)
 
@@ -32,6 +34,15 @@ veval_seen c served =
     c.veval_hit.fetch_add 1 Ordering::Relaxed
   else
     c.veval_miss.fetch_add 1 Ordering::Relaxed
+  ()
+
+-- A vattest record request's outcome (#376): served, or not found.
+export vattest_seen : &Counters -> bool -> ()
+vattest_seen c served =
+  if served
+    c.vattest_hit.fetch_add 1 Ordering::Relaxed
+  else
+    c.vattest_miss.fetch_add 1 Ordering::Relaxed
   ()
 
 export const FILE : &str = "vcache.prom"
@@ -76,6 +87,10 @@ text_of c =
   v_miss = c.veval_miss.load Ordering::Relaxed
   out.push_str "# HELP vcache_veval_requests_total veval record requests (GH-243), by whether a record was served signed.\n# TYPE vcache_veval_requests_total counter\n"
   out.push_str (&"vcache_veval_requests_total{result=\"hit\"} #{v_hit}\nvcache_veval_requests_total{result=\"miss\"} #{v_miss}\n")
+  a_hit = c.vattest_hit.load Ordering::Relaxed
+  a_miss = c.vattest_miss.load Ordering::Relaxed
+  out.push_str "# HELP vcache_vattest_requests_total vattest provenance record requests (#376), by whether a record was served.\n# TYPE vcache_vattest_requests_total counter\n"
+  out.push_str (&"vcache_vattest_requests_total{result=\"hit\"} #{a_hit}\nvcache_vattest_requests_total{result=\"miss\"} #{a_miss}\n")
   out
 
 write_atomic : &Path -> &str -> std::io::Result<()>
