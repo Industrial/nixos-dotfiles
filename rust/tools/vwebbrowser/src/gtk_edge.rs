@@ -412,6 +412,7 @@ fn tab_of(cmd: &UiCmd) -> Option<TabId> {
         UiCmd::TryClose(t)
         | UiCmd::CloseTab(t)
         | UiCmd::UnloadTab(t)
+        | UiCmd::CaptureState(t)
         | UiCmd::Navigate(t, _)
         | UiCmd::Reload(t)
         | UiCmd::Stop(t)
@@ -429,6 +430,7 @@ fn tab_of(cmd: &UiCmd) -> Option<TabId> {
         | UiCmd::ShowSuggestions { tab, .. }
         | UiCmd::SetZoom { tab, .. }
         | UiCmd::SetMuted { tab, .. }
+        | UiCmd::RestoreState { tab, .. }
         | UiCmd::FetchSource { tab, .. }
         | UiCmd::SetReaderable { tab, .. }
         | UiCmd::FetchArticle { tab, .. }
@@ -600,6 +602,18 @@ fn command_in(reg: &mut Registry, at: WindowId, cmd: UiCmd) {
             Some(view) => probe_unload(&view, tab),
             None => shared.outbox.emit(UiEvent::Unloaded(tab)),
         },
+        UiCmd::CaptureState(tab) => {
+            if let Some(state) = view_of(reg, tab).as_ref().and_then(view::captured) {
+                shared.outbox.emit(UiEvent::SessionState { tab, state });
+            }
+        }
+        UiCmd::RestoreState { tab, url, state } => {
+            if let Some(view) = view_of(reg, tab)
+                && !view::restore(&shared, &view, &url, &state)
+            {
+                shared.outbox.emit(UiEvent::StateRefused(tab));
+            }
+        }
         UiCmd::Navigate(tab, url) => {
             if let Some(view) = view_of(reg, tab) {
                 view::load(&shared, &view, &url);
@@ -1515,6 +1529,9 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
             s.outbox.emit(UiEvent::WindowCloseRequested(s.window));
             glib::Propagation::Stop
         } else {
+            // Every tab's history first, so the session saved after keeps
+            // where each page was scrolled (#710).
+            view::capture_all(&s);
             s.outbox.emit(UiEvent::WindowClosed);
             glib::Propagation::Proceed
         }

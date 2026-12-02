@@ -13,9 +13,9 @@ use gtk::{gio, glib};
 use gtk4 as gtk;
 use webkit6::prelude::*;
 use webkit6::{
-    HardwareAccelerationPolicy, LoadEvent, NavigationPolicyDecision, NavigationType,
-    PolicyDecision, PolicyDecisionType, UserContentFilter, UserContentFilterStore,
-    UserContentManager, WebView,
+    BackForwardListItem, HardwareAccelerationPolicy, LoadEvent, NavigationPolicyDecision,
+    NavigationType, PolicyDecision, PolicyDecisionType, UserContentFilter, UserContentFilterStore,
+    UserContentManager, WebView, WebViewSessionState,
 };
 
 use super::{Shared, failures, internal};
@@ -404,7 +404,9 @@ pub(super) struct Blocking {
     filters: Vec<UserContentFilter>,
     off: HashSet<TabId>,
     waiting: usize,
-    deferred: Vec<(WebView, String)>,
+    /// A load waiting for the lists: the view, its address, and the
+    /// back/forward item to go to instead of loading it (a restore, #710).
+    deferred: Vec<(WebView, String, Option<BackForwardListItem>)>,
 }
 
 impl Blocking {
@@ -463,6 +465,12 @@ pub(super) fn load(shared: &Shared, view: &WebView, url: &str) {
 
 /// `load`, with no HTTPS-only check (`url` is already the upgrade).
 pub(super) fn load_as_is(shared: &Shared, view: &WebView, url: &str) {
+    go(shared, view, url, None);
+}
+
+/// The browser's own load of `url`: by going to `item` (`url`'s entry in a
+/// restored back/forward list), else by loading the address.
+fn go(shared: &Shared, view: &WebView, url: &str, item: Option<BackForwardListItem>) {
     // The browser's own load: the gate lets an internal page through.
     let tag = shared.tags.borrow().get(view).cloned();
     if let Some(tag) = tag {
@@ -471,10 +479,83 @@ pub(super) fn load_as_is(shared: &Shared, view: &WebView, url: &str) {
     scripts_for(shared, view, url);
     let mut blocking = shared.blocking.borrow_mut();
     if blocking.waiting > 0 {
-        blocking.deferred.push((view.clone(), url.to_string()));
+        blocking
+            .deferred
+            .push((view.clone(), url.to_string(), item));
     } else {
         drop(blocking);
-        view.load_uri(url);
+        begin(view, url, item.as_ref());
+    }
+}
+
+fn begin(view: &WebView, url: &str, item: Option<&BackForwardListItem>) {
+    match item {
+        Some(item) => view.go_to_back_forward_list_item(item),
+        None => view.load_uri(url),
+    }
+}
+
+/// The view's back/forward list, each page's scroll position and form
+/// state, as WebKit serializes them (#710); None when it has none.
+pub(super) fn captured(view: &WebView) -> Option<Vec<u8>> {
+    view.session_state()?
+        .serialize()
+        .map(|bytes| bytes.to_vec())
+}
+
+/// SessionState for every adopted view (the last window is closing: the
+/// program saves them with the session).
+pub(super) fn capture_all(shared: &Shared) {
+    let views: Vec<(WebView, TabId)> = shared
+        .tags
+        .borrow()
+        .iter()
+        .filter_map(|(view, tag)| tag.id().map(|id| (view.clone(), id)))
+        .collect();
+    for (view, tab) in views {
+        if let Some(state) = captured(&view) {
+            shared.outbox.emit(UiEvent::SessionState { tab, state });
+        }
+    }
+}
+
+/// RestoreState: `state` (a `captured` list) into the view, then its
+/// current page, `url`, by going to that entry, so WebKit scrolls it back
+/// to where it was. A current entry that is not `url` (the bytes were
+/// captured before the last address change) keeps the list and loads `url`
+/// after it. False when WebKit refused the bytes: `url` loads from scratch.
+pub(super) fn restore(shared: &Shared, view: &WebView, url: &str, state: &[u8]) -> bool {
+    let Some(session) = session_state(state) else {
+        load(shared, view, url);
+        return false;
+    };
+    view.restore_session_state(&session);
+    let current = view
+        .back_forward_list()
+        .and_then(|list| list.current_item());
+    match current {
+        Some(item) if item.uri().as_deref() == Some(url) => go(shared, view, url, Some(item)),
+        _ => load(shared, view, url),
+    }
+    true
+}
+
+/// The bytes as a WebKit session state; None for bytes WebKit cannot read.
+fn session_state(state: &[u8]) -> Option<WebViewSessionState> {
+    let bytes = glib::Bytes::from(state);
+    // SAFETY: `bytes` is a valid GBytes for the call. The binding's
+    // `WebViewSessionState::new` cannot express the NULL WebKit returns for
+    // bytes it cannot decode, so the C call is made here and NULL checked;
+    // a non-NULL result is a new reference, owned by the wrapper.
+    unsafe {
+        let raw = webkit6::ffi::webkit_web_view_session_state_new(
+            glib::translate::ToGlibPtr::to_glib_none(&bytes).0,
+        );
+        if raw.is_null() {
+            None
+        } else {
+            Some(glib::translate::from_glib_full(raw))
+        }
     }
 }
 
@@ -594,12 +675,12 @@ fn finished(
     // The views made meanwhile have no filters yet; each gets them unless
     // the program switched blocking off for its tab (its site's switch,
     // sent before the load).
-    for (view, url) in deferred {
+    for (view, url, item) in deferred {
         let tab = shared.tags.borrow().get(&view).and_then(|t| t.id());
         if let Some(manager) = view.user_content_manager() {
             filtered(&manager, &filters, tab.is_none_or(|t| !off.contains(&t)));
         }
-        view.load_uri(&url);
+        begin(&view, &url, item.as_ref());
     }
 }
 
@@ -667,6 +748,11 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
             }
             LoadEvent::Finished if !t.gate(|g| g.finished()) => {
                 t.emit(&s, UiEvent::LoadFinished);
+                // The page's history as it is now, for unloading and the
+                // saved session (#710).
+                if let Some(state) = captured(view) {
+                    t.emit(&s, move |tab| UiEvent::SessionState { tab, state });
+                }
                 super::reader::check(&t, &s, view, &uri);
             }
             _ => {}
