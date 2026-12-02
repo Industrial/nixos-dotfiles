@@ -90,6 +90,11 @@
   # V-268093 (audit_backlog_limit=65536) are kernel command line parameters. The report
   # renders them "Configured (pending reboot)" until muninn restarts.
   features.security.stig.profiles.test-host.enable = true;
+  # vaudit (#403): auditd's log summarised per rule key and per day, for STIG evidence, into
+  # vaudit.prom, vaudit.json (vposture's STIG card) and the evidence store; alerts on lost
+  # records, auditd's space notices and gaps. muninn first (the full audit set), then
+  # drakkar. Rollback: delete this line.
+  features.security.vaudit.enable = true;
   # /etc is the upstream overlay, with the host's stateful files carried in and out (GH-185;
   # gate: etc-overlay-live-switch-muninn). Rollback: lib.mkForce false copies the state back out.
   features.nixos.etc-overlay.enable = true;

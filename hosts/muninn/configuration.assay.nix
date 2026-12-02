@@ -44,6 +44,8 @@ in
     monitoringStandby = assay.eq [(has "monitoring.prometheus") (has "monitoring.grafana")] [true true];
     # vposture runs here first (#347, #351).
     vposture = assay.eq (has "monitoring.vposture") true;
+    # vaudit summarises the full audit set here first (#403).
+    vaudit = assay.eq (has "security.vaudit") true;
     noRelay = assay.eq (has "fleet.remote-desktop-relay") false;
     # Work laptop: no personal files, so no NFS client for mimir's /data.
     noNfsClient = assay.eq (has "storage.nfs-client") false;
