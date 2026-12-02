@@ -18,6 +18,13 @@
 # stale=true. The walk is the policy's: denied paths are never indexed, and the ones
 # held back are audited. `vctx index` does the same from a shell.
 #
+# The same policy is the one credential list for every agent read path (#660):
+# `vctx export read-rules|sandbox` renders it as claude-setup's native Read(...) deny
+# rules and sandbox entries, and `vctx hook pre-tool-use` is claude-setup's PreToolUse
+# hook on every Bash, native and MCP tool call (it replaced guard-credential-reads.sh
+# and credential-paths.txt). That hook runs `vctx` from PATH, so this package must be
+# live on a host before a claude-setup that calls it is.
+#
 # Imported by features/ai/claude-code, like the other MCP servers its harness
 # declares. The rollback for the take-over lives in claude-setup (revert its
 # take-over commit); this package stays installed either way.

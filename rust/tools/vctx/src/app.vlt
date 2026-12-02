@@ -4,6 +4,10 @@
 --   vctx check PATH…    the policy's decision on each path (exit 1 if any is refused)
 --   vctx policy         the deny globs and roots in force, one per line
 --   vctx index          build or refresh the code index of the work tree here (#661)
+--   vctx export read-rules|sandbox
+--                       the built-in globs for Claude Code's settings (#660)
+--   vctx hook pre-tool-use
+--                       Claude Code's PreToolUse hook on the same policy (#660)
 --
 -- The policy is the built-in one, or VCTX_POLICY / $XDG_CONFIG_HOME/vctx/policy.json
 -- / ~/.config/vctx/policy.json when that exists (it adds deny globs and sets
@@ -22,7 +26,7 @@ import crate::policy::{Policy, Verdict, build, builtin_roots, from_json, refusal
 import crate::tools::{Server, call, server_of, with_cache}
 import crate::mcp::respond
 
-export const USAGE : &str = "usage: vctx [mcp]          the MCP server on stdio\n       vctx check PATH...  the policy's decision on each path\n       vctx policy         the deny globs and roots in force\n       vctx index          build or refresh the code index of the work tree here"
+export const USAGE : &str = "usage: vctx [mcp]          the MCP server on stdio\n       vctx check PATH...  the policy's decision on each path\n       vctx policy         the deny globs and roots in force\n       vctx index          build or refresh the code index of the work tree here\n       vctx export read-rules|sandbox\n                           the built-in globs as Claude Code deny rules / sandbox entries\n       vctx hook pre-tool-use\n                           Claude Code's PreToolUse hook (JSON on stdin)"
 
 env_of : &str -> Option<String>
 env_of key = std::env::var key |> .ok |> .filter (\v -> !(v.is_empty ()))
@@ -160,9 +164,51 @@ run first args policy cwd audit =
   else if first == "policy"
     listed (&policy)
     std::process::ExitCode::SUCCESS
+  else if first == "export"
+    what = args.get 1 |> .cloned |> .unwrap_or_default
+    case crate::render::rendered (&what) of
+      Ok text ->
+        println! \-> "#{text}"
+        std::process::ExitCode::SUCCESS
+      Err why ->
+        eprintln! \-> "#{why}"
+        std::process::ExitCode::from 1
+  else if first == "hook"
+    hooked (&policy) (&cwd) (&audit) (args.get 1 |> .cloned |> .unwrap_or_default)
   else
     eprintln! \-> "vctx: unknown command #{first}\n#{USAGE}"
     std::process::ExitCode::from 1
+
+-- `vctx hook pre-tool-use`: the payload on stdin; a refusal is printed as
+-- PreToolUse JSON and audited (the tool and the reason, which names paths, never
+-- contents). A payload that is not JSON allows, as no tool call can be read from
+-- it; an MCP call whose input cannot be read is refused (see hook.vlt). A broken
+-- policy never reaches here: main_code exits 2, which Claude Code treats as a
+-- refusal (fail closed).
+hooked : &Policy -> &str -> &str -> String -> std::process::ExitCode
+hooked policy cwd audit event =
+  if event != "pre-tool-use"
+    eprintln! \-> "vctx hook: unknown event #{event} (pre-tool-use)"
+    std::process::ExitCode::from 2
+  else
+    case std::io::read_to_string (std::io::stdin ()) of
+      Err e ->
+        eprintln! \-> "vctx hook: stdin: #{e}"
+        std::process::ExitCode::from 2
+      Ok text -> case crate::hook::call_of (&text) of
+        None -> std::process::ExitCode::SUCCESS
+        Some c ->
+          (tool, from, input) = c
+          base = if from.is_empty ()
+            cwd.to_string ()
+          else
+            from
+          case crate::hook::judge policy (&tool) (&base) (&input) of
+            Ok _ -> std::process::ExitCode::SUCCESS
+            Err why ->
+              crate::audit::append audit (&crate::audit::line_of (crate::audit::now ()) (&"hook:#{tool}") "refused" (&Vec::new ()) (&why))
+              println! \-> "#{crate::hook::deny_json (&why)}"
+              std::process::ExitCode::SUCCESS
 
 test "the loaded policy denies the audit log wherever it is, and adds the working directory"
   dir = std::env::temp_dir () |> .join ("vctx-app-#{std::process::id ()}")
