@@ -152,6 +152,23 @@ in
     # the load limit is the CPU count unless one is set.
     waitsForAQuietHost = assay.eq [(has "--systemctl /nix/store/") (has "--min-free-memory 10G") (has "--max-load")] [true true false];
 
+    # The leak check (#367) follows the vleak store pass: off without it, on with it, and
+    # then reading its state; on by itself, without the state.
+    leakFollowsVleak = let
+      features = import ../../../lib/features.nix {inherit lib;};
+      withVleak = nixos.eval {modules = [./default.nix (features.feature ../../security/vleak/default.nix) {features.security.vleak.enable = true;}];};
+      onExec = withVleak.systemd.services.vci.serviceConfig.ExecStart;
+      alone = nixos.eval {modules = [./default.nix {features.nix.vci.leak.enable = true;}];};
+      aloneExec = alone.systemd.services.vci.serviceConfig.ExecStart;
+    in
+      assay.eq [
+        plain.features.nix.vci.leak.enable
+        (has "--vleak")
+        (lib.hasInfix "/bin/vleak --vleak-state /var/lib/vleak/state.sqlite" onExec)
+        (lib.hasInfix "/bin/vleak" aloneExec)
+        (lib.hasInfix "--vleak-state" aloneExec)
+      ] [false false true true false];
+
     # The CVE scan (#345, ADR-0011). Off by default: no flag, no scanner on PATH.
     scanOffByDefault = assay.eq [plain.features.nix.vci.scan.enable (has "--scan-host") (has "--sbomnix") (builtins.elem "grype" (pathNames svc))] [false false false false];
     # The scanned hosts are the deployed ones, read from common/fleet.nix, never named here.

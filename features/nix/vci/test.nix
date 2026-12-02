@@ -25,6 +25,9 @@
 #      commit is done;
 #   6. a closed PR's roots are dropped, main's stay;
 #   7. switched out live: the unit is gone, the roots stay; switched back in, it carries on;
+#   9. the leak check (#367): every built host's closure checked with the real vleak; a
+#      commit planting a fake token in alpha's toplevel fails alpha's check (report and
+#      journal, never the secret), beta passes; allowlisted at the commit, it passes;
 #   8. veval (GH-243): each built host's record is in /var/lib/vci/veval (world-readable,
 #      unsigned) and vcache serves it to the client signed with its own key; a record filed
 #      under another id, an unknown id and a traversal are 404s; an eval-failed host has none.
@@ -49,7 +52,12 @@
             name = "vci-test-''${name}";
             system = "x86_64-linux";
             builder = "/bin/sh";
-            args = ["-c" "echo ''${name} ''${self.rev or "dirty"} > $out"];
+            # `leak-<host>` in the commit lands in that host's toplevel (#367).
+            leak =
+              if builtins.pathExists (./. + "/leak-''${name}")
+              then builtins.readFile (./. + "/leak-''${name}")
+              else "";
+            args = ["-c" "echo ''${name} ''${self.rev or "dirty"} > $out; echo \"$leak\" >> $out"];
           };
         };
       in {
@@ -149,6 +157,8 @@ in
             pullsUrl = "file:///srv/pulls.json";
             repoSlug = "Industrial/nixos-dotfiles";
             interval = "3s";
+            # The leak check (#367), with the real vleak and its rules; no store pass here.
+            leak.enable = true;
             memoryMax = "1G";
             restrictedNixUsers = true;
             # A 2-CPU, 2-GiB VM: the workstation defaults (load above the CPU count, under
@@ -363,6 +373,37 @@ in
           cache.succeed("systemctl stop vdeploy-apply.service")
           r = built(waited)
           t.assertEqual(r["alpha"]["result"], "built")
+
+      with subtest("the leak check (#367): a commit whose closure holds a credential fails its host's check"):
+          # Every commit so far was checked, and was clean.
+          t.assertEqual(json.loads(cache.succeed(f"cat /var/lib/vci/leak/{waited}/alpha.json"))["open"], 0)
+          # A fake token, assembled at run time (no literal in the repository), in alpha's toplevel.
+          fake = "gh" + "p_" + "Zq8Xw7Ev6Rt5Yu4Io3Pa2Sd1Fg0HjKlMnBv"
+          cache.succeed(f"echo 'token = \"{fake}\"' > /srv/work/leak-alpha")
+          leaked = commit("main: a credential in alpha's closure")
+          git("push -q /srv/repo.git main")
+          r = built(leaked)
+          t.assertEqual((r["alpha"]["result"], r["beta"]["result"]), ("built", "built"))
+          report = json.loads(cache.succeed(f"cat /var/lib/vci/leak/{leaked}/alpha.json"))
+          t.assertEqual(report["open"], 1)
+          t.assertEqual(report["findings"][0]["rule"], "github-pat")
+          t.assertEqual(report["findings"][0]["path"], r["alpha"]["out"])
+          t.assertEqual(json.loads(cache.succeed(f"cat /var/lib/vci/leak/{leaked}/beta.json"))["open"], 0)
+          cache.succeed("journalctl -u vci -o cat | grep -q 'alpha: failure: 1 credential finding(s) in the closure'")
+          # The secret is in the store (planted there), and nowhere in vci's output.
+          cache.succeed(f"grep -qF '{fake}' {r['alpha']['out']}")
+          cache.fail(f"grep -rqF '{fake[4:]}' /var/lib/vci/leak /var/lib/vci/builds.jsonl")
+          cache.fail(f"journalctl -u vci -o cat | grep -qF '{fake[4:]}'")
+          # Allowlisted at the commit (with a reason and an expiry), the same closure passes.
+          cache.succeed("mkdir -p /srv/work/common/ci && echo '{\"schema\":1,\"entries\":[{\"rule\":\"github-pat\",\"path\":\"^vci-test-alpha$\",\"reason\":\"VM test\",\"expires\":\"2099-01-01\"}]}' > /srv/work/common/ci/vleak-allowlist.json")
+          allowed = commit("main: the fake token allowlisted")
+          git("push -q /srv/repo.git main")
+          built(allowed)
+          t.assertEqual(json.loads(cache.succeed(f"cat /var/lib/vci/leak/{allowed}/alpha.json"))["open"], 0)
+          cache.succeed("rm -r /srv/work/leak-alpha /srv/work/common")
+          cleaned = commit("main: clean again")
+          git("push -q /srv/repo.git main")
+          built(cleaned)
 
       with subtest("a closed PR's roots are dropped; main's stay"):
           pulls([])
