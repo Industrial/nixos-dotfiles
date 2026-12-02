@@ -1,0 +1,198 @@
+-- What an audit reports: a JSON document (every secret, its status, due
+-- date, who can read it and who was declared) and node_exporter textfile
+-- metrics, which Prometheus turns into the SecretRotationDue,
+-- SecretRotationOverdue, SecretAccessMismatch and SecretUndeclared alerts
+-- (features/monitoring/prometheus) and Alertmanager delivers to ntfy.
+-- Rendering is pure; `publish` is the one write, atomic (a temporary file in
+-- the same directory, synced, renamed over the old one).
+--
+-- Neither carries a value: there is none to carry, nothing is decrypted.
+
+import std::fs
+import std::io::Write
+import std::path::{Path, PathBuf}
+import serde_json::{Map, Value}
+import crate::lifecycle::{Audit, FileReport, Secret, counts}
+import crate::times::format_date
+
+export const METRICS_FILE : &str = "vsecrets.prom"
+
+str_value : &str -> Value
+str_value s = Value::String (s.to_string ())
+
+int_value : Option<i64> -> Value
+int_value n =
+  case n of
+    Some x -> Value::from x
+    None -> Value::Null
+
+date_value : Option<i64> -> Value
+date_value n =
+  case n of
+    Some x -> Value::String (format_date x)
+    None -> Value::Null
+
+list_value : &[String] -> Value
+list_value xs = Value::Array (xs.iter () |> .map (\x -> str_value x) |> .collect)
+
+-- Whole days from `now` to `t`, rounded down (negative when past).
+days_until : Option<i64> -> i64 -> Value
+days_until t now =
+  case t of
+    Some x -> Value::from ((x - now).div_euclid 86400)
+    None -> Value::Null
+
+secret_json : &Secret -> i64 -> Value
+secret_json s now =
+  mut o = Map::new ()
+  o.insert (.to_string "file") (str_value (&s.file))
+  o.insert (.to_string "key") (str_value (&s.key))
+  o.insert (.to_string "status") (str_value (&s.status))
+  o.insert (.to_string "purpose") (str_value (&s.purpose))
+  o.insert (.to_string "created") (date_value s.created)
+  o.insert (.to_string "rotated") (date_value s.rotated)
+  o.insert (.to_string "age_days") (days_until s.rotated now |> .as_i64 |> .map (\d -> Value::from (-d)) |> .unwrap_or Value::Null)
+  o.insert (.to_string "rotate_every_days") (int_value (s.rotate_every |> .map (\x -> x / 86400)))
+  o.insert (.to_string "expires") (date_value s.expires)
+  o.insert (.to_string "due") (date_value s.due)
+  o.insert (.to_string "due_in_days") (days_until s.due now)
+  o.insert (.to_string "installed") (list_value (&s.installed))
+  o.insert (.to_string "owner") (str_value (&s.owner))
+  o.insert (.to_string "mode") (str_value (&s.mode))
+  o.insert (.to_string "readers") (list_value (&s.readers))
+  o.insert (.to_string "declared_readers") (list_value (&s.declared_readers))
+  o.insert (.to_string "access_ok") (Value::Bool s.access_ok)
+  Value::Object o
+
+file_json : &FileReport -> Value
+file_json f =
+  mut o = Map::new ()
+  o.insert (.to_string "name") (str_value (&f.name))
+  o.insert (.to_string "lastmodified") (int_value f.lastmodified)
+  o.insert (.to_string "recipients") (Value::from f.recipients)
+  o.insert (.to_string "keys") (Value::from f.keys)
+  Value::Object o
+
+-- The report, as one line of JSON.
+export json : &Audit -> String
+json a =
+  c = counts a
+  mut sums = Map::new ()
+  sums.insert (.to_string "overdue") (Value::from c.overdue)
+  sums.insert (.to_string "due_soon") (Value::from c.due_soon)
+  sums.insert (.to_string "undeclared") (Value::from c.undeclared)
+  sums.insert (.to_string "stale") (Value::from c.stale)
+  sums.insert (.to_string "invalid") (Value::from c.invalid)
+  sums.insert (.to_string "access_mismatch") (Value::from c.access)
+  mut o = Map::new ()
+  o.insert (.to_string "host") (str_value (&a.host))
+  o.insert (.to_string "now") (Value::from a.now)
+  o.insert (.to_string "warn_days") (Value::from (a.warn / 86400))
+  o.insert (.to_string "counts") (Value::Object sums)
+  o.insert (.to_string "files") (Value::Array (a.files.iter () |> .map file_json |> .collect))
+  o.insert (.to_string "secrets") (Value::Array (a.secrets.iter () |> .map (\s -> secret_json s a.now) |> .collect))
+  Value::Object o |> .to_string
+
+-- A label value in the exposition format.
+escaped : &str -> String
+escaped s = s.replace "\\" "\\\\" |> .replace "\"" "\\\"" |> .replace "\n" "\\n"
+
+labels : &Secret -> String
+labels s = "file=\"#{escaped (&s.file)}\",secret=\"#{escaped (&s.key)}\""
+
+flag : bool -> &'static str
+flag b =
+  if b
+    "1"
+  else
+    "0"
+
+header : &str -> &str -> String
+header name help = "# HELP #{name} #{help}\n# TYPE #{name} gauge\n"
+
+-- One series per secret, for the secrets that have the value.
+series : given <F: Fn(&Secret) -> Option<String>> &Audit -> &str -> &str -> F -> String
+series a name help value =
+  mut out = header name help
+  for s in &a.secrets
+    if value s is Some v
+      out.push_str (&"#{name}{#{labels s}} #{v}\n")
+  out
+
+-- The textfile metrics.
+export metrics : &Audit -> String
+metrics a =
+  c = counts a
+  due = series a "vsecrets_secret_rotation_due_timestamp_seconds" "Unix time a secret is due for rotation or expires (the earlier)." (\s -> s.due |> .map (\t -> t.to_string ()))
+  rotated = series a "vsecrets_secret_rotated_timestamp_seconds" "Unix time a secret was last rotated, as declared." (\s -> s.rotated |> .map (\t -> t.to_string ()))
+  overdue = series a "vsecrets_secret_overdue" "1 when a secret is past its rotation date or expiry." (\s -> Some (flag (s.status == "overdue") |> .to_string))
+  mismatch = series a "vsecrets_secret_access_mismatch" "1 when who can read an installed secret differs from its declared readers." (\s -> Some (flag (!s.access_ok) |> .to_string))
+  readers = series a "vsecrets_secret_readers" "Principals besides root that can read an installed secret." (\s -> Some (s.readers.len () |> .to_string))
+  mut files = header "vsecrets_file_lastmodified_timestamp_seconds" "Unix time sops last wrote a secrets file (its metadata, nothing decrypted)."
+  for f in &a.files
+    if f.lastmodified is Some t
+      files.push_str (&"vsecrets_file_lastmodified_timestamp_seconds{file=\"#{escaped (&f.name)}\"} #{t}\n")
+  totals = .concat ([header "vsecrets_secrets_undeclared" "Keys in a sops file with no declared lifecycle.", "vsecrets_secrets_undeclared #{c.undeclared}\n", header "vsecrets_secrets_stale" "Declared lifecycles whose key is gone from its sops file.", "vsecrets_secrets_stale #{c.stale}\n", header "vsecrets_secrets_invalid" "Declared lifecycles with a date or interval that does not parse.", "vsecrets_secrets_invalid #{c.invalid}\n", header "vsecrets_secrets_due_soon" "Secrets due within the warning window.", "vsecrets_secrets_due_soon #{c.due_soon}\n", header "vsecrets_last_run_timestamp_seconds" "Unix time the last vsecrets pass finished.", "vsecrets_last_run_timestamp_seconds #{a.now}\n"])
+  .concat ([due, rotated, overdue, mismatch, readers, files, totals])
+
+-- Replace `file` with `text`, atomically.
+export write_atomic : &Path -> &str -> std::io::Result<()>
+write_atomic file text =
+  dir = file.parent () |> .unwrap_or (Path::new ".")
+  name = file.file_name () |> .map (\n -> n.to_string_lossy () |> .into_owned) |> .unwrap_or_default
+  tmp = dir.join (".#{name}.tmp")
+  mut out = (fs::File::create (&tmp))?
+  (out.write_all (text.as_bytes ()))?
+  (out.sync_all ())?
+  fs::rename (&tmp) file
+
+export metrics_path : &str -> PathBuf
+metrics_path dir = Path::new dir |> .join METRICS_FILE
+
+-- Publish an audit: the metrics into the textfile directory and the JSON
+-- report into its file, when either was asked for.
+export publish : &Audit -> Option<String> -> Option<String> -> Result<(), String>
+publish a textfile_dir report_file =
+  if textfile_dir is Some dir
+    target = metrics_path (&dir)
+    (write_atomic (&target) (&metrics a) |> .map_err (\e -> "writing #{target.display ()}: #{e}"))?
+  if report_file is Some file
+    (write_atomic (Path::new (&file)) (&"#{json a}\n") |> .map_err (\e -> "writing #{file}: #{e}"))?
+  Ok ()
+
+#[cfg(test)]
+sample : Audit
+sample =
+  expired = Secret { file = .to_string "secrets/hosts/h.json", key = .to_string "old\"key", status = .to_string "overdue", purpose = .to_string "test", created = Some 1700000000, rotated = Some 1700000000, rotate_every = Some 86400, expires = None, due = Some 1700086400, installed = .to_vec ([.to_string "/run/secrets/old"]), owner = .to_string "root", mode = .to_string "0400", readers = Vec::new (), declared_readers = Vec::new (), access_ok = true }
+  odd = Secret { file = .to_string "secrets/shared.json", key = .to_string "new", status = .to_string "undeclared", purpose = String::new (), created = None, rotated = None, rotate_every = None, expires = None, due = None, installed = Vec::new (), owner = String::new (), mode = String::new (), readers = Vec::new (), declared_readers = Vec::new (), access_ok = true }
+  Audit { host = .to_string "h", now = 1800000000, warn = 30 * 86400, files = .to_vec ([FileReport { name = .to_string "secrets/hosts/h.json", lastmodified = Some 1799999000, recipients = 4, keys = 1 }]), secrets = .to_vec ([expired, odd]) }
+
+test "an expired secret raises the overdue metric"
+  m = metrics (&sample ())
+  want = "vsecrets_secret_overdue{file=\"secrets/hosts/h.json\",secret=\"old\\\"key\"} 1\n"
+  assert! \-> m.contains (&want)
+  assert! \-> m.contains "\nvsecrets_secrets_undeclared 1\n"
+  assert! \-> m.contains "\nvsecrets_last_run_timestamp_seconds 1800000000\n"
+  assert! \-> !(m.contains "rotation_due_timestamp_seconds{file=\"secrets/shared.json\"")
+
+test "the report is JSON with every secret"
+  v = serde_json::from_str (&json (&sample ())) : Result<Value, serde_json::Error>
+  r = v |> .expect "valid JSON"
+  assert_eq! \-> r["host"] \-> "h"
+  assert_eq! \-> r["counts"]["overdue"] \-> 1
+  assert_eq! \-> r["secrets"][0]["status"] \-> "overdue"
+  assert_eq! \-> r["secrets"][0]["due"] \-> "2023-11-15"
+  assert_eq! \-> r["secrets"][1]["due"] \-> Value::Null
+
+test "publishing replaces the files whole and leaves no temporary behind"
+  dir = std::env::temp_dir () |> .join (format! \-> "vsecrets-publish-#{std::process::id ()}")
+  fs::create_dir_all (&dir) |> .expect "a temp dir"
+  d = dir.to_string_lossy () |> .into_owned
+  report = dir.join "vsecrets.json" |> .to_string_lossy |> .into_owned
+  fs::write (metrics_path (&d)) "stale" |> .expect "an old file"
+  assert_eq! \-> publish (&sample ()) (Some (d.clone ())) (Some (report.clone ())) \-> Ok ()
+  written = fs::read_to_string (metrics_path (&d)) |> .expect "the metrics"
+  assert_eq! \-> written \-> metrics (&sample ())
+  names = fs::read_dir (&dir) |> .expect "the dir" |> .filter_map (\e -> e.ok ()) |> .map (\e -> e.file_name ().to_string_lossy ().into_owned ()) |> .collect : Vec<String>
+  assert! \-> names.iter () |> .all (\n -> !(n.ends_with ".tmp"))
+  fs::remove_dir_all (&dir) |> .expect "cleanup"

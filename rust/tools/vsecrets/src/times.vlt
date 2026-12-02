@@ -1,0 +1,166 @@
+-- Dates and durations, as Unix seconds (i64). A declared date is a day
+-- (YYYY-MM-DD, midnight UTC); sops' `lastmodified` is RFC 3339 in UTC
+-- (2026-12-01T18:16:20Z); a duration is a number with an s/m/h/d/w unit.
+
+export const DAY : i64 = 86400
+
+-- Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's
+-- days_from_civil).
+export days_from_civil : i64 -> i64 -> i64 -> i64
+days_from_civil y m d =
+  y2 = shifted_year y m
+  era = era_of y2
+  yoe = y2 - era * 400
+  mp = (m + 9) % 12
+  doy = (153 * mp + 2) / 5 + d - 1
+  doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  era * 146097 + doe - 719468
+
+shifted_year : i64 -> i64 -> i64
+shifted_year y m =
+  if m <= 2
+    y - 1
+  else
+    y
+
+era_of : i64 -> i64
+era_of y =
+  if y >= 0
+    y / 400
+  else
+    (y - 399) / 400
+
+days_in_month : i64 -> i64 -> i64
+days_in_month y m =
+  case m of
+    2 -> february y
+    4 -> 30
+    6 -> 30
+    9 -> 30
+    11 -> 30
+    _ -> 31
+
+february : i64 -> i64
+february y =
+  if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+    29
+  else
+    28
+
+number : &str -> Option<i64>
+number s =
+  if s.is_empty () || !(s.chars () |> .all (\c -> c.is_ascii_digit ()))
+    None
+  else
+    (s.parse () : Result<i64, std::num::ParseIntError>) |> .ok
+
+-- A day (YYYY-MM-DD) as the Unix time of its midnight, UTC.
+export parse_date : &str -> Option<i64>
+parse_date s =
+  parts = s.split '-' |> .collect : Vec<&str>
+  if parts.len () != 3 || parts[0].len () != 4 || parts[1].len () != 2 || parts[2].len () != 2
+    return None
+  y = (number (parts[0]))?
+  m = (number (parts[1]))?
+  d = (number (parts[2]))?
+  if !((1 ..= 12).contains (&m)) || !((1 ..= days_in_month y m).contains (&d))
+    return None
+  Some (days_from_civil y m d * DAY)
+
+-- An RFC 3339 UTC time (`Z`, optional fraction) as Unix seconds.
+export parse_timestamp : &str -> Option<i64>
+parse_timestamp s =
+  (date, rest) = (s.split_once 'T')?
+  day = (parse_date date)?
+  clock = (rest.strip_suffix 'Z')?
+  whole = clock.split '.' |> .next |> .unwrap_or ""
+  hms = whole.split ':' |> .collect : Vec<&str>
+  if hms.len () != 3
+    return None
+  h = (number (hms[0]))?
+  mi = (number (hms[1]))?
+  se = (number (hms[2]))?
+  if h > 23 || mi > 59 || se > 60
+    return None
+  Some (day + h * 3600 + mi * 60 + se)
+
+-- A duration: bare seconds, or a number with s/m/h/d/w.
+export parse_duration : &str -> Option<i64>
+parse_duration s =
+  (digits, unit) = case s.char_indices () |> .find (\ic -> !(ic.1.is_ascii_digit ())) of
+    Some (i, _) -> s.split_at i
+    None -> (s, "")
+  n = number digits
+  scale = case unit of
+    "" -> Some 1
+    "s" -> Some 1
+    "m" -> Some 60
+    "h" -> Some 3600
+    "d" -> Some DAY
+    "w" -> Some (7 * DAY)
+    _ -> None
+  n |> .zip scale |> .and_then (\p -> p.0.checked_mul p.1) |> .filter (\secs -> *secs > 0)
+
+-- A Unix time as its day, YYYY-MM-DD (civil_from_days).
+export format_date : i64 -> String
+format_date t =
+  z = t.div_euclid DAY + 719468
+  era = era_of_days z
+  doe = z - era * 146097
+  yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  mp = (5 * doy + 2) / 153
+  d = doy - (153 * mp + 2) / 5 + 1
+  m = month_of mp
+  y = yoe + era * 400 + year_shift m
+  "#{y:04}-#{m:02}-#{d:02}"
+
+era_of_days : i64 -> i64
+era_of_days z =
+  if z >= 0
+    z / 146097
+  else
+    (z - 146096) / 146097
+
+month_of : i64 -> i64
+month_of mp =
+  if mp < 10
+    mp + 3
+  else
+    mp - 9
+
+year_shift : i64 -> i64
+year_shift m =
+  if m <= 2
+    1
+  else
+    0
+
+test "days are counted from the epoch"
+  assert_eq! \-> parse_date "1970-01-01" \-> Some 0
+  assert_eq! \-> parse_date "2026-12-01" \-> Some 1796083200
+  assert_eq! \-> parse_date "2000-03-01" \-> Some 951868800
+  assert_eq! \-> parse_date "2024-02-29" \-> Some 1709164800
+
+test "an impossible or badly written day is refused"
+  assert_eq! \-> parse_date "2026-02-29" \-> None
+  assert_eq! \-> parse_date "2026-13-01" \-> None
+  assert_eq! \-> parse_date "2026-1-01" \-> None
+  assert_eq! \-> parse_date "26-12-01" \-> None
+  assert_eq! \-> parse_date "" \-> None
+
+test "sops' lastmodified is read to the second"
+  assert_eq! \-> parse_timestamp "2026-12-01T18:16:20Z" \-> Some 1796148980
+  assert_eq! \-> parse_timestamp "2026-12-01T18:16:20.123Z" \-> Some 1796148980
+  assert_eq! \-> parse_timestamp "2026-12-01 18:16:20" \-> None
+
+test "durations take a unit"
+  assert_eq! \-> parse_duration "365d" \-> Some 31536000
+  assert_eq! \-> parse_duration "2w" \-> Some 1209600
+  assert_eq! \-> parse_duration "0d" \-> None
+  assert_eq! \-> parse_duration "1y" \-> None
+
+test "a day is formatted back"
+  assert_eq! \-> format_date 1796148980 \-> "2026-12-01"
+  assert_eq! \-> format_date 951868800 \-> "2000-03-01"
+  assert_eq! \-> format_date 0 \-> "1970-01-01"

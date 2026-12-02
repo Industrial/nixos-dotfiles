@@ -1,0 +1,219 @@
+-- Every key of every sops file the host decrypts, against what is declared
+-- for it: when it is due (its last rotation plus its interval, or its expiry,
+-- whichever comes first), whether it is due soon or overdue, and, for the
+-- keys this host installs, whether who can read it is what was declared.
+--
+-- Statuses:
+--   ok          declared, not due within the warning window
+--   due-soon    due within the warning window
+--   overdue     due now or in the past
+--   undeclared  in the sops file, with nothing declared for it (a fault)
+--   stale       declared, and no longer in the sops file (a fault)
+--   invalid     declared with a date or interval that does not parse (a fault)
+
+import std::collections::BTreeMap
+import crate::manifest::{Declared, Manifest, Metadata}
+import crate::readers
+import crate::times::{parse_date, parse_duration, parse_timestamp}
+
+export data Secret
+  { export file String
+  , export key String
+  , export status String
+  , export purpose String
+  , export created Option<i64>
+  , export rotated Option<i64>
+  , export rotate_every Option<i64>
+  , export expires Option<i64>
+  , export due Option<i64>
+  , export installed Vec<String>
+  , export owner String
+  , export mode String
+  , export readers Vec<String>
+  , export declared_readers Vec<String>
+  , export access_ok bool
+  }
+  deriving (Clone, Debug, PartialEq)
+
+export data FileReport
+  { export name String
+  , export lastmodified Option<i64>
+  , export recipients usize
+  , export keys usize
+  }
+  deriving (Clone, Debug, PartialEq)
+
+export data Audit
+  { export host String
+  , export now i64
+  , export warn i64
+  , export files Vec<FileReport>
+  , export secrets Vec<Secret>
+  }
+  deriving (Clone, Debug, PartialEq)
+
+-- The earlier of two optional times.
+earliest : Option<i64> -> Option<i64> -> Option<i64>
+earliest a b =
+  case (a, b) of
+    (Some x, Some y) -> Some (x.min y)
+    (Some x, None) -> Some x
+    (None, y) -> y
+
+-- When a declared secret is due, and whether its declaration parses.
+export due_of : &Declared -> (Option<i64>, bool)
+due_of d =
+  rotated = parse_date (&d.rotated)
+  created = parse_date (&d.created)
+  every = d.rotate_every |> .as_deref |> .map parse_duration
+  expires = d.expires |> .as_deref |> .map parse_date
+  every_ok = every |> .map (\e -> e.is_some ()) |> .unwrap_or true
+  expires_ok = expires |> .map (\e -> e.is_some ()) |> .unwrap_or true
+  has_a_due = every.is_some () || expires.is_some ()
+  valid = rotated.is_some () && created.is_some () && every_ok && expires_ok && has_a_due
+  by_rotation = rotated |> .zip (every.flatten ()) |> .map (\p -> p.0 + p.1)
+  (earliest by_rotation (expires.flatten ()), valid)
+
+-- The status of a declared secret at `now`, warning `warn` seconds ahead.
+export status_of : Option<i64> -> bool -> i64 -> i64 -> String
+status_of due valid now warn =
+  if !valid
+    return .to_string "invalid"
+  case due of
+    Some t -> timed t now warn
+    None -> .to_string "ok"
+
+timed : i64 -> i64 -> i64 -> String
+timed t now warn =
+  if t <= now
+    .to_string "overdue"
+  else if t - now <= warn
+    .to_string "due-soon"
+  else
+    .to_string "ok"
+
+-- Whether a status needs an operator (due-soon is a warning, not a fault).
+export is_fault : &str -> bool
+is_fault s = s == "overdue" || s == "undeclared" || s == "stale" || s == "invalid"
+
+mode_text : u32 -> String
+mode_text m = "#{m:04o}"
+
+sorted : Vec<String> -> Vec<String>
+sorted xs =
+  mut v = xs
+  v.sort ()
+  v.dedup ()
+  v
+
+-- One key of one file.
+export judged : &Manifest -> &str -> &str -> Option<&Declared> -> bool -> i64 -> i64 -> Secret
+judged m file key decl present now warn =
+  installs = m.secrets.iter () |> .filter (\s -> s.file == file && s.key == key) |> .collect : Vec<&crate::manifest::Installed>
+  installed = installs.iter () |> .map (\s -> s.path.clone ()) |> .collect
+  owner = installs.first () |> .map (\s -> s.owner.clone ()) |> .unwrap_or_default
+  mode = installs.first () |> .map (\s -> mode_text s.mode) |> .unwrap_or_default
+  readers = sorted (installs.iter () |> .flat_map (\s -> readers::of_secret m s) |> .collect)
+  case decl of
+    None ->
+      Secret { file = file.to_string (), key = key.to_string (), status = .to_string "undeclared", purpose = String::new (), created = None, rotated = None, rotate_every = None, expires = None, due = None, installed, owner, mode, readers, declared_readers = Vec::new (), access_ok = installs.is_empty () }
+    Some d ->
+      (due, valid) = due_of d
+      status = if present
+        status_of due valid now warn
+      else
+        .to_string "stale"
+      declared_readers = sorted (d.readers.clone ())
+      access_ok = installs.is_empty () || readers == declared_readers
+      Secret { file = file.to_string (), key = key.to_string (), status, purpose = d.purpose.clone (), created = parse_date (&d.created), rotated = parse_date (&d.rotated), rotate_every = d.rotate_every |> .as_deref |> .and_then parse_duration, expires = d.expires |> .as_deref |> .and_then parse_date, due, installed, owner, mode, readers, declared_readers, access_ok }
+
+-- The audit of every file in the manifest, given each file's sops metadata
+-- (in the same order as `m.files`).
+export audit : &Manifest -> &[Metadata] -> i64 -> i64 -> Audit
+audit m metas now warn =
+  mut files = Vec::new () : Vec<FileReport>
+  mut secrets = Vec::new () : Vec<Secret>
+  for pair in m.files.iter () |> .zip (metas.iter ())
+    (f, meta) = pair
+    files.push (FileReport { name = f.name.clone (), lastmodified = parse_timestamp (&meta.lastmodified), recipients = meta.recipients, keys = meta.keys.len () })
+    decl = f.declared.iter () |> .map (\kv -> (kv.0.as_str (), &kv.1)) |> .collect : BTreeMap<&str, &Declared>
+    for k in &meta.keys
+      secrets.push (judged m (&f.name) k (decl.get (k.as_str ()) |> .copied) true now warn)
+    for kd in &decl
+      (k, d) = kd
+      if !(meta.keys.iter () |> .any (\x -> x.as_str () == *k))
+        secrets.push (judged m (&f.name) k (Some (*d)) false now warn)
+  Audit { host = m.host.clone (), now, warn, files, secrets }
+
+-- How many secrets need an operator, by kind.
+export data Counts { export overdue usize, export due_soon usize, export undeclared usize, export stale usize, export invalid usize, export access usize }
+  deriving (Clone, Debug, Default, PartialEq)
+
+export counts : &Audit -> Counts
+counts a = Counts { overdue = with_status a "overdue", due_soon = with_status a "due-soon", undeclared = with_status a "undeclared", stale = with_status a "stale", invalid = with_status a "invalid", access = a.secrets.iter () |> .filter (\s -> !s.access_ok) |> .count }
+
+with_status : &Audit -> &str -> usize
+with_status a status = a.secrets.iter () |> .filter (\s -> s.status == status) |> .count
+
+-- Faults: everything but due-soon.
+export faults : &Audit -> usize
+faults a =
+  c = counts a
+  c.overdue + c.undeclared + c.stale + c.invalid + c.access
+
+#[cfg(test)]
+manifest : Manifest
+manifest = crate::manifest::parse r#"{"host":"h","files":[{"name":"secrets/hosts/h.json","path":"/p","declared":{
+    "fresh":{"purpose":"p","created":"2026-01-01","rotated":"2026-06-01","rotateEvery":"365d","readers":["unit:grafana.service","user:grafana"]},
+    "soon":{"purpose":"p","created":"2026-01-01","rotated":"2026-01-01","rotateEvery":"340d","readers":[]},
+    "expired":{"purpose":"p","created":"2025-01-01","rotated":"2025-01-01","rotateEvery":"3650d","expires":"2026-11-30","readers":[]},
+    "gone":{"purpose":"p","created":"2026-01-01","rotated":"2026-01-01","rotateEvery":"365d","readers":[]},
+    "broken":{"purpose":"p","created":"2026-01-01","rotated":"someday","rotateEvery":"365d","readers":[]}}}],
+  "secrets":[{"name":"fresh","file":"secrets/hosts/h.json","path":"/run/secrets/fresh","owner":"grafana","group":"","mode":"0400"},
+             {"name":"soon","file":"secrets/hosts/h.json","path":"/run/secrets/soon","owner":"tom","group":"","mode":"0400"}],
+  "templates":[],
+  "units":[{"name":"grafana.service","user":"grafana","group":"grafana","supplementaryGroups":[],"dynamicUser":false,"credentials":[],"environmentFiles":[]}],
+  "users":[]}"# |> .expect "a manifest"
+
+#[cfg(test)]
+test_now : i64
+test_now = 1796083200
+
+#[cfg(test)]
+audited : Audit
+audited =
+  meta = Metadata { keys = .to_vec ([.to_string "broken", .to_string "expired", .to_string "fresh", .to_string "soon", .to_string "surprise"]), lastmodified = .to_string "2026-12-01T18:16:20Z", recipients = 4 }
+  audit (&manifest ()) (&[meta]) (test_now ()) (30 * crate::times::DAY)
+
+#[cfg(test)]
+status : &Audit -> &str -> String
+status a key = a.secrets.iter () |> .find (\s -> s.key == key) |> .map (\s -> s.status.clone ()) |> .unwrap_or_default
+
+test "each key gets its status"
+  a = audited ()
+  assert_eq! \-> status (&a) "fresh" \-> "ok"
+  assert_eq! \-> status (&a) "soon" \-> "due-soon"
+  assert_eq! \-> status (&a) "expired" \-> "overdue"
+  assert_eq! \-> status (&a) "surprise" \-> "undeclared"
+  assert_eq! \-> status (&a) "gone" \-> "stale"
+  assert_eq! \-> status (&a) "broken" \-> "invalid"
+
+test "the expiry wins when it is earlier than the rotation"
+  a = audited ()
+  s = a.secrets.iter () |> .find (\s -> s.key == "expired") |> .expect "expired"
+  assert_eq! \-> s.due \-> crate::times::parse_date "2026-11-30"
+
+test "readers are checked against the declaration for installed secrets"
+  a = audited ()
+  fresh = a.secrets.iter () |> .find (\s -> s.key == "fresh") |> .expect "fresh"
+  assert! \-> fresh.access_ok
+  soon = a.secrets.iter () |> .find (\s -> s.key == "soon") |> .expect "soon"
+  assert_eq! \-> soon.readers \-> .to_vec ([.to_string "user:tom"])
+  assert! \-> !soon.access_ok
+
+test "faults count everything but due-soon"
+  a = audited ()
+  c = counts (&a)
+  assert_eq! \-> (c.overdue, c.due_soon, c.undeclared, c.stale, c.invalid, c.access) \-> (1, 1, 1, 1, 1, 1)
+  assert_eq! \-> faults (&a) \-> 5
+  assert_eq! \-> a.files[0].lastmodified \-> Some 1796148980

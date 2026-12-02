@@ -1,0 +1,207 @@
+-- The program: one pass as an effect (read the manifest and the sops files'
+-- metadata, audit, publish), run once (report, check, audit) or rerun on an
+-- id_effect Schedule (watch). `main` runs it under id_effect_cli's
+-- `run_main`, so the exit code follows the 0 / 1 / 101 / 130 taxonomy.
+--
+-- Nothing here decrypts: the sops files are read as JSON for their key names
+-- and `sops` metadata only, and no key or identity is ever opened.
+
+import std::time::{Duration, SystemTime, UNIX_EPOCH}
+import id_effect::{Effect, HNil, Never, Schedule, effect, fail, sleep, succeed, suspend}
+import crate::cli::{Options, USAGE, parse_args}
+import crate::lifecycle::{Audit, audit, counts, faults, is_fault}
+import crate::manifest::{Manifest, Metadata, parse, sops_metadata}
+import crate::report::{json, publish}
+
+export errors SecretsError
+  Usage String     "#{0}"
+  Input String     "#{0}"
+  Publish String   "publishing: #{0}"
+  Faults usize     "#{0} secret(s) need an operator: overdue, undeclared, stale, invalid, or readable by someone not declared"
+
+lifted : given <A: Send + 'static> Result<A, SecretsError> -> Effect<A, SecretsError, HNil>
+lifted r =
+  case r of
+    Ok a -> succeed a
+    Err e -> fail e
+
+now_secs : i64
+now_secs =
+  secs = SystemTime::now () |> .duration_since UNIX_EPOCH |> .map (\d -> d.as_secs ()) |> .unwrap_or 0
+  i64::try_from secs |> .unwrap_or 0
+
+read_text : &str -> Result<String, SecretsError>
+read_text path = std::fs::read_to_string path |> .map_err (\e -> Input ("reading #{path}: #{e}"))
+
+-- The manifest, and each of its sops files' metadata, in order.
+export loaded : String -> Result<(Manifest, Vec<Metadata>), SecretsError>
+loaded path =
+  m = (parse (&(read_text (&path))?) |> .map_err Input)?
+  mut metas = Vec::new () : Vec<Metadata>
+  for f in &m.files
+    text = (read_text (&f.path))?
+    metas.push ((sops_metadata (&text) |> .map_err (\e -> Input ("#{f.name}: #{e}")))?)
+  Ok ((m, metas))
+
+inputs : String -> Effect<(Manifest, Vec<Metadata>), SecretsError, HNil>
+inputs path = suspend (move \-> lifted (loaded path))
+
+-- One pass at `now`.
+export pass : Options -> Effect<Audit, SecretsError, HNil>
+pass o =
+  effect!
+    let (m, metas) = ~inputs(o.manifest.clone());
+    let a = audit(&m, &metas, o.now.unwrap_or_else(now_secs), o.warn);
+    let c = counts(&a);
+    eprintln!("vsecrets: {}: {} secret(s): {} overdue, {} due soon, {} undeclared, {} stale, {} invalid, {} access mismatch(es)", a.host, a.secrets.len(), c.overdue, c.due_soon, c.undeclared, c.stale, c.invalid, c.access);
+    ~lifted(publish(&a, o.textfile_dir.clone(), o.report.clone()).map_err(SecretsError::Publish).map(|_| a))
+
+-- Name every fault on stderr.
+told : &Audit -> bool -> ()
+told a with_clock =
+  for s in &a.secrets
+    if (is_fault (&s.status) && (with_clock || s.status != "overdue")) || !s.access_ok
+      eprintln! \-> "vsecrets: #{s.file} #{s.key}: #{s.status}, readers #{s.readers:?}, declared #{s.declared_readers:?}"
+  ()
+
+-- The faults that do not depend on the clock: everything but overdue.
+export clockless : &Audit -> usize
+clockless a =
+  c = counts a
+  c.undeclared + c.stale + c.invalid + c.access
+
+judged : usize -> Effect<(), SecretsError, HNil>
+judged n =
+  if n == 0
+    succeed (())
+  else
+    fail (Faults n)
+
+printed : Audit -> Audit
+printed a =
+  println! \-> "#{json (&a)}"
+  a
+
+export report : Options -> Effect<(), SecretsError, HNil>
+report o = pass o |> .map (\a -> printed a) |> .map (\_ -> ())
+
+export check : Options -> Effect<(), SecretsError, HNil>
+check o =
+  pass o |> .map (\a -> printed a) |> .flat_map (\a -> checked a true)
+
+export audited : Options -> Effect<(), SecretsError, HNil>
+audited o = pass o |> .flat_map (\a -> checked a false)
+
+checked : Audit -> bool -> Effect<(), SecretsError, HNil>
+checked a with_clock =
+  told (&a) with_clock
+  if with_clock
+    judged (faults (&a))
+  else
+    judged (clockless (&a))
+
+-- A watch pass never stops the daemon: its error is logged and the next
+-- pass is still scheduled. Faults are in the metrics, where Prometheus
+-- alerts on them.
+logged : SecretsError -> Effect<(), Never, HNil>
+logged e =
+  eprintln! \-> "vsecrets: pass failed: #{e}"
+  succeed (())
+
+guarded : Options -> Effect<(), Never, HNil>
+guarded o = pass o |> .map (\_ -> ()) |> .catch logged
+
+-- After `first`, run `make ()` and rerun it as `schedule` allows: the
+-- repetition is the Schedule's, not a timer loop.
+export rerun : given <F: Fn() -> Effect<(), Never, HNil> + Send + Sync + 'static> Duration -> Schedule<u64, ()> -> F -> Effect<u64, Never, HNil>
+rerun first schedule make =
+  (sleep first : Effect<(), Never, HNil>) |> .then (Effect::repeat make schedule)
+
+export watch : Options -> Effect<u64, Never, HNil>
+watch o =
+  every = u64::try_from o.interval |> .unwrap_or 3600
+  effect!
+    eprintln!("vsecrets: a pass now and every {}s", every);
+    let opts = o.clone();
+    ~rerun(Duration::from_secs(0), Schedule::spaced(Duration::from_secs(every)), move || guarded(opts.clone()))
+
+-- The program for parsed options (or the usage error).
+export program : Result<Options, String> -> Effect<(), SecretsError, HNil>
+program parsed =
+  case parsed of
+    Err why -> fail (Usage ("#{why}\n#{USAGE}"))
+    Ok o -> dispatched o
+
+dispatched : Options -> Effect<(), SecretsError, HNil>
+dispatched o =
+  case o.command.as_str () of
+    "check" -> check o
+    "audit" -> audited o
+    "watch" -> watch o |> .map (\_ -> ()) |> .widen
+    _ -> report o
+
+-- On a fiber of the runtime's executor (see rust/tools/vfim/src/app.vlt).
+supervised : Effect<(), SecretsError, HNil> -> Effect<(), SecretsError, HNil>
+supervised eff =
+  effect!
+    let child = ~eff.fork();
+    ~child.join::<HNil>()
+
+export data Failed { message Box<str> }
+
+instance std::fmt::Debug Failed
+  fmt : &self -> &mut std::fmt::Formatter -> std::fmt::Result
+  fmt self f = f.write_str (&self.message)
+
+export failed : SecretsError -> Failed
+failed e = Failed { message = "vsecrets: #{e}" |> .into_boxed_str }
+
+export main_code : std::process::ExitCode
+main_code =
+  args = std::env::args () |> .skip 1 |> .collect : Vec<String>
+  id_effect_cli::run_main (supervised (program (parse_args (&args))) |> .map_err failed) HNil (id_effect_cli::RunMainConfig::default ())
+
+#[cfg(test)]
+fixture : &str -> &str -> (std::path::PathBuf, Options)
+fixture name declared_extra =
+  dir = std::env::temp_dir () |> .join (format! \-> "vsecrets-app-#{name}-#{std::process::id ()}")
+  std::fs::create_dir_all (&dir) |> .expect "a dir"
+  sops = dir.join "h.json"
+  std::fs::write (&sops) r#"{"canary":"ENC[AES256_GCM,data:not-a-value,type:str]","sops":{"age":[{"recipient":"a"}],"lastmodified":"2026-12-01T18:16:20Z"}}"# |> .expect "a sops file"
+  manifest_text = r#"{"host":"h","files":[{"name":"secrets/hosts/h.json","path":"SOPS","declared":{"canary":{"purpose":"p","created":"2026-12-01","rotated":"2026-12-01","rotateEvery":"365d","readers":["user:tom"]}EXTRA}}],"secrets":[{"name":"canary","file":"secrets/hosts/h.json","path":"/run/secrets/canary","owner":"tom","group":"","mode":"0400"}],"templates":[],"units":[],"users":[]}"# |> .replace "SOPS" (&sops.to_string_lossy ()) |> .replace "EXTRA" declared_extra
+  manifest = dir.join "manifest.json"
+  std::fs::write (&manifest) manifest_text |> .expect "a manifest"
+  d = dir.to_string_lossy () |> .into_owned
+  o = parse_args (&[.to_string "check", .to_string "--manifest", manifest.to_string_lossy () |> .into_owned, .to_string "--textfile-dir", d.clone (), .to_string "--now", .to_string "1796083200"]) |> .expect "options"
+  (dir, o)
+
+#[cfg(test)]
+ran : Effect<(), SecretsError, HNil> -> bool
+ran eff = id_effect::testing::run_test eff |> .into_result |> .is_ok
+
+test "a declared, fresh secret passes, and its metrics are published"
+  (dir, o) = fixture "fresh" ""
+  assert! \-> ran (check (o.clone ()))
+  m = std::fs::read_to_string (dir.join "vsecrets.prom") |> .expect "metrics"
+  assert! \-> m.contains "vsecrets_secret_overdue{file=\"secrets/hosts/h.json\",secret=\"canary\"} 0"
+  std::fs::remove_dir_all (&dir) |> .expect "cleanup"
+
+test "an expired secret fails check, raises the metric, and passes the clockless audit"
+  (dir, o0) = fixture "expired" ""
+  mut o = o0
+  o.now := Some 1900000000
+  assert! \-> !(ran (check (o.clone ())))
+  m = std::fs::read_to_string (dir.join "vsecrets.prom") |> .expect "metrics"
+  assert! \-> m.contains "vsecrets_secret_overdue{file=\"secrets/hosts/h.json\",secret=\"canary\"} 1"
+  assert! \-> ran (audited (o.clone ()))
+  std::fs::remove_dir_all (&dir) |> .expect "cleanup"
+
+test "a declaration whose key is gone fails even the audit"
+  (dir, o) = fixture "stale" r#","gone":{"purpose":"p","created":"2026-12-01","rotated":"2026-12-01","rotateEvery":"365d","readers":[]}"#
+  assert! \-> !(ran (audited (o.clone ())))
+  std::fs::remove_dir_all (&dir) |> .expect "cleanup"
+
+test "a usage error carries the usage line"
+  exit = id_effect::testing::run_test (program (Err (.to_string "--manifest is required")))
+  err = exit |> .into_result |> .err |> .and_then (\c -> c.fail_option ()) |> .map (\e -> e.to_string ())
+  assert! \-> err |> .map (\e -> e.contains USAGE) |> .unwrap_or false
