@@ -359,11 +359,18 @@ let
           reason = "RustDesk rendezvous (hbbs)";
         }
         {
+          proto = "udp";
+          ports = [32768 65535];
+          user = "rustdesk";
+          owner = "features/fleet/remote-desktop-relay";
+          reason = "RustDesk's own UDP socket on a port the kernel picks";
+        }
+        {
           proto = "tcp";
           port = 8990;
           bind = "tailnet";
-          user = "trader";
-          owner = "the trading service (outside this repository)";
+          user = "@operator";
+          owner = "the trading service (outside this repository), run by the operator";
           reason = "its API, on the tailnet address only";
         }
       ];
