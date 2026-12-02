@@ -4,7 +4,7 @@
       "type": "stdio",
       "command": "vctx",
       "args": ["mcp"],
-      "description": "vctx (rust/tools/vctx, #355): policy-enforcing read, search, tree and glob from the system profile (features/ai/vctx); the default for those operations, in place of lean-ctx ctx_read/ctx_search/ctx_tree/ctx_glob"
+      "description": "vctx (rust/tools/vctx, #355): policy-enforcing read, search, tree and glob, and the code index (index, symbols, uses, deps, impact; #661), from the system profile (features/ai/vctx); the default for those operations, in place of lean-ctx ctx_read/ctx_search/ctx_tree/ctx_glob and roam-code"
     },
     "mcp-debugger": {
       "type": "stdio",
@@ -25,12 +25,6 @@
       "command": "lean-ctx",
       "args": [],
       "description": "lean-ctx MCP from the system profile (features/ai/lean-ctx), not devenv, so it starts under paseo and any other non-login launcher"
-    },
-    "roam-code": {
-      "type": "stdio",
-      "command": "roam",
-      "args": ["mcp"],
-      "description": "roam-code MCP from the system profile (features/ai/roam-code), not devenv, so it starts under paseo and any other non-login launcher"
     },
     "fetch": {
       "command": "mcp-server-fetch"

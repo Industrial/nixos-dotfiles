@@ -7,13 +7,17 @@
 #
 # The MCP servers .claude/mcp.json declares are provided by the sibling features
 # imported below, so enabling claude-code alone is enough for the harness to work.
+#
+# roam-code is no longer one of them (#661): vctx's code index took code questions
+# over, and claude-setup denies roam's tools. The way back is the catalog feature
+# `features.ai.roam-code.enable = true` together with reverting the claude-setup
+# take-over commit.
 {pkgs, ...}: {
   imports = [
     ../context7
     ../lean-ctx
     ../maestro
     ../mcp-searxng
-    ../roam-code
     ../vctx
   ];
 
