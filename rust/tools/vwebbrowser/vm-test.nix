@@ -169,13 +169,28 @@ in
     # The Tunnel container's SOCKS proxy (#508): microsocks logs every
     # connection it makes, and resolves the names it is given itself
     # (site.test is this node, so nginx sees the proxy's own address).
+    # The Relay container's HTTP proxy (#707): tinyproxy, the same way,
+    # logging each client and CONNECT line to the journal.
     nodes.server = {
       imports = [common.server];
-      networking.firewall.allowedTCPPorts = [1080];
+      networking.firewall.allowedTCPPorts = [1080 3128];
       networking.hosts."127.0.0.1" = [host];
       systemd.services.vwb-socks = {
         wantedBy = ["multi-user.target"];
         serviceConfig.ExecStart = "${pkgs.microsocks}/bin/microsocks -i 0.0.0.0 -p 1080";
+      };
+      systemd.services.vwb-httpproxy = {
+        wantedBy = ["multi-user.target"];
+        serviceConfig = {
+          DynamicUser = true;
+          ExecStart = "${pkgs.tinyproxy}/bin/tinyproxy -d -c ${pkgs.writeText "tinyproxy.conf" ''
+            Port 3128
+            Listen 0.0.0.0
+            ConnectPort 443
+            Syslog On
+            LogLevel Connect
+          ''}";
+        };
       };
     };
 
@@ -196,6 +211,11 @@ in
         colour = "#30a46c"
         proxy = "socks5://server:1080"
 
+        [[containers]]
+        name = "Relay"
+        colour = "#0090ff"
+        proxy = "http://server:3128"
+
         [[search_engines]]
         name = "Test"
         keyword = "wp"
@@ -209,6 +229,8 @@ in
       server.wait_for_unit("nginx.service")
       server.wait_for_unit("vwb-socks.service")
       server.wait_for_open_port(1080)
+      server.wait_for_unit("vwb-httpproxy.service")
+      server.wait_for_open_port(3128)
       server.wait_for_open_port(443)
 
       client.wait_for_x()
@@ -1477,6 +1499,44 @@ in
           assert "connected to" in socks, socks
           wait_title("HINTS-READY", timeout=60)
           close_and_wait("HINTS-READY")
+          as_alice_sql("delete from session_tabs")
+
+      # The same for an HTTP proxy (#707): Relay's tab CONNECTs through
+      # tinyproxy; with tinyproxy stopped, its load fails, never direct.
+      def httpproxy_log() -> str:
+          return server.succeed("journalctl -u vwb-httpproxy -o cat")
+
+      with subtest("proxies: a tab in Relay goes through its HTTP proxy, Default's does not; with the proxy down Relay fails closed (#707)"):
+          assert "CONNECT" not in httpproxy_log(), "the HTTP proxy was used before"
+          page("hints.html?via=plain", "HINTS-READY")
+          remotes_plain = remotes("plain")
+          assert remotes_plain and not remotes_plain & server_addrs, remotes_plain
+          assert "CONNECT" not in httpproxy_log(), "Default's tab used the HTTP proxy"
+          key("ctrl+shift+p")
+          client.sleep(1)
+          client.succeed(as_alice("xdotool type --delay 40 'new tab in relay'"))
+          client.sleep(1)
+          key("Return")
+          wait_logged("opened in container relay")
+          key("ctrl+l")
+          client.succeed(as_alice("xdotool type --delay 20 'https://${host}/hints.html?via=relay'"))
+          key("Return")
+          retry(lambda _last: remotes("relay") != set(), 60)
+          wait_title("HINTS-READY", timeout=60)
+          relayed = httpproxy_log()
+          print(f"HTTP proxy log:\n{relayed}")
+          assert remotes("relay") <= server_addrs, remotes("relay")
+          assert "CONNECT ${host}:443" in relayed, relayed
+          server.systemctl("stop vwb-httpproxy.service")
+          server.wait_for_closed_port(3128)
+          key("ctrl+l")
+          client.succeed(as_alice("xdotool type --delay 20 'https://${host}/hints.html?via=down'"))
+          key("Return")
+          retry(lambda _last: title() in ("Can't reach ${host}", "Loading ${host} was interrupted"), 60)
+          client.screenshot("httpproxy-down")
+          assert remotes("down") == set(), remotes("down")
+          # Both failure titles name the host; wmctrl matches a substring.
+          close_and_wait("${host}")
           as_alice_sql("delete from session_tabs")
     '';
   }

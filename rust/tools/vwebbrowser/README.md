@@ -1092,8 +1092,9 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
   that a pre-roll was skipped. A signed-in profile was not tested.
 - **Proxies.** No proxy credentials, no per-container list of hosts that
   skip the proxy, and the Default container and private windows only ever
-  use the system's proxy. The VM test covers SOCKS5; HTTP proxies use the
-  same WebKit call but are not tested in a VM.
+  use the system's proxy. The VM test covers SOCKS5 and HTTP (with an HTTP
+  proxy that is down, the container's load fails rather than going
+  direct); HTTPS proxies and SOCKS4 are not tested in a VM.
 - **The iframe JavaScript edge.** WebKitGTK's `decide-policy` cannot tell a
   frame's navigation from the page's. A link clicked inside an iframe to a
   site with JavaScript off turns the page's JavaScript off until the next
