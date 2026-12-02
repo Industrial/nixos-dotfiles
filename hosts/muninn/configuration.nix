@@ -73,6 +73,8 @@
   # unprivileged user, into vposture.prom. muninn first, then drakkar, then mimir.
   # Rollback: delete this line.
   features.monitoring.vposture.enable = true;
+  # THROWAWAY (#351 gate test, never merged): a port opened with no allowlist entry.
+  networking.firewall.allowedTCPPorts = [8765];
   features.nixos.graphics.amd.enable = true;
 
   # Anduril NixOS STIG V1R3, test-host. muninn is the fleet's STIG test host (ADR-0008): it
