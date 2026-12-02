@@ -5,7 +5,7 @@
 --     {"rule": "private-key", "path": "^openssl-[0-9.]+/share/doc/", "hash": "3f2a…",
 --      "reason": "…", "expires": "2027-06-01"}]}
 --
--- `rule` is a rule id (or `*`); `path` a regex over the finding's path with
+-- `rule` is a regex over the rule id, matched whole (`*` is any rule); `path` a regex over the finding's path with
 -- the store hash taken off (`<name>/<file inside>`, so an entry outlives a
 -- rebuild of the same package); `hash` (optional) pins the one secret by its
 -- hash prefix. Every entry needs a rule, a path, a reason and an expiry; one
@@ -16,7 +16,7 @@
 import regex::Regex
 import serde_json::Value
 
-export data Allow { export rule String, export path Regex, export hash Option<String>, export reason String, export expires String }
+export data Allow { export rule String, export rules Regex, export path Regex, export hash Option<String>, export reason String, export expires String }
   deriving (Clone, Debug)
 
 -- What the allowlist says about one finding.
@@ -38,6 +38,15 @@ date_char p =
 export is_date : &str -> bool
 is_date s = s.len () == 10 && (s.chars () |> .enumerate |> .all (\p -> date_char p))
 
+-- The rule regex, anchored: `*` is any rule.
+rules_of : &str -> Result<Regex, String>
+rules_of rule =
+  source = if rule == "*"
+    .to_string ".*"
+  else
+    "^(?:#{rule})$"
+  Regex::new (&source) |> .map_err (\e -> "the allowlist entry for #{rule} has a bad rule regex: #{e}")
+
 allow_of : &Value -> Result<Allow, String>
 allow_of e =
   rule = (text_of e "rule")?
@@ -47,7 +56,7 @@ allow_of e =
   path = (Regex::new (&source) |> .map_err (\err -> "the allowlist entry for #{rule} has a bad path regex: #{err}"))?
   hash = e.get "hash" |> .and_then (\h -> h.as_str ()) |> .map (\h -> h.to_string ())
   if is_date (&expires)
-    Ok (Allow { rule, path, hash, reason, expires })
+    Ok (Allow { rules = (rules_of (&rule))?, rule, path, hash, reason, expires })
   else
     Err "the allowlist entry for #{rule} expires on #{expires}: not a YYYY-MM-DD date"
 
@@ -89,7 +98,7 @@ subject store_path file =
 
 matches : &Allow -> &str -> &str -> &str -> bool
 matches a rule shown hash =
-  (a.rule == "*" || a.rule == rule) && a.path.is_match shown && (a.hash.as_ref () |> .map (\h -> hash.starts_with (h.as_str ())) |> .unwrap_or true)
+  a.rules.is_match rule && a.path.is_match shown && (a.hash.as_ref () |> .map (\h -> hash.starts_with (h.as_str ())) |> .unwrap_or true)
 
 -- The verdict on one finding (rule, store path, file, hash) on `today`.
 export judge : &[Allow] -> &str -> &str -> &str -> &str -> &str -> Verdict
@@ -144,6 +153,16 @@ test "entries match by rule, hash-less path and hash prefix, through their expir
   assert_eq! \-> judge (&a) "2026-12-02" "private-key" p "etc/key.pem" "aaaa11112222" \-> Open
   assert_eq! \-> judge (&a) "2026-12-02" "env-file" "/nix/store/x-source" ".env" "bbbb00000000" \-> Allowed (.to_string "pinned")
   assert_eq! \-> judge (&a) "2026-12-02" "env-file" "/nix/store/x-source" ".env" "cccc00000000" \-> Open
+
+test "a rule is a regex matched whole; `*` is any rule"
+  a = sample ()
+  p = "/nix/store/x-lib"
+  assert_eq! \-> judge (&a) "2026-12-02" "jwt" p "tests/t.py" "00" \-> Allowed (.to_string "fixtures")
+  assert_eq! \-> judge (&a) "2026-12-02" "curl-auth-user" p "tests/t.py" "00" \-> Allowed (.to_string "fixtures")
+  assert_eq! \-> judge (&a) "2026-12-02" "jwt-base64" p "tests/t.py" "00" \-> Open
+  assert_eq! \-> judge (&a) "2026-12-02" "jwt" p "src/t.py" "00" \-> Open
+  assert! \-> rules_of "*" |> .map (\r -> r.is_match "anything") |> .unwrap_or false
+  assert! \-> rules_of "(" |> .is_err
 
 test "every field is required, and the expiry is a date"
   assert! \-> allowlist_of "{\"schema\":1,\"entries\":[{\"rule\":\"x\",\"path\":\"y\",\"reason\":\"z\"}]}" |> .is_err
