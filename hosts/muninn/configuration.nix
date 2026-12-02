@@ -36,6 +36,12 @@
   # in deploy mode; every switch is health-checked with vhealth and rolled back when
   # unhealthy. comin is gone. Rollback: `fleet deploy muninn --legacy` (deploy-rs).
   features.nix.vdeploy.enable = true;
+  # claude-setup (#758): vdeploy keeps the .claude-setup submodule at the commit main pins, so
+  # agent sessions here get its mcp.json servers (claude-mcp-user-scope) and the harness is
+  # on disk. drakkar does not name it: its live checkout is rolled out by hand. The credential
+  # guard does not depend on this; it is in managed settings on every claude-code host.
+  # Rollback: delete this line.
+  features.nix.vdeploy.dotfiles.submodules = [".claude-setup"];
   features.fleet.nix-remote-builder-server.enable = true;
   features.fleet.remote-access.enable = true;
   # Post-quantum-only ssh: hybrid ML-KEM/sntrup kex, no RSA host key, ed25519 user keys (#350).
