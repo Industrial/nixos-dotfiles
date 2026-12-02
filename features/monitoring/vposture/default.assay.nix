@@ -28,6 +28,15 @@ let
   factsPath = builtins.head (builtins.filter (lib.hasSuffix ".json") (lib.splitString " " sc.ExecStart));
   facts = builtins.fromJSON (builtins.readFile (lib.removePrefix "'" (lib.removeSuffix "'" factsPath)));
   plain = nixos.eval {modules = [./default.nix];};
+  # A host that is not the scan host: its summary comes from the scan host's vcache (#673).
+  fetching =
+    (nixos.eval {
+      modules = [
+        ./default.nix
+        {features.monitoring.vposture.cveSummary = "http://100.69.213.35:5100/vci/scan/main-mimir.json";}
+      ];
+    }).systemd.services.vposture.serviceConfig;
+  fetches = s: lib.hasInfix s fetching.ExecStart;
 in
   assay.suite "monitoring-vposture" {
     startsAtBoot = assay.eq svc.wantedBy ["multi-user.target"];
@@ -38,7 +47,11 @@ in
     # No capabilities, read-only elsewhere; the host's network namespace (it must see the
     # host's sockets), with its own traffic held to loopback.
     sandboxed = assay.eq [sc.ProtectSystem sc.ProtectHome sc.NoNewPrivileges sc.CapabilityBoundingSet] ["strict" true true ""];
-    hostNetworkLoopbackOnly = assay.eq [sc.PrivateNetwork sc.IPAddressDeny sc.IPAddressAllow] [false "any" "localhost"];
+    hostNetworkLoopbackOnly = assay.eq [sc.PrivateNetwork sc.IPAddressDeny sc.IPAddressAllow] [false "any" ["localhost"]];
+    # Fetching the summary over the tailnet: curl, and that one address besides loopback.
+    fetchesWithCurl = assay.eq [(fetches "--cve-summary http://100.69.213.35:5100/vci/scan/main-mimir.json") (fetches "/bin/curl")] [true true];
+    fetchOpensOnlyTheScanHost = assay.eq [fetching.IPAddressDeny fetching.IPAddressAllow] ["any" ["localhost" "100.69.213.35"]];
+    noCurlForAFile = assay.eq (has "--curl") false;
     notADaemonUser = assay.eq (builtins.elem "vposture" (cfg.nix.settings.allowed-users or [])) false;
     readableOutput = assay.eq sc.UMask "0022";
     # ssh-audit against this host's own sshd when it runs one; none otherwise.
