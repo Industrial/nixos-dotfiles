@@ -47,4 +47,7 @@ in
     importsVctx = assay.eq (nixos.hasPackage cfg "vctx") true;
     # Imported features bring their whole config, not just a package.
     importsLeanCtxHookPin = assay.eq (cfg.systemd.user.services ? lean-ctx-hook-binary) true;
+
+    # .claude/mcp.json is applied to the user scope at every login (#663; mcp-user-scope.assay.nix).
+    importsMcpUserScope = assay.eq (cfg.systemd.user.services ? claude-mcp-user-scope) true;
   }

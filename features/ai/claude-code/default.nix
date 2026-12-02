@@ -9,6 +9,8 @@
 # imported below, so enabling claude-code alone is enough for the harness to work.
 {pkgs, ...}: {
   imports = [
+    # Registers .claude/mcp.json's servers at user scope at login (#663).
+    ./mcp-user-scope.nix
     ../context7
     ../lean-ctx
     ../maestro
