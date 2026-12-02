@@ -140,7 +140,7 @@ test "a missing state is a fresh one; a saved one loads back"
   dir = scratch "state"
   assert_eq! \-> load_state (&dir) |> .map (\s -> s.schema) \-> Ok 1
   mut st = load_state (&dir) |> .expect "state"
-  st.position := Some (Position { inode = 5, offset = 10 })
+  st.position := Some (Position { inode = 5, offset = 10, head = .to_string "type=SYSCALL" })
   st.cursor := Some (.to_string "s=1")
   save_state (&dir) (&st) |> .expect "saved"
   assert_eq! \-> load_state (&dir) \-> Ok st

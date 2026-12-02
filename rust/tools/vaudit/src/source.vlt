@@ -20,11 +20,18 @@ import std::os::unix::fs::MetadataExt
 import std::path::PathBuf
 import std::process::{Command, Stdio}
 
+-- Where reading resumes: a file by its inode and its first line (`head`; an
+-- inode alone is not enough, because a file auditd deletes can give its inode
+-- to the next one it creates), and the offset in it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-export data Position { export inode u64, export offset u64 }
+export data Position { export inode u64, export offset u64, #[serde(default)] export head String }
 
--- A log file to read: its path, inode, and the offset to read from.
-export data Chunk { export path PathBuf, export inode u64, export from u64 }
+-- A log file: its path, inode, size and first line (empty until it has one).
+export data LogFile { export path PathBuf, export inode u64, export size u64, export head String }
+  deriving (Debug, Clone, PartialEq)
+
+-- A log file to read: its path, inode, first line, and the offset to read from.
+export data Chunk { export path PathBuf, export inode u64, export head String, export from u64 }
   deriving (Debug, Clone, PartialEq)
 
 -- What a pass reads from the log: the chunks in order, and whether the last
@@ -41,39 +48,61 @@ rotation name =
   else
     name.strip_prefix "audit.log." |> .and_then (\n -> (n.parse () : Result<u64, std::num::ParseIntError>) |> .ok)
 
--- The log files, oldest first, with their inodes and sizes.
-export log_files : &str -> Result<Vec<(PathBuf, u64, u64)>, String>
+-- A file's first complete line, at most HEAD_MAX bytes of it; empty when
+-- it has none yet.
+export const HEAD_MAX : usize = 256
+
+export head_of : &std::path::Path -> String
+head_of path =
+  mut buf = Vec::new () : Vec<u8>
+  if (fs::File::open path) is Ok f
+    (f.take 4096).read_to_end (&mut buf) |> .ok
+  case buf.iter () |> .position (\b -> *b == 10) of
+    Some end ->
+      buf.truncate (end.min HEAD_MAX)
+      String::from_utf8_lossy (&buf) |> .into_owned
+    None -> String::new ()
+
+-- The log files, oldest first.
+export log_files : &str -> Result<Vec<LogFile>, String>
 log_files dir =
   entries = (fs::read_dir dir |> .map_err (\e -> "#{dir}: #{e}"))?
-  mut found = Vec::new () : Vec<(u64, PathBuf, u64, u64)>
+  mut found = Vec::new () : Vec<(u64, LogFile)>
   for entry in entries
     if entry is Ok e
       name = e.file_name () |> .to_string_lossy |> .into_owned
       if (rotation (&name)) is Some n
         if (fs::metadata (e.path ())) is Ok m
           if m.is_file ()
-            found.push ((n, e.path (), m.ino (), m.len ()))
+            found.push ((n, LogFile { path = e.path (), inode = m.ino (), size = m.len (), head = head_of (&e.path ()) }))
   if found.is_empty ()
     return Err "#{dir}: no audit.log"
   found.sort_by_key (\f -> std::cmp::Reverse f.0)
-  Ok (found.into_iter () |> .map (\f -> (f.1, f.2, f.3)) |> .collect)
+  Ok (found.into_iter () |> .map (\f -> f.1) |> .collect)
+
+-- Whether `f` is the file `p` was in: the same inode and, once the file had
+-- a first line, the same one.
+export same_file : &LogFile -> &Position -> bool
+same_file f p = f.inode == p.inode && (p.head.is_empty () || f.head == p.head)
+
+chunk : &LogFile -> u64 -> Chunk
+chunk f from = Chunk { path = f.path.clone (), inode = f.inode, head = f.head.clone (), from }
 
 -- What to read after `pos`, given the files oldest first.
-export plan_of : &[(PathBuf, u64, u64)] -> &Option<Position> -> Plan
+export plan_of : &[LogFile] -> &Option<Position> -> Plan
 plan_of files pos =
-  whole = \from -> files.iter () |> .skip from |> .map (\f -> Chunk { path = f.0.clone (), inode = f.1, from = 0 }) |> .collect : Vec<Chunk>
+  whole = \from -> files.iter () |> .skip from |> .map (\f -> chunk f 0) |> .collect : Vec<Chunk>
   case pos of
     None -> Plan { chunks = whole 0, gap = false }
     Some p ->
-      case files.iter () |> .position (\f -> f.1 == p.inode) of
+      case files.iter () |> .position (\f -> same_file f p) of
         None -> Plan { chunks = whole 0, gap = true }
         Some i ->
-          (path, inode, size) = &files[i]
-          if *size < p.offset
+          if files[i].size < p.offset
             -- Truncated in place: start it again, and say so.
             Plan { chunks = whole i, gap = true }
           else
-            mut chunks = .to_vec ([Chunk { path = path.clone (), inode = *inode, from = p.offset }])
+            mut chunks = .to_vec ([chunk (&files[i]) p.offset])
             chunks.extend (whole (i + 1))
             Plan { chunks, gap = false }
 
@@ -159,7 +188,7 @@ test "a first pass reads every file oldest first; the next resumes, across a rot
   assert_eq! \-> text_of (&first) \-> "old 1\nold 2\nnew 1\n"
   last = first.chunks.last () |> .expect "a chunk"
   (_, end) = read_chunk last |> .expect "read"
-  pos = Some (Position { inode = last.inode, offset = end })
+  pos = Some (Position { inode = last.inode, offset = end, head = last.head.clone () })
   -- The line is finished, then auditd rotates: audit.log -> audit.log.1
   -- (same inode), audit.log.1 -> audit.log.2, and a new audit.log.
   mut f = fs::OpenOptions::new () |> .append true |> .open (d.join "audit.log") |> .expect "open"
@@ -173,15 +202,26 @@ test "a first pass reads every file oldest first; the next resumes, across a rot
   assert_eq! \-> text_of (&next) \-> "partial line\nnew 2\nnewest\n"
   fs::remove_dir_all (&d) |> .ok
 
+#[cfg(test)]
+log_file : &str -> u64 -> u64 -> &str -> LogFile
+log_file path inode size head = LogFile { path = PathBuf::from path, inode, size, head = head.to_string () }
+
 test "a position rotated away is a gap, and everything still there is read"
-  files = .to_vec ([(PathBuf::from "/x/audit.log.1", 11, 10), (PathBuf::from "/x/audit.log", 12, 5)])
-  p = plan_of (&files) (&Some (Position { inode = 3, offset = 7 }))
+  files = .to_vec ([log_file "/x/audit.log.1" 11 10 "a", log_file "/x/audit.log" 12 5 "b"])
+  p = plan_of (&files) (&Some (Position { inode = 3, offset = 7, head = .to_string "a" }))
   assert! \-> p.gap
   assert_eq! \-> p.chunks.len () \-> 2
-  truncated = plan_of (&files) (&Some (Position { inode = 12, offset = 9 }))
+  -- The inode again, but another file: the old one was deleted and its inode reused.
+  reused = plan_of (&files) (&Some (Position { inode = 12, offset = 2, head = .to_string "z" }))
+  assert! \-> reused.gap
+  assert_eq! \-> reused.chunks.len () \-> 2
+  truncated = plan_of (&files) (&Some (Position { inode = 12, offset = 9, head = .to_string "b" }))
   assert! \-> truncated.gap
-  assert_eq! \-> truncated.chunks \-> .to_vec ([Chunk { path = PathBuf::from "/x/audit.log", inode = 12, from = 0 }])
-  resumed = plan_of (&files) (&Some (Position { inode = 11, offset = 4 }))
+  assert_eq! \-> truncated.chunks \-> .to_vec ([Chunk { path = PathBuf::from "/x/audit.log", inode = 12, head = .to_string "b", from = 0 }])
+  -- A position taken before the file had a line matches by inode.
+  early = plan_of (&files) (&Some (Position { inode = 12, offset = 0, head = String::new () }))
+  assert! \-> !early.gap
+  resumed = plan_of (&files) (&Some (Position { inode = 11, offset = 4, head = .to_string "a" }))
   froms = resumed.chunks.iter () |> .map (\c -> c.from) |> .collect : Vec<u64>
   assert_eq! \-> froms \-> .to_vec ([4, 0])
 

@@ -86,7 +86,7 @@ count_log o st names =
         (roll o st (&utc_day r.ts_ms) first)?
         if (st.day.as_mut ()) is Some d
           add d (&mut st.totals) (&r) names
-    st.position := Some (Position { inode = chunk.inode, offset = end })
+    st.position := Some (Position { inode = chunk.inode, offset = end, head = chunk.head.clone () })
   Ok plan.gap
 
 -- The journal's notices after the state's cursor (on a first pass, since
