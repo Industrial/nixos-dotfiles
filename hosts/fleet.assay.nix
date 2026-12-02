@@ -140,6 +140,7 @@ in
     trustedUsersPinned = assay.eq (forAll (c: lib.filter (u: u != "root") c.nix.settings.trusted-users)) (onAll ["tom"]
       // {
         muninn = [];
+        drakkar = [];
       });
     noWheelTrustAnywhere = assay.eq (forAll (c: lib.elem "@wheel" c.nix.settings.trusted-users)) (onAll false);
     # Store signing (#342) is turned on host by host: muninn, then drakkar, then mimir.
