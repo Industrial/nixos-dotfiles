@@ -2873,9 +2873,21 @@ error_answer tab action =
 
 error_answered : TabId -> String -> Option<Answer> -> Effect<Flow, TabsError, TabsEnv>
 error_answered tab verb answer = case answer of
-  Some (Answer::Retry uri) -> sent (UiCmd::Navigate tab uri)
+  Some (Answer::Retry _) -> retry_requested tab
   Some (Answer::Proceed host) -> proceeded tab host
   None -> debug_on ("tab #{tab.id}: nothing to #{verb} here; the page has moved on")
+
+-- Retry: the failed page is reloaded, as the automatic retry does. The
+-- error page sits at the failed address (`load_alternate_html`), so a
+-- reload loads that address again, without the first-load path a new
+-- Navigate would race (#541, #706). The machine leaves the failure at
+-- once, so a pending automatic retry is moot, and this load gets its own.
+retry_requested : TabId -> Effect<Flow, TabsError, TabsEnv>
+retry_requested tab =
+  effect!
+    let flow = ~nav_and(tab, NavEvent::Reload, UiCmd::Reload(tab));
+    ~retried_set(tab, false);
+    flow
 
 proceeded : TabId -> String -> Effect<Flow, TabsError, TabsEnv>
 proceeded tab host =

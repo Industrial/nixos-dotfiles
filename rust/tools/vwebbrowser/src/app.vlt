@@ -734,7 +734,7 @@ ask_of c = case c of
 action_ev : TabId -> &str -> UiEvent
 action_ev t verb = UiEvent::InternalAction { tab = t, uri = "vwb-action:error/#{verb}" }
 
-test "error pages: a failed load shows the failure page in place of its address; Retry loads that address again"
+test "error pages: a failed load shows the failure page in place of its address; Retry reloads it (#706)"
   t = tab 1
   down = s "https://down.example/a"
   failed = UiEvent::LoadFailed { tab = t, uri = down.clone (), problem = crate::ui::LoadProblem::Unreachable, message = s "Connection refused" }
@@ -746,8 +746,29 @@ test "error pages: a failed load shows the failure page in place of its address;
   assert_eq! \-> pages[0].1 \-> down
   assert! \-> pages[0].2.contains "Can&#39;t reach down.example"
   assert! \-> pages[0].2.contains "Connection refused"
-  assert_eq! \-> count_of (&r) (&(UiCmd::Navigate t (down.clone ()))) \-> 1
+  assert_eq! \-> count_of (&r) (&(UiCmd::Reload t)) \-> 1
+  assert_eq! \-> count_of (&r) (&(UiCmd::Navigate t (down.clone ()))) \-> 0
   assert_eq! \-> count_of (&r) (&(UiCmd::AllowCertificate t)) \-> 0
+
+test "error pages: Retry on the TLS page reloads it, and Retry during the automatic retry's pause makes that retry moot (#706)"
+  t = tab 1
+  bad = s "https://bad.example/"
+  started = UiEvent::LoadStarted t (bad.clone ())
+  certificate = crate::ui::CertificateInfo { subject = s "CN=bad.example", issuer = s "CN=Nobody", valid_from = s "2026-01-01", valid_until = s "2027-01-01" }
+  tls = UiEvent::TlsFailed { tab = t, uri = bad.clone (), certificate, problems = .to_vec ([crate::ui::TlsProblem::UnknownIssuer]) }
+  r = ran (scenario (.to_vec ([started.clone (), tls, action_ev t "retry", UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> count_of (&r) (&(UiCmd::Reload t)) \-> 1
+  assert_eq! \-> count_of (&r) (&(UiCmd::Navigate t (bad.clone ()))) \-> 0
+  assert_eq! \-> count_of (&r) (&(UiCmd::AllowCertificate t)) \-> 0
+  -- An interrupted load, then Retry before the automatic retry is due:
+  -- one reload (the user's), and the RetryDue after it loads nothing.
+  cut = UiEvent::LoadFailed { tab = t, uri = bad.clone (), problem = crate::ui::LoadProblem::Interrupted, message = s "Operation was cancelled" }
+  due = UiEvent::RetryDue t (bad.clone ())
+  raced = ran (scenario (.to_vec ([started, cut, action_ev t "retry", due, UiEvent::WindowClosed])))
+  assert_exit_success (&raced.exit) (&())
+  assert_eq! \-> count_of (&raced) (&(UiCmd::Reload t)) \-> 1
+  assert_eq! \-> count_of (&raced) (&(UiCmd::Navigate t bad)) \-> 0
 
 test "error pages: Proceed accepts the certificate only after a TLS failure, and the log names the host"
   t = tab 1
