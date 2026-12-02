@@ -9,7 +9,14 @@
 # Idempotent and quiet: a server whose user-scope entry already equals the
 # declaration is left alone, so ~/.claude.json (which running sessions also write)
 # is rewritten only when mcp.json changed. Servers registered by hand that mcp.json
-# does not name are kept. A user without ~/.claude/mcp.json is skipped.
+# does not name are kept.
+#
+# The declaration is ~/.claude/mcp.json where ~/.claude is the claude-setup
+# checkout (drakkar), else ~/.dotfiles/.claude/mcp.json: the .claude-setup
+# submodule vdeploy keeps at its pinned commit (muninn, #758), with no ~/.claude
+# link needed. A user with neither is skipped. Besides every login, a path unit
+# runs it whenever either file changes, so a claude-setup bump that adds a server
+# reaches user scope with no hand step.
 #
 # Thin glue around the upstream CLI (jq + claude), so a shell application rather
 # than a Voltaic tool: it makes no decision of its own beyond "differs or not".
@@ -18,7 +25,11 @@
     name = "claude-mcp-user-scope";
     runtimeInputs = [pkgs.claude-code pkgs.jq pkgs.coreutils];
     text = ''
-      src="''${1:-$HOME/.claude/mcp.json}"
+      src="''${1:-}"
+      if [ -z "$src" ]; then
+          src="$HOME/.claude/mcp.json"
+          [ -r "$src" ] || src="$HOME/.dotfiles/.claude/mcp.json"
+      fi
       state="$HOME/.claude.json"
       if [ ! -r "$src" ]; then
           echo "claude-mcp-user-scope: no $src, nothing to register"
@@ -51,10 +62,19 @@ in {
   systemd.user.services.claude-mcp-user-scope = {
     description = "Register claude-setup's MCP servers (~/.claude/mcp.json) at Claude Code's user scope";
     wantedBy = ["default.target"];
-    unitConfig.ConditionPathExists = "%h/.claude/mcp.json";
+    # Either declaration ("|": any one of them suffices).
+    unitConfig.ConditionPathExists = ["|%h/.claude/mcp.json" "|%h/.dotfiles/.claude/mcp.json"];
     serviceConfig = {
       Type = "oneshot";
       ExecStart = "${register}/bin/claude-mcp-user-scope";
     };
+  };
+
+  # Re-register when a declaration changes (a claude-setup bump, or vdeploy
+  # populating the submodule for the first time).
+  systemd.user.paths.claude-mcp-user-scope = {
+    description = "Watch claude-setup's mcp.json for Claude Code's user-scope MCP servers";
+    wantedBy = ["default.target"];
+    pathConfig.PathChanged = ["%h/.claude/mcp.json" "%h/.dotfiles/.claude/mcp.json"];
   };
 }

@@ -23,7 +23,7 @@ import crate::evalcache::{Cache, off}
 -- The user's checkout, when vdeploy manages one.
 export checkout_of : &Options -> Option<Dotfiles>
 checkout_of o =
-  o.dotfiles |> .as_ref |> .map (\p -> Dotfiles { path = p.clone (), url = o.url.clone (), branch = o.branch.clone (), user = o.dotfiles_user.clone (), group = o.dotfiles_group.clone (), home = o.dotfiles_home.clone (), git = o.git.clone () })
+  o.dotfiles |> .as_ref |> .map (\p -> Dotfiles { path = p.clone (), url = o.url.clone (), branch = o.branch.clone (), user = o.dotfiles_user.clone (), group = o.dotfiles_group.clone (), home = o.dotfiles_home.clone (), git = o.git.clone (), submodules = o.dotfiles_submodules.clone () })
 
 -- The ledger directory: the daemon's state directory, as the apply unit's.
 export state_dir_of : &Options -> String
