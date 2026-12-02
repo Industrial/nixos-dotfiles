@@ -9,8 +9,9 @@
 --                a declared parameter missing is the "pending reboot" case
 --   ssh_audit    `ssh-audit -j` against the host's own sshd over loopback (#350):
 --                the key exchanges, the host key types, its CVEs, its version
---   cve          vci's summary.json (schema 1, #345) for this host, where the
---                host can read one (drakkar, the scan host)
+--   cve          vci's summary.json (schema 1, #345) for this host: a file on
+--                the scan host (drakkar), elsewhere an http:// URL fetched with
+--                curl from the scan host's vcache (#673)
 --
 -- Generation age and the deploy lag are vexporter's (vexporter_on_main,
 -- vexporter_deploy_lag_seconds, vexporter_reboot_pending): not measured again.
@@ -26,7 +27,7 @@ import crate::exposure::{Socket, distinct, sockets_of, users_of}
 -- The EFI global variable GUID.
 export const EFI_GLOBAL : &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
 
-export data Paths { export root String, export ssh_audit Option<String>, export ssh_port u16, export cve_summary Option<String> }
+export data Paths { export root String, export ssh_audit Option<String>, export ssh_port u16, export cve_summary Option<String>, export curl Option<String> }
   deriving (Debug, Clone)
 
 export data Readings
@@ -177,16 +178,44 @@ ssh_audit_now program port =
       out = (Command::new p |> .args (["-j", "-n", "-t", "10", "-p", &port.to_string (), "127.0.0.1"]) |> .stdin (Stdio::null ()) |> .stderr (Stdio::null ()) |> .output () |> .map_err (\e -> "#{p}: #{e}"))?
       serde_json::from_slice (&out.stdout) |> .map_err (\e -> "ssh-audit's output: #{e}")
 
-export cve_now : &Option<String> -> Result<Option<Value>, String>
-cve_now file =
-  case file of
+-- Whether a summary source is fetched (an http:// or https:// URL) rather
+-- than read as a file.
+export is_url : &str -> bool
+is_url s = s.starts_with "http://" || s.starts_with "https://"
+
+-- curl's argv for a summary URL: fail on an HTTP error, no progress, and a
+-- bound on the whole transfer, so a scan host that is away costs one
+-- source down for this run and nothing more.
+export curl_args : &str -> Vec<String>
+curl_args url = .to_vec ([.to_string "-fsS", .to_string "--max-time", .to_string "10", url.to_string ()])
+
+fetch : &Option<String> -> &str -> Result<String, String>
+fetch curl url =
+  case curl of
+    None -> Err ("#{url}: no curl given")
+    Some p ->
+      out = (Command::new p |> .args (curl_args url) |> .stdin (Stdio::null ()) |> .stderr (Stdio::null ()) |> .output () |> .map_err (\e -> "#{p}: #{e}"))?
+      if !out.status.success ()
+        return Err ("#{url}: curl #{out.status}")
+      String::from_utf8 out.stdout |> .map_err (\e -> "#{url}: #{e}")
+
+source_text : &Option<String> -> &str -> Result<String, String>
+source_text curl f =
+  if is_url f
+    fetch curl f
+  else
+    fs::read_to_string f |> .map_err (\e -> "#{f}: #{e}")
+
+export cve_now : &Option<String> -> &Option<String> -> Result<Option<Value>, String>
+cve_now source curl =
+  case source of
     None -> Ok None
     Some f ->
-      text = (fs::read_to_string f |> .map_err (\e -> "#{f}: #{e}"))?
+      text = (source_text curl f)?
       (serde_json::from_str (&text) |> .map_err (\e -> "#{f}: #{e}")) |> .map Some
 
 export read_all : &Paths -> Readings
-read_all p = Readings { sockets = sockets_now (&p.root), secure_boot = secure_boot_now (&p.root), tpm = tpm_now (&p.root), cmdline = read (&p.root) "/proc/cmdline", ssh_audit = ssh_audit_now (&p.ssh_audit) p.ssh_port, cve = cve_now (&p.cve_summary) }
+read_all p = Readings { sockets = sockets_now (&p.root), secure_boot = secure_boot_now (&p.root), tpm = tpm_now (&p.root), cmdline = read (&p.root) "/proc/cmdline", ssh_audit = ssh_audit_now (&p.ssh_audit) p.ssh_port, cve = cve_now (&p.cve_summary) (&p.curl) }
 
 export sources_of : &Readings -> Vec<(String, bool)>
 sources_of r = .to_vec ([(.to_string "sockets", r.sockets.is_ok ()), (.to_string "secureboot", r.secure_boot.is_ok ()), (.to_string "tpm", r.tpm.is_ok ()), (.to_string "cmdline", r.cmdline.is_ok ()), (.to_string "ssh_audit", r.ssh_audit.is_ok ()), (.to_string "cve", r.cve.is_ok ())])
@@ -226,7 +255,7 @@ test "the live readings from a tree, one source failing without stopping the res
   fs::write (d.join "proc/net/tcp") "  sl local rem st\n   0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 2 1\n" |> .ok
   fs::write (d.join "proc/cmdline") "audit=1\n" |> .ok
   fs::write (d.join "etc/passwd") "root:x:0:0::/root:/bin/sh\n" |> .ok
-  p = Paths { root = d.to_string_lossy () |> .to_string, ssh_audit = None, ssh_port = 22, cve_summary = None }
+  p = Paths { root = d.to_string_lossy () |> .to_string, ssh_audit = None, ssh_port = 22, cve_summary = None, curl = None }
   r = read_all (&p)
   assert_eq! \-> r.sockets |> .clone |> .map (\s -> s.len ()) \-> Ok 1
   assert! \-> r.secure_boot.is_err () && r.ssh_audit.is_err ()
@@ -235,3 +264,10 @@ test "the live readings from a tree, one source failing without stopping the res
   assert_eq! \-> (by_id (&c) "kernel.cmdline_missing").pass \-> Some true
   assert_eq! \-> (by_id (&c) "secureboot.enabled").pass \-> None
   fs::remove_dir_all (&d) |> .ok
+
+test "vci's summary from a URL: fetched with curl, bounded, and down without one"
+  assert! \-> is_url "http://100.69.213.35:5100/vci/scan/main-mimir.json" && !(is_url "/var/lib/vci/scan/main-drakkar.json")
+  assert_eq! \-> curl_args "http://h/x.json" \-> .to_vec ([.to_string "-fsS", .to_string "--max-time", .to_string "10", .to_string "http://h/x.json"])
+  assert! \-> cve_now (&Some (.to_string "http://h/x.json")) (&None) |> .is_err
+  assert! \-> cve_now (&Some (.to_string "http://h/x.json")) (&Some (.to_string "/nonexistent/curl")) |> .is_err
+  assert_eq! \-> cve_now (&None) (&None) \-> Ok None

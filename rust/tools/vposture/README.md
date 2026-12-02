@@ -5,7 +5,7 @@ A per-host security scorecard (#347) and exposure inventory (#351), in Voltaic +
 ```
 vposture declared --facts FILE [--host H] [--json] [--now SECS]
 vposture observed --facts FILE [--json] [--textfile-dir DIR [--once] [--interval D]]
-                  [--ssh-audit PROG] [--ssh-port N] [--cve-summary FILE] [--root DIR]
+                  [--ssh-audit PROG] [--ssh-port N] [--cve-summary FILE|URL [--curl PROG]] [--root DIR]
 vposture pin CARD.json...
 vposture gate --baseline FILE --exceptions FILE [--today YYYY-MM-DD] CARD.json...
 ```
@@ -72,7 +72,13 @@ parameters the running kernel did not boot with: the pending-reboot case),
 `ssh_audit.kex_pq_only`, `ssh_audit.no_rsa_host_key`, `ssh_audit.cves`,
 `ssh_audit.failures`, `ssh_audit.version` (from `ssh-audit -j` against the host's own sshd
 over loopback, #350), `cve.critical`, `cve.high`, `cve.kev`, `cve.medium` (vci's
-`summary.json` schema 1, where the host can read one, #345), `exposure.unlisted`.
+`summary.json` schema 1, #345), `exposure.unlisted`.
+
+The CVE counts come from vci's scan of main for this host. On the scan host (drakkar) that
+is the file `/var/lib/vci/scan/main-<host>.json`; on every other fleet host it is the same
+file served by the scan host's vcache at `http://<tailnet ip>:5100/vci/scan/main-<host>.json`
+(#673), fetched with `curl` (`--curl`) each run. The unit's own traffic is allowed to that
+one address besides loopback. A fetch that fails is `vposture_source_up{source="cve"} 0`.
 
 Generation age and deploy lag are vexporter's (`vexporter_on_main`,
 `vexporter_deploy_lag_seconds`, `vexporter_reboot_pending`), not measured again.

@@ -7,13 +7,15 @@
 #   observed  Secure Boot and TPM state, the kernel command line against the declared
 #             parameters, ssh-audit against the host's own sshd over loopback (#350), the
 #             listening sockets against this host's allowlist in common/fleet.nix (#351),
-#             and vci's CVE counts where this host can read its summary.json (#345)
+#             and vci's CVE counts from its summary.json (#345): the file on the scan host,
+#             elsewhere fetched from the scan host's vcache over the tailnet (#673)
 #
 # Runs as its own static user `vposture` in the prometheus-textfile group, with no
 # capability and no privilege: everything it reads is world-readable (/proc/net/*,
 # /proc/cmdline, /etc/passwd, efivarfs, /sys/class/tpm). It shares the host's network
 # namespace, because a private one would hide the host's sockets; its own traffic is held
-# to loopback (IPAddressDeny=any), which is all ssh-audit needs. Read-only everywhere but
+# to loopback (IPAddressDeny=any), which is all ssh-audit needs, plus the scan host's
+# tailnet address where the CVE summary is fetched from it. Read-only everywhere but
 # the textfile directory; it never talks to the Nix daemon.
 #
 # Rollback: `features.monitoring.vposture.enable = lib.mkForce false;`.
@@ -50,6 +52,24 @@
   }));
 
   vciScans = lib.attrByPath ["features" "nix" "vci" "scan" "enable"] false config;
+
+  # Every other fleet host reads its counts from the scan host's vcache (#673), which
+  # serves vci's main-<host>.json over the tailnet: the cache host (common/fleet.nix
+  # `isCacheIn`), where vci runs (profiles/base.nix).
+  fleet = import ../../../common/fleet.nix;
+  scanHost = lib.findFirst (n: n != hostName && fleet.isCacheIn fleet.hosts n) null fleet.order;
+  scanUrl =
+    if fleet.hosts ? ${hostName} && scanHost != null
+    then "http://${fleet.hosts.${scanHost}.tailscaleIp}:${toString fleet.cachePort}/vci/scan/main-${hostName}.json"
+    else null;
+  fetched = cfg.cveSummary != null && lib.hasPrefix "http" cfg.cveSummary;
+  # The one address besides loopback the unit may talk to, when it fetches.
+  fetchAddress = let
+    m = builtins.match "https?://([^:/]+).*" cfg.cveSummary;
+  in
+    if fetched && m != null
+    then builtins.head m
+    else null;
 in {
   imports = [../textfile-collector.nix];
 
@@ -71,9 +91,11 @@ in {
       default =
         if vciScans
         then "/var/lib/vci/scan/main-${hostName}.json"
-        else null;
-      defaultText = lib.literalExpression ''"/var/lib/vci/scan/main-''${hostName}.json" where vci scans, else null'';
-      description = "vci's summary.json (schema 1) for this host, read for the CVE counts.";
+        else scanUrl;
+      defaultText = lib.literalExpression ''"/var/lib/vci/scan/main-''${hostName}.json" where vci scans; elsewhere, for a fleet host, the scan host's vcache URL for it; else null'';
+      description = ''
+        vci's summary.json (schema 1) for this host, read for the CVE counts: a file, or an
+        http:// URL fetched with curl each run (the unit may then reach that one address).'';
     };
   };
 
@@ -100,7 +122,8 @@ in {
             cfg.interval
           ]
           ++ lib.optionals ssh.enable ["--ssh-audit" "${pkgs.ssh-audit}/bin/ssh-audit" "--ssh-port" (toString (builtins.head ssh.ports))]
-          ++ lib.optionals (cfg.cveSummary != null) ["--cve-summary" cfg.cveSummary]);
+          ++ lib.optionals (cfg.cveSummary != null) ["--cve-summary" cfg.cveSummary]
+          ++ lib.optionals fetched ["--curl" "${pkgs.curl}/bin/curl"]);
         # A host switched out of vposture exports nothing stale.
         ExecStopPost = "${pkgs.coreutils}/bin/rm -f ${textfileDir}/vposture.prom ${textfileDir}/vposture.json";
         Restart = "always";
@@ -118,7 +141,7 @@ in {
         # The host's sockets are only visible from the host's network namespace.
         PrivateNetwork = false;
         IPAddressDeny = "any";
-        IPAddressAllow = "localhost";
+        IPAddressAllow = ["localhost"] ++ lib.optional (fetchAddress != null) fetchAddress;
         RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX"];
         ProtectKernelTunables = true;
         ProtectKernelModules = true;
