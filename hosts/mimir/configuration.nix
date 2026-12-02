@@ -62,6 +62,9 @@
   features.monitoring.homepage-dashboard.enable = true;
   features.monitoring.prometheus-exporter.enable = true;
   features.monitoring.prometheus.enable = true;
+  # Alert delivery (#672): Alertmanager and ntfy on the tailnet address; mimir is
+  # common/fleet.nix `alertingHost`. Rollback: delete this line.
+  features.monitoring.alerting.enable = true;
   # vposture (#347, #351), last after muninn and drakkar: one new read-only unit and its
   # user. Rollback: delete this line.
   features.monitoring.vposture.enable = true;

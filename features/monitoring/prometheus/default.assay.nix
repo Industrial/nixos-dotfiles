@@ -28,6 +28,9 @@ in
     in
       assay.eq [rule.alert rule.expr rule.for] ["VpostureUnlistedSocket" "vposture_unlisted_sockets > 0" "15m"];
     oneSecondScrape = assay.eq nodes.scrape_interval "1s";
+    # #672: alerts go to the alerting host's Alertmanager, on its tailnet address.
+    sendsToTheAlertingHost =
+      assay.eq (map (a: (builtins.head a.static_configs).targets) prom.alertmanagers) [["100.103.79.41:9093"]];
 
     # Local node_exporter by address, then every fleet host by name, all on node_exporter's 9002.
     scrapesEveryFleetHost =

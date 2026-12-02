@@ -371,6 +371,20 @@ let
         }
         {
           proto = "tcp";
+          port = 9093;
+          bind = "tailnet";
+          owner = "features/monitoring/alerting";
+          reason = "Alertmanager, which the monitoring hosts' Prometheus send alerts to (#672)";
+        }
+        {
+          proto = "tcp";
+          port = 2586;
+          bind = "tailnet";
+          owner = "features/monitoring/alerting";
+          reason = "ntfy, where alerts are delivered and devices subscribe (#672)";
+        }
+        {
+          proto = "tcp";
           port = 8990;
           bind = "tailnet";
           user = "@operator";
@@ -492,6 +506,21 @@ in {
 
   # Alphabetical, like builtins.attrNames.
   names = builtins.attrNames hosts;
+
+  # Where alerts are delivered from (#672, features/monitoring/alerting): the first
+  # monitoring-role host that clients may depend on (online, not intermittent), with a
+  # tailnet address. Every monitoring host's Prometheus sends to its Alertmanager. null
+  # when there is none.
+  alertingHost = let
+    candidates = builtins.filter (n: servesClients n && hosts.${n} ? tailscaleIp) (withRole "monitoring");
+  in
+    if candidates == []
+    then null
+    else builtins.head candidates;
+
+  # Alertmanager and ntfy ports on the alerting host (tailnet address only).
+  alertmanagerPort = 9093;
+  ntfyPort = 2586;
 
   # Remote builders for clients, in preference order; offline and intermittent hosts are left out.
   builders = map (name: {inherit name;} // hosts.${name}.builder) clientBuilderOrder;

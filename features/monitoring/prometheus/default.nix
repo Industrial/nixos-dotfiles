@@ -1,4 +1,8 @@
-{settings, ...}: let
+{
+  lib,
+  settings,
+  ...
+}: let
   fleet = import ../../../common/fleet.nix;
 in {
   # Comprehensive Prometheus monitoring stack
@@ -9,8 +13,9 @@ in {
       port = 9001;
 
       # #351: a listening socket no allowlist entry names (common/fleet.nix `exposure`),
-      # for 15 minutes. Shown in Prometheus and on the Security posture dashboard; nothing
-      # delivers it yet (no Alertmanager, #672). JSON is YAML.
+      # for 15 minutes. Shown in Prometheus and on the Security posture dashboard, and
+      # delivered through the alerting host's Alertmanager to ntfy (#672,
+      # features/monitoring/alerting). JSON is YAML.
       rules = [
         (builtins.toJSON {
           groups = [
@@ -32,6 +37,12 @@ in {
           ];
         })
       ];
+
+      # Every monitoring host's alerts go to the one Alertmanager (#672), which delivers
+      # them; it de-duplicates the same alert from two Prometheus servers.
+      alertmanagers = lib.optional (fleet.alertingHost != null) {
+        static_configs = [{targets = ["${fleet.hosts.${fleet.alertingHost}.tailscaleIp}:${toString fleet.alertmanagerPort}"];}];
+      };
 
       # Scrape configurations
       scrapeConfigs = [
