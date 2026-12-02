@@ -15,7 +15,7 @@ in
     # The submodule's declaration is the fallback where ~/.claude is not the checkout (#758).
     fallsBackToTheSubmodule = assay.eq (nixos.lib.hasInfix ''[ -r "$src" ] || src="$HOME/.dotfiles/.claude/mcp.json"'' tool.text) true;
     # A changed declaration re-registers, with no login needed.
-    rerunsOnChange = assay.eq cfg.systemd.user.paths.claude-mcp-user-scope.pathConfig.PathChanged ["%h/.claude/mcp.json" "%h/.dotfiles/.claude/mcp.json"];
+    rerunsOnChange = assay.eq cfg.systemd.user.paths.claude-mcp-user-scope.pathConfig.PathChanged ["%h/.claude/mcp.json" "%h/.dotfiles/.claude/mcp.json" "%h/.dotfiles/.claude-setup/.claude/mcp.json"];
     # The unit runs the same tool the operator can run by hand.
     toolInstalled = assay.eq (tool != null) true;
     runsTheInstalledTool = assay.eq svc.serviceConfig.ExecStart "${tool}/bin/claude-mcp-user-scope";
