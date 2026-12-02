@@ -272,7 +272,10 @@ progress_of since status plan last =
           mode = text_of plan "mode" |> .unwrap_or_default
           attest = plan |> .as_ref |> .and_then (\d -> d.get "attestation") |> .cloned
           verdict = text_of (&attest) "verdict" |> .unwrap_or_default
-          if action == "refused" && (verdict == "missing" || verdict == "invalid")
+          if action == "superseded"
+            -- Main moved on while the record was awaited (#376): the newer head is next.
+            Waiting "main moved past #{short (&head)}; planning the newer commit"
+          else if action == "refused" && (verdict == "missing" || verdict == "invalid")
             why = text_of plan "note" |> .unwrap_or_default
             Settled "not deploying main #{short (&head)}: its build provenance is #{verdict} (#{why}); the host keeps its current generation" false
           else if action == "refused"
@@ -395,3 +398,9 @@ test "a head refused for its build provenance settles the wake as not kept (#376
   status = json (&"{\"polledAt\":100,\"head\":\"#{head}\",\"done\":\"#{head}\",\"planning\":false}")
   plan = json (&"{\"commit\":\"#{head}\",\"action\":\"refused\",\"mode\":\"deploy\",\"note\":\"no cache has it\",\"attestation\":{\"verdict\":\"missing\"}}")
   assert_eq! \-> progress_of 100 (&status) (&plan) (&None) \-> Settled (.to_string "not deploying main aaaaaaaaa: its build provenance is missing (no cache has it); the host keeps its current generation") false
+
+test "a plan superseded while its provenance was awaited keeps the wake waiting for the newer one (#376)"
+  head = sha40 ()
+  status = json (&"{\"polledAt\":100,\"head\":\"#{head}\",\"done\":\"#{head}\",\"planning\":true}")
+  plan = json (&"{\"commit\":\"#{head}\",\"action\":\"superseded\",\"mode\":\"deploy\",\"attestation\":{\"verdict\":\"superseded\"}}")
+  assert_eq! \-> progress_of 100 (&status) (&plan) (&None) \-> Waiting (.to_string "main moved past aaaaaaaaa; planning the newer commit")

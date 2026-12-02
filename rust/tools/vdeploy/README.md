@@ -305,9 +305,15 @@ cannot compute what it checks against: final at once).
   `vdeploy_attest_refused_total` counts it, and the head is not tried again until main
   moves (no bad mark). `--once` and `vdeploy wake --wait` fail with the reason.
 - **off** (the default), or a plan that does not switch: nothing is asked.
+- **superseded** (any mode): main moved past the plan's commit while its record was still
+  missing. vci is latest-wins too, so a commit it skipped never gets a record; every ask
+  first reads the poller's head, and once main has moved the wait ends at once. Nothing is
+  applied, it is no failure and no refusal (`vdeploy_attest_superseded_total`, plan action
+  `superseded`), and the next step plans the newer head. `vdeploy wake --wait` keeps
+  following, to the newer plan.
 
 Every plan record carries `"attestation": {"mode", "verdict" (verified, missing, invalid or
-skipped), "why", "cve", "builder"}`.
+superseded or skipped), "why", "cve", "builder"}`.
 
 ## Metrics
 
@@ -327,7 +333,7 @@ rewritten on every poll:
 | `vdeploy_last_plan_timestamp_seconds`, `vdeploy_last_plan_duration_seconds` | the worker |
 | `vdeploy_dotfiles_state{state=…}` | 1 for the checkout's current state |
 | `vdeploy_observe_mode`, `vdeploy_deploy_mode` | 1 for the mode the daemon runs in |
-| `vdeploy_attest_verified_total`, `…_failures_total`, `…_refused_total` | switching plans whose build provenance verified; was missing or invalid (any mode: what the alert fires on); was refused in enforce mode (#376) |
+| `vdeploy_attest_verified_total`, `…_failures_total`, `…_refused_total`, `…_superseded_total` | switching plans whose build provenance verified; was missing or invalid (any mode: what the alert fires on); was refused in enforce mode; was left unapplied because main moved on while it was awaited (#376) |
 | `vdeploy_attest_mode{mode=…}`, `vdeploy_attest_last_ok` | 1 for the attestation mode; 1 when the last checked record verified (absent until one is checked) |
 
 The `_total` counters are totals across restarts (GH-221), not since the process started.

@@ -47,6 +47,7 @@ export data Verdict
   = Verified (Box<Record>)
   | Missing String
   | Invalid String
+  | Superseded String
   deriving (Debug, Clone, PartialEq, Eq)
 
 export name_of : &Verdict -> &'static str
@@ -55,6 +56,7 @@ name_of v =
     Verified _ -> "verified"
     Missing _ -> "missing"
     Invalid _ -> "invalid"
+    Superseded _ -> "superseded"
 
 export why_of : &Verdict -> String
 why_of v =
@@ -62,6 +64,7 @@ why_of v =
     Verified r -> "built by #{r.builder} from #{r.target} at #{r.commit}; CVE: #{r.cve}"
     Missing why -> why.clone ()
     Invalid why -> why.clone ()
+    Superseded why -> why.clone ()
 
 export is_verified : &Verdict -> bool
 is_verified v =
