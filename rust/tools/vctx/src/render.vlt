@@ -1,0 +1,78 @@
+-- `vctx export`: the built-in policy rendered for the gates beside vctx
+-- (#660), so every agent read path follows one list.
+--
+--   vctx export read-rules   Claude Code permissions.deny entries, one per line:
+--                            ~/X -> Read(~/X), /X -> Read(//X), **/X -> Read(//**/X)
+--   vctx export sandbox      the sandbox's credentials.files entries (JSON): every
+--                            literal home or absolute location, mode deny
+--
+-- Only the built-in globs are exported: they are the same on every host and are
+-- committed in claude-setup's settings.json and sandbox/strict.json. A host's
+-- policy file adds globs that `vctx hook pre-tool-use` and the MCP tools
+-- enforce at run time.
+--
+-- The template exceptions are not exported. Claude Code reads a `!` rule
+-- relative to the working directory, so it carves nothing out of a `//` rule;
+-- the native rules stay as strict as the list without them.
+
+import serde_json::{Map, Value}
+import crate::policy::{builtin_deny}
+
+-- One deny glob as a Claude Code Read rule.
+export read_rule : &str -> String
+read_rule g =
+  if g.starts_with "~/"
+    "Read(#{g})"
+  else if g.starts_with "/"
+    "Read(/#{g})"
+  else
+    "Read(//#{g})"
+
+export read_rules : Vec<String>
+read_rules = builtin_deny () |> .iter |> .map (\g -> read_rule g) |> .collect
+
+-- A location the sandbox can deny by path: home or absolute, no glob characters
+-- (after a trailing `/**`).
+export literal_location : &str -> Option<String>
+literal_location g =
+  bare = g.strip_suffix "/**" |> .unwrap_or g
+  if (bare.starts_with "~/" || bare.starts_with "/") && !(bare.contains '*' || bare.contains '?' || bare.contains '[')
+    Some (bare.to_string ())
+  else
+    None
+
+export sandbox_entries : Value
+sandbox_entries =
+  entries = builtin_deny () |> .iter |> .filter_map (\g -> literal_location g) |> .map (\p -> entry_of p) |> .collect : Vec<Value>
+  Value::Array entries
+
+entry_of : String -> Value
+entry_of path =
+  mut m = Map::new ()
+  m.insert (.to_string "path") (Value::from path)
+  m.insert (.to_string "mode") (Value::from "deny")
+  Value::Object m
+
+-- `vctx export <what>`: the text to print, or why not.
+export rendered : &str -> Result<String, String>
+rendered what =
+  if what == "read-rules"
+    Ok (read_rules () |> .join "\n")
+  else if what == "sandbox"
+    serde_json::to_string_pretty (&sandbox_entries ()) |> .map_err (\e -> "sandbox: #{e}")
+  else
+    Err "vctx export: unknown format #{what} (read-rules, sandbox)"
+
+test "rules keep claude-setup's spelling"
+  assert_eq! \-> read_rule "~/.ssh/**" \-> "Read(~/.ssh/**)"
+  assert_eq! \-> read_rule "/run/secrets*/**" \-> "Read(//run/secrets*/**)"
+  assert_eq! \-> read_rule "**/.env.*" \-> "Read(//**/.env.*)"
+  assert_eq! \-> read_rules () |> .len \-> builtin_deny () |> .len
+
+test "the sandbox gets literal home and absolute locations only"
+  assert_eq! \-> literal_location "~/.ssh/**" \-> Some (.to_string "~/.ssh")
+  assert_eq! \-> literal_location "/etc/shadow" \-> Some (.to_string "/etc/shadow")
+  assert_eq! \-> literal_location "/etc/ssh/ssh_host_*_key" \-> None
+  assert_eq! \-> literal_location "**/.env" \-> None
+  assert! \-> rendered "sandbox" |> .expect "json" |> .contains "\"~/.netrc\""
+  assert! \-> rendered "nope" |> .is_err

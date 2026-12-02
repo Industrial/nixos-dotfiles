@@ -1,0 +1,226 @@
+-- Reading a shell command the way the credential hook needs to: the words that
+-- could name a path, the directories it cd's into, whether it walks whole
+-- trees, and which words the shell itself would glob-expand. Pure: text in,
+-- text out. A port of claude-setup's guard-credential-reads.sh and
+-- unquoted.awk (claude-setup #5, #22).
+--
+-- This is text matching, and says so: a path assembled at run time (a
+-- variable, base64, a script file that opens it) gets past it. OS-level
+-- isolation (claude-setup #6, nixos-dotfiles #353) closes that.
+
+import std::collections::BTreeSet
+import regex::Regex
+
+-- The characters a command is split on into words.
+export const SPLIT : &str = " \t\r\n'\"`;|&<>(){}=,:"
+
+-- The distinct words of `text`, split on whitespace, quotes and shell punctuation.
+export words : &str -> BTreeSet<String>
+words text =
+  text.split (\c -> SPLIT.contains c) |> .filter (\w -> !(w.is_empty ())) |> .map (\w -> w.to_string ()) |> .collect
+
+-- `$HOME` and `${HOME}` spelled out.
+export with_home : &str -> &str -> String
+with_home cmd home = cmd.replace "${HOME}" home |> .replace "$HOME" home
+
+-- Whether the command reads whole trees (a root at or above a credential
+-- directory would walk into it): rg, find, tar, rsync, grep -r, cp -a, ...
+export walks : &str -> bool
+walks cmd =
+  pats = .to_vec (["(?m)(^|[;&|(`\\s])(rg|ag|ack|fd|find|tar|zip|7z|rsync)(\\s|$)", "(?m)(^|[;&|(`\\s])(grep|egrep|fgrep|cp|scp)\\s+(-[[:alnum:]]*[rR][[:alnum:]]*|--recursive|--dereference-recursive)", "(?m)(^|[;&|(`\\s])cp\\s+(-[[:alnum:]]*a[[:alnum:]]*|--archive)"]) : Vec<&str>
+  pats.iter () |> .any (\p -> Regex::new p |> .map (\r -> r.is_match cmd) |> .unwrap_or true)
+
+-- The directories the command cd's (or pushd's) into, as written.
+export cd_dirs : &str -> Vec<String>
+cd_dirs cmd =
+  case Regex::new "(?m)(^|[;&|(`\\s])(cd|pushd)\\s+([^;&|)\\s]+)" of
+    Err _ -> Vec::new ()
+    Ok r -> r.captures_iter cmd |> .filter_map (\c -> c.get 3) |> .map (\m -> m.as_str () |> .replace "'" "" |> .replace "\"" "") |> .collect
+
+-- A blank for every character but a newline.
+blanked : &[char] -> usize -> usize -> String
+blanked cs from to =
+  mut out = String::new ()
+  mut k = from
+  while k <= to && k < cs.len ()
+    if cs[k] == '\n'
+      out.push '\n'
+    else
+      out.push ' '
+    k := k + 1
+  out
+
+kept : &[char] -> usize -> usize -> String
+kept cs from to =
+  mut out = String::new ()
+  mut k = from
+  while k <= to && k < cs.len ()
+    out.push (cs[k])
+    k := k + 1
+  out
+
+at : &[char] -> usize -> char
+at cs i = cs.get i |> .copied |> .unwrap_or '\u{0}'
+
+-- A pending here-document: its delimiter, whether the delimiter was quoted,
+-- and whether leading tabs are stripped (<<-).
+data Heredoc { word String, quoted bool, tabs bool }
+
+-- The command with everything the shell never glob-expands blanked out:
+-- '...', $'...', "...", backslash escapes and here-document bodies. Newlines
+-- stay. A double-quoted string, or an unquoted-delimiter here-document, that
+-- holds a command substitution ($( or `) is kept whole: what runs inside it is
+-- code again, so more is checked, not less.
+export unquoted : &str -> String
+unquoted text =
+  cs = text.chars () |> .collect : Vec<char>
+  n = cs.len ()
+  mut out = String::new ()
+  mut pending = Vec::new () : Vec<Heredoc>
+  mut i = 0 : usize
+  while i < n
+    c = cs[i]
+    if c == '\\'
+      out.push_str (&blanked (&cs) i (i + 1))
+      i := i + 2
+    else if c == '$' && at (&cs) (i + 1) == '\''
+      mut j = i + 2
+      while j < n && cs[j] != '\''
+        if cs[j] == '\\'
+          j := j + 1
+        j := j + 1
+      out.push_str (&blanked (&cs) i j)
+      i := j + 1
+    else if c == '\''
+      mut j = i + 1
+      while j < n && cs[j] != '\''
+        j := j + 1
+      out.push_str (&blanked (&cs) i j)
+      i := j + 1
+    else if c == '"'
+      mut j = i + 1
+      mut code = false
+      while j < n && cs[j] != '"'
+        if cs[j] == '\\'
+          j := j + 1
+        else if cs[j] == '`' || (cs[j] == '$' && at (&cs) (j + 1) == '(')
+          code := true
+        j := j + 1
+      if code
+        out.push_str (&kept (&cs) i j)
+      else
+        out.push_str (&blanked (&cs) i j)
+      i := j + 1
+    else if c == '<' && at (&cs) (i + 1) == '<' && at (&cs) (i + 2) != '<' && heredoc_at (&cs) (i + 2) is Some found
+      (doc, end) = found
+      pending.push doc
+      out.push_str (&kept (&cs) i (end - 1))
+      i := end
+    else if c == '\n' && !(pending.is_empty ())
+      out.push '\n'
+      i := i + 1
+      for doc in &pending
+        (body, next) = heredoc_body (&cs) i doc
+        out.push_str (&body)
+        i := next
+      pending.clear ()
+    else
+      out.push c
+      i := i + 1
+  out
+
+-- After `<<`: `[-] [quote]WORD[quote]`, and the index just past it.
+heredoc_at : &[char] -> usize -> Option<(Heredoc, usize)>
+heredoc_at cs start =
+  mut j = start
+  mut tabs = false
+  mut quoted = false
+  if at cs j == '-'
+    tabs := true
+    j := j + 1
+  while at cs j == ' ' || at cs j == '\t'
+    j := j + 1
+  q = at cs j
+  if q == '\'' || q == '"' || q == '\\'
+    quoted := true
+    j := j + 1
+  mut word = String::new ()
+  while j < cs.len () && (cs[j].is_ascii_alphanumeric () || cs[j] == '_' || cs[j] == '.' || cs[j] == '-')
+    word.push (cs[j])
+    j := j + 1
+  if word.is_empty ()
+    None
+  else
+    if at cs j == '\'' || at cs j == '"'
+      j := j + 1
+    Some ((Heredoc { word, quoted, tabs }, j))
+
+-- A here-document body from `start` through its delimiter line: blanked, or
+-- kept when it is code (unquoted delimiter, with $( or `). The index after it.
+heredoc_body : &[char] -> usize -> &Heredoc -> (String, usize)
+heredoc_body cs start doc =
+  n = cs.len ()
+  mut i = start
+  mut done = false
+  mut code = false
+  while i < n && !done
+    mut line = String::new ()
+    while i < n && cs[i] != '\n'
+      line.push (cs[i])
+      i := i + 1
+    i := i + 1
+    cmp = if doc.tabs
+      line.trim_start_matches '\t' |> .to_string
+    else
+      line.clone ()
+    if cmp == doc.word
+      done := true
+    else if line.contains '`' || line.contains "$("
+      code := true
+  last = if i > n
+    n
+  else
+    i
+  if last == 0
+    (String::new (), i)
+  else if !(doc.quoted) && code
+    (kept cs start (last - 1), i)
+  else
+    (blanked cs start (last - 1), i)
+
+-- Whether a command word is to be glob-expanded: it holds a letter or digit
+-- (a pattern such as '.env*', handed to find), or the shell itself would expand
+-- it (it stands unquoted). A quoted run of punctuation, such as the `.**` left
+-- over from markdown in a printf'd comment body, is prose (claude-setup #22).
+export expands : &str -> &BTreeSet<String> -> bool
+expands word bare = (word.chars () |> .any (\c -> c.is_alphanumeric ())) || bare.contains word
+
+test "words split on whitespace, quotes and punctuation, each once"
+  w = words "cat 'a b' \"c\";d|d && e=f"
+  listed = w.into_iter () |> .collect : Vec<String>
+  assert_eq! \-> listed \-> .to_vec ([.to_string "a", .to_string "b", .to_string "c", .to_string "cat", .to_string "d", .to_string "e", .to_string "f"])
+
+test "walks: tree readers and recursive copies, not plain reads"
+  assert! \-> walks "rg token ~" && walks "x; find . -name a" && walks "grep -rn x ." && walks "cp -a ~/.config /tmp/x"
+  assert! \-> !(walks "cat a") && !(walks "grep -n x a.txt") && !(walks "echo finder")
+
+test "cd_dirs: every cd and pushd target, unquoted"
+  assert_eq! \-> cd_dirs "cd 'secrets' && cat x; pushd /srv" \-> .to_vec ([.to_string "secrets", .to_string "/srv"])
+
+test "unquoted: quotes, escapes and here-document bodies are blanked; newlines stay"
+  assert_eq! \-> unquoted "a 'x y' b" \-> "a       b"
+  assert_eq! \-> unquoted "a \"x\\\" y\" b" \-> "a         b"
+  assert_eq! \-> unquoted "a \"$(b)\" c" \-> "a \"$(b)\" c"
+  assert_eq! \-> unquoted "x\\*y" \-> "x  y"
+  assert_eq! \-> unquoted "cat <<E\n.**\nE\nls" \-> "cat <<E\n   \n \nls"
+  assert_eq! \-> unquoted "cat <<'E'\n$(x)\nE\nls" \-> "cat <<'E'\n    \n \nls"
+  assert_eq! \-> unquoted "cat <<E\n$(x)\nE\nls" \-> "cat <<E\n$(x)\nE\nls"
+  assert_eq! \-> unquoted "echo $'a\\'b' c" \-> "echo         c"
+
+test "expands: letters or digits, or unquoted"
+  bare = words (&unquoted "printf \"**x \\`y\\`.**\" && ls .*")
+  assert! \-> expands ".*" (&bare) && expands ".env*" (&bare)
+  assert! \-> !(expands ".**" (&bare))
+  -- An unescaped backtick inside double quotes is a command substitution: code.
+  code = words (&unquoted "printf \"**x `y`.**\"")
+  assert! \-> expands ".**" (&code)

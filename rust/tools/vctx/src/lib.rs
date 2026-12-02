@@ -47,5 +47,8 @@ voltaic!(walk);
 voltaic!(lang);
 voltaic!(index);
 voltaic!(tools);
+voltaic!(shell);
+voltaic!(hook);
+voltaic!(render);
 voltaic!(mcp);
 voltaic!(app);

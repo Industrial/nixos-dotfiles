@@ -1,0 +1,409 @@
+-- `vctx hook pre-tool-use`: Claude Code's PreToolUse hook, judging every tool
+-- call (Read, Grep, Glob, Bash, Monitor, WebFetch and every MCP tool) against
+-- vctx's own policy (#660). It replaced claude-setup's
+-- guard-credential-reads.sh, which read a second copy of the list.
+--
+-- settings.json's Read(...) deny rules (from `vctx export read-rules`) cover
+-- native Read, Grep, Glob and the file commands Claude Code recognises in
+-- Bash. They cannot see an MCP tool's arguments, so ctx_shell, roam-code, the
+-- git MCP and the fetch MCP would read ~/.ssh unhindered. This closes that,
+-- and re-checks the native tools too.
+--
+-- How a call is judged. Every string in tool_input is looked at by its key:
+--   - text keys (content, new_text, old_string, prompt, task, ...): skipped, they
+--     are data written or asked, not paths read;
+--   - url / uri: any file: URL is refused outright (the fetch tools are for the web);
+--   - command / cmd / code / script: split into words (see shell.vlt); each word
+--     that names a denied path (after ~, $HOME, .., symlinks and globs) refuses
+--     the call. An anywhere glob (**/.env, **/*.key) counts there only when such
+--     a file exists: command text is full of words like `.env.FOO` (a jq path);
+--   - path keys (path, paths, file, file_path, root, repo_path, cwd, ...): always
+--     judged as a path;
+--   - anything else: judged as a path when it looks like one (no whitespace, and
+--     starts with / ~ . $ or holds a /), plus the part after a ':' (git_show's
+--     HEAD:secrets/x).
+-- A search-class call (Grep, Glob, vctx search/tree/glob, roam_*, ...) rooted at
+-- or above a denied directory (~, ~/.config, /) is refused too: it would walk
+-- into it. For Bash, the same holds for recursive readers (grep -r, rg, find, ...).
+--
+-- Allowed roots are not applied here: they bound what vctx serves, not what a
+-- shell may touch. There is deliberately no escape variable.
+--
+-- Wire: the PreToolUse JSON on stdin; a deny decision as JSON on stdout; nothing
+-- printed means allow.
+
+import globset::GlobBuilder
+import serde_json::{Map, Value}
+import crate::policy::{Policy, anywhere, covering, hits, lexical, real}
+import crate::shell::{cd_dirs, expands, unquoted, walks, with_home, words}
+
+-- Paths a glob in a call may reach that are checked, at most.
+export const MAX_EXPANDED : usize = 500
+
+text_key : &str -> bool
+text_key k = .to_vec (["content", "new_text", "old_text", "new_string", "old_string", "text", "body", "description", "prompt", "message", "title", "replace", "find", "task", "summary", "reason", "note", "notes", "comment", "answer"]) |> .contains (&k)
+
+url_key : &str -> bool
+url_key k = .to_vec (["url", "uri", "href", "source_url"]) |> .contains (&k)
+
+command_key : &str -> bool
+command_key k = .to_vec (["command", "cmd", "code", "script", "commands", "shell"]) |> .contains (&k)
+
+path_key : &str -> bool
+path_key k = .to_vec (["path", "paths", "file", "files", "file_path", "filePath", "notebook_path", "filename", "root", "dir", "directory", "repo_path", "repoPath", "target", "source", "dest", "destination", "scriptPath", "script_path", "cwd", "workdir", "working_directory", "project", "project_root"]) |> .contains (&k)
+
+-- Tools that walk a tree from the path they are given.
+export walk_tool : &str -> bool
+walk_tool tool =
+  if tool == "Grep" || tool == "Glob" || tool == "LS"
+    true
+  else if tool.starts_with "mcp__"
+    tool.starts_with "mcp__roam-code__" || tool.ends_with "__ctx_call" || (.to_vec (["search", "tree", "glob", "compose", "graph", "overview", "repomap"]) |> .iter |> .any (\w -> tool.contains (*w)))
+  else
+    false
+
+-- The refusal an agent reads.
+export refused : &str -> &str -> String
+refused what rule = "Credential guard (vctx hook): refused, #{what} is a credential location (#{rule} in vctx's policy; `vctx policy` lists it). Nothing ran. Agents do not read credentials through any tool: native Read/Grep/Glob, Bash, vctx, lean-ctx, roam-code, git or fetch. If a task truly needs one, stop and ask the user to do that step. Do not retry by another route."
+
+walk_refused : &str -> &str -> String
+walk_refused what rule = "Credential guard (vctx hook): refused, '#{what}' is at or above a credential directory (#{rule}), so a search or walk rooted there would read it. Nothing ran. Narrow the path to the directory you actually need."
+
+present : &str -> bool
+present path = std::fs::symlink_metadata path |> .is_ok
+
+-- The rule to name for a list of hits: a home or absolute one before an anywhere one.
+named : &[String] -> String
+named found = found.iter () |> .find (\g -> !(anywhere g)) |> .or (found.first ()) |> .cloned |> .unwrap_or_default
+
+-- A word from a command names an existing file: here, or under a directory the
+-- command cd's into.
+exists_for_command : &Policy -> &str -> &str -> &[String] -> bool
+exists_for_command p raw abs dirs =
+  if present abs
+    true
+  else if raw.starts_with '/' || raw.starts_with '~'
+    false
+  else
+    dirs.iter () |> .any (\d -> present (&lexical (&p.home) d raw))
+
+-- The check on the path as spelled.
+spelled_hit : &Policy -> &str -> &str -> bool -> &[String] -> Result<(), String>
+spelled_hit p raw abs in_cmd dirs =
+  found = hits p abs
+  if found.is_empty ()
+    Ok (())
+  else
+    strict = found.iter () |> .any (\g -> !(anywhere g))
+    if strict || !in_cmd || exists_for_command p raw abs dirs
+      Err (refused (&"'#{raw}'") (&named (&found)))
+    else
+      Ok (())
+
+-- The check on the path as it really is (symlinks followed), when it exists.
+resolved_hit : &Policy -> &str -> &str -> Result<(), String>
+resolved_hit p raw abs =
+  if present abs
+    r = real abs
+    found = hits p (&r)
+    if r != abs && !(found.is_empty ())
+      Err (refused (&"'#{raw}' (it resolves to #{r})") (&named (&found)))
+    else
+      Ok (())
+  else
+    Ok (())
+
+walk_hit : &Policy -> &str -> &str -> bool -> Result<(), String>
+walk_hit p raw abs walk =
+  if walk
+    case covering p abs of
+      Some rule -> Err (walk_refused raw (&rule))
+      None -> Ok (())
+  else
+    Ok (())
+
+has_glob : &str -> bool
+has_glob s = s.contains '*' || s.contains '?' || s.contains '['
+
+glob_hit : &Policy -> &str -> &str -> bool -> Result<(), String>
+glob_hit p raw abs expand =
+  if expand && has_glob abs
+    mut out = Ok (())
+    for g in expanded abs
+      if out.is_ok ()
+        found = hits p (&g)
+        r = real (&g)
+        again = hits p (&r)
+        if !(found.is_empty ())
+          out := Err (refused (&"'#{raw}' (the glob reaches #{g})") (&named (&found)))
+        else if !(again.is_empty ())
+          out := Err (refused (&"'#{raw}' (the glob reaches #{r})") (&named (&again)))
+    out
+  else
+    Ok (())
+
+-- One path an agent gave, from `base`. walk: a walk rooted there refuses when
+-- it is at or above a denied directory. in_cmd: the word comes from command
+-- text. expand: the word is expanded as a glob.
+export check_path : &Policy -> &str -> &str -> bool -> bool -> bool -> &[String] -> Result<(), String>
+check_path p raw base walk in_cmd expand dirs =
+  if raw.is_empty ()
+    Ok (())
+  else
+    abs = lexical (&p.home) base (&with_home raw (&p.home))
+    (spelled_hit p raw (&abs) in_cmd dirs)?
+    (resolved_hit p raw (&abs))?
+    (walk_hit p raw (&abs) walk)?
+    glob_hit p raw (&abs) expand
+
+-- A command: every word, with the directories it cd's into.
+export check_command : &Policy -> &str -> &str -> Result<(), String>
+check_command p cmd base =
+  text = with_home cmd (&p.home)
+  walk = walks (&text)
+  dirs = cd_dirs (&text) |> .iter |> .map (\d -> lexical (&p.home) base d) |> .collect : Vec<String>
+  bare = words (&unquoted (&text))
+  for tok in words (&text)
+    if !(tok.starts_with '-') && !(tok.starts_with "//")
+      (check_path p (&tok) base walk true (expands (&tok) (&bare)) (&dirs))?
+  Ok (())
+
+-- The paths a glob reaches, the way the shell expands it (`*` does not match a
+-- leading dot unless the pattern does; `**` is `*`), at most MAX_EXPANDED.
+export expanded : &str -> Vec<String>
+expanded pattern =
+  parts = pattern.split '/' |> .filter (\s -> !(s.is_empty ())) |> .map (\s -> s.to_string ()) |> .collect : Vec<String>
+  mut found = .to_vec ([String::new ()]) : Vec<String>
+  for part in &parts
+    mut next = Vec::new () : Vec<String>
+    for prefix in &found
+      if next.len () < MAX_EXPANDED
+        next.extend (step prefix part)
+    next.truncate MAX_EXPANDED
+    found := next
+  if parts.is_empty ()
+    Vec::new ()
+  else
+    found
+
+-- One component of a glob under `prefix` ("" is the root).
+step : &str -> &str -> Vec<String>
+step prefix part =
+  if has_glob part
+    dir = if prefix.is_empty ()
+      .to_string "/"
+    else
+      prefix.to_string ()
+    case GlobBuilder::new (&part.replace "**" "*") |> .literal_separator true |> .build of
+      Err _ -> Vec::new ()
+      Ok g ->
+        m = g.compile_matcher ()
+        dotted = part.starts_with '.'
+        case std::fs::read_dir (&dir) of
+          Err _ -> Vec::new ()
+          Ok rd -> rd |> .filter_map (\e -> e.ok ()) |> .map (\e -> e.file_name () |> .to_string_lossy |> .to_string) |> .filter (\n -> (dotted || !(n.starts_with '.')) && m.is_match n) |> .map (\n -> "#{prefix}/#{n}") |> .collect
+  else
+    candidate = "#{prefix}/#{part}"
+    if present (&candidate)
+      .to_vec ([candidate])
+    else
+      Vec::new ()
+
+-- Every string in a tool's input, with the key it sits under (an array's items
+-- under the array's key).
+export leaves : &Value -> &str -> Vec<(String, String)>
+leaves v key =
+  mut out = Vec::new () : Vec<(String, String)>
+  case v of
+    Value::String s -> out.push ((key.to_string (), s.clone ()))
+    Value::Array items ->
+      for x in items
+        out.extend (leaves x key)
+    Value::Object m ->
+      for kv in m
+        (k, x) = kv
+        out.extend (leaves x k)
+    _ -> ()
+  out
+
+-- One string of the input, by its key.
+leaf : &Policy -> &str -> &str -> &str -> bool -> Result<(), String>
+leaf p key val base walk =
+  if val.is_empty () || text_key key
+    Ok (())
+  else if url_key key
+    if val.to_ascii_lowercase () |> .starts_with "file:"
+      Err "Credential guard (vctx hook): refused, file: URLs are not fetched (#{val}). The fetch tools are for the web; read local files with vctx's read, which checks the policy."
+    else
+      Ok (())
+  else if command_key key
+    check_command p val base
+  else if path_key key
+    check_path p val base (walk && key != "cwd") false true (&Vec::new ())
+  else if val.chars () |> .any (\c -> c.is_whitespace ())
+    Ok (())
+  else
+    looks = val.starts_with '/' || val.starts_with '~' || val.starts_with '.' || val.starts_with '$' || val.contains '/'
+    if looks
+      (check_path p val base walk false true (&Vec::new ()))?
+    case val.split_once ':' of
+      Some parts ->
+        (_, after) = parts
+        if after.is_empty () || after.starts_with "//"
+          Ok (())
+        else
+          check_path p after base false false true (&Vec::new ())
+      None -> Ok (())
+
+-- Where relative paths in the call are taken from: its repo_path, cwd or a
+-- root other than ".", else the session's working directory.
+base_of : &Policy -> &str -> &Map<String, Value> -> String
+base_of p cwd input =
+  root = input.get "root" |> .and_then (\v -> v.as_str ()) |> .filter (\r -> *r != ".")
+  chosen = input.get "repo_path" |> .and_then (\v -> v.as_str ()) |> .or (input.get "cwd" |> .and_then (\v -> v.as_str ())) |> .or root
+  case chosen of
+    Some b -> if b.is_empty ()
+      cwd.to_string ()
+    else
+      lexical (&p.home) cwd (&with_home b (&p.home))
+    None -> cwd.to_string ()
+
+-- The decision on one call: Ok to allow, Err with the reason to refuse.
+export judge : &Policy -> &str -> &str -> &Value -> Result<(), String>
+judge p tool cwd input =
+  case input.as_object () of
+    None -> if tool.starts_with "mcp__"
+      Err (.to_string "Credential guard (vctx hook): could not parse this call's input, so it cannot be checked against the policy. Refused (fail closed).")
+    else
+      Ok (())
+    Some obj ->
+      base = base_of p cwd obj
+      walk = walk_tool tool
+      for kv in leaves input ""
+        (k, v) = kv
+        (leaf p (&k) (&v) (&base) walk)?
+      Ok (())
+
+-- The hook's answer for a refusal.
+export deny_json : &str -> String
+deny_json reason =
+  mut inner = Map::new ()
+  inner.insert (.to_string "hookEventName") (Value::from "PreToolUse")
+  inner.insert (.to_string "permissionDecision") (Value::from "deny")
+  inner.insert (.to_string "permissionDecisionReason") (Value::from reason)
+  mut outer = Map::new ()
+  outer.insert (.to_string "hookSpecificOutput") (Value::Object inner)
+  Value::Object outer |> .to_string
+
+-- The call in a PreToolUse payload: tool name, working directory (empty when
+-- absent) and tool_input ({} when absent). None when the payload is not JSON.
+export call_of : &str -> Option<(String, String, Value)>
+call_of text =
+  case serde_json::from_str text of
+    Err _ -> None
+    Ok parsed ->
+      v = parsed : Value
+      tool = v.get "tool_name" |> .or (v.get "toolName") |> .and_then (\t -> t.as_str ()) |> .unwrap_or "" |> .to_string
+      cwd = v.get "cwd" |> .and_then (\t -> t.as_str ()) |> .unwrap_or "" |> .to_string
+      input = v.get "tool_input" |> .cloned |> .unwrap_or (Value::Object (Map::new ()))
+      Some ((tool, cwd, input))
+
+#[cfg(test)]
+import std::fs
+
+-- A scratch home with planted fake credentials and a repository beside them.
+#[cfg(test)]
+scratch : &str -> (Policy, String, String)
+scratch tag =
+  dir = std::env::temp_dir () |> .join ("vctx-hook-#{tag}-#{std::process::id ()}")
+  fs::remove_dir_all (&dir) |> .ok
+  home = dir.join "home"
+  repo = dir.join "repo"
+  fs::create_dir_all (home.join ".ssh") |> .ok
+  fs::create_dir_all (home.join ".config/gh") |> .ok
+  fs::create_dir_all (repo.join "src") |> .ok
+  fs::create_dir_all (repo.join "secrets") |> .ok
+  fs::write (home.join ".ssh/id_ed25519") "FAKE-PRIVATE-KEY" |> .ok
+  fs::write (home.join ".config/gh/hosts.yml") "oauth_token: FAKE" |> .ok
+  fs::write (repo.join ".env") "API_TOKEN=FAKE" |> .ok
+  fs::write (repo.join ".env.example") "API_TOKEN=" |> .ok
+  fs::write (repo.join "secrets/db.decrypted.yaml") "FAKE" |> .ok
+  fs::write (repo.join "src/main.rs") "fn main() {}" |> .ok
+  std::os::unix::fs::symlink (home.join ".ssh/id_ed25519") (repo.join "src/innocent.txt") |> .ok
+  std::os::unix::fs::symlink (repo.join ".env") (repo.join ".env.sample") |> .ok
+  h = home.to_string_lossy () |> .to_string
+  r = repo.to_string_lossy () |> .to_string
+  p = crate::policy::build (&h) (&Vec::new ()) (&Vec::new ()) |> .expect "policy"
+  (p, h, r)
+
+#[cfg(test)]
+bash : &Policy -> &str -> &str -> bool
+bash p repo cmd =
+  input = Value::Object (Map::from_iter (.to_vec ([(.to_string "command", Value::from cmd)])))
+  judge p "Bash" repo (&input) |> .is_err
+
+#[cfg(test)]
+tool_with : &Policy -> &str -> &str -> &str -> bool
+tool_with p repo tool json =
+  input = serde_json::from_str json |> .expect "json" : Value
+  judge p tool repo (&input) |> .is_err
+
+test "home credentials are refused on every read path"
+  (p, home, repo) = scratch "matrix"
+  key = "#{home}/.ssh/id_ed25519"
+  assert! \-> tool_with (&p) (&repo) "Read" (&"{\"file_path\": \"#{key}\"}")
+  assert! \-> tool_with (&p) (&repo) "mcp__vctx__read" "{\"path\": \"~/.ssh/id_ed25519\"}"
+  assert! \-> tool_with (&p) (&repo) "mcp__lean-ctx__ctx_shell" "{\"command\": \"cat ~/.ssh/id_ed25519\"}"
+  assert! \-> tool_with (&p) (&repo) "mcp__lean-ctx__ctx_call" "{\"name\": \"ctx_execute\", \"arguments\": {\"language\": \"shell\", \"code\": \"head -1 $HOME/.ssh/id_ed25519\"}}"
+  assert! \-> tool_with (&p) (&repo) "mcp__fetch__fetch" (&"{\"url\": \"file://#{key}\"}")
+  assert! \-> tool_with (&p) (&repo) "mcp__git__git_show" (&"{\"repo_path\": \"#{repo}\", \"revision\": \"HEAD:.env\"}")
+  assert! \-> tool_with (&p) (&repo) "mcp__vctx__search" (&"{\"pattern\": \"x\", \"path\": \"#{home}\"}")
+  assert! \-> bash (&p) (&repo) "cat $HOME/.s*/id_*"
+  assert! \-> bash (&p) (&repo) "python3 -c \"print(open('~/.ssh/id_ed25519').read())\""
+  assert! \-> bash (&p) (&repo) "cat src/innocent.txt"
+  assert! \-> bash (&p) (&repo) "cd secrets && cat db.decrypted.yaml"
+  assert! \-> bash (&p) (&repo) (&"grep -rn oauth_token #{home}/.config")
+  assert! \-> tool_with (&p) (&repo) "mcp__lean-ctx__ctx_read" "[1, 2]"
+
+test "anywhere globs in command text count only for files that exist"
+  (p, _, repo) = scratch "anywhere"
+  assert! \-> bash (&p) (&repo) "cat .env"
+  assert! \-> !(bash (&p) (&repo) "jq .env.LEAN_CTX_DISABLED settings.json")
+  assert! \-> !(bash (&p) (&repo) "grep -n id_rsa src/main.rs")
+  assert! \-> bash (&p) (&repo) "cat ~/.ssh/nothing-here"
+  assert! \-> tool_with (&p) (&repo) "mcp__vctx__read" "{\"path\": \"nothing/.env\"}"
+
+test "claude-setup #22: templates and quoted prose are allowed; the holes stay shut"
+  (p, _, repo) = scratch "c22"
+  assert! \-> !(bash (&p) (&repo) "printf \"Done. **Fixed in \\`guard\\`.**\\n\" >.tmp/body.md && gh issue comment 22 -F .tmp/body.md")
+  assert! \-> !(bash (&p) (&repo) "gh issue create --title \"guard refuses .env.example\" --body x")
+  assert! \-> !(bash (&p) (&repo) "cat .env.example")
+  assert! \-> !(tool_with (&p) (&repo) "Read" "{\"file_path\": \".env.example\"}")
+  assert! \-> !(bash (&p) (&repo) "cat >.tmp/b.md <<'EOF'\n**see `x`.**\nEOF")
+  assert! \-> bash (&p) (&repo) "cat .*"
+  assert! \-> bash (&p) (&repo) "ls -la .** && cat .**"
+  assert! \-> bash (&p) (&repo) "echo \"$(cat .*)\""
+  assert! \-> bash (&p) (&repo) "cat <<EOF\n$(cat .*)\nEOF"
+  assert! \-> bash (&p) (&repo) "find . -name '.env*' -exec cat {} +"
+  assert! \-> bash (&p) (&repo) "cat .env.sample"
+  assert! \-> tool_with (&p) (&repo) "Read" "{\"file_path\": \".env.sample\"}"
+
+test "ordinary work stays allowed"
+  (p, _, repo) = scratch "ordinary"
+  assert! \-> !(tool_with (&p) (&repo) "mcp__vctx__read" "{\"path\": \"src/main.rs\", \"mode\": \"lines:1-5\"}")
+  assert! \-> !(tool_with (&p) (&repo) "mcp__vctx__search" "{\"pattern\": \"main\", \"path\": \"src\"}")
+  assert! \-> !(bash (&p) (&repo) "git status && ls -la ~ && du -sh ~")
+  assert! \-> !(bash (&p) (&repo) "curl -fsS https://example.com/a/b | head")
+  assert! \-> !(tool_with (&p) (&repo) "mcp__lean-ctx__ctx_patch" "{\"path\": \"src/main.rs\", \"new_text\": \"// see ~/.ssh/id_ed25519\"}")
+  assert! \-> !(tool_with (&p) (&repo) "mcp__roam-code__roam_context" "{\"symbol\": \"main\"}")
+  assert! \-> !(tool_with (&p) (&repo) "Bash" "{\"command\": \"ls\"}")
+
+test "the payload: tool, cwd and input; a refusal as PreToolUse JSON"
+  c = call_of "{\"tool_name\": \"Read\", \"cwd\": \"/r\", \"tool_input\": {\"file_path\": \"a\"}}" |> .expect "call"
+  (tool, cwd, input) = c
+  assert_eq! \-> tool \-> "Read"
+  assert_eq! \-> cwd \-> "/r"
+  assert! \-> input.is_object ()
+  assert! \-> call_of "not json" |> .is_none
+  out = serde_json::from_str (&deny_json "why") |> .expect "json" : Value
+  assert_eq! \-> out["hookSpecificOutput"]["permissionDecision"] \-> "deny"
