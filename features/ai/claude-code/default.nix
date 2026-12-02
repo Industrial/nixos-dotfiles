@@ -16,6 +16,8 @@
   imports = [
     # Registers .claude/mcp.json's servers at user scope at login (#663).
     ./mcp-user-scope.nix
+    # The credential guard in /etc/claude-code/managed-settings.json (#758).
+    ./managed-settings.nix
     ../context7
     ../lean-ctx
     ../maestro
