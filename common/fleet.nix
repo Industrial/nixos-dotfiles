@@ -338,13 +338,17 @@ let
           owner = "features/storage/nfs-server";
           reason = "rpc.mountd on its pinned port";
         }
-        # Unpinned rpc.statd / lockd ports (follow-up issue: pin them, then narrow this).
         {
           proto = "any";
-          ports = [32768 65535];
-          user = "root";
+          port = 32765;
           owner = "features/storage/nfs-server";
-          reason = "rpc.statd and lockd on ports the kernel picks";
+          reason = "rpc.statd (NFSv3 locking) on its pinned port";
+        }
+        {
+          proto = "any";
+          port = 32766;
+          owner = "features/storage/nfs-server";
+          reason = "lockd (NFSv3 locking) on its pinned port";
         }
         {
           proto = "tcp";

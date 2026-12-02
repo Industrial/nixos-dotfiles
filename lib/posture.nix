@@ -93,7 +93,23 @@
     ++ lib.optional (on ["grafana"]) (listener "grafana" "tcp" (get ["settings" "server" "http_port"] 3000 s.grafana) (get ["settings" "server" "http_addr"] null s.grafana))
     ++ lib.optional (on ["searx"]) (listener "searx" "tcp" (get ["settings" "server" "port"] 8888 s.searx) (get ["settings" "server" "bind_address"] null s.searx))
     ++ lib.optional (on ["homepage-dashboard"]) (listener "homepage-dashboard" "tcp" s.homepage-dashboard.listenPort null)
-    ++ lib.optionals (on ["nfs" "server"]) [(listener "nfsd" "tcp" 2049 null) (listener "rpcbind" "tcp" 111 null)]
+    ++ lib.optionals (on ["nfs" "server"]) (
+      [(listener "nfsd" "tcp" 2049 null) (listener "rpcbind" "tcp" 111 null)]
+      ++ lib.concatMap (d: lib.optionals (s.nfs.server.${d.option} or null != null) [(listener d.name "tcp" s.nfs.server.${d.option} null) (listener d.name "udp" s.nfs.server.${d.option} null)]) [
+        {
+          name = "rpc.mountd";
+          option = "mountdPort";
+        }
+        {
+          name = "rpc.statd";
+          option = "statdPort";
+        }
+        {
+          name = "lockd";
+          option = "lockdPort";
+        }
+      ]
+    )
     ++ lib.optionals (on ["rustdesk-server"]) [(listener "rustdesk-server" "tcp" [21115 21119] null) (listener "rustdesk-server" "udp" 21116 null)]
     ++ lib.optional (on ["tailscale"]) (listener "tailscaled" "udp" s.tailscale.port null)
     ++ lib.optional (on ["avahi"]) (listener "avahi" "udp" 5353 null);
