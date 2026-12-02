@@ -5,7 +5,7 @@
 --           [--state-dir DIR] [--textfile-dir DIR] [--db FILE]
 --           [--git PROG] [--nix PROG]
 --           [--dotfiles PATH [--dotfiles-user USER] [--dotfiles-group GROUP]
---            [--dotfiles-home DIR]]
+--            [--dotfiles-home DIR] [--dotfiles-submodule PATH]...]
 --
 --   vdeploy apply [--toplevel PATH] [--state-dir DIR] [--textfile-dir DIR]
 --           [--health-window DURATION] [--health-every DURATION]
@@ -24,7 +24,7 @@
 
 import nix_store_core::db
 
-export const USAGE : &str = "usage: vdeploy --host NAME [--mode observe|deploy] [--once] [--url URL] [--branch NAME] [--repo DIR] [--interval DURATION] [--debounce DURATION] [--tick DURATION] [--state-dir DIR] [--textfile-dir DIR] [--db FILE] [--git PROG] [--nix PROG] [--dotfiles PATH [--dotfiles-user USER] [--dotfiles-group GROUP] [--dotfiles-home DIR]] [APPLY OPTIONS] [--systemd-run PROG] [--wake-fifo PATH] [--trusted-keys KEYRING [--require-signed] [--gpgv PROG]] [--eval-cache URL --eval-cache-key KEY ... [--curl PROG] | --no-eval-cache]\n       vdeploy wake [--wait] [--timeout DURATION] [--fifo PATH] [--state-dir DIR]\n       vdeploy apply [--toplevel PATH] [--state-dir DIR] [--textfile-dir DIR] [APPLY OPTIONS]\nAPPLY OPTIONS: [--health-window DURATION] [--health-every DURATION] [--vhealth PROG] [--profile PATH] [--gcroot PATH] [--nix-env PROG] [--nix-store PROG] [--systemctl PROG] [--comin-unit UNIT] [--health-as USER [--health-group GROUP] [--setpriv PROG]]"
+export const USAGE : &str = "usage: vdeploy --host NAME [--mode observe|deploy] [--once] [--url URL] [--branch NAME] [--repo DIR] [--interval DURATION] [--debounce DURATION] [--tick DURATION] [--state-dir DIR] [--textfile-dir DIR] [--db FILE] [--git PROG] [--nix PROG] [--dotfiles PATH [--dotfiles-user USER] [--dotfiles-group GROUP] [--dotfiles-home DIR] [--dotfiles-submodule PATH]...] [APPLY OPTIONS] [--systemd-run PROG] [--wake-fifo PATH] [--trusted-keys KEYRING [--require-signed] [--gpgv PROG]] [--eval-cache URL --eval-cache-key KEY ... [--curl PROG] | --no-eval-cache]\n       vdeploy wake [--wait] [--timeout DURATION] [--fifo PATH] [--state-dir DIR]\n       vdeploy apply [--toplevel PATH] [--state-dir DIR] [--textfile-dir DIR] [APPLY OPTIONS]\nAPPLY OPTIONS: [--health-window DURATION] [--health-every DURATION] [--vhealth PROG] [--profile PATH] [--gcroot PATH] [--nix-env PROG] [--nix-store PROG] [--systemctl PROG] [--comin-unit UNIT] [--health-as USER [--health-group GROUP] [--setpriv PROG]]"
 
 export const DEFAULT_URL : &str = "https://github.com/Industrial/nixos-dotfiles.git"
 
@@ -46,6 +46,7 @@ export data Options
   , export dotfiles_user Option<String>
   , export dotfiles_group Option<String>
   , export dotfiles_home Option<String>
+  , export dotfiles_submodules Vec<String>
   , export help bool
   , export deploy bool
   , export apply bool
@@ -75,7 +76,7 @@ export data Options
   deriving (Clone, Debug, PartialEq)
 
 export defaults : Options
-defaults = Options { host = String::new (), once = false, url = DEFAULT_URL.to_string (), branch = .to_string "main", repo = .to_string "/var/lib/vdeploy/repo", interval = 60, debounce = 0, tick = 5, state_dir = None, textfile_dir = None, db = db::DEFAULT_DB.to_string (), git = .to_string "git", nix = .to_string "nix", dotfiles = None, dotfiles_user = None, dotfiles_group = None, dotfiles_home = None, help = false, deploy = false, apply = false, toplevel = None, health_window = 120, health_every = 2, systemd_run = .to_string "systemd-run", systemctl = .to_string "systemctl", nix_env = .to_string "nix-env", nix_store = .to_string "nix-store", profile = .to_string "/nix/var/nix/profiles/system", gcroot = .to_string "/nix/var/nix/gcroots/vdeploy/candidate", vhealth = None, comin_unit = .to_string "comin.service", health_as = None, health_group = None, setpriv = .to_string "setpriv", wake_fifo = None, trusted_keys = None, require_signed = false, gpgv = .to_string "gpgv", eval_cache = Vec::new (), eval_cache_keys = Vec::new (), curl = .to_string "curl", no_eval_cache = false }
+defaults = Options { host = String::new (), once = false, url = DEFAULT_URL.to_string (), branch = .to_string "main", repo = .to_string "/var/lib/vdeploy/repo", interval = 60, debounce = 0, tick = 5, state_dir = None, textfile_dir = None, db = db::DEFAULT_DB.to_string (), git = .to_string "git", nix = .to_string "nix", dotfiles = None, dotfiles_user = None, dotfiles_group = None, dotfiles_home = None, dotfiles_submodules = Vec::new (), help = false, deploy = false, apply = false, toplevel = None, health_window = 120, health_every = 2, systemd_run = .to_string "systemd-run", systemctl = .to_string "systemctl", nix_env = .to_string "nix-env", nix_store = .to_string "nix-store", profile = .to_string "/nix/var/nix/profiles/system", gcroot = .to_string "/nix/var/nix/gcroots/vdeploy/candidate", vhealth = None, comin_unit = .to_string "comin.service", health_as = None, health_group = None, setpriv = .to_string "setpriv", wake_fifo = None, trusted_keys = None, require_signed = false, gpgv = .to_string "gpgv", eval_cache = Vec::new (), eval_cache_keys = Vec::new (), curl = .to_string "curl", no_eval_cache = false }
 
 -- A duration in seconds: bare seconds, or a number with s/m/h/d.
 export parse_duration : &str -> Option<u64>
@@ -204,6 +205,8 @@ parse_args args =
         o.dotfiles_group := Some ((value (it.next ()) "--dotfiles-group")?)
       "--dotfiles-home" ->
         o.dotfiles_home := Some ((value (it.next ()) "--dotfiles-home")?)
+      "--dotfiles-submodule" ->
+        o.dotfiles_submodules.push ((value (it.next ()) "--dotfiles-submodule")?)
       "-h" ->
         o.help := true
       "--help" ->
@@ -216,8 +219,8 @@ parse_args args =
     return Err (.to_string "--require-signed needs --trusted-keys (the keyring a head's signature is checked against)")
   if o.toplevel.is_some () && !o.apply
     return Err (.to_string "--toplevel is for `vdeploy apply`")
-  if o.dotfiles.is_none () && (o.dotfiles_user.is_some () || o.dotfiles_group.is_some () || o.dotfiles_home.is_some ())
-    return Err (.to_string "--dotfiles-user, --dotfiles-group and --dotfiles-home need --dotfiles")
+  if o.dotfiles.is_none () && (o.dotfiles_user.is_some () || o.dotfiles_group.is_some () || o.dotfiles_home.is_some () || !(o.dotfiles_submodules.is_empty ()))
+    return Err (.to_string "--dotfiles-user, --dotfiles-group, --dotfiles-home and --dotfiles-submodule need --dotfiles")
   Ok o
 
 -- `vdeploy wake [--wait] [--timeout DURATION] [--fifo PATH] [--state-dir DIR]`
@@ -264,6 +267,13 @@ test "bad command lines are refused with the reason"
   assert_eq! \-> parse_args (&args (&["--host", "h", "--debounce", "x"])) \-> Err (.to_string "--debounce: not a duration: x")
   assert_eq! \-> parse_args (&args (&["--host", "h", "--switch"])) \-> Err (.to_string "unknown argument: --switch")
   assert! \-> parse_args (&args (&["--host", "h", "--dotfiles-user", "tom"])) |> .is_err
+  assert! \-> parse_args (&args (&["--host", "h", "--dotfiles-submodule", ".claude-setup"])) |> .is_err
+
+test "dotfiles submodules are read in order, none by default (#758)"
+  o = parse_args (&args (&["--host", "h", "--dotfiles", "/d", "--dotfiles-submodule", ".claude-setup", "--dotfiles-submodule", "x"])) |> .expect "options"
+  assert_eq! \-> o.dotfiles_submodules \-> .to_vec ([.to_string ".claude-setup", .to_string "x"])
+  n = parse_args (&args (&["--host", "h", "--dotfiles", "/d"])) |> .expect "options"
+  assert! \-> n.dotfiles_submodules.is_empty ()
   assert! \-> parse_args (&args (&["--help"])) |> .map (\o -> o.help) |> .unwrap_or false
 
 test "deploy mode, and the apply subcommand with its options"

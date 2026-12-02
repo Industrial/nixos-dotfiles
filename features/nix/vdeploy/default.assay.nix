@@ -134,6 +134,12 @@ in
       assay.eq [(argAfter "--dotfiles") (argAfter "--dotfiles-user") (argAfter "--dotfiles-group") (argAfter "--dotfiles-home")] ["/home/alice/.dotfiles" "alice" "users" "/home/alice"];
     checkoutIsWritable = assay.eq (builtins.elem "-/home/alice/.dotfiles" sc.ReadWritePaths) true;
     dropsToTheUser = assay.eq (builtins.all (p: builtins.elem p sc.CapabilityBoundingSet) ["CAP_SETUID" "CAP_SETGID"]) true;
+    # Submodules (#758): none unless a host names them, each as its own flag.
+    noSubmodulesByDefault = assay.eq (builtins.elem "--dotfiles-submodule" (argsOf cfg)) false;
+    namedSubmodulesArePassed = let
+      withSub = nixos.eval {modules = [./default.nix base {features.nix.vdeploy.dotfiles.submodules = [".claude-setup" "x"];}];};
+    in
+      assay.eq (lib.filter (a: a == ".claude-setup" || a == "x" || a == "--dotfiles-submodule") (argsOf withSub)) ["--dotfiles-submodule" ".claude-setup" "--dotfiles-submodule" "x"];
     dotfilesCanBeOff = assay.eq [(builtins.elem "--dotfiles" (argsOf noDotfiles)) noDotfiles.systemd.services.vdeploy.serviceConfig.ReadWritePaths] [false [dir]];
 
     # Metrics into the node_exporter textfile directory, readable by the exporter.

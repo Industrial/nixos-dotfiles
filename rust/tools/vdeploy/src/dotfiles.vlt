@@ -12,6 +12,16 @@
 -- touches neither), is ahead of main, or has diverged from it. Already at the
 -- head vdeploy just fetched is up to date without touching the network.
 --
+-- Submodules are not fetched by that fast-forward. The ones named in
+-- `submodules` (`--dotfiles-submodule PATH`, #758: muninn's `.claude-setup`, the
+-- claude-setup harness) are then kept at the commit main pins, after every poll
+-- that leaves the checkout at main:
+--
+--   git submodule update --init --checkout -- <path>
+--
+-- only when the submodule is not checked out or sits at another commit, and
+-- never over tracked changes in it (the poll is then a failure that says why).
+--
 -- The commands run as the user through `setpriv` (no PAM, no shell) when
 -- vdeploy runs as root; the files a merge writes are the user's. Every git
 -- call is `--no-optional-locks`: polling a checkout someone works in must not
@@ -29,6 +39,7 @@ export data Dotfiles
   , export group Option<String>
   , export home Option<String>
   , export git String
+  , export submodules Vec<String>
   }
   deriving (Debug, Clone, PartialEq, Eq)
 
@@ -116,8 +127,48 @@ git d args = run (&git_cmd d args) |> .map (\r -> r.stdout)
 export fast_forward : &Dotfiles -> &str -> Checkout
 fast_forward d head =
   case attempt d head of
-    Ok c -> c
+    Ok c -> with_submodules d c
     Err e -> Checkout::Failed e
+
+-- A checkout left at main gets its named submodules at main's pinned commits;
+-- the first one that cannot be makes the poll a failure.
+with_submodules : &Dotfiles -> Checkout -> Checkout
+with_submodules d c =
+  at_main = case &c of
+    Checkout::UpToDate _ -> true
+    Checkout::FastForwarded _ _ -> true
+    _ -> false
+  if at_main
+    mut out = c
+    for s in &d.submodules
+      if state_name (&out) != "failed"
+        case submodule_at_pin d s of
+          Ok _ -> ()
+          Err e -> out := Checkout::Failed ("submodule #{s}: #{e}")
+    out
+  else
+    c
+
+-- One submodule brought to the commit the checkout's HEAD pins.
+export submodule_at_pin : &Dotfiles -> &str -> Result<(), String>
+submodule_at_pin d sub =
+  spec = "HEAD:#{sub}"
+  pinned = first_line (&(git d (&["rev-parse", spec.as_str ()]))?)
+  populated = Path::new (&d.path) |> .join sub |> .join ".git" |> .exists
+  current = if populated
+    first_line (&(git d (&["-C", sub, "rev-parse", "HEAD"]))?)
+  else
+    String::new ()
+  if current == pinned
+    Ok (())
+  else
+    if populated
+      status = (git d (&["-C", sub, "status", "--porcelain", "--untracked-files=no"]))?
+      dirty = status.lines () |> .filter (\l -> !(l.trim ().is_empty ())) |> .count
+      if dirty > 0
+        return Err ("#{dirty} changed tracked file(s): refusing to move it to #{short (&pinned)}")
+    (git d (&["submodule", "update", "--init", "--checkout", "--quiet", "--", sub]))?
+    Ok (())
 
 attempt : &Dotfiles -> &str -> Result<Checkout, String>
 attempt d head =
@@ -169,7 +220,7 @@ scratch name =
   std::fs::remove_dir_all (&root) |> .ok
   std::fs::create_dir_all (&root) |> .expect "scratch root"
   sh (&root) "git init -q -b main origin && cd origin && echo 1 > f && git add f && git commit -qm one && cd .. && git clone -q origin checkout"
-  d = Dotfiles { path = "#{root}/checkout", url = "#{root}/origin", branch = .to_string "main", user = None, group = None, home = None, git = .to_string "git" }
+  d = Dotfiles { path = "#{root}/checkout", url = "#{root}/origin", branch = .to_string "main", user = None, group = None, home = None, git = .to_string "git", submodules = Vec::new () }
   (root, d)
 
 #[cfg(test)]
@@ -211,12 +262,61 @@ test "a checkout on another branch, ahead, or diverged is refused"
   std::fs::remove_dir_all (&root) |> .ok
 
 test "no checkout is reported, not an error"
-  d = Dotfiles { path = .to_string "/nonexistent/vdeploy/.dotfiles", url = .to_string "u", branch = .to_string "main", user = None, group = None, home = None, git = .to_string "git" }
+  d = Dotfiles { path = .to_string "/nonexistent/vdeploy/.dotfiles", url = .to_string "u", branch = .to_string "main", user = None, group = None, home = None, git = .to_string "git", submodules = Vec::new () }
   assert_eq! \-> fast_forward (&d) "x" \-> Checkout::Missing (.to_string "/nonexistent/vdeploy/.dotfiles")
 
 test "as the user, git runs through setpriv with the user's home"
-  d = Dotfiles { path = .to_string "/home/tom/.dotfiles", url = .to_string "u", branch = .to_string "main", user = Some (.to_string "tom"), group = Some (.to_string "users"), home = None, git = .to_string "/bin/git" }
+  d = Dotfiles { path = .to_string "/home/tom/.dotfiles", url = .to_string "u", branch = .to_string "main", user = Some (.to_string "tom"), group = Some (.to_string "users"), home = None, git = .to_string "/bin/git", submodules = Vec::new () }
   c = git_cmd (&d) (&["status"])
   assert_eq! \-> c.program \-> "setpriv"
   assert_eq! \-> c.args \-> crate::common::strs (&["--reuid", "tom", "--regid", "users", "--init-groups", "env", "HOME=/home/tom", "/bin/git", "--no-optional-locks", "-C", "/home/tom/.dotfiles", "status"])
   assert_eq! \-> state_name (&Checkout::Dirty 3) \-> "dirty"
+
+-- An origin whose main pins a submodule `sub` (#758), and a clone that, like
+-- vdeploy's fetch, never checked the submodule out. git runs through a wrapper
+-- that allows file:// submodule URLs (git refuses them by default).
+#[cfg(test)]
+with_sub : &str -> (String, Dotfiles)
+with_sub name =
+  (root, d0) = scratch name
+  sh (&root) "printf '#!/bin/sh\\nexec git -c protocol.file.allow=always \"$@\"\\n' > g && chmod +x g && git init -q -b main sub && cd sub && echo s1 > s && git add s && git commit -qm s1 && cd ../origin && ../g submodule add -q ../sub sub && git commit -qm pin && cd ../checkout && git pull -q --no-recurse-submodules"
+  d = Dotfiles { git = "#{root}/g", submodules = .to_vec ([.to_string "sub"]), ...d0 }
+  (root, d)
+
+#[cfg(test)]
+bump_sub : &str -> String
+bump_sub root = sh (&root) "cd sub && echo s2 > s && git commit -qam s2 && cd ../origin/sub && ../../g pull -q && cd .. && git commit -qam bump && git rev-parse HEAD" |> .trim |> .to_string
+
+test "#758: a named submodule is checked out at main's pin, and follows it"
+  (root, d) = with_sub "sub"
+  head = sh (&d.path) "git rev-parse HEAD" |> .trim |> .to_string
+  assert! \-> !(Path::new (&d.path) |> .join "sub/s" |> .exists)
+  assert_eq! \-> fast_forward (&d) (&head) \-> Checkout::UpToDate (head.clone ())
+  assert_eq! \-> sh (&d.path) "cat sub/s" \-> "s1\n"
+  -- main moves the pin: the fast-forward brings the submodule along.
+  new = bump_sub (&root)
+  assert_eq! \-> fast_forward (&d) (&new) \-> Checkout::FastForwarded (head) (new.clone ())
+  assert_eq! \-> sh (&d.path) "cat sub/s" \-> "s2\n"
+  -- At the pin already: nothing to do.
+  assert_eq! \-> fast_forward (&d) (&new) \-> Checkout::UpToDate (new)
+  std::fs::remove_dir_all (&root) |> .ok
+
+test "#758: a submodule with tracked changes is not moved, and the poll says why"
+  (root, d) = with_sub "subdirty"
+  head = sh (&d.path) "git rev-parse HEAD" |> .trim |> .to_string
+  assert_eq! \-> fast_forward (&d) (&head) \-> Checkout::UpToDate (head)
+  new = bump_sub (&root)
+  sh (&d.path) "echo mine > sub/s"
+  got = fast_forward (&d) (&new)
+  assert_eq! \-> state_name (&got) \-> "failed"
+  assert! \-> describe "p" "main" (&got) |> .contains "submodule sub: 1 changed tracked file(s)"
+  assert_eq! \-> sh (&d.path) "cat sub/s" \-> "mine\n"
+  std::fs::remove_dir_all (&root) |> .ok
+
+test "#758: no submodules named, none touched"
+  (root, d0) = with_sub "subnone"
+  d = Dotfiles { submodules = Vec::new (), ...d0 }
+  head = sh (&d.path) "git rev-parse HEAD" |> .trim |> .to_string
+  assert_eq! \-> fast_forward (&d) (&head) \-> Checkout::UpToDate (head)
+  assert! \-> !(Path::new (&d.path) |> .join "sub/s" |> .exists)
+  std::fs::remove_dir_all (&root) |> .ok

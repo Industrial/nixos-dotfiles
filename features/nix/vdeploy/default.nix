@@ -312,6 +312,17 @@ in {
         default = "${userHome}/.dotfiles";
         description = "The checkout.";
       };
+      submodules = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [];
+        example = [".claude-setup"];
+        description = ''
+          Submodules of the checkout kept at the commit main pins, after every poll that
+          leaves the checkout at main (#758). Never moved over tracked changes in them.
+          Off by default: a host whose operator rolls a submodule out by hand (drakkar's
+          live .claude-setup) must not name it.
+        '';
+      };
     };
   };
 
@@ -395,7 +406,8 @@ in {
               userGroup
               "--dotfiles-home"
               userHome
-            ]);
+            ]
+            ++ lib.optionals cfg.dotfiles.enable (lib.concatMap (s: ["--dotfiles-submodule" s]) cfg.dotfiles.submodules));
           # id_effect_cli interrupts the fibers on SIGINT, running finalizers, and exits 130:
           # a stop, not a failure.
           KillSignal = "SIGINT";
