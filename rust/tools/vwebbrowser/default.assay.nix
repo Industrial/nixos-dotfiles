@@ -9,6 +9,8 @@ let
 
   pkg = pkgs.callPackage ./default.nix {};
   manifest = builtins.fromTOML (builtins.readFile ./Cargo.toml);
+  lock = builtins.fromJSON (builtins.readFile ./../../../flake.lock);
+  locked = input: lock.nodes.${lock.nodes.root.inputs.${input}}.locked;
   names = map lib.getName;
 in
   assay.suite "vwebbrowser-package" {
@@ -44,8 +46,15 @@ in
 
     # Blocking: the lists are pinned fixed-output fetches (no run-time fetch),
     # converted in the build, and the wrapper points the browser at them.
-    filterListsArePinned =
-      assay.eq (lib.mapAttrsToList (_: l: [(l.outputHash != "") (lib.hasInfix "/easylist/easylist/17264acf" (builtins.head l.urls))]) pkg.passthru.filterLists) [[true true] [true true]];
+    # EasyList and EasyPrivacy (#708) come from the `vwebbrowser-easylist`
+    # input's lock entry, so `nix flake update vwebbrowser-easylist` (vbump's
+    # weekly PR) alone moves them: the source is that rev and narHash, and
+    # both lists are files of it.
+    filterListsFromTheLock = assay.eq [
+      pkg.passthru.easylist.rev
+      pkg.passthru.easylist.outputHash
+      (lib.mapAttrsToList (name: l: l == "${pkg.passthru.easylist}/${name}.txt") pkg.passthru.filterLists)
+    ] [(locked "vwebbrowser-easylist").rev (locked "vwebbrowser-easylist").narHash [true true]];
     convertsAtBuildTime = assay.eq (lib.hasInfix "vwebbrowser-filtergen $out/share/vwebbrowser/filters" pkg.postInstall) true;
     wrapperSetsFilterDir = assay.eq (lib.hasInfix "--set-default VWEBBROWSER_FILTER_DIR" pkg.preFixup) true;
     # Scriptlets and procedural filters (#523): the raw lists and uBlock
@@ -59,7 +68,7 @@ in
     # hash, no run-time fetch), four lists, converted for WebKit like
     # EasyList, and installed for the engine under cosmetic/trusted, the only
     # lists allowed uBlock Origin's trusted scriptlets.
-    uassetsIsPinned = assay.eq [(builtins.stringLength pkg.passthru.uassets.rev) (pkg.passthru.uassets.outputHash != "")] [40 true];
+    uassetsIsPinned = assay.eq [pkg.passthru.uassets.rev pkg.passthru.uassets.outputHash] [(locked "vwebbrowser-uassets").rev (locked "vwebbrowser-uassets").narHash];
     uassetsLists = assay.eq (builtins.attrNames pkg.passthru.trustedLists) ["ublock-filters" "ublock-privacy" "ublock-quick-fixes" "ublock-unbreak"];
     uassetsConvertedForWebKit =
       assay.eq (map (n: lib.hasInfix "${n}=" pkg.postInstall) (builtins.attrNames pkg.passthru.trustedLists)) [true true true true];
