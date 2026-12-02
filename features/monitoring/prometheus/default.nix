@@ -143,6 +143,50 @@ in {
                 }
               ];
             }
+            # #368: the secrets' lifecycle (features/security/vsecrets). A secret in
+            # secrets/shared.json is reported by every host that decrypts it: the rotation
+            # alerts aggregate by file and secret, so it is one alert, not one per host.
+            {
+              name = "secrets";
+              rules = [
+                {
+                  alert = "SecretRotationDue";
+                  expr = "(min by (file, secret) (vsecrets_secret_rotation_due_timestamp_seconds) - time()) / 86400 < 30 unless on (file, secret) (max by (file, secret) (vsecrets_secret_overdue) == 1)";
+                  labels.severity = "warning";
+                  annotations = {
+                    summary = "{{ $labels.secret }} ({{ $labels.file }}) is due for rotation or expires in {{ $value | humanize }} day(s)";
+                    description = "Rotate it (docs/runbooks/secrets.md), then set `rotated` in the lifecycle file next to it (secrets/<file>.lifecycle.nix). `vsecrets report --manifest /etc/vsecrets/manifest.json` shows every due date.";
+                  };
+                }
+                {
+                  alert = "SecretRotationOverdue";
+                  expr = "max by (file, secret) (vsecrets_secret_overdue) == 1";
+                  labels.severity = "critical";
+                  annotations = {
+                    summary = "{{ $labels.secret }} ({{ $labels.file }}) is past its rotation date or expiry";
+                    description = "Rotate it now (docs/runbooks/secrets.md), then set `rotated` in secrets/<file>.lifecycle.nix.";
+                  };
+                }
+                {
+                  alert = "SecretAccessMismatch";
+                  expr = "vsecrets_secret_access_mismatch == 1";
+                  labels.severity = "critical";
+                  annotations = {
+                    summary = "{{ $labels.host }}: who can read {{ $labels.secret }} differs from its declared readers";
+                    description = "/var/lib/prometheus-node-exporter-text/vsecrets.json on {{ $labels.host }} lists `readers` (from the sops-nix owner, group and mode and the systemd wiring) against `declared_readers`. Fix the wiring, or the declaration in secrets/<file>.lifecycle.nix.";
+                  };
+                }
+                {
+                  alert = "SecretLifecycleUndeclared";
+                  expr = "vsecrets_secrets_undeclared + vsecrets_secrets_stale + vsecrets_secrets_invalid > 0";
+                  labels.severity = "warning";
+                  annotations = {
+                    summary = "{{ $labels.host }}: {{ $value }} secret(s) with no, a stale or a malformed lifecycle declaration";
+                    description = "/var/lib/prometheus-node-exporter-text/vsecrets.json on {{ $labels.host }} names them (status undeclared, stale or invalid). CI (secrets/lifecycle.assay.nix) refuses the same.";
+                  };
+                }
+              ];
+            }
           ];
         })
       ];
