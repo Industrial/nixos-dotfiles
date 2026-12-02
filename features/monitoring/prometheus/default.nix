@@ -34,6 +34,32 @@ in {
                 }
               ];
             }
+            # #376: vci's build provenance did not verify before a switch. Warn mode deploys
+            # anyway (the alert is the signal); enforce mode refused it, and the host kept its
+            # generation until someone looks.
+            {
+              name = "vattest";
+              rules = [
+                {
+                  alert = "VdeployAttestationFailed";
+                  expr = "increase(vdeploy_attest_failures_total[1h]) > 0";
+                  labels.severity = "warning";
+                  annotations = {
+                    summary = "{{ $labels.host }}: vdeploy found a missing or invalid build-provenance record";
+                    description = "journalctl -u vdeploy -o cat | grep attestation on {{ $labels.host }} says why; plan.json's `attestation` holds the verdict. Check vci and vcache on the cache host (/var/lib/vci/vattest).";
+                  };
+                }
+                {
+                  alert = "VdeployAttestationRefused";
+                  expr = "increase(vdeploy_attest_refused_total[1h]) > 0";
+                  labels.severity = "critical";
+                  annotations = {
+                    summary = "{{ $labels.host }}: vdeploy refused a deploy, its build provenance did not verify";
+                    description = "The host keeps its current generation. The rollback to warn-only is features.nix.vdeploy.attest.mode = lib.mkForce \"warn\" on the host (ADR-0014).";
+                  };
+                }
+              ];
+            }
           ];
         })
       ];
