@@ -1,0 +1,686 @@
+-- The code index (#661): per file of the work tree, what `lang` found in it
+-- (definitions, uses, imports), with the file's size, mtime and content hash.
+--
+-- The index never answers from data older than the work tree without saying
+-- so. Every query first walks the tree again (the same policy-checked walk the
+-- index was built with) and compares: a file added, removed, or whose content
+-- hash differs makes the index stale, and a stale index is refused unless the
+-- caller asks for stale data. A file whose mtime moved but whose bytes did not
+-- (a checkout, a `touch`) is not a change. Because the comparison is against the
+-- work tree itself, a commit needs no rebuild: it changes no file.
+--
+-- `build` is incremental: a file whose size and mtime (or else hash) match its
+-- entry keeps it, unparsed. The store is one tab-separated text file per root.
+
+import std::collections::{BTreeMap, BTreeSet}
+import std::sync::{Arc, Mutex}
+import std::time::{Instant, UNIX_EPOCH}
+import crate::lang::{Def, Facts, Link, Use, facts_with, lang_of, rules}
+import crate::policy::Policy
+import crate::walk::{taken, walker}
+
+export const FORMAT : &str = "vctx-index 1"
+-- Files larger than this are not indexed (generated code, vendored blobs).
+export const MAX_INDEX_BYTES : u64 = 1048576
+-- How many drifted paths a refusal names.
+export const NAMED : usize = 8
+
+export data Entry
+  { export path String
+  , export size u64
+  , export mtime String
+  , export hash u64
+  , export facts Facts
+  }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export data Index
+  { export root String
+  , export built u64
+  , export files BTreeMap<String, Entry>
+  }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- A file the walk found: relative and absolute path, size, mtime.
+export data Seen { export rel String, export abs String, export size u64, export mtime String }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- FNV-1a, 64 bits: the content hash.
+export fnv : &[u8] -> u64
+fnv bytes =
+  mut h = 14695981039346656037 : u64
+  for b in bytes
+    h := (h ^ u64::from (*b)).wrapping_mul 1099511628211
+  h
+
+stamp_of : &std::fs::Metadata -> String
+stamp_of m =
+  nanos = m.modified () |> .ok |> .and_then (\t -> t.duration_since UNIX_EPOCH |> .ok) |> .map (\d -> d.as_nanos ()) |> .unwrap_or 0
+  "#{nanos}"
+
+-- The root an index covers: the nearest directory at or above `cwd` that holds `.git`, else `cwd`.
+export project_root : &str -> String
+project_root cwd =
+  std::path::Path::new cwd |> .ancestors |> .find (\a -> a.join ".git" |> .exists) |> .map (\a -> a.to_string_lossy () |> .to_string) |> .unwrap_or (cwd.to_string ())
+
+-- Where the index of `root` is stored, under `cache` (e.g. ~/.cache/vctx/index).
+export store_of : &str -> &str -> String
+store_of cache root = "#{cache}/#{fnv (root.as_bytes ())}.idx"
+
+-- The files under `root` the index covers, as the policy lets a walk see them,
+-- and the paths the walk held back.
+export scan : &Policy -> &str -> (Vec<Seen>, Vec<String>)
+scan p root =
+  log = Arc::new (Mutex::new (Vec::new ()))
+  mut out = Vec::new () : Vec<Seen>
+  for r in walker p root true None (log.clone ())
+    if r is Ok e
+      if e.file_type () |> .map (\t -> t.is_file ()) |> .unwrap_or false
+        path = e.path () |> .to_string_lossy |> .to_string
+        rel = path.strip_prefix (&"#{root}/") |> .unwrap_or (&path) |> .to_string
+        if (lang_of (&rel) |> .is_some) && !(rel.contains '\t') && !(rel.contains '\n')
+          if e.metadata () is Ok m
+            if m.len () <= MAX_INDEX_BYTES
+              out.push (Seen { rel, abs = path, size = m.len (), mtime = stamp_of (&m) })
+  (out, taken (&log))
+
+empty_facts : &str -> Facts
+empty_facts lang = Facts { lang = lang.to_string (), defs = Vec::new (), uses = Vec::new (), links = Vec::new () }
+
+-- A fresh entry for `s`: read, hashed, and parsed unless `old` has the same bytes.
+-- The flag says whether it was parsed.
+parsed_entry : &crate::lang::Rules -> &Seen -> Option<&Entry> -> (Entry, bool)
+parsed_entry set s old =
+  case std::fs::read (&s.abs) of
+    Err _ -> (Entry { path = s.rel.clone (), size = s.size, mtime = s.mtime.clone (), hash = 0, facts = empty_facts "unreadable" }, false)
+    Ok bytes ->
+      h = fnv (&bytes)
+      same = old |> .filter (\o -> o.hash == h && o.size == s.size)
+      case same of
+        Some o -> (Entry { mtime = s.mtime.clone (), ...o.clone () }, false)
+        None -> if crate::view::binary (&bytes)
+          (Entry { path = s.rel.clone (), size = s.size, mtime = s.mtime.clone (), hash = h, facts = empty_facts "binary" }, false)
+        else
+          text = String::from_utf8_lossy (&bytes) |> .to_string
+          lang = lang_of (&s.rel) |> .unwrap_or "other"
+          (Entry { path = s.rel.clone (), size = s.size, mtime = s.mtime.clone (), hash = h, facts = facts_with set lang (&s.rel) (&text) }, true)
+
+-- What a build did.
+export data Built
+  { export index Index
+  , export parsed usize
+  , export reused usize
+  , export held Vec<String>
+  , export millis u128
+  }
+  deriving (Debug, Clone)
+
+-- The index of `root` now, reusing what `before` holds for files that did not change.
+export build : &Policy -> &str -> u64 -> Option<&Index> -> Built
+build p root now before =
+  start = Instant::now ()
+  set = rules ()
+  (seen, held) = scan p root
+  mut files = BTreeMap::new () : BTreeMap<String, Entry>
+  mut parsed = 0 : usize
+  mut reused = 0 : usize
+  for s in &seen
+    old = before |> .and_then (\b -> b.files.get (&s.rel))
+    kept = old |> .filter (\o -> o.size == s.size && o.mtime == s.mtime)
+    case kept of
+      Some o ->
+        files.insert (s.rel.clone ()) (o.clone ())
+        reused := reused + 1
+      None ->
+        (e, did) = parsed_entry (&set) s old
+        if did
+          parsed := parsed + 1
+        else
+          reused := reused + 1
+        files.insert (s.rel.clone ()) e
+        ()
+  Built { index = Index { root = root.to_string (), built = now, files }, parsed, reused, held, millis = start.elapsed () |> .as_millis }
+
+-- How the work tree differs from the index.
+export data Drift
+  { export added Vec<String>
+  , export changed Vec<String>
+  , export removed Vec<String>
+  , export touched Vec<Seen>
+  , export millis u128
+  }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export stale : &Drift -> bool
+stale d = !(d.added.is_empty ()) || !(d.changed.is_empty ()) || !(d.removed.is_empty ())
+
+-- The work tree against the index: walked again, a file's bytes hashed only
+-- when its size or mtime moved.
+export drift : &Policy -> &Index -> Drift
+drift p idx =
+  start = Instant::now ()
+  (seen, _) = scan p (&idx.root)
+  mut added = Vec::new () : Vec<String>
+  mut changed = Vec::new () : Vec<String>
+  mut touched = Vec::new () : Vec<Seen>
+  mut present = BTreeSet::new () : BTreeSet<String>
+  for s in seen
+    present.insert (s.rel.clone ())
+    case idx.files.get (&s.rel) of
+      None -> added.push (s.rel.clone ())
+      Some o -> if o.size != s.size
+        changed.push (s.rel.clone ())
+      else if o.mtime != s.mtime
+        h = std::fs::read (&s.abs) |> .map (\b -> fnv (&b)) |> .unwrap_or 0
+        if h == o.hash
+          touched.push s
+        else
+          changed.push (s.rel.clone ())
+  removed = idx.files.keys () |> .filter (\k -> !(present.contains (*k))) |> .cloned |> .collect : Vec<String>
+  Drift { added, changed, removed, touched, millis = start.elapsed () |> .as_millis }
+
+-- The index with the touched files' new mtimes, so they are not hashed again.
+export settled : Index -> &Drift -> Index
+settled idx d =
+  mut out = idx
+  for s in &d.touched
+    moved = out.files.get (&s.rel) |> .map (\o -> Entry { mtime = s.mtime.clone (), ...o.clone () })
+    if moved is Some e
+      out.files.insert (s.rel.clone ()) e
+  out
+
+-- "3h 12m": a duration in seconds, for a person.
+export age_of : u64 -> String
+age_of secs =
+  if secs < 60
+    "#{secs}s"
+  else if secs < 3600
+    "#{secs / 60}m #{secs % 60}s"
+  else if secs < 86400
+    "#{secs / 3600}h #{(secs % 3600) / 60}m"
+  else
+    "#{secs / 86400}d #{(secs % 86400) / 3600}h"
+
+named : &[String] -> &str -> Vec<String>
+named paths what = paths.iter () |> .map (\p -> "#{p} (#{what})") |> .collect
+
+-- The refusal an agent reads when the index is stale.
+export refusal_of : &Index -> &Drift -> u64 -> String
+refusal_of idx d now =
+  n = d.added.len () + d.changed.len () + d.removed.len ()
+  mut all = named (&d.changed) "changed"
+  all.extend (named (&d.added) "added")
+  all.extend (named (&d.removed) "removed")
+  shown = all.iter () |> .take NAMED |> .cloned |> .collect : Vec<String>
+  more = if n > NAMED
+    ", and #{n - NAMED} more"
+  else
+    String::new ()
+  "refused: the code index of #{idx.root} is stale. It was built #{age_of (now.saturating_sub idx.built)} ago, and #{n} files differ from the work tree since: #{shown.join ", "}#{more}. Run the index tool to bring it up to date (incremental: only changed files are parsed again), or pass stale=true to be answered from the old index anyway."
+
+-- The line every answer starts with: what the index is and how old.
+export header_of : &Index -> &Drift -> u64 -> String
+header_of idx d now =
+  defs = idx.files.values () |> .map (\e -> e.facts.defs.len ()) |> .sum : usize
+  state = if stale d
+    "STALE, answering anyway because stale=true: #{d.added.len () + d.changed.len () + d.removed.len ()} files differ from the work tree"
+  else
+    "fresh: matches the work tree (checked in #{d.millis} ms)"
+  "[code index #{idx.root}: #{idx.files.len ()} files, #{defs} definitions, built #{age_of (now.saturating_sub idx.built)} ago; #{state}]\n"
+
+-- Storage: one line per record, tab-separated. Tabs and newlines in text become spaces.
+flat : &str -> String
+flat s = s.chars () |> .map spaced |> .collect
+
+spaced : char -> char
+spaced c =
+  if c == '\t' || c == '\n'
+    ' '
+  else
+    c
+
+export encode : &Index -> String
+encode idx =
+  mut out = "#{FORMAT}\t#{idx.root}\t#{idx.built}\n"
+  for e in idx.files.values ()
+    out.push_str (&"F\t#{e.path}\t#{e.facts.lang}\t#{e.size}\t#{e.mtime}\t#{e.hash}\n")
+    for d in &e.facts.defs
+      out.push_str (&"D\t#{flat (&d.name)}\t#{d.kind}\t#{d.line}\t#{d.indent}\t#{flat (&d.text)}\n")
+    for u in &e.facts.uses
+      out.push_str (&"U\t#{flat (&u.name)}\t#{u.line}\t#{flat (&u.within)}\n")
+    for l in &e.facts.links
+      out.push_str (&"L\t#{l.line}\t#{l.candidates.join "|"}\n")
+  out
+
+num_of : Option<&str> -> Result<u64, String>
+num_of s = s |> .unwrap_or "" |> .parse |> .map_err (\e -> "index store: a number: #{e}")
+
+idx_of : Option<&str> -> Result<usize, String>
+idx_of s = s |> .unwrap_or "" |> .parse |> .map_err (\e -> "index store: a line number: #{e}")
+
+text_of : Option<&str> -> String
+text_of s = s |> .unwrap_or "" |> .to_string
+
+-- Back from `encode`. A store of another format is an error, not an empty index.
+export decode : &str -> Result<Index, String>
+decode text =
+  mut lines = text.lines ()
+  head = lines.next () |> .unwrap_or ""
+  hs = head.split '\t' |> .collect : Vec<&str>
+  (if hs.len () == 3 && hs[0] == FORMAT
+    Ok ()
+  else
+    Err (.to_string "index store: not a vctx-index 1 file"))?
+  root = hs[1].to_string ()
+  built = (num_of (Some hs[2]))?
+  mut files = BTreeMap::new () : BTreeMap<String, Entry>
+  mut cur = None : Option<Entry>
+  for line in lines
+    mut f = line.split '\t'
+    tag = f.next () |> .unwrap_or ""
+    if tag == "F"
+      if cur.take () is Some done
+        files.insert (done.path.clone ()) done
+      path = text_of (f.next ())
+      lang = text_of (f.next ())
+      size = (num_of (f.next ()))?
+      mtime = text_of (f.next ())
+      hash = (num_of (f.next ()))?
+      cur := Some (Entry { path, size, mtime, hash, facts = empty_facts (&lang) })
+    else if cur.as_mut () is Some e
+      if tag == "D"
+        name = text_of (f.next ())
+        kind = text_of (f.next ())
+        at = (idx_of (f.next ()))?
+        indent = (idx_of (f.next ()))?
+        e.facts.defs.push (Def { name, kind, line = at, indent, text = text_of (f.next ()) })
+      else if tag == "U"
+        name = text_of (f.next ())
+        at = (idx_of (f.next ()))?
+        e.facts.uses.push (Use { name, line = at, within = text_of (f.next ()) })
+      else if tag == "L"
+        at = (idx_of (f.next ()))?
+        cands = text_of (f.next ()) |> .split '|' |> .map (\c -> c.to_string ()) |> .collect : Vec<String>
+        e.facts.links.push (Link { line = at, candidates = cands })
+  if cur.take () is Some done
+    files.insert (done.path.clone ()) done
+  Ok (Index { root, built, files })
+
+-- Writes the store (to a temporary file, then renamed into place); its size in bytes.
+export save : &str -> &Index -> Result<u64, String>
+save file idx =
+  p = std::path::Path::new file
+  if p.parent () is Some dir
+    std::fs::create_dir_all dir |> .ok
+  text = encode idx
+  tmp = "#{file}.#{std::process::id ()}.tmp"
+  (std::fs::write (&tmp) (text.as_bytes ()) |> .map_err (\e -> "index store #{tmp}: #{e}"))?
+  (std::fs::rename (&tmp) file |> .map_err (\e -> "index store #{file}: #{e}"))?
+  Ok (u64::try_from (text.len ()) |> .unwrap_or 0)
+
+-- The stored index of `root`, if there is one (and it is of `root`).
+export load : &str -> &str -> Option<Index>
+load file root =
+  std::fs::read_to_string file |> .ok |> .and_then (\t -> decode (&t) |> .ok) |> .filter (\i -> i.root == root)
+
+-- Queries. Each is pure over an index the caller has already found fresh.
+
+-- What each file imports, resolved: the first candidate the index holds.
+export imports_of : &Index -> BTreeMap<String, BTreeSet<String>>
+imports_of idx =
+  mut out = BTreeMap::new () : BTreeMap<String, BTreeSet<String>>
+  for e in idx.files.values ()
+    mut targets = BTreeSet::new () : BTreeSet<String>
+    for l in &e.facts.links
+      hit = l.candidates.iter () |> .find (\c -> idx.files.contains_key (c.as_str ()) && c.as_str () != e.path.as_str ())
+      if hit is Some t
+        targets.insert (t.clone ())
+    out.insert (e.path.clone ()) targets
+  out
+
+-- Who imports each file.
+export importers_of : &BTreeMap<String, BTreeSet<String>> -> BTreeMap<String, BTreeSet<String>>
+importers_of fwd =
+  mut out = BTreeMap::new () : BTreeMap<String, BTreeSet<String>>
+  for kv in fwd
+    (from, targets) = kv
+    for t in targets
+      out.entry (t.clone ()) |> .or_default |> .insert (from.clone ())
+  out
+
+-- Where each name is defined: name -> (path, def).
+export definitions_of : &Index -> BTreeMap<String, Vec<(String, Def)>>
+definitions_of idx =
+  mut out = BTreeMap::new () : BTreeMap<String, Vec<(String, Def)>>
+  for e in idx.files.values ()
+    for d in &e.facts.defs
+      out.entry (d.name.clone ()) |> .or_default |> .push ((e.path.clone (), d.clone ()))
+  out
+
+-- Files the index holds at `rel`: the file itself, or every file under it as a directory.
+export files_at : &Index -> &str -> Vec<String>
+files_at idx rel =
+  if idx.files.contains_key rel
+    .to_vec ([rel.to_string ()])
+  else
+    prefix = if rel.is_empty () || rel == "."
+      String::new ()
+    else
+      "#{rel}/"
+    idx.files.keys () |> .filter (\k -> k.starts_with (&prefix)) |> .cloned |> .collect
+
+-- `symbols`: definitions whose name matches `query` (exact first, then prefix,
+-- then substring; case-insensitive), optionally of one kind.
+export symbols_of : &Index -> &str -> &str -> usize -> String
+symbols_of idx query kind limit =
+  q = query.to_lowercase ()
+  mut hits = Vec::new () : Vec<(usize, String, usize, String)>
+  for e in idx.files.values ()
+    for d in &e.facts.defs
+      n = d.name.to_lowercase ()
+      rank = if n == q
+        0
+      else if n.starts_with (&q)
+        1
+      else if n.contains (&q)
+        2
+      else
+        3
+      if rank < 3 && (kind.is_empty () || d.kind == kind)
+        hits.push ((rank, e.path.clone (), d.line, "#{e.path}:#{d.line}\t#{d.kind} #{d.name}\t#{d.text}"))
+  hits.sort ()
+  total = hits.len ()
+  mut out = String::new ()
+  for h in hits.iter () |> .take limit
+    out.push_str (&h.3)
+    out.push '\n'
+  if total == 0
+    out.push_str (&"no definitions match #{query}\n")
+  else if total > limit
+    out.push_str (&"[#{limit} of #{total} shown: narrow the query or raise limit]\n")
+  else
+    out.push_str (&"[#{total} definitions]\n")
+  out
+
+-- `uses`: where `name` is defined, and every use of it with the definition it sits in.
+export uses_of : &Index -> &str -> usize -> String
+uses_of idx name limit =
+  defs = definitions_of idx
+  mut out = String::new ()
+  case defs.get name of
+    None -> out.push_str (&"#{name} is not defined in the index (uses of the name are listed anyway)\n")
+    Some ds ->
+      out.push_str (&"defined at:\n")
+      for pd in ds
+        (path, d) = pd
+        out.push_str (&"  #{path}:#{d.line}\t#{d.kind}\t#{d.text}\n")
+      if ds.len () > 1
+        out.push_str (&"(#{ds.len ()} definitions share this name: a use below may mean any of them)\n")
+  mut lines = Vec::new () : Vec<String>
+  mut callers = BTreeSet::new () : BTreeSet<String>
+  for e in idx.files.values ()
+    for u in &e.facts.uses
+      if u.name == name
+        inside = if u.within.is_empty ()
+          .to_string "(file level)"
+        else
+          u.within.clone ()
+        lines.push ("  #{e.path}:#{u.line}\tin #{inside}")
+        callers.insert ("#{e.path}\t#{inside}")
+  if lines.is_empty ()
+    out.push_str (&"no uses of #{name}\n")
+  else
+    out.push_str (&"callers (#{callers.len ()}: file, then the definition the use sits in):\n")
+    for c in callers.iter () |> .take limit
+      out.push_str (&"  #{c}\n")
+    out.push_str (&"uses (#{lines.len ()}):\n")
+    for l in lines.iter () |> .take limit
+      out.push_str (l)
+      out.push '\n'
+    if lines.len () > limit || callers.len () > limit
+      out.push_str (&"[cut at #{limit}: raise limit for more]\n")
+  out
+
+-- `deps`: what the files at `rel` import, and who imports them.
+export deps_of : &Index -> &str -> String
+deps_of idx rel =
+  targets = files_at idx rel
+  if targets.is_empty ()
+    "#{rel} is not in the index\n"
+  else
+    fwd = imports_of idx
+    back = importers_of (&fwd)
+    inside = targets.iter () |> .cloned |> .collect : BTreeSet<String>
+    mut imports = BTreeSet::new () : BTreeSet<String>
+    mut importers = BTreeSet::new () : BTreeSet<String>
+    for t in &targets
+      if fwd.get t is Some s
+        for x in s
+          if !(inside.contains x)
+            imports.insert (x.clone ())
+      if back.get t is Some s
+        for x in s
+          if !(inside.contains x)
+            importers.insert (x.clone ())
+    mut out = if targets.len () == 1
+      "#{rel}\n"
+    else
+      "#{rel}/ (#{targets.len ()} files)\n"
+    out.push_str (&"imports (#{imports.len ()}):\n")
+    for x in &imports
+      out.push_str (&"  #{x}\n")
+    out.push_str (&"imported by (#{importers.len ()}):\n")
+    for x in &importers
+      out.push_str (&"  #{x}\n")
+    out
+
+-- Where a name defined in a file can be used from, for `impact`: Rust and
+-- Voltaic within their crate (the directory above `src/`), any other language
+-- across the tree but only from the same language.
+export scope_of : &str -> &str -> String
+scope_of lang path =
+  if lang == "rust" || lang == "voltaic"
+    crate_dir = case path.rfind "/src/" of
+      Some i ->
+        parts = path.split_at i
+        parts.0.to_string ()
+      None -> if path.starts_with "src/"
+        String::new ()
+      else
+        crate::lang::dir_of path
+    "code:#{crate_dir}"
+  else
+    lang.to_string ()
+
+-- `impact`: what a change to the files at `rel` reaches. Through imports: every
+-- file that imports them, directly or through others, by distance. Through
+-- symbols: the files that use a name defined only there.
+export impact_of : &Index -> &str -> usize -> String
+impact_of idx rel limit =
+  targets = files_at idx rel
+  if targets.is_empty ()
+    "#{rel} is not in the index\n"
+  else
+    fwd = imports_of idx
+    back = importers_of (&fwd)
+    mut reached = targets.iter () |> .cloned |> .collect : BTreeSet<String>
+    mut frontier = targets.clone ()
+    mut levels = Vec::new () : Vec<Vec<String>>
+    while !(frontier.is_empty ())
+      mut next = Vec::new () : Vec<String>
+      for f in &frontier
+        if back.get f is Some s
+          for x in s
+            if reached.insert (x.clone ())
+              next.push (x.clone ())
+      next.sort ()
+      if !(next.is_empty ())
+        levels.push (next.clone ())
+      frontier := next
+    defs = definitions_of idx
+    inside = targets.iter () |> .cloned |> .collect : BTreeSet<String>
+    mut by_symbol = Vec::new () : Vec<(String, BTreeSet<String>)>
+    mut shared = 0 : usize
+    for t in &targets
+      if idx.files.get t is Some e
+        scope = scope_of (&e.facts.lang) (&e.path)
+        for d in &e.facts.defs
+          -- Plain Nix bindings (`enable = …`, `imports = …`) name attributes, not functions.
+          if d.kind != "test" && d.kind != "binding"
+            owners = defs.get (&d.name) |> .map (\v -> v.iter () |> .map (\pd -> pd.0.clone ()) |> .collect : BTreeSet<String>) |> .unwrap_or_default
+            if owners.iter () |> .all (\o -> inside.contains o)
+              mut users = BTreeSet::new () : BTreeSet<String>
+              for other in idx.files.values ()
+                if !(inside.contains (&other.path)) && scope_of (&other.facts.lang) (&other.path) == scope && (other.facts.uses.iter () |> .any (\u -> u.name == d.name))
+                  users.insert (other.path.clone ())
+              if !(users.is_empty ())
+                by_symbol.push ((d.name.clone (), users))
+            else
+              shared := shared + 1
+    mut through_symbols = BTreeSet::new () : BTreeSet<String>
+    for su in &by_symbol
+      for u in &su.1
+        through_symbols.insert (u.clone ())
+    imported = reached.len () - targets.len ()
+    mut all = reached.clone ()
+    all.extend (through_symbols.iter () |> .cloned)
+    mut out = "changing #{rel} reaches #{all.len () - targets.len ()} other files: #{imported} through imports, #{through_symbols.len ()} through the names it defines\n"
+    out.push_str (&"through imports:\n")
+    if levels.is_empty ()
+      out.push_str "  (nothing imports it)\n"
+    mut listed = 0 : usize
+    for il in levels.iter () |> .enumerate
+      (i, level) = il
+      for f in level
+        if listed < limit
+          out.push_str (&"  #{i + 1}\t#{f}\n")
+        listed := listed + 1
+    if listed > limit
+      out.push_str (&"  [#{listed - limit} more: raise limit]\n")
+    out.push_str (&"through its names (defined only here; used elsewhere in the same crate, or for Nix, shell, Python and Lua in the same language):\n")
+    if by_symbol.is_empty ()
+      out.push_str "  (none)\n"
+    for su in by_symbol.iter () |> .take limit
+      (name, users) = su
+      first = users.iter () |> .take 6 |> .cloned |> .collect : Vec<String>
+      rest = if users.len () > 6
+        ", +#{users.len () - 6} more"
+      else
+        String::new ()
+      out.push_str (&"  #{name}\t#{first.join ", "}#{rest}\n")
+    if by_symbol.len () > limit
+      out.push_str (&"  [#{by_symbol.len () - limit} more names: raise limit]\n")
+    if shared > 0
+      out.push_str (&"(#{shared} names it defines are also defined elsewhere, so their uses are not counted: ask uses for one of them)\n")
+    out
+
+#[cfg(test)]
+import std::fs
+
+-- A small project: Rust including Voltaic modules, a Nix module tree, a shell
+-- script, and a .env the policy denies. The expectations in the tests below are
+-- the hand-made list: worked out by reading these files, not by the index.
+#[cfg(test)]
+export fixture : &str -> (Policy, String)
+fixture tag =
+  dir = std::env::temp_dir () |> .join ("vctx-index-#{tag}-#{std::process::id ()}")
+  fs::remove_dir_all (&dir) |> .ok
+  root = dir.join "proj"
+  fs::create_dir_all (root.join ".git") |> .ok
+  fs::create_dir_all (root.join "src") |> .ok
+  fs::create_dir_all (root.join "bin") |> .ok
+  fs::create_dir_all (root.join "nix/sub") |> .ok
+  fs::write (root.join "src/lib.rs") "macro_rules! voltaic { ($n:ident) => {}; }\nvoltaic!(policy);\nvoltaic!(tools);\nvoltaic!(app);\n" |> .ok
+  fs::write (root.join "src/main.rs") "fn main() {\n    proj::app::run(1);\n}\n" |> .ok
+  fs::write (root.join "src/policy.vlt") "-- the policy\nexport verdict : u8 -> u8\nverdict a = a\n\nexport refusal : u8 -> u8\nrefusal a = verdict a\n" |> .ok
+  fs::write (root.join "src/tools.vlt") "import crate::policy::{verdict}\n\nexport judged : u8 -> u8\njudged a =\n  verdict a\n" |> .ok
+  fs::write (root.join "src/app.vlt") "import crate::tools::{judged}\n\nexport run : u8 -> u8\nrun a =\n  judged a\n" |> .ok
+  fs::write (root.join "default.nix") "{pkgs, ...}: {\n  imports = [./nix/mod.nix];\n}\n" |> .ok
+  fs::write (root.join "nix/mod.nix") "{lib, ...}: let\n  helper = x: x;\nin {\n  imports = [./sub];\n  value = helper 1;\n}\n" |> .ok
+  fs::write (root.join "nix/sub/default.nix") "{...}: {\n  other = 2;\n}\n" |> .ok
+  fs::write (root.join "bin/tool") "#!/usr/bin/env bash\nmain() {\n  echo hi\n}\nmain\n" |> .ok
+  fs::write (root.join ".env") "API_KEY=sk-secret\n" |> .ok
+  r = root.to_string_lossy () |> .to_string
+  p = crate::policy::build (&dir.to_string_lossy ()) (&Vec::new ()) (&Vec::new ()) |> .expect "policy"
+  (p, r)
+
+test "build: the files, nothing denied, and the walk's held-back paths"
+  (p, root) = fixture "build"
+  b = build (&p) (&root) 100 None
+  keys = b.index.files.keys () |> .cloned |> .collect : Vec<String>
+  expected = .to_vec (["bin/tool", "default.nix", "nix/mod.nix", "nix/sub/default.nix", "src/app.vlt", "src/lib.rs", "src/main.rs", "src/policy.vlt", "src/tools.vlt"]) |> .into_iter |> .map (\s -> s.to_string ()) |> .collect : Vec<String>
+  assert_eq! \-> keys \-> expected
+  assert! \-> b.held.iter () |> .any (\h -> h.ends_with "/.env")
+  assert_eq! \-> b.parsed \-> 9
+  again = build (&p) (&root) 200 (Some (&b.index))
+  assert_eq! \-> (again.parsed, again.reused) \-> (0, 9)
+
+test "who calls verdict: judged in tools.vlt and refusal in policy.vlt"
+  (p, root) = fixture "uses"
+  idx = (build (&p) (&root) 1 None).index
+  out = uses_of (&idx) "verdict" 50
+  assert! \-> out.contains "src/policy.vlt:2\tfn" \-> "#{out}"
+  assert! \-> out.contains "src/tools.vlt\tjudged" && out.contains "src/policy.vlt\trefusal" \-> "#{out}"
+  assert! \-> out.contains "callers (2:" \-> "#{out}"
+  none = uses_of (&idx) "nowhere" 50
+  assert! \-> none.contains "not defined" && none.contains "no uses"
+
+test "what changing policy.vlt reaches: tools.vlt and lib.rs, then app.vlt; verdict's users"
+  (p, root) = fixture "impact"
+  idx = (build (&p) (&root) 1 None).index
+  out = impact_of (&idx) "src/policy.vlt" 50
+  assert! \-> out.contains "  1\tsrc/lib.rs\n  1\tsrc/tools.vlt\n  2\tsrc/app.vlt\n" \-> "#{out}"
+  assert! \-> out.contains "  verdict\tsrc/tools.vlt" \-> "#{out}"
+  assert! \-> out.starts_with "changing src/policy.vlt reaches 3 other files: 3 through imports, 1 through" \-> "#{out}"
+  nix = impact_of (&idx) "nix/sub/default.nix" 50
+  assert! \-> nix.contains "  1\tnix/mod.nix\n  2\tdefault.nix\n" \-> "#{nix}"
+  whole = impact_of (&idx) "nix" 50
+  assert! \-> whole.contains "  1\tdefault.nix\n" && whole.contains "reaches 1 other files" \-> "#{whole}"
+
+test "deps and symbols"
+  (p, root) = fixture "deps"
+  idx = (build (&p) (&root) 1 None).index
+  d = deps_of (&idx) "src/tools.vlt"
+  assert! \-> d.contains "imports (1):\n  src/policy.vlt\n" && d.contains "imported by (2):\n  src/app.vlt\n  src/lib.rs\n" \-> "#{d}"
+  s = symbols_of (&idx) "ver" "" 10
+  assert! \-> s.starts_with "src/policy.vlt:2\tfn verdict" \-> "#{s}"
+  h = symbols_of (&idx) "helper" "fn" 10
+  assert! \-> h.contains "nix/mod.nix:2\tfn helper" \-> "#{h}"
+  sh = symbols_of (&idx) "main" "" 10
+  assert! \-> sh.contains "bin/tool:2\tfunction main" && sh.contains "src/main.rs:1\tfn main" \-> "#{sh}"
+
+test "drift: an edit, an added and a removed file are stale; a touch is not"
+  (p, root) = fixture "drift"
+  idx = (build (&p) (&root) 1 None).index
+  fresh = drift (&p) (&idx)
+  assert! \-> !(stale (&fresh))
+  -- same bytes, new mtime: touched, not stale
+  std::thread::sleep (std::time::Duration::from_millis 20)
+  fs::write (&"#{root}/src/app.vlt") "import crate::tools::{judged}\n\nexport run : u8 -> u8\nrun a =\n  judged a\n" |> .ok
+  t = drift (&p) (&idx)
+  assert! \-> !(stale (&t)) && t.touched.len () == 1
+  settled_idx = settled (idx.clone ()) (&t)
+  assert! \-> (drift (&p) (&settled_idx)).touched.is_empty ()
+  fs::write (&"#{root}/src/tools.vlt") "import crate::policy::{verdict}\n\nexport judged : u8 -> u8\njudged a =\n  verdict (verdict a)\n" |> .ok
+  fs::write (&"#{root}/src/new.vlt") "export fresh : u8\nfresh = 1\n" |> .ok
+  fs::remove_file (&"#{root}/bin/tool") |> .ok
+  d = drift (&p) (&idx)
+  assert! \-> stale (&d)
+  assert_eq! \-> (d.changed.clone (), d.added.clone (), d.removed.clone ()) \-> (.to_vec ([.to_string "src/tools.vlt"]), .to_vec ([.to_string "src/new.vlt"]), .to_vec ([.to_string "bin/tool"]))
+  why = refusal_of (&idx) (&d) 7300
+  assert! \-> why.starts_with "refused: the code index" && why.contains "built 2h 1m ago" && why.contains "src/tools.vlt (changed)" && why.contains "stale=true" \-> "#{why}"
+
+test "the store round-trips"
+  (p, root) = fixture "store"
+  idx = (build (&p) (&root) 42 None).index
+  file = "#{root}/../cache/x.idx"
+  size = save (&file) (&idx) |> .expect "saved"
+  assert! \-> size > 0
+  back = load (&file) (&root) |> .expect "loaded"
+  assert_eq! \-> back \-> idx
+  assert! \-> load (&file) "/elsewhere" |> .is_none
+  assert! \-> decode "something else\n" |> .is_err
+
+test "project_root finds the .git above"
+  (_, root) = fixture "root"
+  assert_eq! \-> project_root (&"#{root}/src") \-> root

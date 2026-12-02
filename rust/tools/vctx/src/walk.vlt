@@ -52,7 +52,7 @@ held log path =
   ()
 
 -- The walk under `root`, pruning denied directories and recording them in `log`.
-walker : &Policy -> &str -> bool -> Option<usize> -> Arc<Mutex<Vec<String>>> -> ignore::Walk
+export walker : &Policy -> &str -> bool -> Option<usize> -> Arc<Mutex<Vec<String>>> -> ignore::Walk
 walker p root hidden depth log =
   pol = p.clone ()
   WalkBuilder::new root |> .hidden (!hidden) |> .require_git false |> .max_depth depth |> .sort_by_file_name (\a b -> a.cmp b) |> .filter_entry (move \e -> keep (&pol) (&log) e) |> .build
@@ -69,7 +69,7 @@ keep p log e =
         held log refused
         false
 
-taken : &Arc<Mutex<Vec<String>>> -> Vec<String>
+export taken : &Arc<Mutex<Vec<String>>> -> Vec<String>
 taken log = log.lock () |> .map (\v -> v.clone ()) |> .unwrap_or_default
 
 -- What `search` was asked.

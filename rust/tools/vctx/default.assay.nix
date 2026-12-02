@@ -17,6 +17,9 @@ let
   sources = builtins.attrNames (builtins.readDir ./src);
   vlt = builtins.filter (lib.hasSuffix ".vlt") sources;
   text = lib.concatMapStrings (f: builtins.readFile (./src + "/${f}")) vlt;
+  # Whether the source names `s` anywhere. builtins.split, not lib.hasInfix: hasInfix is a
+  # `.*s.*` match, and std::regex recurses itself out of stack on a source this size.
+  names = s: builtins.length (builtins.split (lib.escapeRegex s) text) > 1;
 in
   assay.suite "vctx" {
     pnameIsTheCrateName = assay.eq pkg.pname crate.name;
@@ -32,7 +35,9 @@ in
     directDependencies = assay.eq (builtins.attrNames manifest.dependencies) ["globset" "id_effect" "ignore" "regex" "serde_json"];
     # No shell execution and no network: the source never reaches for a process or a socket.
     noProcessOrSocketInSource =
-      assay.eq (map (s: lib.hasInfix s text) ["process::Command" "std::net" "TcpStream" "UdpSocket" "TcpListener"]) [false false false false false];
+      assay.eq (map names ["process::Command" "std::net" "TcpStream" "UdpSocket" "TcpListener"]) [false false false false false];
+    # ... and that search does see what is there.
+    sourceSearchSees = assay.eq (map names ["serde_json::{Map, Value}" "no-such-token-in-vctx"]) [true false];
     allSourceIsVoltaic = assay.eq (builtins.sort builtins.lessThan sources) (builtins.sort builtins.lessThan (vlt ++ ["lib.rs" "main.rs"]));
 
     mainProgram = assay.eq pkg.meta.mainProgram "vctx";

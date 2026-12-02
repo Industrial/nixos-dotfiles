@@ -10,6 +10,7 @@ import serde_json::{Map, Value}
 import crate::policy::{Policy, Verdict, refusal, verdict}
 import crate::view::{Mode, binary, full_of, lines_of, parse_mode, signatures_of, total_lines}
 import crate::walk::{Search, glob, search, shown_as, tree}
+import crate::index::{Index, build, deps_of, drift, header_of, impact_of, load, project_root, refusal_of, save, settled, stale, store_of, symbols_of, uses_of}
 
 -- Files larger than this are not read at all (a range of a huge log is a job
 -- for a pager, not an agent's context).
@@ -17,17 +18,29 @@ export const MAX_READ_BYTES : u64 = 16777216
 
 -- What one server holds: the policy, the session's working directory, the
 -- audit log's path, and what `read` has served whole (path -> size:mtime), so
--- an unchanged file is not sent twice.
+-- an unchanged file is not sent twice. For the code index: the root it covers
+-- (the work tree around the working directory), the directory its store lives
+-- in, and the index itself once loaded or built.
 export data Server
   { export policy Policy
   , export cwd String
   , export audit String
   , export seen Arc<Mutex<HashMap<String, String>>>
+  , export root String
+  , export cache String
+  , export index Arc<Mutex<Option<Index>>>
   }
   deriving (Clone)
 
 export server_of : Policy -> String -> String -> Server
-server_of policy cwd audit = Server { policy, cwd, audit, seen = Arc::new (Mutex::new (HashMap::new ())) }
+server_of policy cwd audit =
+  root = project_root (&cwd)
+  cache = "#{policy.home}/.cache/vctx/index"
+  Server { policy, cwd, audit, seen = Arc::new (Mutex::new (HashMap::new ())), root, cache, index = Arc::new (Mutex::new None) }
+
+-- The same server with its code index stored under `cache`.
+export with_cache : Server -> String -> Server
+with_cache srv cache = Server { cache, ...srv }
 
 -- A tool's answer: the text the agent reads, and whether it is an error.
 export data Answer { export text String, export error bool }
@@ -83,7 +96,12 @@ call srv name args =
     "search" -> search_tool srv args
     "tree" -> tree_tool srv args
     "glob" -> glob_tool srv args
-    _ -> err_answer "vctx has no tool #{name}: read, search, tree and glob"
+    "index" -> index_tool srv
+    "symbols" -> query_tool srv "symbols" args
+    "uses" -> query_tool srv "uses" args
+    "deps" -> query_tool srv "deps" args
+    "impact" -> query_tool srv "impact" args
+    _ -> err_answer "vctx has no tool #{name}: read, search, tree, glob, index, symbols, uses, deps and impact"
 
 fingerprint : &std::fs::Metadata -> String
 fingerprint m =
@@ -211,10 +229,145 @@ described : &'static str -> &str -> &str -> (&'static str, Value)
 described name kind text = (name, obj (.to_vec ([("type", Value::from kind), ("description", Value::from text)])))
 
 tool_def : &str -> &str -> Vec<(&str, Value)> -> Vec<&str> -> Value
-tool_def name text props required =
+tool_def name text props required = tool_def_of true name text props required
+
+-- `read_only` false: the tool writes something of vctx's own (the index store), nothing else.
+tool_def_of : bool -> &str -> &str -> Vec<(&str, Value)> -> Vec<&str> -> Value
+tool_def_of read_only name text props required =
   schema = obj (.to_vec ([("type", Value::from "object"), ("properties", obj props), ("required", Value::Array (required.iter () |> .map (\r -> Value::from (*r)) |> .collect)), ("additionalProperties", Value::Bool false)]))
-  annotations = obj (.to_vec ([("readOnlyHint", Value::Bool true), ("openWorldHint", Value::Bool false)]))
+  annotations = obj (.to_vec ([("readOnlyHint", Value::Bool read_only), ("idempotentHint", Value::Bool true), ("openWorldHint", Value::Bool false)]))
   obj (.to_vec ([("name", Value::from name), ("description", Value::from text), ("inputSchema", schema), ("annotations", annotations)]))
+
+-- The code index's tools (#661).
+export const STALE_DOC : &str = "answer from a stale index anyway (default false: a stale index is refused)"
+
+index_def : Value
+index_def = tool_def_of false "index" "Build or refresh the code index of the work tree (the git root around the working directory): definitions, uses and imports for Rust, Voltaic, Nix, Python, Lua, shell and WoW .toc files. Incremental: only files whose content changed are parsed again. The symbols, uses, deps and impact tools refuse to answer while the index differs from the work tree; this tool brings it up to date. Denied paths are never indexed." (Vec::new ()) (Vec::new ())
+
+symbols_def : Value
+symbols_def = tool_def "symbols" "Find definitions (functions, types, modules, Nix bindings, shell functions) by name in the code index: exact matches first, then prefix, then substring, case-insensitive. Answers path:line, kind, name and the defining line. Every answer says how old the index is; a stale index is refused." (.to_vec ([described "query" "string" "the name, or part of it", described "kind" "string" "only this kind (fn, struct, enum, trait, mod, data, binding, function, class, ...)", described "limit" "integer" "most results (default 50, at most 500)", described "stale" "boolean" STALE_DOC])) (.to_vec (["query"]))
+
+uses_def : Value
+uses_def = tool_def "uses" "Who calls or uses a name: where it is defined, then every use with the file and the definition the use sits in (its caller). Lexical: a use is the name spelled out, so names defined more than once are flagged. A stale index is refused." (.to_vec ([described "name" "string" "the exact name", described "limit" "integer" "most callers and uses listed (default 100, at most 1000)", described "stale" "boolean" STALE_DOC])) (.to_vec (["name"]))
+
+deps_def : Value
+deps_def = tool_def "deps" "File dependencies from the code index: what a file (or every file under a directory) imports, and what imports it (Rust mod/use, Voltaic import, Nix path imports, Python imports, Lua require, shell source, .toc manifests). A stale index is refused." (.to_vec ([described "path" "string" "a file or directory in the work tree", described "stale" "boolean" STALE_DOC])) (.to_vec (["path"]))
+
+impact_def : Value
+impact_def = tool_def "impact" "What changing a file (or a directory) reaches: every file that imports it, directly or through others, by distance; and the files that use the names it alone defines. A stale index is refused." (.to_vec ([described "path" "string" "a file or directory in the work tree", described "limit" "integer" "most files and names listed (default 100, at most 1000)", described "stale" "boolean" STALE_DOC])) (.to_vec (["path"]))
+
+-- What a code index query asks.
+data Ask = Symbols String String usize | Uses String usize | Deps String | Impact String usize
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- A path an agent gave, judged by the policy, as the index names it (relative to the root).
+in_root : &Server -> &str -> &Value -> Result<(String, String), Answer>
+in_root srv tool args =
+  input = (str_arg args "path" |> .ok_or (err_answer "#{tool} needs a path"))?
+  abs = (judged srv tool (&input))?
+  rel = if abs == srv.root
+    Some (String::new ())
+  else
+    abs.strip_prefix (&"#{srv.root}/") |> .map (\r -> r.to_string ())
+  case rel of
+    Some r -> Ok ((abs.clone (), r))
+    None -> Err (err_answer "#{input} is outside the indexed work tree #{srv.root}")
+
+needed : &Value -> &str -> &str -> Result<String, Answer>
+needed args key tool = str_arg args key |> .filter (\s -> !(s.is_empty ())) |> .ok_or (err_answer "#{tool} needs a #{key}")
+
+asked : &Server -> &str -> &Value -> Result<(Ask, Vec<String>), Answer>
+asked srv tool args =
+  case tool of
+    "symbols" ->
+      q = (needed args "query" tool)?
+      Ok ((Ask::Symbols q (str_arg args "kind" |> .unwrap_or_default) (capped (int_arg args "limit") 50 500), Vec::new ()))
+    "uses" ->
+      n = (needed args "name" tool)?
+      Ok ((Ask::Uses n (capped (int_arg args "limit") 100 1000), Vec::new ()))
+    "deps" ->
+      (abs, rel) = (in_root srv tool args)?
+      Ok ((Ask::Deps rel, .to_vec ([abs])))
+    _ ->
+      (abs, rel) = (in_root srv tool args)?
+      Ok ((Ask::Impact rel (capped (int_arg args "limit") 100 1000), .to_vec ([abs])))
+
+answered : &Index -> &Ask -> String
+answered idx ask =
+  case ask of
+    Ask::Symbols q kind limit -> symbols_of idx q kind (*limit)
+    Ask::Uses name limit -> uses_of idx name (*limit)
+    Ask::Deps rel -> deps_of idx rel
+    Ask::Impact rel limit -> impact_of idx rel (*limit)
+
+-- The store of this server's index.
+store_file : &Server -> String
+store_file srv = store_of (&srv.cache) (&srv.root)
+
+-- `index`: build or refresh the index, save it, and say what it took.
+index_tool : &Server -> Answer
+index_tool srv =
+  store = store_file srv
+  case srv.index.lock () of
+    Err _ -> err_answer (.to_string "the code index is unavailable (a poisoned lock)")
+    Ok locked ->
+      mut held = locked
+      if held.is_none ()
+        if load (&store) (&srv.root) is Some i
+          held.replace i
+      b = build (&srv.policy) (&srv.root) (crate::audit::now ()) (held.as_ref ())
+      files = b.index.files.len ()
+      defs = b.index.files.values () |> .map (\e -> e.facts.defs.len ()) |> .sum : usize
+      uses = b.index.files.values () |> .map (\e -> e.facts.uses.len ()) |> .sum : usize
+      links = b.index.files.values () |> .map (\e -> e.facts.links.len ()) |> .sum : usize
+      saved = save (&store) (&b.index)
+      logged srv "index" "served" (.to_vec ([srv.root.clone ()])) ""
+      if !(b.held.is_empty ())
+        logged srv "index" "refused" (b.held.clone ()) "held back from the code index by the policy"
+      kept = case &saved of
+        Ok bytes -> "store #{store} (#{bytes} bytes)"
+        Err why -> "not stored: #{why}"
+      note = if b.held.is_empty ()
+        String::new ()
+      else
+        "\n[#{b.held.len ()} paths held back by the vctx policy]"
+      text = "indexed #{srv.root}: #{files} files (#{b.parsed} parsed, #{b.reused} unchanged), #{defs} definitions, #{uses} uses, #{links} imports in #{b.millis} ms; #{kept}#{note}"
+      held.replace b.index
+      ok_answer text
+
+-- `symbols`, `uses`, `deps`, `impact`: the work tree is compared with the index
+-- first, and a stale index refused unless `stale` is true.
+query_tool : &Server -> &str -> &Value -> Answer
+query_tool srv tool args =
+  case asked srv tool args of
+    Err refused -> refused
+    Ok ap ->
+      (ask, paths) = ap
+      mut audited = .to_vec ([srv.root.clone ()]) : Vec<String>
+      audited.extend paths
+      case srv.index.lock () of
+        Err _ -> err_answer (.to_string "the code index is unavailable (a poisoned lock)")
+        Ok locked ->
+          mut held = locked
+          if held.is_none ()
+            if load (&store_file srv) (&srv.root) is Some i
+              held.replace i
+          case held.take () of
+            None ->
+              logged srv tool "refused" audited "no code index yet"
+              err_answer "refused: there is no code index of #{srv.root} yet. Run the index tool first (a few seconds once; later runs only parse what changed)."
+            Some idx ->
+              now = crate::audit::now ()
+              d = drift (&srv.policy) (&idx)
+              current = settled idx (&d)
+              answer = if stale (&d) && !(bool_arg args "stale")
+                logged srv tool "refused" audited "stale code index"
+                err_answer (refusal_of (&current) (&d) now)
+              else
+                logged srv tool "served" audited ""
+                ok_answer "#{header_of (&current) (&d) now}#{answered (&current) (&ask)}"
+              held.replace current
+              answer
 
 -- The tools as `tools/list` describes them.
 export definitions : Vec<Value>
@@ -223,7 +376,7 @@ definitions =
   search_def = tool_def "search" "Search file contents with a regular expression (Rust regex syntax), like ripgrep: .gitignore respected, hidden files skipped unless hidden=true, binary and denied files never read. Answers path:line:text, at most max_results (default 100)." (.to_vec ([described "pattern" "string" "the regular expression", described "path" "string" "directory or file to search (default: the working directory)", described "include" "string" "only files matching this glob (a glob without / matches the file name)", described "max_results" "integer" "most matching lines (default 100, at most 1000)", described "ignore_case" "boolean" "case-insensitive", described "fixed_strings" "boolean" "the pattern is a literal string", described "hidden" "boolean" "include hidden files"])) (.to_vec (["pattern"]))
   tree_def = tool_def "tree" "The layout of a directory, depth levels deep (default 3), directories marked with /. .gitignore respected; denied entries left out." (.to_vec ([described "path" "string" "the directory (default: the working directory)", described "depth" "integer" "levels (default 3, at most 12)", prop "hidden" "boolean", prop "show_hidden" "boolean"])) (Vec::new ())
   glob_def = tool_def "glob" "Paths under a directory matching a glob: *.rs matches file names anywhere, src/**/*.rs matches paths under the directory. .gitignore respected; denied paths left out." (.to_vec ([described "pattern" "string" "the glob", described "path" "string" "the directory (default: the working directory)", prop "hidden" "boolean"])) (.to_vec (["pattern"]))
-  .to_vec ([read_def, search_def, tree_def, glob_def])
+  .to_vec ([read_def, search_def, tree_def, glob_def, index_def (), symbols_def (), uses_def (), deps_def (), impact_def ()])
 
 #[cfg(test)]
 import std::fs
@@ -307,7 +460,82 @@ test "outside the roots is refused; an unknown tool is an error"
   assert! \-> (call (&srv) "read" (&args_of "{\"path\": \"/etc/hostname\"}")).text.contains "outside the allowed roots"
   assert! \-> (call (&srv) "shell" (&args_of "{\"command\": \"id\"}")).error
 
-test "four read-only tools, no more: nothing runs commands, writes or connects"
+
+test "nine tools, no more: only index writes, and only its own store; nothing runs commands or connects"
   names = definitions () |> .iter |> .map (\d -> d["name"].as_str () |> .unwrap_or "" |> .to_string) |> .collect : Vec<String>
-  assert_eq! \-> names \-> .to_vec ([.to_string "read", .to_string "search", .to_string "tree", .to_string "glob"])
-  assert! \-> definitions () |> .iter |> .all (\d -> d["annotations"]["readOnlyHint"] == true)
+  expected = .to_vec (["read", "search", "tree", "glob", "index", "symbols", "uses", "deps", "impact"]) |> .into_iter |> .map (\s -> s.to_string ()) |> .collect : Vec<String>
+  assert_eq! \-> names \-> expected
+  writers = definitions () |> .iter |> .filter (\d -> d["annotations"]["readOnlyHint"] != true) |> .map (\d -> d["name"].as_str () |> .unwrap_or "" |> .to_string) |> .collect : Vec<String>
+  assert_eq! \-> writers \-> .to_vec ([.to_string "index"])
+
+-- The code index fixture behind a server, its store in the scratch dir.
+#[cfg(test)]
+indexed : &str -> (Server, String)
+indexed tag =
+  (p, root) = crate::index::fixture tag
+  srv = with_cache (server_of p (root.clone ()) "#{root}/../audit.jsonl") "#{root}/../cache"
+  (srv, root)
+
+test "the code index over MCP tools: no index is refused, then index, then fresh answers with the age"
+  (srv, _) = indexed "tools-fresh"
+  none = call (&srv) "uses" (&args_of "{\"name\": \"verdict\"}")
+  assert! \-> none.error && none.text.contains "no code index" \-> "#{none.text}"
+  built = call (&srv) "index" (&args_of "{}")
+  assert! \-> !(built.error) && built.text.contains "9 files (9 parsed, 0 unchanged)" && built.text.contains "1 paths held back" \-> "#{built.text}"
+  who = call (&srv) "uses" (&args_of "{\"name\": \"verdict\"}")
+  assert! \-> !(who.error) && who.text.starts_with "[code index " && who.text.contains "fresh: matches the work tree" && who.text.contains "src/tools.vlt\tjudged" \-> "#{who.text}"
+  reach = call (&srv) "impact" (&args_of "{\"path\": \"src/policy.vlt\"}")
+  assert! \-> reach.text.contains "  2\tsrc/app.vlt" \-> "#{reach.text}"
+  dir = call (&srv) "deps" (&args_of "{\"path\": \"nix\"}")
+  assert! \-> dir.text.contains "imported by (1):\n  default.nix\n" \-> "#{dir.text}"
+  sym = call (&srv) "symbols" (&args_of "{\"query\": \"judged\"}")
+  assert! \-> sym.text.contains "src/tools.vlt:3\tfn judged" \-> "#{sym.text}"
+  -- A second server (a new session) loads the store instead of starting empty.
+  (p2, root2) = (srv.policy.clone (), srv.cwd.clone ())
+  later = with_cache (server_of p2 root2 (srv.audit.clone ())) (srv.cache.clone ())
+  assert! \-> !((call (&later) "uses" (&args_of "{\"name\": \"verdict\"}")).error)
+  again = call (&later) "index" (&args_of "{}")
+  assert! \-> again.text.contains "(0 parsed, 9 unchanged)" \-> "#{again.text}"
+
+test "an edited file makes the index stale: refused, unless stale=true; index brings it back"
+  (srv, root) = indexed "tools-stale"
+  call (&srv) "index" (&args_of "{}")
+  std::fs::write (&"#{root}/src/tools.vlt") "import crate::policy::{verdict}\n\nexport judged : u8 -> u8\njudged a =\n  a\n" |> .ok
+  refused = call (&srv) "uses" (&args_of "{\"name\": \"verdict\"}")
+  assert! \-> refused.error && refused.text.starts_with "refused: the code index" && refused.text.contains "src/tools.vlt (changed)" \-> "#{refused.text}"
+  for tool in ["symbols", "deps", "impact"]
+    a = call (&srv) tool (&args_of "{\"query\": \"verdict\", \"path\": \"src/policy.vlt\"}")
+    assert! \-> a.error && a.text.contains "is stale" \-> "#{tool}: #{a.text}"
+  old = call (&srv) "uses" (&args_of "{\"name\": \"verdict\", \"stale\": true}")
+  assert! \-> !(old.error) && old.text.contains "STALE, answering anyway" && old.text.contains "src/tools.vlt\tjudged" \-> "#{old.text}"
+  refreshed = call (&srv) "index" (&args_of "{}")
+  assert! \-> refreshed.text.contains "(1 parsed, 8 unchanged)" \-> "#{refreshed.text}"
+  now = call (&srv) "uses" (&args_of "{\"name\": \"verdict\"}")
+  assert! \-> !(now.error) && !(now.text.contains "src/tools.vlt\tjudged") && now.text.contains "fresh" \-> "#{now.text}"
+  stale_lines = audit_lines (&srv) |> .into_iter |> .filter (\l -> l["note"] == "stale code index") |> .count
+  assert_eq! \-> stale_lines \-> 4
+
+test "the index goes through the policy: a denied file is never indexed, a denied path is refused and audited"
+  (base, root) = indexed "tools-policy"
+  -- A policy file's deny glob over a directory of Nix: indexable, but never indexed.
+  p = crate::policy::build (&base.policy.home) (&Vec::new ()) (&.to_vec ([.to_string "**/private/**"])) |> .expect "policy"
+  srv = Server { policy = p, ...base }
+  std::fs::create_dir_all (&"#{root}/private") |> .ok
+  std::fs::write (&"#{root}/private/creds.nix") "{...}: {\n  token = verdict;\n}\n" |> .ok
+  std::fs::write (&"#{root}/src/leak.pem") "verdict\n" |> .ok
+  built = call (&srv) "index" (&args_of "{}")
+  assert! \-> built.text.contains "9 files" \-> "#{built.text}"
+  who = call (&srv) "uses" (&args_of "{\"name\": \"verdict\"}")
+  assert! \-> !(who.text.contains "private") && !(who.text.contains ".pem") && !(who.text.contains ".env") \-> "#{who.text}"
+  -- Still fresh: a denied file does not count as an added one.
+  assert! \-> who.text.contains "fresh" \-> "#{who.text}"
+  sym = call (&srv) "symbols" (&args_of "{\"query\": \"token\"}")
+  assert! \-> sym.text.contains "no definitions match" \-> "#{sym.text}"
+  denied = call (&srv) "impact" (&args_of "{\"path\": \".env\"}")
+  assert! \-> denied.error && denied.text.contains "refused by vctx policy" \-> "#{denied.text}"
+  outside = call (&srv) "deps" (&args_of "{\"path\": \"/etc/hostname\"}")
+  assert! \-> outside.error \-> "#{outside.text}"
+  lines = audit_lines (&srv)
+  held_back = lines.iter () |> .filter (\l -> l["tool"] == "index" && l["decision"] == "refused") |> .flat_map (\l -> l["paths"].as_array () |> .cloned |> .unwrap_or_default) |> .filter_map (\p -> p.as_str () |> .map (\s -> s.to_string ())) |> .collect : Vec<String>
+  assert! \-> held_back.iter () |> .any (\p -> p.ends_with "/private") \-> "#{held_back.join ", "}"
+  assert! \-> lines.iter () |> .any (\l -> l["tool"] == "impact" && l["decision"] == "refused")

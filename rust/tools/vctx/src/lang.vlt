@@ -1,0 +1,413 @@
+-- What one source file says, for the code index (#661): the names it defines,
+-- the names it uses (and inside which definition), and the files it pulls in.
+-- Pure: a path and its text in, `Facts` out. No file system access.
+--
+-- Lexical, line by line, per language: Rust, Voltaic, Nix, Python, Lua, shell,
+-- and WoW `.toc` manifests (imports only). It is not a compiler: a use is an
+-- identifier spelled like a definition, and an import is a path the file names
+-- that the index finds among its files. That is what "who calls X" and "what
+-- does changing this file reach" need, at the price of the odd false match.
+
+import regex::Regex
+
+-- A definition: its name, what kind, the line (from 1), how deep it is
+-- indented, and the line itself (trimmed, capped).
+export data Def
+  { export name String
+  , export kind String
+  , export line usize
+  , export indent usize
+  , export text String
+  }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- A use of a name, on a line, inside a definition (empty: at file level).
+export data Use
+  { export name String
+  , export line usize
+  , export within String
+  }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- An import: the paths, relative to the index root, it may stand for. The
+-- first one the index holds is the one it means.
+export data Link
+  { export line usize
+  , export candidates Vec<String>
+  }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+export data Facts
+  { export lang String
+  , export defs Vec<Def>
+  , export uses Vec<Use>
+  , export links Vec<Link>
+  }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- One definition rule: the regex (groups `name`, and `kind` unless `kind` is fixed).
+data Rule { re Regex, kind String }
+  deriving (Clone)
+
+-- What the extraction knows about one language.
+data Lang
+  { name String
+  , rules Vec<Rule>
+  , ident Regex
+  , comment String
+  , keywords Vec<String>
+  , links Vec<Regex>
+  }
+  deriving (Clone)
+
+-- The longest definition line kept.
+export const MAX_DEF_TEXT : usize = 160
+
+-- The language of a path (relative to the root), by extension; extension-less
+-- files under a `bin/` directory are candidates for shell (the text decides).
+export lang_of : &str -> Option<&'static str>
+lang_of rel =
+  name = rel.rsplit '/' |> .next |> .unwrap_or rel
+  ext = name.rsplit_once '.' |> .map (\p -> p.1) |> .unwrap_or ""
+  case ext of
+    "rs" -> Some "rust"
+    "vlt" -> Some "voltaic"
+    "nix" -> Some "nix"
+    "py" -> Some "python"
+    "lua" -> Some "lua"
+    "sh" -> Some "shell"
+    "bash" -> Some "shell"
+    "toc" -> Some "toc"
+    "" -> if !(name.contains '.') && (rel.starts_with "bin/" || rel.contains "/bin/")
+      Some "shell"
+    else
+      None
+    _ -> None
+
+words : &str -> Vec<String>
+words s = s.split_whitespace () |> .map (\w -> w.to_string ()) |> .collect
+
+rx : &str -> Regex
+rx pattern = Regex::new pattern |> .expect "a built-in index rule compiles"
+
+rule : &str -> &str -> Rule
+rule pattern kind = Rule { re = rx pattern, kind = kind.to_string () }
+
+lang_rules : &str -> Lang
+lang_rules name =
+  case name of
+    "rust" -> Lang { name = name.to_string (), rules = .to_vec ([rule "^\\s*(pub(\\([^)]*\\))?\\s+)?((async|const|unsafe|default|extern(\\s+\"[^\"]*\")?)\\s+)*(?P<kind>fn|struct|enum|trait|type|union|mod|static|const|macro_rules!)\\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)" ""]), ident = rx "[A-Za-z_][A-Za-z0-9_]*", comment = .to_string "//", keywords = words "fn let mut pub use crate self Self super struct enum impl trait for in if else match return true false as where mod const static type async await move ref loop while break continue unsafe dyn Some None Ok Err String Vec Option Result Box str usize u8 u16 u32 u64 u128 i32 i64 f64 bool", links = .to_vec ([rx "^\\s*(pub(\\([^)]*\\))?\\s+)?mod\\s+(?P<mod>[A-Za-z_][A-Za-z0-9_]*)\\s*;", rx "\\buse\\s+crate::(?P<crate>[A-Za-z_][A-Za-z0-9_]*)", rx "\\bcrate::(?P<path>[A-Za-z_][A-Za-z0-9_]*)::", rx "\\bvoltaic!\\s*\\(\\s*(?P<vlt>[A-Za-z_][A-Za-z0-9_]*)\\s*\\)", rx "\\binclude(_str|_bytes)?!\\s*\\(\\s*\"(?P<file>[^\"]+)\""]) }
+    "voltaic" -> Lang { name = name.to_string (), rules = .to_vec ([rule "^(export\\s+)?(?P<name>[a-z_][A-Za-z0-9_']*)\\s+:\\s" "fn", rule "^(export\\s+)?(?P<kind>data|newtype|class|type)\\s+(?P<name>[A-Z][A-Za-z0-9_]*)" "", rule "^(export\\s+)?(?P<kind>const)\\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)" "", rule "^(?P<name>test\\s+\"[^\"]*\")" "test"]), ident = rx "[A-Za-z_][A-Za-z0-9_']*", comment = .to_string "--", keywords = words "import export data newtype class instance type const case of if else for in mut is test deriving given let where move while true false Some None Ok Err String Vec Option Result Self self", links = .to_vec ([rx "^import\\s+crate::(?P<vlt>[A-Za-z_][A-Za-z0-9_]*)", rx "\\bcrate::(?P<path>[A-Za-z_][A-Za-z0-9_]*)::"]) }
+    "nix" -> Lang { name = name.to_string (), rules = .to_vec ([rule "^\\s*(?P<name>[A-Za-z_][A-Za-z0-9_'-]*)\\s*=\\s*(\\{[^={}]*\\}\\s*(@\\s*[A-Za-z_][A-Za-z0-9_'-]*\\s*)?:|[A-Za-z_][A-Za-z0-9_'-]*\\s*:(\\s|$))" "fn", rule "^ {0,2}(?P<name>[A-Za-z_][A-Za-z0-9_'-]*)\\s*=" "binding"]), ident = rx "[A-Za-z_][A-Za-z0-9_'-]*", comment = .to_string "#", keywords = words "let in inherit with rec if then else import assert or true false null builtins lib pkgs config self inputs", links = .to_vec ([rx "(^|[^A-Za-z0-9_.+-])(?P<nix>\\.\\.?/[A-Za-z0-9._+/-]*)"]) }
+    "python" -> Lang { name = name.to_string (), rules = .to_vec ([rule "^\\s*(async\\s+)?(?P<kind>def|class)\\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)" ""]), ident = rx "[A-Za-z_][A-Za-z0-9_]*", comment = .to_string "#", keywords = words "def class import from as return if elif else for in while try except finally with lambda None True False self pass and or not is raise yield global nonlocal async await", links = .to_vec ([rx "^\\s*from\\s+(?P<dots>\\.*)(?P<from>[A-Za-z0-9_.]*)\\s+import\\b", rx "^\\s*import\\s+(?P<py>[A-Za-z0-9_.]+)"]) }
+    "lua" -> Lang { name = name.to_string (), rules = .to_vec ([rule "^\\s*(local\\s+)?(?P<kind>function)\\s+([A-Za-z0-9_.:]*[.:])?(?P<name>[A-Za-z_][A-Za-z0-9_]*)\\s*\\(" "", rule "^\\s*(local\\s+)?([A-Za-z0-9_.]*\\.)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*(?P<kind>function)\\b" ""]), ident = rx "[A-Za-z_][A-Za-z0-9_]*", comment = .to_string "--", keywords = words "local function end if then else elseif for in do while repeat until return nil true false and or not self", links = .to_vec ([rx "\\brequire\\s*\\(?\\s*[\"'](?P<lua>[A-Za-z0-9_./-]+)[\"']"]) }
+    "shell" -> Lang { name = name.to_string (), rules = .to_vec ([rule "^\\s*(function\\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_-]*)\\s*\\(\\)" "function", rule "^\\s*function\\s+(?P<name>[A-Za-z_][A-Za-z0-9_-]*)" "function"]), ident = rx "[A-Za-z_][A-Za-z0-9_-]*", comment = .to_string "#", keywords = words "if then else elif fi for in do done case esac while until function return local export echo true false set exit shift test", links = .to_vec ([rx "^\\s*(source|\\.)\\s+(?P<sh>[^;|&]+)"]) }
+    _ -> Lang { name = name.to_string (), rules = Vec::new (), ident = rx "[A-Za-z_][A-Za-z0-9_]*", comment = .to_string "#", keywords = Vec::new (), links = Vec::new () }
+
+-- `dir` joined with `rel`, `.` and `..` resolved; None when it climbs out of the root.
+export joined : &str -> &str -> Option<String>
+joined dir rel =
+  mut parts = dir.split '/' |> .filter (\s -> !(s.is_empty ())) |> .map (\s -> s.to_string ()) |> .collect : Vec<String>
+  mut ok = true
+  for seg in rel.split '/'
+    if seg == ".."
+      if parts.pop () |> .is_none
+        ok := false
+    else if !(seg.is_empty ()) && seg != "."
+      parts.push (seg.to_string ())
+  if ok
+    Some (parts.join "/")
+  else
+    None
+
+-- The directory part of a relative path ("" at the root).
+export dir_of : &str -> String
+dir_of rel = rel.rsplit_once '/' |> .map (\p -> p.0.to_string ()) |> .unwrap_or_default
+
+pushed : &mut Vec<String> -> Option<String> -> ()
+pushed out p =
+  if p is Some s
+    if !(s.is_empty ()) && !(out.contains (&s))
+      out.push s
+  ()
+
+-- The source root of a Rust or Voltaic file: the directory up to its `src`.
+src_root : &str -> String
+src_root rel =
+  dir = dir_of rel
+  if dir == "src" || dir.ends_with "/src"
+    dir
+  else
+    case dir.rfind "/src/" of
+      Some i ->
+        parts = dir.split_at (i + 4)
+        parts.0.to_string ()
+      None -> if dir.starts_with "src/"
+        .to_string "src"
+      else
+        dir
+
+-- The candidates one captured import stands for, by which group matched.
+candidates_of : &str -> &str -> &regex::Captures -> Vec<String>
+candidates_of lang rel caps =
+  dir = dir_of rel
+  mut out = Vec::new () : Vec<String>
+  if caps.name "mod" is Some m
+    file = rel.rsplit '/' |> .next |> .unwrap_or rel
+    base = if file == "lib.rs" || file == "main.rs" || file == "mod.rs"
+      dir.clone ()
+    else
+      stem = file.strip_suffix ".rs" |> .unwrap_or file
+      joined (&dir) stem |> .unwrap_or_default
+    pushed (&mut out) (joined (&base) (&"#{m.as_str ()}.rs"))
+    pushed (&mut out) (joined (&base) (&"#{m.as_str ()}/mod.rs"))
+  if caps.name "crate" is Some m
+    root = src_root rel
+    pushed (&mut out) (joined (&root) (&"#{m.as_str ()}.rs"))
+    pushed (&mut out) (joined (&root) (&"#{m.as_str ()}/mod.rs"))
+    pushed (&mut out) (joined (&root) (&"#{m.as_str ()}.vlt"))
+  if caps.name "path" is Some m
+    root = src_root rel
+    if lang == "voltaic"
+      pushed (&mut out) (joined (&root) (&"#{m.as_str ()}.vlt"))
+    pushed (&mut out) (joined (&root) (&"#{m.as_str ()}.rs"))
+    pushed (&mut out) (joined (&root) (&"#{m.as_str ()}/mod.rs"))
+    pushed (&mut out) (joined (&root) (&"#{m.as_str ()}.vlt"))
+  if caps.name "vlt" is Some m
+    pushed (&mut out) (joined (&dir) (&"#{m.as_str ()}.vlt"))
+  if caps.name "file" is Some m
+    if !(m.as_str ().contains '$')
+      pushed (&mut out) (joined (&dir) (m.as_str ()))
+  if caps.name "nix" is Some m
+    target = m.as_str () |> .trim_end_matches '/'
+    if target != "." && target != ".."
+      pushed (&mut out) (joined (&dir) target)
+      pushed (&mut out) (joined (&dir) (&"#{target}/default.nix"))
+  if caps.name "py" is Some m
+    path = m.as_str () |> .replace '.' "/"
+    pushed (&mut out) (joined "" (&"#{path}.py"))
+    pushed (&mut out) (joined "" (&"#{path}/__init__.py"))
+    pushed (&mut out) (joined (&dir) (&"#{path}.py"))
+    pushed (&mut out) (joined (&dir) (&"#{path}/__init__.py"))
+  if caps.name "from" is Some m
+    dots = caps.name "dots" |> .map (\d -> d.as_str () |> .len) |> .unwrap_or 0
+    path = m.as_str () |> .replace '.' "/"
+    if dots == 0
+      pushed (&mut out) (joined "" (&"#{path}.py"))
+      pushed (&mut out) (joined "" (&"#{path}/__init__.py"))
+      pushed (&mut out) (joined (&dir) (&"#{path}.py"))
+    else
+      ups = "../".repeat (dots - 1)
+      if path.is_empty ()
+        pushed (&mut out) (joined (&dir) (&"#{ups}__init__.py"))
+      else
+        pushed (&mut out) (joined (&dir) (&"#{ups}#{path}.py"))
+        pushed (&mut out) (joined (&dir) (&"#{ups}#{path}/__init__.py"))
+  if caps.name "lua" is Some m
+    path = m.as_str () |> .replace '.' "/"
+    pushed (&mut out) (joined "" (&"#{path}.lua"))
+    pushed (&mut out) (joined "" (&"#{path}/init.lua"))
+    pushed (&mut out) (joined (&dir) (&"#{path}.lua"))
+  if caps.name "sh" is Some m
+    raw = m.as_str () |> .trim |> .trim_matches (\c -> c == '"' || c == '\'')
+    -- `"$(dirname "$0")/lib.sh"`, `${BASH_SOURCE%/*}/lib.sh`, `$DIR/lib.sh`: the part after the variable.
+    tail = case raw.rfind "}/" of
+      Some i ->
+        parts = raw.split_at (i + 2)
+        parts.1.to_string ()
+      None -> case raw.rfind ")/" of
+        Some i ->
+          parts = raw.split_at (i + 2)
+          parts.1.to_string ()
+        None -> if raw.starts_with '$'
+          raw.split_once '/' |> .map (\p -> p.1.to_string ()) |> .unwrap_or_default
+        else
+          raw.to_string ()
+    if !(tail.contains '$')
+      pushed (&mut out) (joined (&dir) (&tail))
+      pushed (&mut out) (joined "" (&tail))
+  out
+
+-- The lines of a `.toc` manifest that name files: each relative to the manifest.
+toc_links : &str -> &str -> Vec<Link>
+toc_links rel text =
+  dir = dir_of rel
+  mut out = Vec::new () : Vec<Link>
+  for il in text.lines () |> .enumerate
+    (i, raw) = il
+    line = raw.trim ()
+    if !(line.starts_with '#') && (line.ends_with ".lua" || line.ends_with ".xml")
+      target = line.replace '\\' "/"
+      mut c = Vec::new () : Vec<String>
+      pushed (&mut c) (joined (&dir) (&target))
+      if !(c.is_empty ())
+        out.push (Link { line = i + 1, candidates = c })
+  out
+
+-- The code part of a line: what comes before the comment marker.
+code_of : &str -> &str -> String
+code_of line marker =
+  case line.find marker of
+    Some i ->
+      parts = line.split_at i
+      parts.0.to_string ()
+    None -> line.to_string ()
+
+indent_of : &str -> usize
+indent_of line = line.chars () |> .take_while (\c -> c.is_whitespace ()) |> .count
+
+clipped : &str -> String
+clipped line =
+  t = line.trim ()
+  if (t.chars () |> .count) > MAX_DEF_TEXT
+    t.chars () |> .take MAX_DEF_TEXT |> .collect
+  else
+    t.to_string ()
+
+-- The definition a line opens, if it opens one.
+def_on : &Lang -> &str -> usize -> Option<Def>
+def_on lang line n =
+  mut found = None : Option<Def>
+  for r in &lang.rules
+    if found.is_none ()
+      if r.re.captures line is Some caps
+        name = caps.name "name" |> .map (\m -> m.as_str () |> .to_string) |> .unwrap_or_default
+        kind = if r.kind.is_empty ()
+          caps.name "kind" |> .map (\m -> m.as_str () |> .trim_end_matches '!' |> .to_string) |> .unwrap_or_default
+        else
+          r.kind.clone ()
+        if !(name.is_empty ()) && !(lang.keywords.contains (&name))
+          found := Some (Def { name, kind, line = n, indent = indent_of line, text = clipped line })
+  found
+
+-- The definition a line at `indent` sits in: the nearest one above it that is
+-- indented less (or, failing that, the nearest one above it at all).
+enclosing : &[Def] -> usize -> String
+enclosing defs indent =
+  mut out = String::new ()
+  mut done = false
+  for d in defs.iter () |> .rev
+    if !done && d.indent < indent
+      out := d.name.clone ()
+      done := true
+  if !done
+    if defs.last () is Some d
+      out := d.name.clone ()
+  out
+
+-- Everything one file says. `lang` is from `lang_of`; a `bin/` file that is
+-- not a shell script comes back as language "other" with nothing in it.
+export facts_of : &str -> &str -> &str -> Facts
+facts_of lang rel text = facts_with (&rules ()) lang rel text
+
+-- Every language's rules, compiled once (an index run uses one set for all files).
+export data Rules { langs Vec<Lang> }
+  deriving (Clone)
+
+export rules : Rules
+rules = Rules { langs = .to_vec (["rust", "voltaic", "nix", "python", "lua", "shell"]) |> .into_iter |> .map (\n -> lang_rules n) |> .collect }
+
+-- `facts_of` with rules compiled already.
+export facts_with : &Rules -> &str -> &str -> &str -> Facts
+facts_with set lang rel text =
+  shell_ok = lang != "shell" || rel.ends_with ".sh" || rel.ends_with ".bash" || (text.lines () |> .next |> .map (\l -> l.starts_with "#!" && (l.contains "sh")) |> .unwrap_or false)
+  if !shell_ok
+    Facts { lang = .to_string "other", defs = Vec::new (), uses = Vec::new (), links = Vec::new () }
+  else if lang == "toc"
+    Facts { lang = lang.to_string (), defs = Vec::new (), uses = Vec::new (), links = toc_links rel text }
+  else
+    l = set.langs.iter () |> .find (\x -> x.name == lang) |> .cloned |> .unwrap_or_else (\-> lang_rules lang)
+    mut defs = Vec::new () : Vec<Def>
+    mut uses = Vec::new () : Vec<Use>
+    mut links = Vec::new () : Vec<Link>
+    for il in text.lines () |> .enumerate
+      (i, line) = il
+      n = i + 1
+      code = code_of line (&l.comment)
+      opened = def_on (&l) (&code) n
+      if opened is Some d
+        defs.push d
+      for re in &l.links
+        for caps in re.captures_iter (&code)
+          c = candidates_of lang rel (&caps)
+          if !(c.is_empty ())
+            links.push (Link { line = n, candidates = c })
+      own = defs.last () |> .filter (\d -> d.line == n) |> .map (\d -> d.name.clone ())
+      within = case &own of
+        Some name -> name.clone ()
+        None -> enclosing (&defs) (indent_of line)
+      -- An import line names things; it does not use them (the link above records it).
+      lead = code.trim_start ()
+      importing = (lang == "voltaic" && lead.starts_with "import ") || (lang == "rust" && (lead.starts_with "use " || lead.starts_with "pub use ")) || (lang == "python" && (lead.starts_with "import " || lead.starts_with "from "))
+      mut seen = Vec::new () : Vec<String>
+      if importing
+        seen := l.ident.find_iter (&code) |> .map (\m -> m.as_str () |> .to_string) |> .collect
+      for m in l.ident.find_iter (&code)
+        name = m.as_str ()
+        head = own.as_deref () == Some name
+        -- A Voltaic equation's head (`lookup a = …`) is the definition again, not a use.
+        equation = lang == "voltaic" && m.start () == 0 && (defs.last () |> .map (\d -> d.name == name) |> .unwrap_or false)
+        if name.len () > 1 && !head && !equation && !(l.keywords.iter () |> .any (\k -> k == name)) && !(seen.iter () |> .any (\s -> s == name)) && !(name.chars () |> .next |> .map (\c -> c.is_ascii_digit ()) |> .unwrap_or false)
+          seen.push (name.to_string ())
+          uses.push (Use { name = name.to_string (), line = n, within = within.clone () })
+    Facts { lang = l.name, defs, uses, links }
+
+test "lang_of: by extension, and bin/ scripts"
+  assert_eq! \-> lang_of "a/b.rs" \-> Some "rust"
+  assert_eq! \-> lang_of "src/app.vlt" \-> Some "voltaic"
+  assert_eq! \-> lang_of "default.nix" \-> Some "nix"
+  assert_eq! \-> lang_of "bin/with-devenv" \-> Some "shell"
+  assert_eq! \-> lang_of "README" \-> None
+  assert_eq! \-> lang_of "x.json" \-> None
+
+test "joined resolves dots and refuses to climb out"
+  assert_eq! \-> joined "a/b" "../c/./d.nix" \-> Some (.to_string "a/c/d.nix")
+  assert_eq! \-> joined "" "../x" \-> None
+
+test "rust: definitions, uses inside them, mod and crate imports"
+  src = "mod policy;\nuse crate::walk::tree;\n\npub fn run() {\n    helper(1);\n}\n\nfn helper(x: u8) {}\n"
+  f = facts_of "rust" "src/lib.rs" src
+  names = f.defs.iter () |> .map (\d -> "#{d.kind} #{d.name} #{d.line}") |> .collect : Vec<String>
+  assert_eq! \-> names \-> .to_vec ([.to_string "mod policy 1", .to_string "fn run 4", .to_string "fn helper 8"])
+  call = f.uses.iter () |> .find (\u -> u.name == "helper") |> .expect "a use of helper"
+  assert_eq! \-> (call.line, call.within.as_str ()) \-> (5, "run")
+  all = f.links.iter () |> .flat_map (\l -> l.candidates.clone ()) |> .collect : Vec<String>
+  assert! \-> all.contains (&.to_string "src/policy.rs") && all.contains (&.to_string "src/walk.rs") && all.contains (&.to_string "src/walk.vlt")
+
+test "voltaic: signatures are definitions, an equation head is not a use"
+  src = "import crate::policy::{verdict}\n\n-- doc\nexport judged : A -> B\njudged a =\n  verdict a\n"
+  f = facts_of "voltaic" "rust/tools/x/src/tools.vlt" src
+  assert_eq! \-> f.defs.len () \-> 1
+  assert_eq! \-> f.defs[0].name \-> "judged"
+  assert! \-> !(f.uses.iter () |> .any (\u -> u.name == "judged"))
+  v = f.uses.iter () |> .find (\u -> u.name == "verdict" && u.line == 6) |> .expect "verdict used in judged"
+  assert_eq! \-> v.within \-> "judged"
+  assert_eq! \-> f.links[0].candidates[0] \-> "rust/tools/x/src/policy.vlt"
+
+test "nix: lambda bindings, top-level bindings and path imports"
+  src = "{lib, ...}: let\n  helper = x: x + 1;\n  mk = {a, b}: a;\nin {\n  imports = [./sub ../other.nix];\n  value = helper 2;\n}\n"
+  f = facts_of "nix" "features/ai/x/default.nix" src
+  kinds = f.defs.iter () |> .map (\d -> "#{d.kind} #{d.name}") |> .collect : Vec<String>
+  assert! \-> kinds.contains (&.to_string "fn helper") && kinds.contains (&.to_string "fn mk") && kinds.contains (&.to_string "binding value")
+  all = f.links.iter () |> .flat_map (\l -> l.candidates.clone ()) |> .collect : Vec<String>
+  assert! \-> all.contains (&.to_string "features/ai/x/sub/default.nix") && all.contains (&.to_string "features/ai/other.nix")
+  assert! \-> f.uses.iter () |> .any (\u -> u.name == "helper" && u.line == 6)
+
+test "python, lua and shell"
+  py = facts_of "python" "pkg/a.py" "from .b import c\nimport os\n\ndef go():\n    c()\n"
+  assert_eq! \-> py.defs[0].name \-> "go"
+  assert! \-> py.links.iter () |> .any (\l -> l.candidates.contains (&.to_string "pkg/b.py"))
+  lua = facts_of "lua" "Addon/core.lua" "local function draw(f)\nend\nfunction Addon:Show()\n  draw(self)\nend\n"
+  lua_names = lua.defs.iter () |> .map (\d -> d.name.clone ()) |> .collect : Vec<String>
+  assert_eq! \-> lua_names \-> .to_vec ([.to_string "draw", .to_string "Show"])
+  assert! \-> lua.uses.iter () |> .any (\u -> u.name == "draw" && u.within == "Show")
+  sh = facts_of "shell" "bin/tool" "#!/usr/bin/env bash\nsource \"$(dirname \"$0\")/lib.sh\"\nmain() {\n  helper\n}\n"
+  assert_eq! \-> sh.defs[0].name \-> "main"
+  assert! \-> sh.links.iter () |> .any (\l -> l.candidates.contains (&.to_string "bin/lib.sh"))
+  other = facts_of "shell" "bin/data" "not a script\n"
+  assert_eq! \-> other.lang \-> "other"
+
+test "toc manifests name their files"
+  f = facts_of "toc" "Addon/Addon.toc" "## Title: x\ncore.lua\nui\\frame.xml\n"
+  all = f.links.iter () |> .flat_map (\l -> l.candidates.clone ()) |> .collect : Vec<String>
+  assert_eq! \-> all \-> .to_vec ([.to_string "Addon/core.lua", .to_string "Addon/ui/frame.xml"])
