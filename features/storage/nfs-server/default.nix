@@ -32,9 +32,9 @@ in {
     lockdPort = ports.lockd;
   };
 
-  # NFS over Tailscale only (no WAN exposure).
-  networking.firewall.interfaces.tailscale0 = {
-    allowedTCPPorts = [ports.rpcbind ports.nfsd ports.mountd ports.statd ports.lockd];
-    allowedUDPPorts = [ports.statd ports.lockd];
-  };
+  # NFS over Tailscale only (no WAN exposure). statd and lockd are deliberately not opened:
+  # the clients mount NFSv4.2, which never uses them, and the tailnet policy
+  # (tailscale/policy.nix) admits only 111, 2049 and 20048 to this host. Opening them would
+  # be dead configuration that also widens the policy; pinned, they are at least named.
+  networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ports.rpcbind ports.nfsd ports.mountd];
 }
