@@ -27,7 +27,8 @@
 #   7. switched out live: the unit is gone, the roots stay; switched back in, it carries on;
 #   9. the leak check (#367): every built host's closure checked with the real vleak; a
 #      commit planting a fake token in alpha's toplevel fails alpha's check (report and
-#      journal, never the secret), beta passes; allowlisted at the commit, it passes;
+#      journal, never the secret), a host that did not build is not checked; allowlisted at the
+#      commit, it passes;
 #   8. veval (GH-243): each built host's record is in /var/lib/vci/veval (world-readable,
 #      unsigned) and vcache serves it to the client signed with its own key; a record filed
 #      under another id, an unknown id and a traversal are 404s; an eval-failed host has none.
@@ -383,12 +384,13 @@ in
           leaked = commit("main: a credential in the alpha closure")
           git("push -q /srv/repo.git main")
           r = built(leaked)
-          t.assertEqual((r["alpha"]["result"], r["beta"]["result"]), ("built", "built"))
+          # beta is still broken in main (the eval-failure subtest): it is not built, so not checked.
+          t.assertEqual((r["alpha"]["result"], r["beta"]["result"]), ("built", "eval-failed"))
           report = json.loads(cache.succeed(f"cat /var/lib/vci/leak/{leaked}/alpha.json"))
           t.assertEqual(report["open"], 1)
           t.assertEqual(report["findings"][0]["rule"], "github-pat")
           t.assertEqual(report["findings"][0]["path"], r["alpha"]["out"])
-          t.assertEqual(json.loads(cache.succeed(f"cat /var/lib/vci/leak/{leaked}/beta.json"))["open"], 0)
+          cache.fail(f"test -e /var/lib/vci/leak/{leaked}/beta.json")
           cache.succeed("journalctl -u vci -o cat | grep -q 'alpha: failure: 1 credential finding(s) in the closure'")
           # The secret is in the store (planted there), and nowhere in vci's output.
           cache.succeed(f"grep -qF '{fake}' {r['alpha']['out']}")
