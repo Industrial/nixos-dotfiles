@@ -59,6 +59,21 @@ in
     noSshAuditWithoutSshd = assay.eq (lib.hasInfix "--ssh-audit" plain.systemd.services.vposture.serviceConfig.ExecStart) false;
     # No vci scan on this system: no CVE summary to read.
     noCveSummaryWithoutVci = assay.eq (has "--cve-summary") false;
+    # #403: where vaudit runs, its summary is the STIG card's audit trail; nowhere else.
+    readsVauditWhereItRuns = let
+      withVaudit = nixos.eval {
+        modules = [
+          ./default.nix
+          ((import ../../../lib/features.nix {inherit lib;}).feature ../../security/vaudit/default.nix)
+          {
+            features.security.vaudit.enable = true;
+            security.auditd.enable = true;
+          }
+        ];
+      };
+    in
+      assay.eq (lib.hasInfix "--audit-summary /var/lib/prometheus-node-exporter-text/vaudit.json" withVaudit.systemd.services.vposture.serviceConfig.ExecStart) true;
+    noAuditSummaryWithoutVaudit = assay.eq (has "--audit-summary") false;
     # The facts are lib/posture.nix's, schema 1, with the allowlist given.
     factsSchemaOne = assay.eq [facts.schema facts.host] [1 cfg.networking.hostName];
     factsCarryTheAllowlist = assay.eq (map (e: e.ports) facts.exposure) [[22 22]];

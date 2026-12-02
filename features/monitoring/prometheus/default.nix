@@ -96,6 +96,53 @@ in {
                 }
               ];
             }
+            # #403: the audit trail itself (features/security/vaudit). Records the kernel
+            # could not deliver, auditd's disk space notices (STIG V-268101 to V-268106:
+            # their `syslog` action reaches a person here), a log vaudit cannot read, and
+            # records rotated away before vaudit read them. The counters persist across
+            # vaudit's restarts, so increase() sees each message once.
+            {
+              name = "audit";
+              rules = [
+                {
+                  alert = "VauditRecordsLost";
+                  expr = ''increase(vaudit_kernel_messages_total{kind=~"lost|backlog|rate_limit"}[1h]) > 0'';
+                  labels.severity = "critical";
+                  annotations = {
+                    summary = "{{ $labels.host }}: the kernel reported {{ $labels.kind }} audit records in the last hour";
+                    description = "Audit records were dropped or delayed on {{ $labels.host }} (STIG V-268093: the backlog). `journalctl -k -g audit` there shows the messages; the day's vaudit report marks the day.";
+                  };
+                }
+                {
+                  alert = "VauditSpaceLow";
+                  expr = ''increase(vaudit_kernel_messages_total{kind=~"space|disk_error"}[1h]) > 0'';
+                  labels.severity = "critical";
+                  annotations = {
+                    summary = "{{ $labels.host }}: auditd reported {{ $labels.kind }} on its log partition";
+                    description = "auditd's space_left / admin_space_left / disk action fired on {{ $labels.host }} (STIG V-268101 to V-268106). Free space on /var/log/audit's filesystem before auditd stops recording.";
+                  };
+                }
+                {
+                  alert = "VauditSourceDown";
+                  expr = ''vaudit_source_up{source="audit_log"} == 0'';
+                  for = "15m";
+                  labels.severity = "critical";
+                  annotations = {
+                    summary = "{{ $labels.host }}: vaudit cannot read auditd's log";
+                    description = "`journalctl -u vaudit` on {{ $labels.host }} says why. Without it there is no audit evidence for the day.";
+                  };
+                }
+                {
+                  alert = "VauditGap";
+                  expr = "increase(vaudit_gaps_total[1h]) > 0";
+                  labels.severity = "warning";
+                  annotations = {
+                    summary = "{{ $labels.host }}: audit records were rotated away before vaudit read them";
+                    description = "auditd rotated its log faster than vaudit's interval on {{ $labels.host }}; the day's report is marked partial. Shorten features.security.vaudit.interval or raise auditd's max_log_file.";
+                  };
+                }
+              ];
+            }
           ];
         })
       ];

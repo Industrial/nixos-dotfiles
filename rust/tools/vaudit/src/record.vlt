@@ -1,0 +1,179 @@
+-- One line of auditd's log, parsed. Pure.
+--
+--   [node=N ]type=SYSCALL msg=audit(1796149653.604:169564): arch=c000003e
+--     syscall=263 success=yes ... auid=1000 ... exe="/nix/store/…/coreutils"
+--     key="delete"<GS>ARCH=x86_64 SYSCALL=unlinkat AUID="tom" UID="tom" ...
+--
+-- The part after the group separator (0x1d) is auditd's ENRICHED
+-- translation (log_format = ENRICHED, the default): names for the numbers.
+-- A user-space record nests its own fields in msg='…' (PAM's op=, acct=,
+-- res=); those are flattened into the record's fields. A value is either
+-- "quoted", a bare word, or (for strings the kernel will not print as is)
+-- hex: `string_field` decodes that for the string fields it is asked for. A
+-- rule with several keys logs them hex-encoded, joined by 0x01.
+
+-- auditd's separator between the raw record and its ENRICHED translation.
+export const GS : char = '\u{1d}'
+
+-- The separator between several keys of one rule.
+const KEY_SEP : char = '\u{1}'
+
+export data Field { export name String, export value String, export quoted bool }
+  deriving (Clone, Debug, PartialEq)
+
+-- A record: its type, the event's time (Unix milliseconds) and serial, and
+-- its fields in order (raw first, then the ENRICHED ones in upper case).
+export data Record { export kind String, export ts_ms u64, export serial u64, export fields Vec<Field> }
+  deriving (Clone, Debug, PartialEq)
+
+-- A bare word ends at the next space.
+word_end : &str -> usize
+word_end s = s.find ' ' |> .unwrap_or (s.len ())
+
+-- The text up to `close` and what follows the `close`.
+until_close : &str -> char -> (String, &str)
+until_close body close =
+  end = body.find close |> .unwrap_or (body.len ())
+  (v, after) = body.split_at end
+  (v.to_string (), after.strip_prefix close |> .unwrap_or after)
+
+-- One value after `=`: (value, quoted, nested, the rest of the line).
+take_value : &str -> (String, bool, bool, &str)
+take_value s =
+  if s.strip_prefix '"' is Some body
+    (v, rest) = until_close body '"'
+    (v, true, false, rest)
+  else if s.strip_prefix '\'' is Some body
+    (v, rest) = until_close body '\''
+    (v, false, true, rest)
+  else
+    (v, rest) = s.split_at (word_end s)
+    (v.to_string (), false, false, rest)
+
+-- The name before `=`: its last word, so stray words are dropped.
+name_of : &str -> String
+name_of text = text.rsplit ' ' |> .next |> .unwrap_or text |> .to_string
+
+-- Every name=value field of `text`, nested msg='…' lists flattened.
+export fields_of : &str -> Vec<Field>
+fields_of text =
+  mut out = Vec::new () : Vec<Field>
+  mut rest = text.trim_start ()
+  while !(rest.is_empty ())
+    case rest.find '=' of
+      None ->
+        rest := ""
+      Some eq ->
+        (name, tail) = rest.split_at eq
+        (_, after_eq) = tail.split_at 1
+        (value, quoted, nested, after) = take_value after_eq
+        if nested
+          out.extend (fields_of (&value))
+        else
+          out.push (Field { name = name_of name, value, quoted })
+        rest := after.trim_start ()
+  out
+
+-- "1796149653.604" as milliseconds.
+export millis : &str -> Option<u64>
+millis s =
+  (secs, frac) = s.split_once '.' |> .unwrap_or ((s, "0"))
+  whole = (secs.parse () : Result<u64, std::num::ParseIntError>) |> .ok
+  part = (frac.parse () : Result<u64, std::num::ParseIntError>) |> .ok
+  whole |> .zip part |> .map (\p -> p.0 * 1000 + p.1)
+
+-- One log line, or None for a line that is not an audit record.
+export parse_line : &str -> Option<Record>
+parse_line line =
+  (raw, enriched) = line.split_once GS |> .unwrap_or ((line, ""))
+  start = (raw.find "type=")?
+  (_, from_type) = raw.split_at (start + 5)
+  (kind, after_kind) = from_type.split_at (word_end from_type)
+  stamp_at = (after_kind.find "msg=audit(")?
+  (_, s) = after_kind.split_at (stamp_at + 10)
+  close = (s.find ')')?
+  (stamp, after_stamp) = s.split_at close
+  (secs_ms, serial_text) = (stamp.split_once ':')?
+  ts_ms = (millis secs_ms)?
+  serial = ((serial_text.parse () : Result<u64, std::num::ParseIntError>) |> .ok)?
+  body = after_stamp.strip_prefix "):" |> .unwrap_or after_stamp
+  mut fields = fields_of body
+  fields.extend (fields_of enriched)
+  Some (Record { kind = kind.to_string (), ts_ms, serial, fields })
+
+-- A field's value as logged (first occurrence).
+export field : &Record -> &str -> Option<String>
+field r name = r.fields.iter () |> .find (\f -> f.name == name) |> .map (\f -> f.value.clone ())
+
+-- Hex text as UTF-8, when it is hex.
+export hex_decoded : &str -> Option<String>
+hex_decoded s =
+  if s.is_empty () || !(s.len ().is_multiple_of 2) || !(s.chars () |> .all (\c -> c.is_ascii_hexdigit ()))
+    return None
+  mut out = Vec::new () : Vec<u8>
+  mut i = 0 : usize
+  while i + 2 <= s.len ()
+    pair = (s.get (i .. i + 2))?
+    out.push ((u8::from_str_radix pair 16 |> .ok)?)
+    i += 2
+  String::from_utf8 out |> .ok
+
+-- A string field (exe, comm, acct, key …): quoted as is, a bare value
+-- hex-decoded when it decodes, "(null)" and "?" as absent.
+export string_field : &Record -> &str -> Option<String>
+string_field r name =
+  f = (r.fields.iter () |> .find (\f -> f.name == name))?
+  if f.quoted
+    Some (f.value.clone ())
+  else if f.value == "(null)" || f.value == "?" || f.value.is_empty ()
+    None
+  else
+    Some (hex_decoded (&f.value) |> .unwrap_or_else (\-> f.value.clone ()))
+
+-- The rule keys of a record: none, one, or several (0x01-separated).
+export keys_of : &Record -> Vec<String>
+keys_of r =
+  case string_field r "key" of
+    None -> Vec::new ()
+    Some k -> k.split KEY_SEP |> .filter (\x -> !(x.is_empty ())) |> .map (\x -> x.to_string ()) |> .collect
+
+#[cfg(test)]
+const SYSCALL : &str = "type=SYSCALL msg=audit(1796149653.604:169564): arch=c000003e syscall=263 success=yes exit=0 a0=ffffff9c a1=5b84c0859570 a2=0 a3=0 items=2 ppid=266461 pid=382650 auid=1000 uid=1000 gid=100 euid=1000 suid=1000 fsuid=1000 egid=100 sgid=100 fsgid=100 tty=(none) ses=23 comm=\"rm\" exe=\"/nix/store/0as5l1bf65va9nlwlzj3h26hv4684prk-coreutils-full-9.12/bin/coreutils\" subj=unconfined key=\"delete\"\u{1d}ARCH=x86_64 SYSCALL=unlinkat AUID=\"tom\" UID=\"tom\" GID=\"users\""
+
+#[cfg(test)]
+const USER_AUTH : &str = "type=USER_AUTH msg=audit(1796150000.001:7): pid=517499 uid=0 auid=1000 ses=4 subj=unconfined msg='op=PAM:authentication grantors=? acct=\"tom\" exe=\"/run/wrappers/bin/sudo\" hostname=? addr=? terminal=/dev/pts/0 res=failed'\u{1d}UID=\"root\" AUID=\"tom\""
+
+test "a SYSCALL record: type, time, serial, raw and enriched fields"
+  r = parse_line SYSCALL |> .expect "a record"
+  assert_eq! \-> (r.kind.as_str (), r.ts_ms, r.serial) \-> ("SYSCALL", 1796149653604, 169564)
+  assert_eq! \-> field (&r) "success" \-> Some (.to_string "yes")
+  assert_eq! \-> field (&r) "SYSCALL" \-> Some (.to_string "unlinkat")
+  assert_eq! \-> field (&r) "AUID" \-> Some (.to_string "tom")
+  assert_eq! \-> string_field (&r) "comm" \-> Some (.to_string "rm")
+  assert_eq! \-> keys_of (&r) \-> .to_vec ([.to_string "delete"])
+
+test "a user-space record's nested msg='…' fields are the record's"
+  r = parse_line USER_AUTH |> .expect "a record"
+  assert_eq! \-> r.kind \-> "USER_AUTH"
+  assert_eq! \-> field (&r) "res" \-> Some (.to_string "failed")
+  assert_eq! \-> string_field (&r) "acct" \-> Some (.to_string "tom")
+  assert_eq! \-> field (&r) "op" \-> Some (.to_string "PAM:authentication")
+  assert_eq! \-> string_field (&r) "hostname" \-> None
+
+test "a node= prefix, a null key, and several hex-encoded keys"
+  r = parse_line "node=muninn type=SYSCALL msg=audit(1.5:2): syscall=59 key=(null)" |> .expect "a record"
+  assert_eq! \-> (r.ts_ms, r.serial) \-> (1005, 2)
+  assert! \-> keys_of (&r) |> .is_empty
+  -- "execpriv" 0x01 "identity"
+  two = parse_line "type=SYSCALL msg=audit(1.000:3): key=6578656370726976016964656E74697479" |> .expect "a record"
+  assert_eq! \-> keys_of (&two) \-> .to_vec ([.to_string "execpriv", .to_string "identity"])
+
+test "a hex-encoded executable is decoded; numbers are left alone"
+  r = parse_line "type=SYSCALL msg=audit(1.000:4): uid=1000 exe=2F746D702F6120622F78" |> .expect "a record"
+  assert_eq! \-> string_field (&r) "exe" \-> Some (.to_string "/tmp/a b/x")
+  assert_eq! \-> field (&r) "uid" \-> Some (.to_string "1000")
+
+test "lines that are not records are None"
+  assert_eq! \-> parse_line "" \-> None
+  assert_eq! \-> parse_line "garbage" \-> None
+  assert_eq! \-> parse_line "type=SYSCALL msg=audit(x:1): a=b" \-> None

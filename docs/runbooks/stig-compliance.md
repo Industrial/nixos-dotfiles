@@ -113,6 +113,16 @@ passes the gate, while any other non-compliant status on a CAT I control fails i
 gate still catches a control that *breaks* on mimir or muninn, and no longer objects to the
 two hosts that deliberately carry none.
 
+### Audit evidence (vaudit, #403)
+
+The report shows what a host is configured to audit. [vaudit](vaudit.md) shows that the trail
+exists. Each day it summarises auditd's log per rule key and per control (events, failures,
+who, which executable), stores the report for 400 days, and alerts through ntfy when the
+kernel loses records or auditd's disk space actions (V-268101 to V-268106) fire. It runs as a
+DynamicUser with `CAP_DAC_READ_SEARCH` in a mount namespace that holds the audit log and little
+else, so the 0600/0700 root-only log (V-268110 to V-268114) is left as it is. It runs on
+muninn; vposture's observed half carries its `stig.audit_*` checks.
+
 ### Audit cost on muninn (measured 2026-12-01, #349)
 
 muninn has carried the whole audit set (24 syscall rules, 8 watches, `audit=1`,

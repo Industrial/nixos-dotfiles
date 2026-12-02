@@ -47,6 +47,25 @@ in
           ["VverifyStoreFault" "vverify_paths_corrupt + vverify_paths_missing + vverify_paths_unreadable > 0" null]
         ]
       ];
+    # #403: the audit trail's alerts, on vaudit's counters. One rules document: Prometheus
+    # reads only the first of several in a rules file.
+    oneRulesDocument = assay.eq (builtins.length prom.rules) 1;
+    auditAlerts = let
+      group = builtins.elemAt (builtins.fromJSON (builtins.head prom.rules)).groups 3;
+    in
+      assay.eq [group.name (map (r: [r.alert (r.for or null) r.labels.severity]) group.rules)] [
+        "audit"
+        [
+          ["VauditRecordsLost" null "critical"]
+          ["VauditSpaceLow" null "critical"]
+          ["VauditSourceDown" "15m" "critical"]
+          ["VauditGap" null "warning"]
+        ]
+      ];
+    auditLossCountsEveryKind = let
+      rule = builtins.head (builtins.elemAt (builtins.fromJSON (builtins.head prom.rules)).groups 3).rules;
+    in
+      assay.eq rule.expr ''increase(vaudit_kernel_messages_total{kind=~"lost|backlog|rate_limit"}[1h]) > 0'';
     oneSecondScrape = assay.eq nodes.scrape_interval "1s";
     # #672: alerts go to the alerting host's Alertmanager, on its tailnet address.
     sendsToTheAlertingHost =

@@ -435,6 +435,10 @@
       # out; a tampered /etc file raises the metric and the alert reaches ntfy through the
       # fleet's Prometheus and Alertmanager; the AIDE rollback runs.
       // {vfim-vm = import ./features/security/vfim/test.nix {inherit pkgs;};}
+      # features/security/vaudit (#403): under base-safe, switched in and out; a user's audit
+      # events counted per rule key, the privilege probed, a kernel backlog message reaching
+      # ntfy through the fleet's Prometheus and Alertmanager.
+      // {vaudit-vm = import ./features/security/vaudit/test.nix {inherit pkgs;};}
       # features/nixos/users' VM test (GH-187): accounts, locked root, operator SSH, sudo and
       # console login across a switch and a rollback, under perl, userborn, and perl -> userborn.
       // lib.listToAttrs (map (mode: lib.nameValuePair "users-vm-${mode}" (import ./features/nixos/users/test.nix {inherit pkgs mode;})) ["perl" "userborn" "migrate"])

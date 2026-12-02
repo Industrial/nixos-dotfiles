@@ -25,6 +25,6 @@ in
     rollbackRunsAide = assay.eq [(aide.systemd.services ? vfim) (aide.systemd.services ? stig-aide-check)] [false true];
     # The fleet's alert path: the integrity rules, an Alertmanager that sends to ntfy.
     loadsTheIntegrityRules =
-      assay.eq (map (g: g.name) (builtins.fromJSON (builtins.head machine.services.prometheus.rules)).groups) ["vposture" "vattest" "integrity"];
+      assay.eq (map (g: g.name) (builtins.fromJSON (builtins.head machine.services.prometheus.rules)).groups) ["vposture" "vattest" "integrity" "audit"];
     alertmanagerSendsToNtfy = assay.eq [machine.services.prometheus.alertmanager.enable machine.services.ntfy-sh.enable] [true true];
   }

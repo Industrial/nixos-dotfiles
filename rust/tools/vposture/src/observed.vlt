@@ -12,6 +12,10 @@
 --   cve          vci's summary.json (schema 1, #345) for this host: a file on
 --                the scan host (drakkar), elsewhere an http:// URL fetched with
 --                curl from the scan host's vcache (#673)
+--   audit        vaudit's vaudit.json (schema 1, #403): auditd's log read, recently,
+--                for today's evidence; records lost and gaps; failures; anomalies.
+--                The STIG card's runtime half: the declared half says the audit
+--                controls are configured, this says the trail they configure exists.
 --
 -- Generation age and the deploy lag are vexporter's (vexporter_on_main,
 -- vexporter_deploy_lag_seconds, vexporter_reboot_pending): not measured again.
@@ -27,7 +31,7 @@ import crate::exposure::{Socket, distinct, sockets_of, users_of}
 -- The EFI global variable GUID.
 export const EFI_GLOBAL : &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
 
-export data Paths { export root String, export ssh_audit Option<String>, export ssh_port u16, export cve_summary Option<String>, export curl Option<String> }
+export data Paths { export root String, export ssh_audit Option<String>, export ssh_port u16, export cve_summary Option<String>, export curl Option<String>, export audit_summary Option<String> }
   deriving (Debug, Clone)
 
 export data Readings
@@ -37,6 +41,7 @@ export data Readings
   , export cmdline Result<String, String>
   , export ssh_audit Result<Value, String>
   , export cve Result<Option<Value>, String>
+  , export audit Result<Option<Value>, String>
   }
   deriving (Debug, Clone)
 
@@ -214,11 +219,50 @@ cve_now source curl =
       text = (source_text curl f)?
       (serde_json::from_str (&text) |> .map_err (\e -> "#{f}: #{e}")) |> .map Some
 
+-- vaudit's summary, when there is one to read.
+export audit_now : &Option<String> -> Result<Option<Value>, String>
+audit_now source =
+  case source of
+    None -> Ok None
+    Some f ->
+      text = (fs::read_to_string f |> .map_err (\e -> "#{f}: #{e}"))?
+      (serde_json::from_str (&text) |> .map_err (\e -> "#{f}: #{e}")) |> .map Some
+
+-- vaudit's last pass may be this old (seconds) and still count as evidence.
+export const AUDIT_FRESH : u64 = 3600
+
+today_count : &Value -> &str -> i64
+today_count v name = v.get "today" |> .and_then (\t -> t.get name) |> .and_then (\n -> n.as_i64 ()) |> .unwrap_or 0
+
+kernel_count : &Value -> &str -> i64
+kernel_count v kind = v.get "today" |> .and_then (\t -> t.get "kernel") |> .and_then (\k -> k.get kind) |> .and_then (\n -> n.as_i64 ()) |> .unwrap_or 0
+
+-- vaudit's summary (schema 1), judged at `now`: the STIG card's audit trail.
+export vaudit_checks : &Value -> u64 -> Vec<Check>
+vaudit_checks v now =
+  finished = v.get "finished" |> .and_then (\x -> x.as_u64 ()) |> .unwrap_or 0
+  read_ok = v.get "sources" |> .and_then (\s -> s.get "audit_log") |> .and_then (\b -> b.as_bool ()) |> .unwrap_or false
+  age = now.saturating_sub finished
+  events = today_count v "events"
+  reports = v.get "reports_stored" |> .and_then (\n -> n.as_i64 ()) |> .unwrap_or 0
+  lost = kernel_count v "lost" + kernel_count v "backlog" + kernel_count v "rate_limit" + today_count v "gaps"
+  anomalies = v.get "today" |> .and_then (\t -> t.get "anomalies") |> .and_then (\a -> a.as_array ()) |> .map (\a -> a.iter () |> .filter_map (\x -> x.get "key" |> .and_then (\k -> k.as_str ()) |> .map (\k -> k.to_string ())) |> .collect) |> .unwrap_or_default : Vec<String>
+  failures = today_count v "failures" + today_count v "auth_failures"
+  .to_vec ([flag "stig.audit_evidence" (read_ok && age <= AUDIT_FRESH) "vaudit read auditd's log #{age}s ago: #{events} audit events today, #{reports} day reports stored", fewer "stig.audit_lost" lost (.to_string "lost, backlog and rate-limit messages and gaps today"), info "stig.audit_failures" (Some failures) (.to_string "failed audited syscalls and authentications today"), info "stig.audit_anomalies" (Some (count (anomalies.len ()))) (anomalies.join ", ")])
+
+-- The audit checks, when vaudit's summary is a source here.
+export audit_of : &Result<Option<Value>, String> -> u64 -> Vec<Check>
+audit_of r now =
+  case r of
+    Ok (Some v) -> vaudit_checks v now
+    Ok None -> Vec::new ()
+    Err why -> .to_vec ([unknown "stig.audit_evidence" (why.clone ())])
+
 export read_all : &Paths -> Readings
-read_all p = Readings { sockets = sockets_now (&p.root), secure_boot = secure_boot_now (&p.root), tpm = tpm_now (&p.root), cmdline = read (&p.root) "/proc/cmdline", ssh_audit = ssh_audit_now (&p.ssh_audit) p.ssh_port, cve = cve_now (&p.cve_summary) (&p.curl) }
+read_all p = Readings { sockets = sockets_now (&p.root), secure_boot = secure_boot_now (&p.root), tpm = tpm_now (&p.root), cmdline = read (&p.root) "/proc/cmdline", ssh_audit = ssh_audit_now (&p.ssh_audit) p.ssh_port, cve = cve_now (&p.cve_summary) (&p.curl), audit = audit_now (&p.audit_summary) }
 
 export sources_of : &Readings -> Vec<(String, bool)>
-sources_of r = .to_vec ([(.to_string "sockets", r.sockets.is_ok ()), (.to_string "secureboot", r.secure_boot.is_ok ()), (.to_string "tpm", r.tpm.is_ok ()), (.to_string "cmdline", r.cmdline.is_ok ()), (.to_string "ssh_audit", r.ssh_audit.is_ok ()), (.to_string "cve", r.cve.is_ok ())])
+sources_of r = .to_vec ([(.to_string "sockets", r.sockets.is_ok ()), (.to_string "secureboot", r.secure_boot.is_ok ()), (.to_string "tpm", r.tpm.is_ok ()), (.to_string "cmdline", r.cmdline.is_ok ()), (.to_string "ssh_audit", r.ssh_audit.is_ok ()), (.to_string "cve", r.cve.is_ok ()), (.to_string "audit", r.audit.is_ok ())])
 
 #[cfg(test)]
 by_id : &[Check] -> &str -> Check
@@ -255,7 +299,7 @@ test "the live readings from a tree, one source failing without stopping the res
   fs::write (d.join "proc/net/tcp") "  sl local rem st\n   0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 2 1\n" |> .ok
   fs::write (d.join "proc/cmdline") "audit=1\n" |> .ok
   fs::write (d.join "etc/passwd") "root:x:0:0::/root:/bin/sh\n" |> .ok
-  p = Paths { root = d.to_string_lossy () |> .to_string, ssh_audit = None, ssh_port = 22, cve_summary = None, curl = None }
+  p = Paths { root = d.to_string_lossy () |> .to_string, ssh_audit = None, ssh_port = 22, cve_summary = None, curl = None, audit_summary = None }
   r = read_all (&p)
   assert_eq! \-> r.sockets |> .clone |> .map (\s -> s.len ()) \-> Ok 1
   assert! \-> r.secure_boot.is_err () && r.ssh_audit.is_err ()
@@ -271,3 +315,12 @@ test "vci's summary from a URL: fetched with curl, bounded, and down without one
   assert! \-> cve_now (&Some (.to_string "http://h/x.json")) (&None) |> .is_err
   assert! \-> cve_now (&Some (.to_string "http://h/x.json")) (&Some (.to_string "/nonexistent/curl")) |> .is_err
   assert_eq! \-> cve_now (&None) (&None) \-> Ok None
+
+test "vaudit's summary: fresh evidence, lost records, failures and anomalies"
+  v = serde_json::from_str "{\"schema\":1,\"finished\":1000,\"sources\":{\"audit_log\":true,\"journal\":true},\"reports_stored\":3,\"today\":{\"events\":12,\"failures\":2,\"auth_failures\":1,\"gaps\":1,\"kernel\":{\"lost\":0,\"backlog\":2,\"rate_limit\":0,\"space\":0,\"disk_error\":0},\"anomalies\":[{\"kind\":\"new\",\"key\":\"identity\",\"count\":1,\"baseline\":0}]}}" |> .expect "json" : Value
+  c = vaudit_checks (&v) 1600
+  assert_eq! \-> ((by_id (&c) "stig.audit_evidence").pass, (by_id (&c) "stig.audit_lost").value, (by_id (&c) "stig.audit_failures").value, (by_id (&c) "stig.audit_anomalies").detail) \-> (Some true, Some 3, Some 3, .to_string "identity")
+  stale = vaudit_checks (&v) (1000 + AUDIT_FRESH + 1)
+  assert_eq! \-> (by_id (&stale) "stig.audit_evidence").pass \-> Some false
+  assert! \-> audit_of (&Ok None) 0 |> .is_empty
+  assert_eq! \-> (by_id (&audit_of (&Err (.to_string "gone")) 0) "stig.audit_evidence").pass \-> None

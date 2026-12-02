@@ -1,0 +1,174 @@
+-- vaudit's state directory: the state (`state.json`: where reading resumes,
+-- the day being counted, the counters) and the evidence store (`reports/`,
+-- one `<day>.json` and `<day>.md` per UTC day).
+--
+-- Every write is atomic (a temporary file in the same directory, synced,
+-- renamed), so a pass that is interrupted leaves the old file whole. The
+-- store is bounded twice: days older than the retention are removed, then
+-- the oldest days until the store fits its byte budget (today's report is
+-- always kept).
+
+import std::collections::BTreeMap
+import std::fs
+import std::io::Write
+import std::path::{Path, PathBuf}
+import crate::day::{Day, Totals, utc_day}
+import crate::render::{DaySummary, Report, report_json, report_markdown}
+import crate::source::Position
+
+export const STATE_FILE : &str = "state.json"
+export const REPORTS : &str = "reports"
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+export data State { export schema u64, export position Option<Position>, export cursor Option<String>, export day Option<Day>, export totals Totals, export previous Option<DaySummary> }
+
+-- Replace `file` with `text`, atomically.
+export write_atomic : &Path -> &str -> Result<(), String>
+write_atomic file text =
+  dir = file.parent () |> .unwrap_or (Path::new ".")
+  name = file.file_name () |> .map (\n -> n.to_string_lossy () |> .into_owned) |> .unwrap_or_default
+  tmp = dir.join (".#{name}.tmp")
+  shown = file.display ()
+  mut out = (fs::File::create (&tmp) |> .map_err (\e -> "#{shown}: #{e}"))?
+  (out.write_all (text.as_bytes ()) |> .map_err (\e -> "#{shown}: #{e}"))?
+  (out.sync_all () |> .map_err (\e -> "#{shown}: #{e}"))?
+  fs::rename (&tmp) file |> .map_err (\e -> "#{shown}: #{e}")
+
+-- The state, or a fresh one when there is none yet.
+export load_state : &str -> Result<State, String>
+load_state dir =
+  file = Path::new dir |> .join STATE_FILE
+  if !(file.exists ())
+    return Ok (State { schema = 1, ...State::default () })
+  text = (fs::read_to_string (&file) |> .map_err (\e -> "#{file.display ()}: #{e}"))?
+  serde_json::from_str (&text) |> .map_err (\e -> "#{file.display ()}: #{e}")
+
+export save_state : &str -> &State -> Result<(), String>
+save_state dir st =
+  text = (serde_json::to_string st |> .map_err (\e -> "state: #{e}"))?
+  file = Path::new dir |> .join STATE_FILE
+  write_atomic (&file) (&text)
+
+reports_dir : &str -> PathBuf
+reports_dir dir = Path::new dir |> .join REPORTS
+
+-- Write a day's report, JSON and Markdown.
+export write_report : &str -> &Report -> Result<(), String>
+write_report dir r =
+  d = reports_dir dir
+  (fs::create_dir_all (&d) |> .map_err (\e -> "#{d.display ()}: #{e}"))?
+  (write_atomic (&d.join ("#{r.day}.json")) (&report_json r))?
+  write_atomic (&d.join ("#{r.day}.md")) (&report_markdown r)
+
+-- The days in the store, oldest first, with the bytes each takes.
+export stored_days : &str -> Vec<(String, u64)>
+stored_days dir =
+  mut by_day = BTreeMap::new () : BTreeMap<String, u64>
+  if (fs::read_dir (reports_dir dir)) is Ok entries
+    for entry in entries
+      if entry is Ok e
+        name = e.file_name () |> .to_string_lossy |> .into_owned
+        stem = name.strip_suffix ".json" |> .or_else (\-> name.strip_suffix ".md")
+        if stem is Some day
+          if !(day.starts_with '.')
+            size = e.metadata () |> .map (\m -> m.len ()) |> .unwrap_or 0
+            have = by_day.get day |> .copied |> .unwrap_or 0
+            by_day.insert (day.to_string ()) (have + size)
+  by_day.into_iter () |> .collect
+
+remove_day : &str -> &str -> ()
+remove_day dir day =
+  d = reports_dir dir
+  fs::remove_file (d.join ("#{day}.json")) |> .ok
+  fs::remove_file (d.join ("#{day}.md")) |> .ok
+  ()
+
+-- Bound the store: no day older than `retention_days` before `now_ms`, then
+-- the oldest days until it fits `max_bytes`; `keep` (today) always stays.
+-- The days and bytes that remain.
+export prune : &str -> u64 -> u64 -> u64 -> &str -> (u64, u64)
+prune dir now_ms retention_days max_bytes keep =
+  cutoff = utc_day (now_ms.saturating_sub (retention_days * 86400000))
+  for pair in stored_days dir
+    (day, _) = pair
+    if day.as_str () < cutoff.as_str () && day != keep
+      remove_day dir (&day)
+  mut left = stored_days dir
+  mut total = left.iter () |> .map (\p -> p.1) |> .sum : u64
+  mut i = 0 : usize
+  while total > max_bytes && i < left.len ()
+    if left[i].0 != keep
+      remove_day dir (&left[i].0)
+      total -= left[i].1
+      left[i].1 := 0
+    i += 1
+  days = left.iter () |> .filter (\p -> p.1 > 0) |> .count
+  (u64::try_from days |> .unwrap_or 0, total)
+
+-- Events per key of up to `n` stored days before `day`, newest first: the
+-- baseline anomalies are judged against.
+export prior_counts : &str -> &str -> usize -> Vec<BTreeMap<String, u64>>
+prior_counts dir day n =
+  mut days = stored_days dir |> .into_iter |> .map (\p -> p.0) |> .filter (\d -> d.as_str () < day) |> .collect : Vec<String>
+  days.reverse ()
+  days.truncate n
+  mut out = Vec::new () : Vec<BTreeMap<String, u64>>
+  for d in days
+    file = reports_dir dir |> .join ("#{d}.json")
+    if (fs::read_to_string (&file)) is Ok text
+      if (serde_json::from_str (&text) : Result<Report, serde_json::Error>) is Ok r
+        -- A configured key listed with no event was not seen that day.
+        out.push (r.keys.iter () |> .filter (\k -> k.events > 0) |> .map (\k -> (k.key.clone (), k.events)) |> .collect)
+  out
+
+#[cfg(test)]
+scratch : &str -> String
+scratch name =
+  d = std::env::temp_dir () |> .join (format! \-> "vaudit-store-#{name}-#{std::process::id ()}")
+  fs::remove_dir_all (&d) |> .ok
+  fs::create_dir_all (&d) |> .expect "a temp dir"
+  d.to_string_lossy () |> .into_owned
+
+#[cfg(test)]
+report_for : &str -> u64 -> Report
+report_for day events =
+  mut d = crate::day::day_of day false
+  d.keys.insert (.to_string "execpriv") (crate::day::KeyStat { events, ...crate::day::KeyStat::default () })
+  crate::render::report_of "h" (&d) true (&BTreeMap::new ()) (Vec::new ()) 10
+
+test "a missing state is a fresh one; a saved one loads back"
+  dir = scratch "state"
+  assert_eq! \-> load_state (&dir) |> .map (\s -> s.schema) \-> Ok 1
+  mut st = load_state (&dir) |> .expect "state"
+  st.position := Some (Position { inode = 5, offset = 10, head = .to_string "type=SYSCALL" })
+  st.cursor := Some (.to_string "s=1")
+  save_state (&dir) (&st) |> .expect "saved"
+  assert_eq! \-> load_state (&dir) \-> Ok st
+  fs::write (Path::new (&dir) |> .join STATE_FILE) "{broken" |> .expect "write"
+  assert! \-> load_state (&dir) |> .is_err
+  fs::remove_dir_all (&dir) |> .ok
+
+test "reports are stored per day, read back as the baseline, newest first"
+  dir = scratch "reports"
+  for pair in [("2026-11-28", 10), ("2026-11-29", 20), ("2026-11-30", 30), ("2026-12-01", 40)]
+    write_report (&dir) (&report_for pair.0 pair.1) |> .expect "written"
+  assert_eq! \-> stored_days (&dir) |> .len \-> 4
+  prior = prior_counts (&dir) "2026-12-01" 2
+  counts = prior.iter () |> .map (\m -> m.get "execpriv" |> .copied |> .unwrap_or 0) |> .collect : Vec<u64>
+  assert_eq! \-> counts \-> .to_vec ([30, 20])
+  fs::remove_dir_all (&dir) |> .ok
+
+test "pruning: retention first, then the byte budget, and today stays"
+  dir = scratch "prune"
+  for day in ["2026-10-01", "2026-11-29", "2026-11-30", "2026-12-01"]
+    write_report (&dir) (&report_for day 1) |> .expect "written"
+  -- 2026-12-01 12:00 UTC, 30 days' retention: 2026-10-01 goes.
+  now = 1796126400000
+  (days, _) = prune (&dir) now 30 (1024 * 1024) "2026-12-01"
+  assert_eq! \-> days \-> 3
+  -- A budget of one byte keeps only today.
+  (left, _) = prune (&dir) now 30 1 "2026-12-01"
+  assert_eq! \-> left \-> 1
+  kept = stored_days (&dir) |> .into_iter |> .map (\p -> p.0) |> .collect : Vec<String>
+  assert_eq! \-> kept \-> .to_vec ([.to_string "2026-12-01"])
+  fs::remove_dir_all (&dir) |> .ok

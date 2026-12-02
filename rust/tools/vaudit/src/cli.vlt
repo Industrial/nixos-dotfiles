@@ -1,0 +1,141 @@
+-- vaudit's command line, parsed into `Options` by a pure function.
+--
+--   vaudit --state-dir DIR [--once] [--interval DURATION] [--log-dir DIR]
+--          [--journalctl PROG] [--host NAME] [--control KEY=ID[,ID]]...
+--          [--passwd FILE] [--textfile-dir DIR] [--retention-days N]
+--          [--max-store-bytes N] [--top N]
+--
+-- `--control` maps a rule key to the STIG controls whose rules carry it
+-- (repeatable; a key may name several controls). Without `--journalctl`
+-- the journal is not read. `--once` runs one pass and exits: 0 when auditd's
+-- log was read, 1 when it was not. Without it vaudit is a daemon that reruns
+-- the pass every `--interval` (default 5m; `s`, `m`, `h`, `d` suffixes, or
+-- bare seconds).
+
+import std::collections::BTreeMap
+import crate::render::Controls
+
+export const USAGE : &str = "usage: vaudit --state-dir DIR [--once] [--interval DURATION] [--log-dir DIR] [--journalctl PROG] [--host NAME] [--control KEY=ID[,ID]]... [--passwd FILE] [--textfile-dir DIR] [--retention-days N] [--max-store-bytes N] [--top N]"
+
+export data Options
+  { export once bool
+  , export interval u64
+  , export state_dir String
+  , export log_dir String
+  , export journalctl Option<String>
+  , export host String
+  , export controls Controls
+  , export passwd String
+  , export textfile_dir Option<String>
+  , export retention_days u64
+  , export max_store_bytes u64
+  , export top usize
+  }
+  deriving (Clone, Debug, PartialEq)
+
+defaults : Options
+defaults = Options { once = false, interval = 300, state_dir = String::new (), log_dir = .to_string "/var/log/audit", journalctl = None, host = .to_string "localhost", controls = BTreeMap::new (), passwd = .to_string "/etc/passwd", textfile_dir = None, retention_days = 400, max_store_bytes = 64 * 1024 * 1024, top = 10 }
+
+-- A duration in seconds: bare seconds, or a number with s/m/h/d.
+export parse_interval : &str -> Option<u64>
+parse_interval s =
+  (digits, unit) = case s.char_indices () |> .find (\ic -> !(ic.1.is_ascii_digit ())) of
+    Some (i, _) -> s.split_at i
+    None -> (s, "")
+  n = (digits.parse () : Result<u64, std::num::ParseIntError>) |> .ok
+  scale = case unit of
+    "" -> Some 1
+    "s" -> Some 1
+    "m" -> Some 60
+    "h" -> Some 3600
+    "d" -> Some 86400
+    _ -> None
+  n |> .zip scale |> .and_then (\p -> p.0.checked_mul p.1) |> .filter (\secs -> *secs > 0)
+
+value : Option<&String> -> &str -> Result<String, String>
+value v flag =
+  case v of
+    Some s -> Ok (s.clone ())
+    None -> Err "#{flag} needs a value"
+
+positive : String -> &str -> Result<u64, String>
+positive v flag = (v.parse () : Result<u64, std::num::ParseIntError>) |> .ok |> .filter (\n -> *n > 0) |> .ok_or ("#{flag}: not a positive number: #{v}")
+
+-- KEY=ID[,ID] into the map.
+export add_control : &mut Controls -> &str -> Result<(), String>
+add_control m spec =
+  (key, ids) = (spec.split_once '=' |> .ok_or ("--control: not KEY=ID: #{spec}"))?
+  if key.is_empty () || ids.is_empty ()
+    return Err "--control: not KEY=ID: #{spec}"
+  entry = m.entry (key.to_string ()) |> .or_default
+  for id in ids.split ','
+    if !(id.is_empty ()) && !(entry.contains (&id.to_string ()))
+      entry.push (id.to_string ())
+  entry.sort ()
+  Ok ()
+
+-- The options in `args` (argv without the program name).
+export parse_args : &[String] -> Result<Options, String>
+parse_args args =
+  mut o = defaults ()
+  mut it = args.iter ()
+  while it.next () is Some a
+    case a.as_str () of
+      "--once" ->
+        o.once := true
+      "--interval" ->
+        v = (value (it.next ()) "--interval")?
+        o.interval := (parse_interval (&v) |> .ok_or ("--interval: not a duration: #{v}"))?
+      "--state-dir" ->
+        o.state_dir := (value (it.next ()) "--state-dir")?
+      "--log-dir" ->
+        o.log_dir := (value (it.next ()) "--log-dir")?
+      "--journalctl" ->
+        o.journalctl := Some ((value (it.next ()) "--journalctl")?)
+      "--host" ->
+        o.host := (value (it.next ()) "--host")?
+      "--control" ->
+        v = (value (it.next ()) "--control")?
+        (add_control (&mut o.controls) (&v))?
+      "--passwd" ->
+        o.passwd := (value (it.next ()) "--passwd")?
+      "--textfile-dir" ->
+        o.textfile_dir := Some ((value (it.next ()) "--textfile-dir")?)
+      "--retention-days" ->
+        v = (value (it.next ()) "--retention-days")?
+        o.retention_days := (positive v "--retention-days")?
+      "--max-store-bytes" ->
+        v = (value (it.next ()) "--max-store-bytes")?
+        o.max_store_bytes := (positive v "--max-store-bytes")?
+      "--top" ->
+        v = (value (it.next ()) "--top")?
+        n = (positive v "--top")?
+        o.top := usize::try_from n |> .unwrap_or 10
+      other ->
+        return Err "unknown argument: #{other}"
+  if o.state_dir.is_empty ()
+    return Err (.to_string "--state-dir is required")
+  Ok o
+
+#[cfg(test)]
+args : &[&str] -> Vec<String>
+args xs = xs.iter () |> .map (\s -> s.to_string ()) |> .collect
+
+test "a state directory is a five-minute daemon on /var/log/audit"
+  o = parse_args (&args (&["--state-dir", "/var/lib/vaudit"])) |> .expect "options"
+  assert_eq! \-> (o.once, o.interval, o.log_dir.as_str (), o.retention_days, o.top) \-> (false, 300, "/var/log/audit", 400, 10)
+  assert_eq! \-> o.journalctl \-> None
+
+test "every option is read, and controls accumulate per key"
+  o = parse_args (&args (&["--once", "--interval", "1h", "--state-dir", "/s", "--log-dir", "/l", "--journalctl", "/bin/journalctl", "--host", "muninn", "--control", "perm_mod=V-268100", "--control", "perm_mod=V-268099,V-268163", "--control", "delete=V-268095", "--passwd", "/p", "--textfile-dir", "/t", "--retention-days", "30", "--max-store-bytes", "1000", "--top", "3"])) |> .expect "options"
+  assert_eq! \-> (o.once, o.interval, o.host.as_str (), o.retention_days, o.max_store_bytes, o.top) \-> (true, 3600, "muninn", 30, 1000, 3)
+  assert_eq! \-> o.controls.get "perm_mod" \-> Some (&.to_vec ([.to_string "V-268099", .to_string "V-268100", .to_string "V-268163"]))
+  assert_eq! \-> o.controls.len () \-> 2
+  assert_eq! \-> (o.textfile_dir, o.journalctl) \-> (Some (.to_string "/t"), Some (.to_string "/bin/journalctl"))
+
+test "bad arguments are refused with the reason"
+  assert_eq! \-> parse_args (&args (&["--once"])) \-> Err (.to_string "--state-dir is required")
+  assert_eq! \-> parse_args (&args (&["--state-dir", "/s", "--verbose"])) \-> Err (.to_string "unknown argument: --verbose")
+  assert_eq! \-> parse_args (&args (&["--state-dir", "/s", "--control", "delete"])) \-> Err (.to_string "--control: not KEY=ID: delete")
+  assert_eq! \-> parse_args (&args (&["--state-dir", "/s", "--interval", "0"])) \-> Err (.to_string "--interval: not a duration: 0")
+  assert_eq! \-> parse_args (&args (&["--state-dir", "/s", "--top", "0"])) \-> Err (.to_string "--top: not a positive number: 0")

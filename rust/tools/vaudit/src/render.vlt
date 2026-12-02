@@ -1,0 +1,259 @@
+-- What vaudit publishes. Pure.
+--
+--   Report      one UTC day, the evidence: per STIG control and per rule key
+--               the events and failures, per key the top users, executables
+--               and syscalls, record types, authentication failures, the
+--               kernel's and auditd's notices, anomalies. JSON and Markdown,
+--               in the evidence store (root-only, like the audit log).
+--   Public      vaudit.json beside the metrics: today's and the last
+--               complete day's counts per key and control, no user and no
+--               executable (world-readable; vposture reads it).
+--   metrics     vaudit.prom, node_exporter's textfile: counters since the
+--               state was created, so Prometheus' increase() sees every
+--               event, lost record and gap whatever the pass interval.
+
+import std::collections::BTreeMap
+import crate::day::{Anomaly, Count, Day, KERNEL_KINDS, KeyStat, Totals, top}
+
+export const SCHEMA : u64 = 1
+export const METRICS_FILE : &str = "vaudit.prom"
+export const SUMMARY_FILE : &str = "vaudit.json"
+
+-- Rule key -> the STIG controls whose rules carry it.
+export type Controls = BTreeMap<String, Vec<String>>
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+export data KeyReport { export key String, export controls Vec<String>, export events u64, export failures u64, export top_users Vec<Count>, export top_exes Vec<Count>, export top_syscalls Vec<Count> }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+export data ControlReport { export control String, export keys Vec<String>, export events u64, export failures u64 }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+export data Report { export schema u64, export host String, export day String, export complete bool, export partial bool, export gaps u64, export first_record_ms Option<u64>, export last_record_ms Option<u64>, export records u64, export types BTreeMap<String, u64>, export keys Vec<KeyReport>, export controls Vec<ControlReport>, export auth_failures u64, export top_auth_accounts Vec<Count>, export kernel BTreeMap<String, u64>, export anomalies Vec<Anomaly> }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+export data KeyCount { export key String, export controls Vec<String>, export events u64, export failures u64 }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+export data DaySummary { export day String, export complete bool, export partial bool, export gaps u64, export records u64, export events u64, export failures u64, export auth_failures u64, export kernel BTreeMap<String, u64>, export controls Vec<ControlReport>, export keys Vec<KeyCount>, export anomalies Vec<Anomaly> }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+export data Public { export schema u64, export host String, export finished u64, export interval u64, export sources BTreeMap<String, bool>, export today DaySummary, export previous Option<DaySummary>, export reports_stored u64, export store_bytes u64 }
+
+-- The keys a report lists: every configured key (zero events is evidence
+-- too: the rule is loaded and nothing matched), and every key seen.
+export keys_listed : &Day -> &Controls -> Vec<String>
+keys_listed d controls =
+  mut out = controls.keys () |> .cloned |> .collect : Vec<String>
+  for k in d.keys.keys ()
+    if !(controls.contains_key k)
+      out.push (k.clone ())
+  out.sort ()
+  out
+
+key_report : &Day -> &Controls -> usize -> String -> KeyReport
+key_report d controls n key =
+  empty = KeyStat::default ()
+  s = d.keys.get (&key) |> .unwrap_or (&empty)
+  ids = controls.get (&key) |> .cloned |> .unwrap_or_default
+  KeyReport { key, controls = ids, events = s.events, failures = s.failures, top_users = top (&s.users) n, top_exes = top (&s.exes) n, top_syscalls = top (&s.syscalls) n }
+
+-- Per control, the sum of its keys.
+export by_control : &[KeyReport] -> Vec<ControlReport>
+by_control keys =
+  mut out = BTreeMap::new () : BTreeMap<String, ControlReport>
+  for k in keys
+    for c in &k.controls
+      r = out.entry (c.clone ()) |> .or_insert_with (\-> ControlReport { control = c.clone (), keys = Vec::new (), events = 0, failures = 0 })
+      r.keys.push (k.key.clone ())
+      r.events += k.events
+      r.failures += k.failures
+  out.into_values () |> .collect
+
+-- Every kernel kind, zero when none was seen.
+export kernel_counts : &BTreeMap<String, u64> -> BTreeMap<String, u64>
+kernel_counts seen = KERNEL_KINDS.iter () |> .map (\k -> (k.to_string (), seen.get (*k) |> .copied |> .unwrap_or 0)) |> .collect
+
+-- A day's report, `n` names in each top list.
+export report_of : &str -> &Day -> bool -> &Controls -> Vec<Anomaly> -> usize -> Report
+report_of host d complete controls anomalies n =
+  keys = keys_listed d controls |> .into_iter |> .map (\k -> key_report d controls n k) |> .collect : Vec<KeyReport>
+  controls_out = by_control (&keys)
+  Report { schema = SCHEMA, host = host.to_string (), day = d.day.clone (), complete, partial = d.partial, gaps = d.gaps, first_record_ms = d.first_ms, last_record_ms = d.last_ms, records = d.records, types = d.types.clone (), keys, controls = controls_out, auth_failures = d.auth_failures, top_auth_accounts = top (&d.auth_accounts) n, kernel = kernel_counts (&d.kernel), anomalies }
+
+-- A report's counts, without users or executables.
+export summary_of : &Report -> DaySummary
+summary_of r =
+  keys = r.keys.iter () |> .map (\k -> KeyCount { key = k.key.clone (), controls = k.controls.clone (), events = k.events, failures = k.failures }) |> .collect : Vec<KeyCount>
+  events = keys.iter () |> .map (\k -> k.events) |> .sum
+  failures = keys.iter () |> .map (\k -> k.failures) |> .sum
+  DaySummary { day = r.day.clone (), complete = r.complete, partial = r.partial, gaps = r.gaps, records = r.records, events, failures, auth_failures = r.auth_failures, kernel = r.kernel.clone (), controls = r.controls.clone (), keys, anomalies = r.anomalies.clone () }
+
+export report_json : &Report -> String
+report_json r = "#{serde_json::to_string_pretty r |> .unwrap_or_default}\n"
+
+export public_json : &Public -> String
+public_json p = "#{serde_json::to_string_pretty p |> .unwrap_or_default}\n"
+
+-- Milliseconds as the UTC time of day, HH:MM:SS.
+export clock : u64 -> String
+clock ms =
+  s = ms / 1000 % 86400
+  format! \-> "#{s / 3600:02}:#{s % 3600 / 60:02}:#{s % 60:02}"
+
+cell : &str -> String
+cell s = s.replace '|' "\\|" |> .replace '\n' " "
+
+counts_cell : &[Count] -> String
+counts_cell cs =
+  if cs.is_empty ()
+    .to_string "–"
+  else
+    cs.iter () |> .map (\c -> "#{cell (&c.name)} (#{c.count})") |> .collect : Vec<String> |> .join ", "
+
+yes_no : bool -> &'static str
+yes_no b =
+  if b
+    "yes"
+  else
+    "no"
+
+window : &Report -> String
+window r =
+  case (r.first_record_ms, r.last_record_ms) of
+    (Some a, Some b) -> "#{clock a}–#{clock b} UTC"
+    _ -> .to_string "no records"
+
+-- The report as Markdown, for an assessor.
+export report_markdown : &Report -> String
+report_markdown r =
+  mut out = "# Audit summary: #{r.host}, #{r.day}\n\n"
+  state = if r.complete
+    "complete"
+  else
+    "in progress"
+  out.push_str (&"Generated by vaudit from auditd's log. Day #{state}; partial: #{yes_no r.partial} (gaps: #{r.gaps}); #{r.records} records, #{window r}.\n\n")
+  out.push_str "## By STIG control\n\n| Control | Keys | Events | Failures |\n|---|---|---:|---:|\n"
+  for c in &r.controls
+    ks = c.keys.join ", "
+    out.push_str (&"| #{c.control} | #{ks} | #{c.events} | #{c.failures} |\n")
+  out.push_str "\n## By rule key\n\n| Key | Controls | Events | Failures | Top users | Top executables | Top syscalls |\n|---|---|---:|---:|---|---|---|\n"
+  for k in &r.keys
+    ids = if k.controls.is_empty ()
+      .to_string "–"
+    else
+      k.controls.join ", "
+    out.push_str (&"| #{cell (&k.key)} | #{ids} | #{k.events} | #{k.failures} | #{counts_cell (&k.top_users)} | #{counts_cell (&k.top_exes)} | #{counts_cell (&k.top_syscalls)} |\n")
+  out.push_str (&"\n## Authentication failures\n\n#{r.auth_failures}; by account: #{counts_cell (&r.top_auth_accounts)}\n")
+  out.push_str "\n## Kernel and auditd notices\n\n| Kind | Messages |\n|---|---:|\n"
+  for kv in &r.kernel
+    out.push_str (&"| #{kv.0} | #{kv.1} |\n")
+  out.push_str "\n## Anomalies\n\n"
+  if r.anomalies.is_empty ()
+    out.push_str "None.\n"
+  for a in &r.anomalies
+    out.push_str (&"- #{a.kind} `#{cell (&a.key)}`: #{a.count} events, prior mean #{a.baseline}\n")
+  out.push_str "\n## Record types\n\n| Type | Records |\n|---|---:|\n"
+  for kv in &r.types
+    out.push_str (&"| #{cell (kv.0)} | #{kv.1} |\n")
+  out
+
+-- A Prometheus label value.
+label : &str -> String
+label s = s.replace '\\' "\\\\" |> .replace '"' "\\\"" |> .replace '\n' "\\n"
+
+header : &str -> &str -> &str -> String
+header name kind help = "# HELP #{name} #{help}\n# TYPE #{name} #{kind}\n"
+
+per_key : &str -> &str -> &[String] -> &BTreeMap<String, u64> -> String
+per_key name help keys values =
+  mut out = header name "counter" help
+  for k in keys
+    out.push_str (&"#{name}{key=\"#{label k}\"} #{values.get k |> .copied |> .unwrap_or 0}\n")
+  out
+
+one : &str -> &str -> &str -> String -> String
+one name kind help value = "#{header name kind help}#{name} #{value}\n"
+
+-- The textfile metrics. `keys`: every configured and every seen key, so
+-- each counter exists from the first pass on.
+export metrics : &Totals -> &Public -> &[String] -> f64 -> String
+metrics t p keys duration =
+  mut out = per_key "vaudit_events_total" "Audit events (SYSCALL records) per rule key since vaudit's state was created." keys (&t.events)
+  out.push_str (&per_key "vaudit_failures_total" "Audit events per rule key whose syscall failed (success=no)." keys (&t.failures))
+  out.push_str (&one "vaudit_records_total" "counter" "Audit records read, of every type." (t.records.to_string ()))
+  out.push_str (&one "vaudit_auth_failures_total" "counter" "Failed user-space authentication and login records (res=failed)." (t.auth_failures.to_string ()))
+  out.push_str (&one "vaudit_gaps_total" "counter" "Passes that found their position rotated away: records may have been lost unread." (t.gaps.to_string ()))
+  out.push_str (&header "vaudit_kernel_messages_total" "counter" "Journal messages: the kernel's lost, backlog and rate-limit, auditd's space and disk error.")
+  for kv in kernel_counts (&t.kernel)
+    out.push_str (&"vaudit_kernel_messages_total{kind=\"#{kv.0}\"} #{kv.1}\n")
+  out.push_str (&header "vaudit_source_up" "gauge" "1 when the last pass read the source, 0 when it could not.")
+  for kv in &p.sources
+    out.push_str (&"vaudit_source_up{source=\"#{label kv.0}\"} #{u8::from (*kv.1)}\n")
+  out.push_str (&one "vaudit_anomalies" "gauge" "Rule keys out of the ordinary today: new, or over 3x the prior days' mean." (p.today.anomalies.len ().to_string ()))
+  out.push_str (&one "vaudit_day_partial" "gauge" "1 when today's records are not known to be complete." (u8::from p.today.partial |> .to_string))
+  out.push_str (&one "vaudit_reports_stored" "gauge" "Day reports in the evidence store." (p.reports_stored.to_string ()))
+  out.push_str (&one "vaudit_store_bytes" "gauge" "Bytes in the evidence store." (p.store_bytes.to_string ()))
+  out.push_str (&one "vaudit_last_pass_timestamp_seconds" "gauge" "Unix time the last vaudit pass finished." (p.finished.to_string ()))
+  out.push_str (&one "vaudit_pass_duration_seconds" "gauge" "Wall time of the last vaudit pass." ("#{duration:.3}"))
+  out
+
+#[cfg(test)]
+sample_day : Day
+sample_day =
+  names = crate::day::names_of "tom:x:1000:100::/home/tom:/bin/sh\n"
+  mut d = crate::day::day_of "2026-12-01" true
+  mut t = Totals::default ()
+  for line in ["type=SYSCALL msg=audit(1796149653.604:1): syscall=263 success=yes auid=1000 exe=\"/bin/rm\" key=\"delete\"", "type=SYSCALL msg=audit(1796149653.700:2): syscall=90 success=no auid=1000 exe=\"/bin/chmod\" key=\"perm_mod\"", "type=SYSCALL msg=audit(1796149653.800:3): syscall=59 success=yes auid=1000 exe=\"/bin/x\" key=\"surprise\""]
+    r = crate::record::parse_line line |> .expect "a record"
+    crate::day::add (&mut d) (&mut t) (&r) (&names)
+  d
+
+#[cfg(test)]
+sample_controls : Controls
+sample_controls = BTreeMap::from ([(.to_string "delete", .to_vec ([.to_string "V-268095"])), (.to_string "perm_mod", .to_vec ([.to_string "V-268099", .to_string "V-268100"])), (.to_string "identity", .to_vec ([.to_string "V-268167"]))])
+
+test "a report lists every configured key, the seen ones, and each control's sum"
+  r = report_of "muninn" (&sample_day ()) false (&sample_controls ()) (Vec::new ()) 10
+  keys = r.keys.iter () |> .map (\k -> k.key.clone ()) |> .collect : Vec<String>
+  assert_eq! \-> keys \-> .to_vec ([.to_string "delete", .to_string "identity", .to_string "perm_mod", .to_string "surprise"])
+  identity = r.keys.iter () |> .find (\k -> k.key == "identity") |> .expect "identity"
+  assert_eq! \-> identity.events \-> 0
+  c = r.controls.iter () |> .map (\c -> "#{c.control}=#{c.events}/#{c.failures}") |> .collect : Vec<String>
+  assert_eq! \-> c \-> .to_vec ([.to_string "V-268095=1/0", .to_string "V-268099=1/1", .to_string "V-268100=1/1", .to_string "V-268167=0/0"])
+  assert_eq! \-> r.kernel.len () \-> 5
+  back = serde_json::from_str (&report_json (&r)) : Result<Report, serde_json::Error>
+  assert_eq! \-> back |> .expect "round trip" \-> r
+
+test "the summary carries counts and no user or executable"
+  r = report_of "muninn" (&sample_day ()) true (&sample_controls ()) (Vec::new ()) 10
+  s = summary_of (&r)
+  assert_eq! \-> (s.events, s.failures, s.records) \-> (3, 1, 3)
+  text = serde_json::to_string (&s) |> .expect "json"
+  assert! \-> !(text.contains "tom") && !(text.contains "/bin/")
+
+test "the markdown names the day, the controls and the keys"
+  md = report_markdown (&report_of "muninn" (&sample_day ()) true (&sample_controls ()) (Vec::new ()) 10)
+  assert! \-> md.starts_with "# Audit summary: muninn, 2026-12-01\n"
+  assert! \-> md.contains "| V-268100 | perm_mod | 1 | 1 |"
+  assert! \-> md.contains "| delete | V-268095 | 1 | 0 | tom (1) | /bin/rm (1) | 263 (1) |"
+  assert! \-> md.contains "partial: yes"
+
+test "the metrics: every key and kind, zero or not, and the gauges"
+  d = sample_day ()
+  r = report_of "muninn" (&d) false (&sample_controls ()) (Vec::new ()) 10
+  mut t = Totals::default ()
+  t.events.insert (.to_string "delete") 7
+  t.gaps := 1
+  p = Public { schema = SCHEMA, host = .to_string "muninn", finished = 1700000000, interval = 300, sources = BTreeMap::from ([(.to_string "audit_log", true), (.to_string "journal", false)]), today = summary_of (&r), previous = None, reports_stored = 2, store_bytes = 4096 }
+  m = metrics (&t) (&p) (&keys_listed (&d) (&sample_controls ())) 0.5
+  assert! \-> m.contains "\nvaudit_events_total{key=\"delete\"} 7\n"
+  assert! \-> m.contains "\nvaudit_events_total{key=\"identity\"} 0\n"
+  assert! \-> m.contains "\nvaudit_kernel_messages_total{kind=\"backlog\"} 0\n"
+  assert! \-> m.contains "\nvaudit_source_up{source=\"journal\"} 0\n"
+  assert! \-> m.contains "\nvaudit_gaps_total 1\n"
+  assert! \-> m.contains "\nvaudit_day_partial 1\n"
+  assert! \-> m.contains "\nvaudit_last_pass_timestamp_seconds 1700000000\n"
+
+test "times of day"
+  assert_eq! \-> clock 1796149653604 \-> "18:27:33"
