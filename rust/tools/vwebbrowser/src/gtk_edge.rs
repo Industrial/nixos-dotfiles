@@ -33,6 +33,7 @@ mod cosmetic;
 mod downloads;
 mod failures;
 mod hints;
+mod historymenu;
 mod injection;
 mod internal;
 mod linkmenu;
@@ -127,6 +128,8 @@ struct Widgets {
     /// Back and Forward: on only while the selected tab has history.
     back: gtk::Button,
     forward: gtk::Button,
+    /// Their history menus (right-click, long-press, Shift+Alt+Left/Right).
+    history: historymenu::Menus,
     reload: gtk::Button,
     shield: gtk::ToggleButton,
     /// The bookmark star and its popover.
@@ -418,6 +421,7 @@ fn tab_of(cmd: &UiCmd) -> Option<TabId> {
         | UiCmd::Stop(t)
         | UiCmd::GoBack(t)
         | UiCmd::GoForward(t)
+        | UiCmd::GoToHistory(t, _)
         | UiCmd::Select(t)
         | UiCmd::SetAddress(t, _)
         | UiCmd::SetProgress(t, _)
@@ -626,6 +630,12 @@ fn command_in(reg: &mut Registry, at: WindowId, cmd: UiCmd) {
         UiCmd::Stop(tab) => view_of(reg, tab).iter().for_each(|v| v.stop_loading()),
         UiCmd::GoBack(tab) => view_of(reg, tab).iter().for_each(|v| v.go_back()),
         UiCmd::GoForward(tab) => view_of(reg, tab).iter().for_each(|v| v.go_forward()),
+        UiCmd::GoToHistory(tab, steps) => view_of(reg, tab).iter().for_each(|v| {
+            let item = v.back_forward_list().and_then(|l| l.nth_item(steps));
+            if let Some(item) = item {
+                v.go_to_back_forward_list_item(&item);
+            }
+        }),
         UiCmd::SetHistory { tab, back, forward } => {
             shared.history.borrow_mut().insert(tab, (back, forward));
             if shared.selected.get() == Some(tab) {
@@ -1147,6 +1157,9 @@ fn act(s: &Shared, action: Action) -> bool {
         Action::Reload => s.emit_for_selected(UiEvent::ReloadRequested),
         Action::Back => s.emit_for_selected(UiEvent::BackRequested),
         Action::Forward => s.emit_for_selected(UiEvent::ForwardRequested),
+        // Nothing to list: the key goes on.
+        Action::BackMenu => return historymenu::open_on(s, true),
+        Action::ForwardMenu => return historymenu::open_on(s, false),
         Action::Home => s.emit_for_selected(UiEvent::HomeRequested),
         Action::NextTab => s.outbox.emit(UiEvent::NextTabRequested),
         Action::PrevTab => s.outbox.emit(UiEvent::PrevTabRequested),
@@ -1395,6 +1408,7 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
     back.connect_clicked(move |_| s.emit_for_selected(UiEvent::BackRequested));
     let s = Rc::clone(shared);
     forward.connect_clicked(move |_| s.emit_for_selected(UiEvent::ForwardRequested));
+    let history = historymenu::Menus::build(shared, &back, &forward);
     let s = Rc::clone(shared);
     reload.connect_clicked(move |_| {
         if s.loading.get() {
@@ -1551,6 +1565,7 @@ fn build_window(app: &gtk::Application, shared: &Rc<Shared>) -> Widgets {
         entry,
         back,
         forward,
+        history,
         reload,
         shield,
         star,

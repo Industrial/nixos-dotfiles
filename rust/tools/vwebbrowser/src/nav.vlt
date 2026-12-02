@@ -6,6 +6,7 @@
 --                       |_TlsError_> TlsFailed
 --   any non-Blank -WebProcessTerminated-> Crashed
 --   Loaded | Failed | TlsFailed | Crashed -Reload-> Loading (same uri)
+--   any non-Blank -Step n (n /= 0)-> Loading (the uri until WebKit's Started)
 --
 -- The core is pure: `transition` maps a state and an event to the next state,
 -- or to a typed `NavError::Illegal`; nothing here panics on a bad event.
@@ -38,7 +39,9 @@ export data NavState
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- What happens to a tab: WebKit's load events (mapped from UiEvent by the
--- GTK edge) and the user's Reload / Stop.
+-- GTK edge) and the user's Reload / Stop / Step. `Step n` goes n entries
+-- through the tab's back/forward history (negative: back); `Step 0` is
+-- nothing, so it has no edge.
 export data NavEvent
   = Started String
   | Progress u8
@@ -50,6 +53,7 @@ export data NavEvent
   | WebProcessTerminated
   | Reload
   | Stop
+  | Step i32
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- A step that did not happen. `Illegal`: the event has no edge from the state
@@ -104,7 +108,17 @@ transition state event =
     (NavState::Crashed { uri }, NavEvent::Reload) -> Ok (NavState::Loading { uri = uri.clone (), progress = 0 })
     (NavState::Committed { uri, .. }, NavEvent::Stop) -> Ok (NavState::Loaded { uri = uri.clone () })
     (NavState::Loading { uri, .. }, NavEvent::Stop) -> Ok (NavState::Failed { uri = uri.clone (), reason = .to_string STOPPED })
+    (_, NavEvent::Step n) -> stepped state (*n) event
     _ -> illegal state event
+
+-- A history step from a page: a load of the same address until WebKit's
+-- Started names the entry's. From Blank (no history) or by 0: illegal.
+stepped : &NavState -> i32 -> &NavEvent -> Result<NavState, NavError>
+stepped state n event =
+  if n == 0 || *state == NavState::Blank
+    illegal state event
+  else
+    Ok (NavState::Loading { uri = .to_string (display_uri state), progress = 0 })
 
 -- UI helpers.
 
@@ -209,17 +223,17 @@ import id_effect_process::NodeName
 s : &str -> String
 s text = .to_string text
 
--- One sample of each state (indices 0..7) and of each event (0..10).
+-- One sample of each state (indices 0..7) and of each event (0..12).
 #[cfg(test)]
 states : Vec<NavState>
 states = Vec::from ([NavState::Blank, NavState::Loading { uri = s "a", progress = 40 }, NavState::Committed { uri = s "a", progress = 60 }, NavState::Loaded { uri = s "a" }, NavState::Failed { uri = s "a", reason = s "x" }, NavState::TlsFailed { uri = s "a" }, NavState::Crashed { uri = s "a" }])
 
 #[cfg(test)]
 events : Vec<NavEvent>
-events = Vec::from ([NavEvent::Started (s "b"), NavEvent::Progress 70, NavEvent::Redirected (s "b"), NavEvent::Committed, NavEvent::Finished, NavEvent::LoadFailed (s "dns"), NavEvent::TlsError, NavEvent::WebProcessTerminated, NavEvent::Reload, NavEvent::Stop])
+events = Vec::from ([NavEvent::Started (s "b"), NavEvent::Progress 70, NavEvent::Redirected (s "b"), NavEvent::Committed, NavEvent::Finished, NavEvent::LoadFailed (s "dns"), NavEvent::TlsError, NavEvent::WebProcessTerminated, NavEvent::Reload, NavEvent::Stop, NavEvent::Step (-2), NavEvent::Step 0])
 
 -- The legal cells, (state index, event index, next state); every other cell
--- of the 7 x 10 table is Illegal.
+-- of the 7 x 12 table is Illegal.
 #[cfg(test)]
 legal : Vec<(usize, usize, NavState)>
 legal =
@@ -228,7 +242,7 @@ legal =
   reloading = NavState::Loading { uri = s "a", progress = 0 }
   failed_dns = NavState::Failed { uri = s "a", reason = s "dns" }
   loaded = NavState::Loaded { uri = s "a" }
-  Vec::from ([(0, 0, loading_b.clone ()), (1, 0, loading_b.clone ()), (2, 0, loading_b.clone ()), (3, 0, loading_b.clone ()), (4, 0, loading_b.clone ()), (5, 0, loading_b.clone ()), (6, 0, loading_b), (1, 1, NavState::Loading { uri = s "a", progress = 70 }), (2, 1, NavState::Committed { uri = s "a", progress = 70 }), (1, 2, NavState::Loading { uri = s "b", progress = 40 }), (1, 3, NavState::Committed { uri = s "a", progress = 40 }), (1, 4, loaded.clone ()), (2, 4, loaded.clone ()), (1, 5, failed_dns.clone ()), (2, 5, failed_dns), (1, 6, NavState::TlsFailed { uri = s "a" }), (1, 7, crashed.clone ()), (2, 7, crashed.clone ()), (3, 7, crashed.clone ()), (4, 7, crashed.clone ()), (5, 7, crashed.clone ()), (6, 7, crashed), (3, 8, reloading.clone ()), (4, 8, reloading.clone ()), (5, 8, reloading.clone ()), (6, 8, reloading), (2, 9, loaded), (1, 9, NavState::Failed { uri = s "a", reason = s "stopped" })])
+  Vec::from ([(0, 0, loading_b.clone ()), (1, 0, loading_b.clone ()), (2, 0, loading_b.clone ()), (3, 0, loading_b.clone ()), (4, 0, loading_b.clone ()), (5, 0, loading_b.clone ()), (6, 0, loading_b), (1, 1, NavState::Loading { uri = s "a", progress = 70 }), (2, 1, NavState::Committed { uri = s "a", progress = 70 }), (1, 2, NavState::Loading { uri = s "b", progress = 40 }), (1, 3, NavState::Committed { uri = s "a", progress = 40 }), (1, 4, loaded.clone ()), (2, 4, loaded.clone ()), (1, 5, failed_dns.clone ()), (2, 5, failed_dns), (1, 6, NavState::TlsFailed { uri = s "a" }), (1, 7, crashed.clone ()), (2, 7, crashed.clone ()), (3, 7, crashed.clone ()), (4, 7, crashed.clone ()), (5, 7, crashed.clone ()), (6, 7, crashed), (3, 8, reloading.clone ()), (4, 8, reloading.clone ()), (5, 8, reloading.clone ()), (6, 8, reloading.clone ()), (2, 9, loaded), (1, 9, NavState::Failed { uri = s "a", reason = s "stopped" }), (1, 10, reloading.clone ()), (2, 10, reloading.clone ()), (3, 10, reloading.clone ()), (4, 10, reloading.clone ()), (5, 10, reloading.clone ()), (6, 10, reloading)])
 
 #[cfg(test)]
 cell : &[(usize, usize, NavState)] -> usize -> usize -> Option<NavState>
@@ -243,8 +257,8 @@ test "the full table: every state x every event, legal cells reach their state, 
   ss = states ()
   es = events ()
   table = legal ()
-  assert_eq! \-> ss.len () * es.len () \-> 70
-  assert_eq! \-> table.len () \-> 28
+  assert_eq! \-> ss.len () * es.len () \-> 84
+  assert_eq! \-> table.len () \-> 34
   for row in ss.iter ().enumerate ()
     (i, state) = row
     for col in es.iter ().enumerate ()
@@ -258,6 +272,13 @@ test "the full table: every state x every event, legal cells reach their state, 
 test "a crashed tab reloads its uri from zero"
   crashed = NavState::Crashed { uri = s "https://example.org" }
   assert_eq! \-> transition (&crashed) (&NavEvent::Reload) \-> Ok (NavState::Loading { uri = s "https://example.org", progress = 0 })
+
+test "a history step from a loaded page is a navigation; a step of 0 is nothing"
+  loaded = NavState::Loaded { uri = s "https://c.test/" }
+  assert_eq! \-> transition (&loaded) (&NavEvent::Step (-2)) \-> Ok (NavState::Loading { uri = s "https://c.test/", progress = 0 })
+  assert_eq! \-> transition (&loaded) (&NavEvent::Step 1) \-> Ok (NavState::Loading { uri = s "https://c.test/", progress = 0 })
+  assert_eq! \-> transition (&loaded) (&NavEvent::Step 0) \-> Err (NavError::Illegal { from = loaded.clone (), event = NavEvent::Step 0 })
+  assert_eq! \-> transition (&NavState::Blank) (&NavEvent::Step (-1)) \-> Err (NavError::Illegal { from = NavState::Blank, event = NavEvent::Step (-1) })
 
 test "progress clamps to 100 while loading and after the commit"
   loading = NavState::Loading { uri = s "a", progress = 10 }

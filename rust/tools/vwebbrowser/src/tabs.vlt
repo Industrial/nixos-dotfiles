@@ -716,6 +716,7 @@ rust """
           | E::HttpsUpgraded { tab, .. }
           | E::MoveRequested { tab, .. }
           | E::HistoryState { tab, .. }
+          | E::HistoryStep { tab, .. }
           | E::PaletteTyping { tab, .. }
           | E::HintsRequested { tab, .. }
           | E::HintsFound { tab, .. }
@@ -1471,6 +1472,15 @@ nav_and id event c =
     let flow = ~nav_event(id, event);
     ~cmd(c);
     flow
+
+-- An entry of the Back / Forward history menu: the machine steps (a load
+-- starts) and the view goes there. A step of 0 is nothing.
+history_step : TabId -> i32 -> Effect<Flow, TabsError, TabsEnv>
+history_step id steps =
+  if steps == 0
+    succeed Flow::Continue
+  else
+    nav_and id (NavEvent::Step steps) (UiCmd::GoToHistory id steps)
 
 -- A command for an open tab.
 to_tab : TabId -> UiCmd -> Effect<Flow, TabsError, TabsEnv>
@@ -3109,6 +3119,7 @@ handle event = case event of
   UiEvent::StopRequested id -> stop_requested id
   UiEvent::BackRequested id -> to_tab id (UiCmd::GoBack id)
   UiEvent::ForwardRequested id -> to_tab id (UiCmd::GoForward id)
+  UiEvent::HistoryStep { tab, steps } -> history_step tab steps
   UiEvent::FocusAddressRequested -> sent UiCmd::FocusAddress
   UiEvent::FilterReady { id, compiled, millis } -> filter_ready id compiled millis
   UiEvent::FilterFailed { id, why } -> warn_on ("filter list #{id} is not applied: #{why}")
