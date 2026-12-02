@@ -1,0 +1,365 @@
+-- The program. `scan` is one store pass as an effect, run once (`--once`)
+-- or rerun on an id_effect Schedule (the daemon); `paths` is the CI check of
+-- given store paths or closures; `rules` shows what was loaded. `main` parses
+-- argv and runs it under id_effect_cli's `run_main`, so the exit code follows
+-- the 0 / 1 / 101 / 130 taxonomy and SIGINT interrupts with finalizers.
+--
+-- Parallelism: store paths are scanned by `for_each_par` under
+-- `Concurrency::Bounded jobs`, a sliding window of child fibers, each one
+-- blocking `suspend` over one path. Memory is bounded by `jobs * max_file`
+-- (each file is read whole, and only up to the cap); a pass's length by its
+-- byte budget. Low priority is the service's business (Nice, idle I/O,
+-- MemoryMax), not the program's.
+
+import std::sync::Arc
+import std::time::{Duration, Instant, SystemTime, UNIX_EPOCH}
+import id_effect::{Concurrency, Effect, HNil, Never, Schedule, effect, fail, for_each_par, sleep, succeed, suspend}
+import nix_store_core::db
+import crate::allow
+import crate::allow::Allow
+import crate::cli::{Command, Options, USAGE, parse_args}
+import crate::report::{Counts, Finding, Pass, json, open_count, publish}
+import crate::rules
+import crate::rules::RuleSet
+import crate::scan::{Scanned, scan_path}
+import crate::state
+import crate::state::{Found, Listed}
+
+export errors LeakError
+  Usage String      "#{0}"
+  Rules String      "rules: #{0}"
+  Allowlist String  "allowlist: #{0}"
+  Database String   "store database: #{0}"
+  State String      "state: #{0}"
+  Publish String    "publishing: #{0}"
+  Leaks usize       "#{0} open credential finding(s) in the store"
+
+-- What every pass needs, loaded once.
+export data Ctx { export o Options, export rules Arc<RuleSet>, export allow Arc<Vec<Allow>> }
+  deriving (Clone)
+
+lifted : given <A: Send + 'static> Result<A, LeakError> -> Effect<A, LeakError, HNil>
+lifted r =
+  case r of
+    Ok a -> succeed a
+    Err e -> fail e
+
+now_secs : u64
+now_secs =
+  SystemTime::now () |> .duration_since UNIX_EPOCH |> .map (\d -> d.as_secs ()) |> .unwrap_or 0
+
+export load : Options -> Result<Ctx, LeakError>
+load o =
+  set = (rules::load (&o.rules) |> .map_err Rules)?
+  if set.rules.is_empty ()
+    Err (Rules (.to_string "no rule loaded"))
+  else
+    entries = (allow::load (o.allowlist.clone ()) |> .map_err Allowlist)?
+    Ok (Ctx { o, rules = Arc::new set, allow = Arc::new entries })
+
+-- Scan store paths, `jobs` at a time.
+export scanned_all : Arc<RuleSet> -> u64 -> usize -> Vec<String> -> Effect<Vec<Scanned>, LeakError, HNil>
+scanned_all set max_file jobs paths =
+  for_each_par paths (move \p -> scanned_one (set.clone ()) max_file p) (Concurrency::Bounded jobs)
+
+scanned_one : Arc<RuleSet> -> u64 -> String -> Effect<Scanned, LeakError, HNil>
+scanned_one set max_file p = suspend (move \-> succeed (scan_path (&set) max_file (&p)))
+
+counts_of : &[Scanned] -> Counts
+counts_of all =
+  mut c = Counts::default ()
+  for s in all
+    c.paths += 1
+    c.files += s.files
+    c.bytes += s.bytes
+    c.large += s.large
+    c.binary += s.binary
+    c.unreadable += s.unreadable
+  c
+
+-- The allowlist's verdict on every finding, today.
+export judged : &[Allow] -> &str -> Vec<Found> -> Vec<Finding>
+judged entries today found =
+  found |> .into_iter |> .map (\f -> Finding { verdict = allow::judge entries today (&f.hit.rule) (&f.path) (&f.hit.file) (&f.hit.hash), path = f.path, file = f.hit.file, rule = f.hit.rule, hash = f.hit.hash }) |> .collect
+
+found_in : &[Scanned] -> Vec<Found>
+found_in all =
+  mut out = Vec::new () : Vec<Found>
+  for s in all
+    for h in s.hits.iter ()
+      out.push (Found { path = s.path.clone (), hit = h.clone () })
+  out
+
+-- --------------------------------------------------------------- the store pass
+
+-- The batch to scan: (the paths, the watermark after them).
+batch_of : &Ctx -> Result<(Vec<Listed>, i64), LeakError>
+batch_of ctx =
+  file = ctx.o.state.clone () |> .unwrap_or_default
+  st = (state::open (&file) |> .map_err (\e -> State ("opening #{file}: #{e}")))?
+  after = (state::watermark (&st) (&ctx.rules.digest) |> .map_err (\e -> State ("#{file}: #{e}")))?
+  store = (db::open (&ctx.o.db) |> .map_err (\e -> Database ("opening #{ctx.o.db}: #{e}")))?
+  batch = (state::next_batch (&store) after ctx.o.budget 100000 |> .map_err (\e -> Database ("listing #{ctx.o.db}: #{e}")))?
+  upto = batch.last () |> .map (\l -> l.id) |> .unwrap_or after
+  Ok ((batch, upto))
+
+-- Record the scanned batch, drop collected paths, and judge the whole state.
+finished : &Ctx -> Vec<Scanned> -> i64 -> f64 -> Result<Pass, LeakError>
+finished ctx scanned upto duration =
+  file = ctx.o.state.clone () |> .unwrap_or_default
+  mut st = (state::open (&file) |> .map_err (\e -> State ("opening #{file}: #{e}")))?
+  (state::record (&mut st) (&scanned) upto |> .map_err (\e -> State ("recording into #{file}: #{e}")))?
+  store = (db::open (&ctx.o.db) |> .map_err (\e -> Database ("opening #{ctx.o.db}: #{e}")))?
+  (state::prune (&st) (\p -> db::is_valid (&store) p |> .unwrap_or true) |> .map_err (\e -> State ("pruning #{file}: #{e}")))?
+  (pending_paths, pending_bytes) = (state::pending (&store) upto |> .map_err (\e -> Database ("counting #{ctx.o.db}: #{e}")))?
+  found = (state::findings (&st) |> .map_err (\e -> State ("reading #{file}: #{e}")))?
+  now = now_secs ()
+  Ok (Pass { finished = now, duration, rules = ctx.rules.rules.len (), skipped = ctx.rules.skipped.clone (), counts = counts_of (&scanned), pending_paths, pending_bytes, findings = judged (&ctx.allow) (&allow::date_of now) found })
+
+published : Pass -> Option<String> -> Option<String> -> Result<Pass, LeakError>
+published p textfile_dir report_file =
+  (publish (&p) textfile_dir report_file |> .map_err Publish)?
+  Ok p
+
+-- One store pass.
+export pass : Ctx -> Effect<Pass, LeakError, HNil>
+pass ctx =
+  effect!
+    let started = Instant::now();
+    let (batch, upto) = ~lifted(batch_of(&ctx));
+    let paths: Vec<String> = batch.iter().map(|l| l.path.clone()).collect();
+    let bytes: u64 = batch.iter().map(|l| l.size).sum();
+    eprintln!("vleak: scanning {} store paths ({} bytes), {} at a time", paths.len(), bytes, ctx.o.jobs);
+    let scanned = ~scanned_all(ctx.rules.clone(), ctx.o.max_file, ctx.o.jobs, paths);
+    let p = ~lifted(finished(&ctx, scanned, upto, started.elapsed().as_secs_f64()));
+    eprintln!("vleak: {} paths, {} files in {:.1}s; {} open finding(s), {} in all; {} paths ({} bytes) pending", p.counts.paths, p.counts.files, p.duration, open_count(&p), p.findings.len(), p.pending_paths, p.pending_bytes);
+    ~lifted(published(p, ctx.o.textfile_dir.clone(), ctx.o.report.clone()))
+
+judged_exit : usize -> Effect<(), LeakError, HNil>
+judged_exit n =
+  if n == 0
+    succeed (())
+  else
+    fail (Leaks n)
+
+-- `scan --once`: one pass, failing on an open finding.
+export once : Ctx -> Effect<(), LeakError, HNil>
+once ctx = pass ctx |> .flat_map (\p -> judged_exit (open_count (&p)))
+
+logged : LeakError -> Effect<(), Never, HNil>
+logged e =
+  eprintln! \-> "vleak: pass failed: #{e}"
+  succeed (())
+
+guarded : Ctx -> Effect<(), Never, HNil>
+guarded ctx = pass ctx |> .map (\_ -> ()) |> .catch logged
+
+-- After `first`, run `make ()` and rerun it as `schedule` allows. The
+-- repetition is the Schedule's, on the executor's clock: no timer loop.
+export rerun : given <F: Fn() -> Effect<(), Never, HNil> + Send + Sync + 'static> Duration -> Schedule<u64, ()> -> F -> Effect<u64, Never, HNil>
+rerun first schedule make =
+  (sleep first : Effect<(), Never, HNil>) |> .then (Effect::repeat make schedule)
+
+-- The daemon: a pass now (it is incremental, so a restart costs only the
+-- new paths), then one every interval.
+export daemon : Ctx -> Effect<u64, Never, HNil>
+daemon ctx =
+  every = ctx.o.interval
+  eprintln! \-> "vleak: a pass now, then every #{every}s"
+  rerun (Duration::from_secs 0) (Schedule::spaced (Duration::from_secs every)) (move \-> guarded (ctx.clone ()))
+
+-- ------------------------------------------------------------- the CI check
+
+-- The store paths to check: the given ones, or their closures.
+targets_of : &Options -> Result<Vec<String>, LeakError>
+targets_of o =
+  if o.closure
+    store = (db::open (&o.db) |> .map_err (\e -> Database ("opening #{o.db}: #{e}")))?
+    all = (db::closure_of_all (&store) (&o.paths) |> .map_err (\e -> Database ("closures in #{o.db}: #{e}")))?
+    if all.is_empty ()
+      Err (Database (.to_string "none of the given paths is a valid store path"))
+    else
+      Ok (all.into_iter () |> .collect)
+  else
+    Ok (o.paths.clone ())
+
+-- Split the targets into those the store pass already scanned under these
+-- rules (with their findings) and those to scan now.
+cached : &Ctx -> Vec<String> -> Result<(Vec<Found>, Vec<String>), LeakError>
+cached ctx targets =
+  case ctx.o.state.clone () of
+    None -> Ok ((Vec::new (), targets))
+    Some file ->
+      st = (state::open_read (&file) |> .map_err (\e -> State ("opening #{file}: #{e}")))?
+      case (state::watermark_read (&st) (&ctx.rules.digest) |> .map_err (\e -> State ("#{file}: #{e}")))? of
+        None -> Ok ((Vec::new (), targets))
+        Some mark ->
+          store = (db::open (&ctx.o.db) |> .map_err (\e -> Database ("opening #{ctx.o.db}: #{e}")))?
+          mut known = Vec::new () : Vec<Found>
+          mut rest = Vec::new () : Vec<String>
+          for t in targets
+            id = (state::id_of (&store) (&t) |> .map_err (\e -> Database ("#{ctx.o.db}: #{e}")))?
+            if id |> .map (\i -> i <= mark) |> .unwrap_or false
+              hits = (state::findings_of (&st) (&t) |> .map_err (\e -> State ("#{file}: #{e}")))?
+              for h in hits
+                known.push (Found { path = t.clone (), hit = h })
+            else
+              rest.push t
+          Ok ((known, rest))
+
+checked : &Ctx -> Vec<Found> -> Vec<Scanned> -> f64 -> Pass
+checked ctx known scanned duration =
+  mut found = known
+  found.extend (found_in (&scanned))
+  found.sort ()
+  now = now_secs ()
+  Pass { finished = now, duration, rules = ctx.rules.rules.len (), skipped = ctx.rules.skipped.clone (), counts = counts_of (&scanned), pending_paths = 0, pending_bytes = 0, findings = judged (&ctx.allow) (&allow::date_of now) found }
+
+reported : Pass -> Option<String> -> Result<Pass, LeakError>
+reported p report_file =
+  (publish (&p) None report_file |> .map_err Publish)?
+  println! \-> "#{json (&p)}"
+  Ok p
+
+-- `paths`: check store paths (or closures); fail on an open finding.
+export check : Ctx -> Effect<(), LeakError, HNil>
+check ctx =
+  effect!
+    let started = Instant::now();
+    let targets = ~lifted(targets_of(&ctx.o));
+    let total = targets.len();
+    let (known, rest) = ~lifted(cached(&ctx, targets));
+    eprintln!("vleak: checking {} store paths, {} already scanned by the store pass, {} at a time", total, total - rest.len(), ctx.o.jobs);
+    let scanned = ~scanned_all(ctx.rules.clone(), ctx.o.max_file, ctx.o.jobs, rest);
+    let p = checked(&ctx, known, scanned, started.elapsed().as_secs_f64());
+    let p = ~lifted(reported(p, ctx.o.report.clone()));
+    ~judged_exit(open_count(&p))
+
+-- `rules`: what was loaded.
+show_rules : Ctx -> Effect<(), LeakError, HNil>
+show_rules ctx =
+  s = &ctx.rules
+  skipped = s.skipped.iter () |> .map (\k -> "{\"id\":#{serde_json::to_string (&k.id) |> .unwrap_or_default},\"why\":#{serde_json::to_string (&k.why) |> .unwrap_or_default}}") |> .collect : Vec<String>
+  joined = skipped.join ","
+  println! \-> "{\"rules\":#{s.rules.len ()},\"digest\":\"#{s.digest}\",\"allowlist_entries\":#{ctx.allow.len ()},\"skipped\":[#{joined}]}"
+  succeed (())
+
+-- The program for parsed options (or the usage error).
+export program : Result<Options, String> -> Effect<(), LeakError, HNil>
+program parsed =
+  case parsed of
+    Err why -> fail (Usage ("#{why}\n#{USAGE}"))
+    Ok o -> case load o of
+      Err e -> fail e
+      Ok ctx -> case ctx.o.command of
+        Command::Rules -> show_rules ctx
+        Command::Paths -> check ctx
+        Command::Scan -> if ctx.o.once
+          once ctx
+        else
+          daemon ctx |> .map (\_ -> ()) |> .widen
+
+-- On a fiber of the runtime's executor (run_main polls its root fiber
+-- outside the tokio context the timers and the parallel children need).
+supervised : Effect<(), LeakError, HNil> -> Effect<(), LeakError, HNil>
+supervised eff =
+  effect!
+    let child = ~eff.fork();
+    ~child.join::<HNil>()
+
+-- The rule files the package installs beside the binary
+-- (`$out/share/vleak/{gitleaks,vleak}.toml`).
+export default_rules : Vec<String>
+default_rules =
+  exe = std::env::current_exe () |> .ok
+  share = exe |> .and_then (\e -> e.parent () |> .and_then (\b -> b.parent ()) |> .map (\p -> p.join "share" |> .join "vleak"))
+  case share of
+    Some d -> .to_vec ([shown (d.join "gitleaks.toml"), shown (d.join "vleak.toml")])
+    None -> Vec::new ()
+
+shown : std::path::PathBuf -> String
+shown p = p.to_string_lossy () |> .into_owned
+
+-- A failure as run_main prints it (`error: <this>`).
+export data Failed { message Box<str> }
+
+instance std::fmt::Debug Failed
+  fmt : &self -> &mut std::fmt::Formatter -> std::fmt::Result
+  fmt self f = f.write_str (&self.message)
+
+export failed : LeakError -> Failed
+failed e = Failed { message = "vleak: #{e}" |> .into_boxed_str }
+
+-- The process.
+export main_code : std::process::ExitCode
+main_code =
+  args = std::env::args () |> .skip 1 |> .collect : Vec<String>
+  id_effect_cli::run_main (supervised (program (parse_args (&args) (default_rules ()))) |> .map_err failed) HNil (id_effect_cli::RunMainConfig::default ())
+
+#[cfg(test)]
+fixture_rules : String
+fixture_rules =
+  dir = env! \-> "CARGO_MANIFEST_DIR"
+  std::path::Path::new dir |> .join "testdata" |> .join "scan.toml" |> .to_string_lossy |> .into_owned
+
+#[cfg(test)]
+scratch : &str -> std::path::PathBuf
+scratch name =
+  dir = std::env::temp_dir () |> .join (format! \-> "vleak-app-#{name}-#{std::process::id ()}")
+  std::fs::remove_dir_all (&dir) |> .ok
+  std::fs::create_dir_all (&dir) |> .expect "a scratch dir"
+  dir
+
+test "paths: a planted token fails the check, and the report holds no secret"
+  dir = scratch "check"
+  fake = ["ghp_", "Zx9Qw8Er7Ty6Ui5Op4As3Df2Gh1Jk0LmNbVc"].concat ()
+  std::fs::write (dir.join "leak") (&fake) |> .expect "the plant"
+  report = dir.join "report.json" |> .to_string_lossy |> .into_owned
+  target = dir.join "leak" |> .to_string_lossy |> .into_owned
+  o = parse_args (&[.to_string "paths", .to_string "--rules", fixture_rules (), .to_string "--report", report.clone (), target]) (Vec::new ()) |> .expect "options"
+  exit = id_effect::testing::run_test (program (Ok o))
+  err = exit |> .into_result |> .err |> .and_then (\c -> c.fail_option ()) |> .map (\e -> e.to_string ())
+  assert_eq! \-> err \-> Some (.to_string "1 open credential finding(s) in the store")
+  text = std::fs::read_to_string (&report) |> .expect "the report"
+  assert! \-> text.contains "\"rule\":\"github-pat\""
+  assert! \-> !(text.contains (&fake))
+  assert! \-> !(text.contains "Zx9Qw8Er7Ty6")
+  std::fs::remove_dir_all (&dir) |> .expect "cleanup"
+
+test "paths: a clean path passes"
+  dir = scratch "clean"
+  std::fs::write (dir.join "ok") "nothing here" |> .expect "file"
+  target = dir.join "ok" |> .to_string_lossy |> .into_owned
+  o = parse_args (&[.to_string "paths", .to_string "--rules", fixture_rules (), target]) (Vec::new ()) |> .expect "options"
+  assert! \-> id_effect::testing::run_test (program (Ok o)) |> .into_result |> .is_ok
+  std::fs::remove_dir_all (&dir) |> .expect "cleanup"
+
+test "a usage error carries the usage line; missing rules are an error"
+  exit = id_effect::testing::run_test (program (Err (.to_string "no command")))
+  err = exit |> .into_result |> .err |> .and_then (\c -> c.fail_option ()) |> .map (\e -> e.to_string ())
+  assert! \-> err |> .map (\e -> e.contains USAGE) |> .unwrap_or false
+  o = parse_args (&[.to_string "rules", .to_string "--rules", .to_string "/nonexistent/rules.toml"]) (Vec::new ()) |> .expect "options"
+  assert! \-> load o |> .is_err
+
+test "a failure prints as its message"
+  shown = format! \-> "#{failed (Leaks 2):?}"
+  assert_eq! \-> shown \-> "vleak: 2 open credential finding(s) in the store"
+
+test "the schedule reruns a pass"
+  runs = Arc::new (std::sync::atomic::AtomicU64::new 0)
+  counter = runs.clone ()
+  make = move \-> counted (counter.clone ())
+  bounded = Schedule::spaced (Duration::from_secs 600) |> .intersect (Schedule::recurs 2) |> .map (\p -> p.0)
+  exit = id_effect::testing::run_test (rerun (Duration::from_secs 0) bounded make)
+  assert! \-> exit |> .into_result |> .is_ok
+  assert_eq! \-> runs.load (std::sync::atomic::Ordering::SeqCst) \-> 3
+
+#[cfg(test)]
+counted : Arc<std::sync::atomic::AtomicU64> -> Effect<(), Never, HNil>
+counted n = suspend (move \-> bump n)
+
+#[cfg(test)]
+bump : Arc<std::sync::atomic::AtomicU64> -> Effect<(), Never, HNil>
+bump n =
+  n.fetch_add 1 std::sync::atomic::Ordering::SeqCst
+  succeed (())

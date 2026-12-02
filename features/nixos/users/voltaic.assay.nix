@@ -69,6 +69,15 @@ let
       };
       groups.vhealth = {};
     };
+    # Added with features/security/vleak (#367), after the move.
+    vleak = {
+      users.vleak = {
+        isSystemUser = true;
+        group = "vleak";
+        description = "vleak, scans the Nix store for credentials";
+      };
+      groups.vleak = {};
+    };
     vpush = {
       users.vpush = {
         isSystemUser = true;
