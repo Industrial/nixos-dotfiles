@@ -30,7 +30,8 @@
 -- shell may touch. There is deliberately no escape variable.
 --
 -- Wire: the PreToolUse JSON on stdin; a deny decision as JSON on stdout; nothing
--- printed means allow.
+-- printed means allow. A payload no call can be read from (not JSON, no
+-- tool_name) is refused, never allowed (#764).
 
 import globset::GlobBuilder
 import serde_json::{Map, Value}
@@ -295,18 +296,28 @@ deny_json reason =
   outer.insert (.to_string "hookSpecificOutput") (Value::Object inner)
   Value::Object outer |> .to_string
 
+-- The refusal for a payload no call can be read from (#764).
+export unreadable : &str -> String
+unreadable why = "Credential guard (vctx hook): refused, this hook payload cannot be read (#{why}), so the call cannot be checked against the policy. Nothing ran. Refused (fail closed)."
+
 -- The call in a PreToolUse payload: tool name, working directory (empty when
--- absent) and tool_input ({} when absent). None when the payload is not JSON.
-export call_of : &str -> Option<(String, String, Value)>
+-- absent) and tool_input ({} when absent). Err with the refusal when the
+-- payload is not JSON, or names no tool (no non-empty string tool_name): no
+-- call can be judged from it, so it fails closed (#764). Never an allow.
+export call_of : &str -> Result<(String, String, Value), String>
 call_of text =
   case serde_json::from_str text of
-    Err _ -> None
+    Err e -> Err (unreadable (&"it is not JSON: #{e}"))
     Ok parsed ->
       v = parsed : Value
-      tool = v.get "tool_name" |> .or (v.get "toolName") |> .and_then (\t -> t.as_str ()) |> .unwrap_or "" |> .to_string
-      cwd = v.get "cwd" |> .and_then (\t -> t.as_str ()) |> .unwrap_or "" |> .to_string
-      input = v.get "tool_input" |> .cloned |> .unwrap_or (Value::Object (Map::new ()))
-      Some ((tool, cwd, input))
+      named_tool = v.get "tool_name" |> .or (v.get "toolName") |> .and_then (\t -> t.as_str ()) |> .filter (\t -> !(t.is_empty ()))
+      case named_tool of
+        None -> Err (unreadable "it has no tool_name")
+        Some t ->
+          tool = t.to_string ()
+          cwd = v.get "cwd" |> .and_then (\c -> c.as_str ()) |> .unwrap_or "" |> .to_string
+          input = v.get "tool_input" |> .cloned |> .unwrap_or (Value::Object (Map::new ()))
+          Ok ((tool, cwd, input))
 
 #[cfg(test)]
 import std::fs
@@ -404,6 +415,22 @@ test "the payload: tool, cwd and input; a refusal as PreToolUse JSON"
   assert_eq! \-> tool \-> "Read"
   assert_eq! \-> cwd \-> "/r"
   assert! \-> input.is_object ()
-  assert! \-> call_of "not json" |> .is_none
   out = serde_json::from_str (&deny_json "why") |> .expect "json" : Value
   assert_eq! \-> out["hookSpecificOutput"]["permissionDecision"] \-> "deny"
+
+test "#764: a payload no call can be read from is refused, never allowed"
+  assert! \-> call_of "not json" |> .is_err
+  assert! \-> call_of "" |> .is_err
+  assert! \-> call_of "{\"tool_name\": \"Bash\", \"tool_input\": {\"command\": \"ls\"" |> .is_err
+  assert! \-> call_of "[1, 2]" |> .is_err
+  assert! \-> call_of "\"Bash\"" |> .is_err
+  assert! \-> call_of "null" |> .is_err
+  assert! \-> call_of "{}" |> .is_err
+  assert! \-> call_of "{\"tool_input\": {\"command\": \"cat ~/.ssh/id_ed25519\"}}" |> .is_err
+  assert! \-> call_of "{\"tool_name\": \"\", \"tool_input\": {}}" |> .is_err
+  assert! \-> call_of "{\"tool_name\": 7, \"tool_input\": {}}" |> .is_err
+  assert! \-> call_of "{\"tool_name\": null, \"tool_input\": {}}" |> .is_err
+  why = call_of "not json" |> .err |> .unwrap_or_default
+  assert! \-> why.contains "fail closed"
+  assert! \-> call_of "{\"tool_name\": \"TodoWrite\", \"tool_input\": {\"todos\": []}}" |> .is_ok
+  assert! \-> call_of "{\"toolName\": \"Read\", \"tool_input\": {\"file_path\": \"a\"}}" |> .is_ok

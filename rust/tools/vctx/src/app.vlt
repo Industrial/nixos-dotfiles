@@ -181,8 +181,9 @@ run first args policy cwd audit =
 
 -- `vctx hook pre-tool-use`: the payload on stdin; a refusal is printed as
 -- PreToolUse JSON and audited (the tool and the reason, which names paths, never
--- contents). A payload that is not JSON allows, as no tool call can be read from
--- it; an MCP call whose input cannot be read is refused (see hook.vlt). A broken
+-- contents). A payload that is not JSON, or names no tool, is refused: no call
+-- can be judged from it, so it fails closed (#764); an MCP call whose input
+-- cannot be read is refused too (see hook.vlt). A broken
 -- policy never reaches here: main_code exits 2, which Claude Code treats as a
 -- refusal (fail closed).
 hooked : &Policy -> &str -> &str -> String -> std::process::ExitCode
@@ -196,8 +197,11 @@ hooked policy cwd audit event =
         eprintln! \-> "vctx hook: stdin: #{e}"
         std::process::ExitCode::from 2
       Ok text -> case crate::hook::call_of (&text) of
-        None -> std::process::ExitCode::SUCCESS
-        Some c ->
+        Err why ->
+          crate::audit::append audit (&crate::audit::line_of (crate::audit::now ()) "hook:?" "refused" (&Vec::new ()) (&why))
+          println! \-> "#{crate::hook::deny_json (&why)}"
+          std::process::ExitCode::SUCCESS
+        Ok c ->
           (tool, from, input) = c
           base = if from.is_empty ()
             cwd.to_string ()
