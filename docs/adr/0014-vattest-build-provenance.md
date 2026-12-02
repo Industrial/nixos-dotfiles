@@ -66,7 +66,10 @@ After the plan (evaluate, realise, diff) and only when it would switch: `GET
 
 A missing record is asked for again every `attest.every` (1m) up to `attest.wait` (45m), on an
 id_effect Schedule: vci writes it after the build and the host's CVE scan, a few minutes after
-the merge. An invalid record is final at once.
+the merge. An invalid record is final at once. vci is latest-wins too: when two merges land
+while it is busy it builds only the newer one, so the older never gets a record. A wait whose
+commit main has moved past therefore ends **superseded**: nothing is applied (in any mode),
+it is no failure, and the newer commit is planned next (`vdeploy_attest_superseded_total`).
 
 ### Modes and roll-out
 
