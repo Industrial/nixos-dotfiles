@@ -1061,7 +1061,8 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
   engine from `/etc/xdg`).
   A YouTube watch page served offline as `www.youtube.com` must come out with
   no ad placements (`tests/fixtures/site/youtube.html`, `YT-FIXTURE-CLEAN`).
-  CI does not run VM tests on pull requests, so run this by hand.
+  CI does not run VM tests on pull requests, so run this by hand before
+  merging a change it covers; the nightly run (below) catches what slips.
 - `tests/live/youtube-ads.sh STORE_PATH LABEL` (#565): the built package
   against the real youtube.com, in a private Xvfb, D-Bus session and temp
   profile per video. A test-only user script writes the verdict into the
@@ -1076,6 +1077,13 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
   user's `mimeapps.list`, switched live into the default and out again.
   After each step, as the user: `xdg-mime query default`, `gio mime`, and
   `xdg-open` starting the right browser.
+- Nightly (#709, `.github/workflows/vwebbrowser-nightly.yml`): the three VM
+  checks above against main on a GitHub-hosted runner with KVM, every night
+  at 02:37 UTC, and by hand with `gh workflow run vwebbrowser-nightly.yml
+  --ref main`. A failure opens the issue "vwebbrowser nightly failing" (or
+  comments on it) with the run link and the last subtest each failing check
+  reached; a green run closes it (`bin/ci/vwebbrowser-nightly-issue`). No
+  fleet host is involved.
 
 ## Known gaps (0.5.0)
 
