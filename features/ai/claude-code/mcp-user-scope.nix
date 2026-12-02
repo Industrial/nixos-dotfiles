@@ -71,10 +71,12 @@ in {
   };
 
   # Re-register when a declaration changes (a claude-setup bump, or vdeploy
-  # populating the submodule for the first time).
+  # populating the submodule for the first time). The submodule's real path is
+  # watched too: inotify does not see a file appear behind the ~/.dotfiles/.claude
+  # symlink while its target directory does not exist yet (#758, seen on muninn).
   systemd.user.paths.claude-mcp-user-scope = {
     description = "Watch claude-setup's mcp.json for Claude Code's user-scope MCP servers";
     wantedBy = ["default.target"];
-    pathConfig.PathChanged = ["%h/.claude/mcp.json" "%h/.dotfiles/.claude/mcp.json"];
+    pathConfig.PathChanged = ["%h/.claude/mcp.json" "%h/.dotfiles/.claude/mcp.json" "%h/.dotfiles/.claude-setup/.claude/mcp.json"];
   };
 }
