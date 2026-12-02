@@ -270,7 +270,12 @@ progress_of since status plan last =
         if planned.as_deref () == Some (head.as_str ())
           action = text_of plan "action" |> .unwrap_or_default
           mode = text_of plan "mode" |> .unwrap_or_default
-          if action == "refused"
+          attest = plan |> .as_ref |> .and_then (\d -> d.get "attestation") |> .cloned
+          verdict = text_of (&attest) "verdict" |> .unwrap_or_default
+          if action == "refused" && (verdict == "missing" || verdict == "invalid")
+            why = text_of plan "note" |> .unwrap_or_default
+            Settled "not deploying main #{short (&head)}: its build provenance is #{verdict} (#{why}); the host keeps its current generation" false
+          else if action == "refused"
             why = text_of plan "note" |> .unwrap_or_default
             Settled "not deploying main #{short (&head)}: its signature does not verify (#{why}); no bad mark, the next verified commit deploys" false
           else if action == "none"
@@ -384,3 +389,9 @@ test "status.json names the head, what was done, and the debounce left"
   v = json (&status_json (&st) 3 true 99) |> .expect "json"
   assert_eq! \-> (v.get "head" |> .and_then (\x -> x.as_str ()), v.get "done" |> .and_then (\x -> x.as_str ()), v.get "polledAt" |> .and_then (\x -> x.as_u64 ())) \-> (Some "c3", Some "c2", Some 77)
   assert_eq! \-> (v.get "planning" |> .and_then (\x -> x.as_bool ()), v.get "debounceLeft" |> .and_then (\x -> x.as_u64 ()), v.get "mode" |> .and_then (\x -> x.as_str ())) \-> (Some true, Some 2, Some "deploy")
+
+test "a head refused for its build provenance settles the wake as not kept (#376)"
+  head = sha40 ()
+  status = json (&"{\"polledAt\":100,\"head\":\"#{head}\",\"done\":\"#{head}\",\"planning\":false}")
+  plan = json (&"{\"commit\":\"#{head}\",\"action\":\"refused\",\"mode\":\"deploy\",\"note\":\"no cache has it\",\"attestation\":{\"verdict\":\"missing\"}}")
+  assert_eq! \-> progress_of 100 (&status) (&plan) (&None) \-> Settled (.to_string "not deploying main aaaaaaaaa: its build provenance is missing (no cache has it); the host keeps its current generation") false

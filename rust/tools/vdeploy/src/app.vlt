@@ -19,6 +19,7 @@ import std::sync::Arc
 import crate::apply::{Apply, LiveSystem, SystemTool, accepted, apply}
 import crate::takeover::LiveDeployer
 import crate::evalcache::{Cache, off}
+import crate::attest::LiveAttester
 
 -- The user's checkout, when vdeploy manages one.
 export checkout_of : &Options -> Option<Dotfiles>
@@ -69,11 +70,16 @@ cache_of o =
   else
     Cache { urls = o.eval_cache.clone (), keys = o.eval_cache_keys.clone (), curl = o.curl.clone (), git = o.git.clone (), nix = o.nix.clone () }
 
+-- Build provenance (#376): the caches asked for vci's records, the keys
+-- trusted to sign them, and what this host checks them against.
+export attester_of : &Options -> LiveAttester
+attester_of o = LiveAttester { curl = o.curl.clone (), git = o.git.clone (), repo = o.repo.clone (), db = o.db.clone (), urls = o.attest_caches.clone (), host = o.host.clone (), keys = o.attest_keys.clone () }
+
 export caps_of : &Options -> Caps
-caps_of o = live (Wiring { git = o.git.clone (), gpgv = o.gpgv.clone (), keyring = o.trusted_keys.clone (), nix = o.nix.clone (), repo = o.repo.clone (), url = o.url.clone (), branch = o.branch.clone (), host = o.host.clone (), db = o.db.clone (), checkout = checkout_of o, deployer = deployer_of o, cache = cache_of o })
+caps_of o = live (Wiring { git = o.git.clone (), gpgv = o.gpgv.clone (), keyring = o.trusted_keys.clone (), nix = o.nix.clone (), repo = o.repo.clone (), url = o.url.clone (), branch = o.branch.clone (), host = o.host.clone (), db = o.db.clone (), checkout = checkout_of o, deployer = deployer_of o, cache = cache_of o, attester = attester_of o })
 
 export settings_of : &Options -> Settings
-settings_of o = Settings { host = o.host.clone (), interval = o.interval, quiet_polls = quiet_polls_of o.debounce o.interval, tick = o.tick, textfile_dir = o.textfile_dir.clone (), state_dir = o.state_dir.clone (), dotfiles = o.dotfiles.clone () |> .unwrap_or_default, deploy = o.deploy, require_signed = o.require_signed }
+settings_of o = Settings { host = o.host.clone (), interval = o.interval, quiet_polls = quiet_polls_of o.debounce o.interval, tick = o.tick, textfile_dir = o.textfile_dir.clone (), state_dir = o.state_dir.clone (), dotfiles = o.dotfiles.clone () |> .unwrap_or_default, deploy = o.deploy, require_signed = o.require_signed, attest = o.attest.clone (), attest_wait = o.attest_wait, attest_every = o.attest_every }
 
 -- The live host for `vdeploy apply`.
 export system_of : &Options -> LiveSystem

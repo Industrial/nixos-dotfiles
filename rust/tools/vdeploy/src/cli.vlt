@@ -20,11 +20,16 @@
 -- `--mode deploy` (#160) runs each switching plan through `vdeploy apply`
 -- in a transient unit: switch (test), health check, then the boot entry or a
 -- rollback. The daemon passes its apply options on to that unit.
+-- `--attest warn|enforce` (#376): before a switching plan is applied, its
+-- toplevel's vattest record is fetched from each `--attest-cache` and checked
+-- against the `--attest-key`s (attest.vlt); warn logs and counts a failure,
+-- enforce refuses the switch. A missing record is asked for again every
+-- `--attest-every` (1m), up to `--attest-wait` (45m).
 -- Durations are bare seconds or a number with s, m, h or d.
 
 import nix_store_core::db
 
-export const USAGE : &str = "usage: vdeploy --host NAME [--mode observe|deploy] [--once] [--url URL] [--branch NAME] [--repo DIR] [--interval DURATION] [--debounce DURATION] [--tick DURATION] [--state-dir DIR] [--textfile-dir DIR] [--db FILE] [--git PROG] [--nix PROG] [--dotfiles PATH [--dotfiles-user USER] [--dotfiles-group GROUP] [--dotfiles-home DIR] [--dotfiles-submodule PATH]...] [APPLY OPTIONS] [--systemd-run PROG] [--wake-fifo PATH] [--trusted-keys KEYRING [--require-signed] [--gpgv PROG]] [--eval-cache URL --eval-cache-key KEY ... [--curl PROG] | --no-eval-cache]\n       vdeploy wake [--wait] [--timeout DURATION] [--fifo PATH] [--state-dir DIR]\n       vdeploy apply [--toplevel PATH] [--state-dir DIR] [--textfile-dir DIR] [APPLY OPTIONS]\nAPPLY OPTIONS: [--health-window DURATION] [--health-every DURATION] [--vhealth PROG] [--profile PATH] [--gcroot PATH] [--nix-env PROG] [--nix-store PROG] [--systemctl PROG] [--comin-unit UNIT] [--health-as USER [--health-group GROUP] [--setpriv PROG]]"
+export const USAGE : &str = "usage: vdeploy --host NAME [--mode observe|deploy] [--once] [--url URL] [--branch NAME] [--repo DIR] [--interval DURATION] [--debounce DURATION] [--tick DURATION] [--state-dir DIR] [--textfile-dir DIR] [--db FILE] [--git PROG] [--nix PROG] [--dotfiles PATH [--dotfiles-user USER] [--dotfiles-group GROUP] [--dotfiles-home DIR] [--dotfiles-submodule PATH]...] [APPLY OPTIONS] [--systemd-run PROG] [--wake-fifo PATH] [--trusted-keys KEYRING [--require-signed] [--gpgv PROG]] [--eval-cache URL --eval-cache-key KEY ... [--curl PROG] | --no-eval-cache] [--attest off|warn|enforce --attest-key KEY ... --attest-cache URL ... [--attest-wait DURATION] [--attest-every DURATION]]\n       vdeploy wake [--wait] [--timeout DURATION] [--fifo PATH] [--state-dir DIR]\n       vdeploy apply [--toplevel PATH] [--state-dir DIR] [--textfile-dir DIR] [APPLY OPTIONS]\nAPPLY OPTIONS: [--health-window DURATION] [--health-every DURATION] [--vhealth PROG] [--profile PATH] [--gcroot PATH] [--nix-env PROG] [--nix-store PROG] [--systemctl PROG] [--comin-unit UNIT] [--health-as USER [--health-group GROUP] [--setpriv PROG]]"
 
 export const DEFAULT_URL : &str = "https://github.com/Industrial/nixos-dotfiles.git"
 
@@ -72,11 +77,16 @@ export data Options
   , export eval_cache_keys Vec<String>
   , export curl String
   , export no_eval_cache bool
+  , export attest String
+  , export attest_keys Vec<String>
+  , export attest_caches Vec<String>
+  , export attest_wait u64
+  , export attest_every u64
   }
   deriving (Clone, Debug, PartialEq)
 
 export defaults : Options
-defaults = Options { host = String::new (), once = false, url = DEFAULT_URL.to_string (), branch = .to_string "main", repo = .to_string "/var/lib/vdeploy/repo", interval = 60, debounce = 0, tick = 5, state_dir = None, textfile_dir = None, db = db::DEFAULT_DB.to_string (), git = .to_string "git", nix = .to_string "nix", dotfiles = None, dotfiles_user = None, dotfiles_group = None, dotfiles_home = None, dotfiles_submodules = Vec::new (), help = false, deploy = false, apply = false, toplevel = None, health_window = 120, health_every = 2, systemd_run = .to_string "systemd-run", systemctl = .to_string "systemctl", nix_env = .to_string "nix-env", nix_store = .to_string "nix-store", profile = .to_string "/nix/var/nix/profiles/system", gcroot = .to_string "/nix/var/nix/gcroots/vdeploy/candidate", vhealth = None, comin_unit = .to_string "comin.service", health_as = None, health_group = None, setpriv = .to_string "setpriv", wake_fifo = None, trusted_keys = None, require_signed = false, gpgv = .to_string "gpgv", eval_cache = Vec::new (), eval_cache_keys = Vec::new (), curl = .to_string "curl", no_eval_cache = false }
+defaults = Options { host = String::new (), once = false, url = DEFAULT_URL.to_string (), branch = .to_string "main", repo = .to_string "/var/lib/vdeploy/repo", interval = 60, debounce = 0, tick = 5, state_dir = None, textfile_dir = None, db = db::DEFAULT_DB.to_string (), git = .to_string "git", nix = .to_string "nix", dotfiles = None, dotfiles_user = None, dotfiles_group = None, dotfiles_home = None, dotfiles_submodules = Vec::new (), help = false, deploy = false, apply = false, toplevel = None, health_window = 120, health_every = 2, systemd_run = .to_string "systemd-run", systemctl = .to_string "systemctl", nix_env = .to_string "nix-env", nix_store = .to_string "nix-store", profile = .to_string "/nix/var/nix/profiles/system", gcroot = .to_string "/nix/var/nix/gcroots/vdeploy/candidate", vhealth = None, comin_unit = .to_string "comin.service", health_as = None, health_group = None, setpriv = .to_string "setpriv", wake_fifo = None, trusted_keys = None, require_signed = false, gpgv = .to_string "gpgv", eval_cache = Vec::new (), eval_cache_keys = Vec::new (), curl = .to_string "curl", no_eval_cache = false, attest = .to_string "off", attest_keys = Vec::new (), attest_caches = Vec::new (), attest_wait = 2700, attest_every = 60 }
 
 -- A duration in seconds: bare seconds, or a number with s/m/h/d.
 export parse_duration : &str -> Option<u64>
@@ -160,6 +170,18 @@ parse_args args =
         o.eval_cache.push ((value (it.next ()) "--eval-cache")?)
       "--eval-cache-key" ->
         o.eval_cache_keys.push ((value (it.next ()) "--eval-cache-key")?)
+      "--attest" ->
+        m = (value (it.next ()) "--attest")?
+        o.attest := (crate::attest::mode_of (&m))?
+      "--attest-key" ->
+        o.attest_keys.push ((value (it.next ()) "--attest-key")?)
+      "--attest-cache" ->
+        o.attest_caches.push ((value (it.next ()) "--attest-cache")?)
+      "--attest-wait" ->
+        v = (value (it.next ()) "--attest-wait")?
+        o.attest_wait := (parse_duration (&v) |> .ok_or ("--attest-wait: not a duration: #{v}"))?
+      "--attest-every" ->
+        o.attest_every := (positive (it.next ()) "--attest-every")?
       "--no-eval-cache" ->
         o.no_eval_cache := true
       "--curl" ->
@@ -217,6 +239,10 @@ parse_args args =
     return Err (.to_string "--host is required (the nixosConfigurations name of this host)")
   if o.require_signed && o.trusted_keys.is_none ()
     return Err (.to_string "--require-signed needs --trusted-keys (the keyring a head's signature is checked against)")
+  if o.attest != "off" && !o.apply && o.attest_keys.is_empty ()
+    return Err "--attest #{o.attest} needs --attest-key (vci's attestation key, in Nix's public key format)"
+  if o.attest != "off" && !o.apply && o.attest_caches.is_empty ()
+    return Err "--attest #{o.attest} needs --attest-cache (where vci's records are served)"
   if o.toplevel.is_some () && !o.apply
     return Err (.to_string "--toplevel is for `vdeploy apply`")
   if o.dotfiles.is_none () && (o.dotfiles_user.is_some () || o.dotfiles_group.is_some () || o.dotfiles_home.is_some () || !(o.dotfiles_submodules.is_empty ()))
@@ -313,3 +339,13 @@ test "the eval cache (GH-243): caches and keys repeat; --no-eval-cache wins wher
   off = parse_args (&args (&["--no-eval-cache", "--host", "mimir", "--eval-cache", "http://a:5100"])) |> .expect "parsed"
   assert! \-> off.no_eval_cache
   assert_eq! \-> parse_args (&args (&["--host", "h", "--eval-cache"])) \-> Err (.to_string "--eval-cache needs a value")
+
+test "build provenance (#376): off by default; warn and enforce need a key and a cache"
+  d = parse_args (&args (&["--host", "h"])) |> .expect "options"
+  assert_eq! \-> (d.attest.as_str (), d.attest_wait, d.attest_every) \-> ("off", 2700, 60)
+  o = parse_args (&args (&["--host", "h", "--attest", "enforce", "--attest-key", "vci-attest-1:x", "--attest-key", "vci-attest-2:y", "--attest-cache", "http://a:5100", "--attest-wait", "10m", "--attest-every", "30s"])) |> .expect "options"
+  assert_eq! \-> (o.attest.as_str (), o.attest_keys.len (), o.attest_caches.clone (), o.attest_wait, o.attest_every) \-> ("enforce", 2, .to_vec ([.to_string "http://a:5100"]), 600, 30)
+  assert! \-> parse_args (&args (&["--host", "h", "--attest", "warn", "--attest-cache", "http://a"])) |> .err |> .map (\e -> e.contains "needs --attest-key") |> .unwrap_or false
+  assert! \-> parse_args (&args (&["--host", "h", "--attest", "warn", "--attest-key", "k:x"])) |> .err |> .map (\e -> e.contains "needs --attest-cache") |> .unwrap_or false
+  assert! \-> parse_args (&args (&["--host", "h", "--attest", "strict"])) |> .is_err
+  assert! \-> parse_args (&args (&["--host", "h", "--attest-every", "0"])) |> .is_err

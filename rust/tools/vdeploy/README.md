@@ -274,6 +274,41 @@ builds the other hosts first) the answer is a miss, and the plan is what it was 
 Rollback: `features.nix.vdeploy.evalCache.enable = lib.mkForce false;` (`--no-eval-cache`,
 for vswitch too).
 
+## Build provenance (#376)
+
+```
+vdeploy … [--attest off|warn|enforce --attest-key KEY … --attest-cache URL …
+           [--attest-wait DURATION] [--attest-every DURATION]]
+```
+
+vci writes a signed provenance record for every host toplevel it builds from main
+(nix-store-core's `vattest`: builder, ref, commit, tree, flake.lock blob, host, drv, out,
+closure digest, CVE summary), signed with vci's attestation key (`vci-attest-<n>`, never a
+store or cache key). With `--attest warn` or `enforce`, a plan that switches checks it after
+the diff and before anything is applied (`src/attest.vlt`):
+
+1. `GET <cache>/vattest/<commit>-<host>.vattest` from each `--attest-cache`, in order;
+2. `vattest::check`: one of the `--attest-key`s signed it, and its host, commit, out,
+   closure (`sha256` over the out's closure paths, read from `--db`), tree and flake.lock
+   (`git rev-parse` in vdeploy's clone) are this plan's;
+3. the record's commit is on main (`Source::verify`).
+
+The verdict is **verified**, **missing** (no cache has it: vci writes it after the build and
+the CVE scan, so it is asked for again every `--attest-every`, 1m, up to `--attest-wait`,
+45m, on an id_effect Schedule) or **invalid** (a record that fails a check, or a host that
+cannot compute what it checks against: final at once).
+
+- **warn**: the switch is applied as before; a failure is one journal line (`attestation
+  missing for … (warn-only: deploying anyway)`) and `vdeploy_attest_failures_total`.
+- **enforce**: a missing or invalid record is refused: nothing is applied, the host keeps
+  its current generation, the plan is `"action": "refused"` with the reason as its note,
+  `vdeploy_attest_refused_total` counts it, and the head is not tried again until main
+  moves (no bad mark). `--once` and `vdeploy wake --wait` fail with the reason.
+- **off** (the default), or a plan that does not switch: nothing is asked.
+
+Every plan record carries `"attestation": {"mode", "verdict" (verified, missing, invalid or
+skipped), "why", "cve", "builder"}`.
+
 ## Metrics
 
 The metrics go in `<textfile-dir>/vdeploy.prom` for node_exporter's textfile collector,
@@ -292,6 +327,8 @@ rewritten on every poll:
 | `vdeploy_last_plan_timestamp_seconds`, `vdeploy_last_plan_duration_seconds` | the worker |
 | `vdeploy_dotfiles_state{state=…}` | 1 for the checkout's current state |
 | `vdeploy_observe_mode`, `vdeploy_deploy_mode` | 1 for the mode the daemon runs in |
+| `vdeploy_attest_verified_total`, `…_failures_total`, `…_refused_total` | switching plans whose build provenance verified; was missing or invalid (any mode: what the alert fires on); was refused in enforce mode (#376) |
+| `vdeploy_attest_mode{mode=…}`, `vdeploy_attest_last_ok` | 1 for the attestation mode; 1 when the last checked record verified (absent until one is checked) |
 
 The `_total` counters are totals across restarts (GH-221), not since the process started.
 `<state-dir>/counters.json` holds them. It is read once when the agent starts, as a base,

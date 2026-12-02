@@ -39,6 +39,7 @@ macro_rules! voltaic {
 
 voltaic!(common);
 voltaic!(evalcache);
+voltaic!(attest);
 voltaic!(signature);
 voltaic!(watch);
 voltaic!(wake);
