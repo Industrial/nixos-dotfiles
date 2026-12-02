@@ -1,0 +1,97 @@
+-- vsecrets' command line, parsed into `Options` by a pure function.
+--
+--   vsecrets report --manifest FILE [--now SECONDS] [--warn DURATION]
+--   vsecrets check  --manifest FILE [--now SECONDS] [--warn DURATION]
+--   vsecrets audit  --manifest FILE
+--   vsecrets watch  --manifest FILE [--interval DURATION] [--warn DURATION]
+--                   [--textfile-dir DIR] [--report FILE]
+--
+-- report  prints the JSON report on stdout and exits 0.
+-- check   the same, and exits 1 when a secret is overdue, undeclared, stale,
+--         invalid, or readable by someone not declared.
+-- audit   the declaration and access faults only, which do not depend on the
+--         clock: what a host's build runs, so a mismatch fails the build.
+-- watch   a daemon: a pass now and every `--interval` (default an hour),
+--         publishing the metrics and the report.
+-- `--warn` is how far ahead a due date counts as due soon (default 30d).
+-- `--now` pins the clock (tests and demonstrations).
+
+import crate::times::parse_duration
+
+export const USAGE : &str = "usage: vsecrets report|check|audit|watch --manifest FILE [--now SECONDS] [--warn DURATION] [--interval DURATION] [--textfile-dir DIR] [--report FILE]"
+
+export data Options
+  { export command String
+  , export manifest String
+  , export now Option<i64>
+  , export warn i64
+  , export interval i64
+  , export textfile_dir Option<String>
+  , export report Option<String>
+  }
+  deriving (Clone, Debug, PartialEq)
+
+defaults : Options
+defaults = Options { command = String::new (), manifest = String::new (), now = None, warn = 30 * 86400, interval = 3600, textfile_dir = None, report = None }
+
+value : Option<&String> -> &str -> Result<String, String>
+value v flag =
+  case v of
+    Some s -> Ok (s.clone ())
+    None -> Err "#{flag} needs a value"
+
+duration : String -> &str -> Result<i64, String>
+duration v flag = parse_duration (&v) |> .ok_or ("#{flag}: not a duration: #{v}")
+
+known : &str -> bool
+known c = c == "report" || c == "check" || c == "audit" || c == "watch"
+
+-- The options in `args` (argv without the program name).
+export parse_args : &[String] -> Result<Options, String>
+parse_args args =
+  mut o = defaults ()
+  mut it = args.iter ()
+  while it.next () is Some a
+    case a.as_str () of
+      "--manifest" ->
+        o.manifest := (value (it.next ()) "--manifest")?
+      "--now" ->
+        v = (value (it.next ()) "--now")?
+        n = (v.parse () : Result<i64, std::num::ParseIntError>) |> .ok
+        o.now := Some ((n.ok_or ("--now: not a Unix time: #{v}"))?)
+      "--warn" ->
+        o.warn := (duration ((value (it.next ()) "--warn")?) "--warn")?
+      "--interval" ->
+        o.interval := (duration ((value (it.next ()) "--interval")?) "--interval")?
+      "--textfile-dir" ->
+        o.textfile_dir := Some ((value (it.next ()) "--textfile-dir")?)
+      "--report" ->
+        o.report := Some ((value (it.next ()) "--report")?)
+      other ->
+        if other.starts_with "--" || !(o.command.is_empty ()) || !(known other)
+          return Err "unknown argument: #{other}"
+        o.command := other.to_string ()
+  if o.command.is_empty ()
+    return Err (.to_string "no command (report, check, audit or watch)")
+  if o.manifest.is_empty ()
+    return Err (.to_string "--manifest is required")
+  Ok o
+
+#[cfg(test)]
+args : &[&str] -> Vec<String>
+args xs = xs.iter () |> .map (\s -> s.to_string ()) |> .collect
+
+test "a command and a manifest is enough"
+  o = parse_args (&args (&["report", "--manifest", "/etc/vsecrets/manifest.json"])) |> .expect "options"
+  assert_eq! \-> (o.command, o.now, o.warn, o.interval) \-> (.to_string "report", None, 2592000, 3600)
+
+test "every option is read"
+  o = parse_args (&args (&["watch", "--manifest", "/m", "--now", "1800000000", "--warn", "14d", "--interval", "6h", "--textfile-dir", "/t", "--report", "/t/vsecrets.json"])) |> .expect "options"
+  want = Options { command = .to_string "watch", manifest = .to_string "/m", now = Some 1800000000, warn = 1209600, interval = 21600, textfile_dir = Some (.to_string "/t"), report = Some (.to_string "/t/vsecrets.json") }
+  assert_eq! \-> o \-> want
+
+test "bad arguments are refused with the reason"
+  assert_eq! \-> parse_args (&args (&["--manifest", "/m"])) \-> Err (.to_string "no command (report, check, audit or watch)")
+  assert_eq! \-> parse_args (&args (&["report"])) \-> Err (.to_string "--manifest is required")
+  assert_eq! \-> parse_args (&args (&["decrypt", "--manifest", "/m"])) \-> Err (.to_string "unknown argument: decrypt")
+  assert_eq! \-> parse_args (&args (&["report", "--manifest", "/m", "--warn", "soon"])) \-> Err (.to_string "--warn: not a duration: soon")

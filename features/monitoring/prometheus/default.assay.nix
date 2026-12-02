@@ -66,6 +66,16 @@ in
       rule = builtins.head (builtins.elemAt (builtins.fromJSON (builtins.head prom.rules)).groups 3).rules;
     in
       assay.eq rule.expr ''increase(vaudit_kernel_messages_total{kind=~"lost|backlog|rate_limit"}[1h]) > 0'';
+    # #368: the secrets' lifecycle; rotation alerts aggregate by file and secret (a shared
+    # secret is one alert, not one per host that decrypts it).
+    secretsAlerts = let
+      group = builtins.elemAt (builtins.fromJSON (builtins.head prom.rules)).groups 4;
+    in
+      assay.eq [group.name (map (r: [r.alert r.labels.severity]) group.rules) (map (r: builtins.match ".*by \\(file, secret\\).*" r.expr != null) group.rules)] [
+        "secrets"
+        [["SecretRotationDue" "warning"] ["SecretRotationOverdue" "critical"] ["SecretAccessMismatch" "critical"] ["SecretLifecycleUndeclared" "warning"]]
+        [true true false false]
+      ];
     oneSecondScrape = assay.eq nodes.scrape_interval "1s";
     # #672: alerts go to the alerting host's Alertmanager, on its tailnet address.
     sendsToTheAlertingHost =

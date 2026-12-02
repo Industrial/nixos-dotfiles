@@ -22,6 +22,8 @@ in
     switchesIn = assay.eq [vaudit.features.security.vaudit.enable (vaudit.systemd.services ? vaudit) vaudit.features.security.vaudit.interval] [true true "5s"];
     # The fleet's alert path: the audit rules, an Alertmanager that sends to ntfy.
     loadsTheAuditRules =
-      assay.eq (map (r: map (g: g.name) (builtins.fromJSON r).groups) machine.services.prometheus.rules) [["vposture" "vattest" "integrity" "audit"]];
+      assay.eq (map (r: map (g: g.name) (builtins.fromJSON r).groups) machine.services.prometheus.rules) [["vposture" "vattest" "integrity" "audit" "secrets"]];
     alertmanagerSendsToNtfy = assay.eq [machine.services.prometheus.alertmanager.enable machine.services.ntfy-sh.enable] [true true];
+    # No host key in the VM: ntfy's access control (#759) is off here, and only here.
+    ntfyAuthOffWithoutSops = assay.eq machine.features.monitoring.alerting.ntfyAuth.enable false;
   }

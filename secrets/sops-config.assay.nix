@@ -11,8 +11,10 @@ let
 
   sopsYaml = builtins.fromJSON (builtins.readFile ../.sops.yaml);
   sopsConfig = import ./sops-config.nix;
+  # The sops files in secrets/hosts (each sits next to its lifecycle declaration, #368).
+  hostJson = lib.filter (lib.hasSuffix ".json") (lib.attrNames (builtins.readDir ./hosts));
   secretFiles =
-    map (name: "secrets/hosts/${name}") (lib.attrNames (builtins.readDir ./hosts))
+    map (name: "secrets/hosts/${name}") hostJson
     ++ ["secrets/shared.json"];
   readSecret = path: builtins.fromJSON (builtins.readFile (../. + "/${path}"));
   # The rule sops picks for `path`: the first whose path_regex matches.
@@ -38,7 +40,7 @@ in
     hostKeysAreEd25519 =
       assay.eq (map (n: lib.hasPrefix "ssh-ed25519 " fleet.hosts.${n}.hostKey) fleet.sopsHosts) (map (_: true) fleet.sopsHosts);
     oneSecretsFilePerSopsHost =
-      assay.eq (lib.attrNames (builtins.readDir ./hosts)) (map (n: "${n}.json") fleet.sopsHosts);
+      assay.eq hostJson (map (n: "${n}.json") fleet.sopsHosts);
     # Every file is encrypted to exactly the recipients its rule names now: a stale file
     # after a recipient change (missing `sops updatekeys`) fails here.
     secretFilesMatchTheirRule =

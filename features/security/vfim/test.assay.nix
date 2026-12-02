@@ -25,7 +25,7 @@ in
     rollbackRunsAide = assay.eq [(aide.systemd.services ? vfim) (aide.systemd.services ? stig-aide-check)] [false true];
     # The fleet's alert path: the integrity rules, an Alertmanager that sends to ntfy.
     loadsTheIntegrityRules =
-      assay.eq (map (g: g.name) (builtins.fromJSON (builtins.head machine.services.prometheus.rules)).groups) ["vposture" "vattest" "integrity" "audit"];
+      assay.eq (map (g: g.name) (builtins.fromJSON (builtins.head machine.services.prometheus.rules)).groups) ["vposture" "vattest" "integrity" "audit" "secrets"];
     alertmanagerSendsToNtfy = assay.eq [machine.services.prometheus.alertmanager.enable machine.services.ntfy-sh.enable] [true true];
     # No host key in the VM: ntfy's access control (#759) is off here, and only here.
     ntfyAuthOffWithoutSops = assay.eq [machine.features.monitoring.alerting.ntfyAuth.enable (machine.services.ntfy-sh.settings ? auth-default-access)] [false false];

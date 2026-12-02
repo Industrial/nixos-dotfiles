@@ -60,6 +60,11 @@
   # host key to /run/secrets/canary (tom, 0400). Read by nothing, restarts nothing; muninn is
   # first, then drakkar, then mimir. Rollback: delete this line.
   features.security.sops.canary.enable = true;
+  # vsecrets (#368, ADR-0015): the lifecycle of the sops-nix secrets. Its audit runs in the
+  # build (an undeclared key or a reader not declared fails it), and the vsecrets service
+  # exports rotation and access metrics hourly, which Prometheus alerts on. muninn first,
+  # then drakkar, then mimir. Rollback: delete this line.
+  features.security.vsecrets.enable = true;
   # The operator's password from sops (#341, ADR-0013): operator-password-hash (shared.json)
   # becomes tom's hashedPasswordFile. muninn uses the perl user manager, so it applies when the
   # account is created; the current /etc/shadow hash stays. Rollback: delete this line.

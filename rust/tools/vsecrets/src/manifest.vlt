@@ -1,0 +1,198 @@
+-- The manifest: what Nix knows about a host's secrets, written at build time
+-- by features/security/vsecrets as /etc/vsecrets/manifest.json. It carries
+-- no secret value: names, paths, owners, modes, the systemd wiring and the
+-- declared lifecycle of every key in the sops files the host decrypts.
+--
+--   { "host": "mimir",
+--     "files":     [ { "name": "secrets/hosts/mimir.json", "path": "/nix/store/…",
+--                      "declared": { "<key>": { "purpose", "created", "rotated",
+--                                               "rotateEvery", "expires", "readers" } } } ],
+--     "secrets":   [ { "name", "key", "file", "path", "owner", "group", "mode" } ],
+--     "templates": [ { "name", "path", "owner", "group", "mode", "secrets": [names] } ],
+--     "units":     [ { "name", "user", "group", "supplementaryGroups",
+--                      "dynamicUser", "credentials", "environmentFiles" } ],
+--     "users":     [ { "name", "group", "groups" } ] }
+
+import serde_json::Value
+
+-- One key's declared lifecycle (secrets/<file>.lifecycle.nix): when it was
+-- created and last rotated (YYYY-MM-DD), how often it is rotated (a
+-- duration, e.g. `365d`) and/or the date it expires, and who besides root
+-- may read it once decrypted (`user:`, `group:`, `unit:` and `other`
+-- principals; see `readers`).
+export data Declared
+  { export purpose String
+  , export created String
+  , export rotated String
+  , export rotate_every Option<String>
+  , export expires Option<String>
+  , export readers Vec<String>
+  }
+  deriving (Clone, Debug, PartialEq)
+
+-- A sops file the host decrypts: its repository name, where its encrypted
+-- copy is (the store), and what is declared for its keys.
+export data SopsFile
+  { export name String
+  , export path String
+  , export declared Vec<(String, Declared)>
+  }
+  deriving (Clone, Debug, PartialEq)
+
+-- A decrypted file on the host: a secret sops-nix installs, or a template it
+-- renders from secrets.
+export data Installed
+  { export name String
+  , export key String
+  , export file String
+  , export path String
+  , export owner String
+  , export group String
+  , export mode u32
+  , export secrets Vec<String>
+  }
+  deriving (Clone, Debug, PartialEq)
+
+export data Unit
+  { export name String
+  , export user String
+  , export group String
+  , export supplementary Vec<String>
+  , export dynamic bool
+  , export credentials Vec<String>
+  , export environment_files Vec<String>
+  }
+  deriving (Clone, Debug, PartialEq)
+
+export data User { export name String, export group String, export groups Vec<String> }
+  deriving (Clone, Debug, PartialEq)
+
+export data Manifest
+  { export host String
+  , export files Vec<SopsFile>
+  , export secrets Vec<Installed>
+  , export templates Vec<Installed>
+  , export units Vec<Unit>
+  , export users Vec<User>
+  }
+  deriving (Clone, Debug, PartialEq)
+
+-- A string field, empty when absent or null.
+text : &Value -> &str -> String
+text v field = v[field].as_str () |> .unwrap_or "" |> .to_string
+
+optional : &Value -> &str -> Option<String>
+optional v field = v[field].as_str () |> .map (\s -> s.to_string ())
+
+strings : &Value -> &str -> Vec<String>
+strings v field =
+  case v[field].as_array () of
+    Some xs -> xs.iter () |> .filter_map (\x -> x.as_str ()) |> .map (\s -> s.to_string ()) |> .collect
+    None -> Vec::new ()
+
+items : &Value -> &str -> Vec<Value>
+items v field = v[field].as_array () |> .cloned |> .unwrap_or_default
+
+-- An octal mode as sops-nix writes it ("0400").
+export parse_mode : &str -> Option<u32>
+parse_mode s =
+  if s.is_empty ()
+    None
+  else
+    u32::from_str_radix s 8 |> .ok
+
+declared : &Value -> Declared
+declared v = Declared { purpose = text v "purpose", created = text v "created", rotated = text v "rotated", rotate_every = optional v "rotateEvery", expires = optional v "expires", readers = strings v "readers" }
+
+sops_file : &Value -> SopsFile
+sops_file v =
+  decl = case v["declared"].as_object () of
+    Some m -> m.iter () |> .map (\kv -> (kv.0.clone (), declared kv.1)) |> .collect
+    None -> Vec::new ()
+  SopsFile { name = text v "name", path = text v "path", declared = decl }
+
+installed : &Value -> Result<Installed, String>
+installed v =
+  name = text v "name"
+  mode_text = text v "mode"
+  mode = (parse_mode (&mode_text) |> .ok_or ("#{name}: not an octal mode: #{mode_text}"))?
+  key_text = text v "key"
+  key = if key_text.is_empty ()
+    name.clone ()
+  else
+    key_text
+  Ok (Installed { name, key, file = text v "file", path = text v "path", owner = text v "owner", group = text v "group", mode, secrets = strings v "secrets" })
+
+unit : &Value -> Unit
+unit v = Unit { name = text v "name", user = text v "user", group = text v "group", supplementary = strings v "supplementaryGroups", dynamic = v["dynamicUser"].as_bool () |> .unwrap_or false, credentials = strings v "credentials", environment_files = strings v "environmentFiles" }
+
+user : &Value -> User
+user v = User { name = text v "name", group = text v "group", groups = strings v "groups" }
+
+all_installed : Vec<Value> -> Result<Vec<Installed>, String>
+all_installed vs =
+  mut out = Vec::new () : Vec<Installed>
+  for v in &vs
+    out.push ((installed v)?)
+  Ok out
+
+-- The manifest in `text`.
+export parse : &str -> Result<Manifest, String>
+parse text_in =
+  parsed = serde_json::from_str text_in : Result<Value, serde_json::Error>
+  v = (parsed |> .map_err (\e -> "manifest: #{e}"))?
+  host = text (&v) "host"
+  if host.is_empty ()
+    return Err (.to_string "manifest: no host")
+  files = items (&v) "files" |> .iter |> .map sops_file |> .collect
+  secrets = (all_installed (items (&v) "secrets"))?
+  templates = (all_installed (items (&v) "templates"))?
+  units = items (&v) "units" |> .iter |> .map unit |> .collect
+  users = items (&v) "users" |> .iter |> .map user |> .collect
+  Ok (Manifest { host, files, secrets, templates, units, users })
+
+-- What a sops file says about itself without decrypting anything: its key
+-- names (the values are ENC[…] blobs and are never looked at), when sops last
+-- wrote it, and how many recipients can open it.
+export data Metadata
+  { export keys Vec<String>
+  , export lastmodified String
+  , export recipients usize
+  }
+  deriving (Clone, Debug, PartialEq)
+
+export sops_metadata : &str -> Result<Metadata, String>
+sops_metadata text_in =
+  parsed = serde_json::from_str text_in : Result<Value, serde_json::Error>
+  v = (parsed |> .map_err (\e -> "sops file: #{e}"))?
+  top = (v.as_object () |> .ok_or (.to_string "sops file: not a JSON object"))?
+  meta = (top.get "sops" |> .ok_or (.to_string "sops file: no sops metadata"))?
+  keys = top.keys () |> .filter (\k -> k.as_str () != "sops") |> .cloned |> .collect
+  recipients = meta["age"].as_array () |> .map (\a -> a.len ()) |> .unwrap_or 0
+  Ok (Metadata { keys, lastmodified = text meta "lastmodified", recipients })
+
+#[cfg(test)]
+sample_text : &'static str
+sample_text = r#"{"host":"mimir","files":[{"name":"secrets/hosts/mimir.json","path":"/nix/store/x-mimir.json","declared":{"canary":{"purpose":"proves decryption","created":"2026-12-01","rotated":"2026-12-01","rotateEvery":"365d","expires":null,"readers":["user:tom"]}}}],"secrets":[{"name":"canary","key":"","file":"secrets/hosts/mimir.json","path":"/run/secrets/canary","owner":"tom","group":"users","mode":"0400"}],"templates":[{"name":"ntfy-sh.env","path":"/run/secrets/rendered/ntfy-sh.env","owner":"root","group":"root","mode":"0400","secrets":["canary"]}],"units":[{"name":"grafana.service","user":"grafana","group":"grafana","supplementaryGroups":[],"dynamicUser":false,"credentials":[],"environmentFiles":[]}],"users":[{"name":"tom","group":"users","groups":["wheel"]}]}"#
+
+test "a manifest is read whole, a missing key defaults to the name"
+  m = parse (sample_text ()) |> .expect "a manifest"
+  assert_eq! \-> m.host \-> "mimir"
+  assert_eq! \-> m.files[0].declared[0].1.rotate_every \-> Some (.to_string "365d")
+  assert_eq! \-> m.files[0].declared[0].1.expires \-> None
+  assert_eq! \-> m.secrets[0].key \-> "canary"
+  assert_eq! \-> m.secrets[0].mode \-> 256
+  assert_eq! \-> m.templates[0].secrets \-> .to_vec ([.to_string "canary"])
+  assert_eq! \-> m.users[0].groups \-> .to_vec ([.to_string "wheel"])
+
+test "a bad mode or no host is refused"
+  assert! \-> parse "{\"host\":\"\"}" |> .is_err
+  bad = sample_text () |> .replace "\"0400\"" "\"rw\""
+  assert! \-> parse (&bad) |> .is_err
+
+test "sops metadata: key names, lastmodified and recipients, never a value"
+  text_in = r#"{"canary":"ENC[AES256_GCM,data:xx,type:str]","b":"ENC[x]","sops":{"age":[{"recipient":"a"},{"recipient":"b"}],"lastmodified":"2026-12-01T18:16:20Z"}}"#
+  m = sops_metadata text_in |> .expect "metadata"
+  assert_eq! \-> m.keys \-> .to_vec ([.to_string "b", .to_string "canary"])
+  assert_eq! \-> m.lastmodified \-> "2026-12-01T18:16:20Z"
+  assert_eq! \-> m.recipients \-> 2

@@ -1,0 +1,129 @@
+-- Who can read a decrypted secret on the host, from what sops-nix and
+-- systemd are told (the manifest), never from the file itself.
+--
+-- A secret is readable through its own file (/run/secrets/<name>) and
+-- through every template rendered from it. For each such file:
+--   user:<owner>    the owner, when the mode gives the owner read (not root)
+--   group:<group>   the group, when the mode gives the group read (not root),
+--   user:<member>   and every user whose primary or extra group it is
+--   other           anyone at all, when the mode gives others read
+--   unit:<name>     a unit that runs as one of those users or in that group
+--                   (User=, Group=, SupplementaryGroups=), or that is handed
+--                   the file by systemd (LoadCredential=, EnvironmentFile=),
+--                   which reads it as root on the unit's behalf
+-- root, and every unit that runs as root, can read everything; that is
+-- implied and never listed.
+
+import std::collections::BTreeSet
+import crate::manifest::{Installed, Manifest, Unit}
+
+-- The bits of a mode that let the owner, the group and others read.
+export const OWNER_READ : u32 = 256
+export const GROUP_READ : u32 = 32
+export const OTHER_READ : u32 = 4
+
+readable : u32 -> u32 -> bool
+readable mode bit = (mode & bit) != 0
+
+-- Not root (nor unset, which sops-nix and systemd take as root).
+someone : &str -> bool
+someone name = !(name.is_empty ()) && name != "root"
+
+-- The users whose primary or extra group is `g`.
+members : &Manifest -> &str -> Vec<String>
+members m g =
+  m.users.iter () |> .filter (\u -> u.group == g || (u.groups.iter () |> .any (\x -> x == g))) |> .map (\u -> u.name.clone ()) |> .collect
+
+-- Whether a unit runs as one of `users` or in `group`.
+runs_as : &Unit -> &BTreeSet<String> -> &Option<String> -> bool
+runs_as u users group =
+  by_user = someone (&u.user) && users.contains (&u.user)
+  by_group = case group of
+    Some g -> u.group == *g || (u.supplementary.iter () |> .any (\x -> x == g))
+    None -> false
+  by_user || by_group
+
+-- Whether systemd hands the unit `path`.
+handed : &Unit -> &str -> bool
+handed u path =
+  (u.credentials.iter () |> .any (\c -> c == path)) || (u.environment_files.iter () |> .any (\e -> e == path))
+
+-- Who can read one decrypted file.
+export of_file : &Manifest -> &Installed -> BTreeSet<String>
+of_file m f =
+  mut out = BTreeSet::new () : BTreeSet<String>
+  mut users = BTreeSet::new () : BTreeSet<String>
+  if readable f.mode OWNER_READ && someone (&f.owner)
+    users.insert (f.owner.clone ())
+    ()
+  group = if readable f.mode GROUP_READ && someone (&f.group)
+    Some (f.group.clone ())
+  else
+    None
+  if group.clone () is Some g
+    out.insert ("group:#{g}")
+    for member in members m (&g)
+      if someone (&member)
+        users.insert member
+        ()
+  if readable f.mode OTHER_READ
+    out.insert (.to_string "other")
+    ()
+  for u in &users
+    out.insert ("user:#{u}")
+    ()
+  for u in &m.units
+    if runs_as u (&users) (&group) || handed u (&f.path)
+      out.insert ("unit:#{u.name}")
+      ()
+  out
+
+-- Who can read a secret: through its own file, and through every template
+-- rendered from it.
+export of_secret : &Manifest -> &Installed -> Vec<String>
+of_secret m s =
+  mut out = of_file m s
+  for t in &m.templates
+    if t.secrets.contains (&s.name)
+      out.extend (of_file m t)
+  out.into_iter () |> .collect
+
+#[cfg(test)]
+manifest : Manifest
+manifest = crate::manifest::parse r#"{"host":"h","files":[],
+  "secrets":[
+    {"name":"grafana-secret-key","file":"f","path":"/run/secrets/grafana-secret-key","owner":"grafana","group":"","mode":"0400"},
+    {"name":"tok","file":"f","path":"/run/secrets/tok","owner":"root","group":"root","mode":"0400"},
+    {"name":"shared","file":"f","path":"/run/secrets/shared","owner":"root","group":"keys","mode":"0440"},
+    {"name":"open","file":"f","path":"/run/secrets/open","owner":"root","group":"root","mode":"0444"}],
+  "templates":[{"name":"env","path":"/run/secrets/rendered/env","owner":"root","group":"root","mode":"0400","secrets":["tok"]}],
+  "units":[
+    {"name":"grafana.service","user":"grafana","group":"grafana","supplementaryGroups":[],"dynamicUser":false,"credentials":[],"environmentFiles":[]},
+    {"name":"alertmanager.service","user":"","group":"","supplementaryGroups":[],"dynamicUser":true,"credentials":["/run/secrets/tok"],"environmentFiles":[]},
+    {"name":"ntfy-sh.service","user":"","group":"","supplementaryGroups":[],"dynamicUser":true,"credentials":[],"environmentFiles":["/run/secrets/rendered/env"]},
+    {"name":"keyd.service","user":"keyd","group":"","supplementaryGroups":["keys"],"dynamicUser":false,"credentials":[],"environmentFiles":[]},
+    {"name":"root.service","user":"","group":"","supplementaryGroups":[],"dynamicUser":false,"credentials":[],"environmentFiles":[]}],
+  "users":[{"name":"grafana","group":"grafana","groups":[]},{"name":"tom","group":"users","groups":["keys","wheel"]}]}"# |> .expect "a manifest"
+
+#[cfg(test)]
+readers_of : &str -> Vec<String>
+readers_of name =
+  m = manifest ()
+  s = m.secrets.iter () |> .find (\s -> s.name == name) |> .expect "the secret"
+  of_secret (&m) s
+
+#[cfg(test)]
+strs : &[&str] -> Vec<String>
+strs xs = xs.iter () |> .map (\s -> s.to_string ()) |> .collect
+
+test "an owned secret is its owner's and its owner's units'"
+  assert_eq! \-> readers_of "grafana-secret-key" \-> strs (&["unit:grafana.service", "user:grafana"])
+
+test "a root secret reaches units only through systemd, its own file or a template"
+  assert_eq! \-> readers_of "tok" \-> strs (&["unit:alertmanager.service", "unit:ntfy-sh.service"])
+
+test "a group-readable secret is the group's, its members' and its units'"
+  assert_eq! \-> readers_of "shared" \-> strs (&["group:keys", "unit:keyd.service", "user:tom"])
+
+test "a world-readable secret says so"
+  assert_eq! \-> readers_of "open" \-> strs (&["other"])
