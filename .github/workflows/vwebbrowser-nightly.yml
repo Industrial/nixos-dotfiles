@@ -18,6 +18,9 @@ on:
     # the two VM checks; Sundays all three. The matrix below keys on this exact string.
     - cron: '37 2 * * 1-6'
     - cron: '37 2 * * 0'
+  # TEMPORARY (proof runs for #709, never merged): workflow_dispatch needs the file on main.
+  push:
+    branches: [ci/vwebbrowser-nightly-proof]
   workflow_dispatch:
     inputs:
       live-switch:
@@ -43,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: ${{ fromJSON((github.event.schedule == '37 2 * * 0' || inputs.live-switch) && '["vwebbrowser-vm","vwebbrowser-egress-vm","vwebbrowser-live-switch"]' || '["vwebbrowser-vm","vwebbrowser-egress-vm"]') }}
+        check: ${{ fromJSON((github.event.schedule == '37 2 * * 0' || inputs.live-switch || github.event_name == 'push') && '["vwebbrowser-vm","vwebbrowser-egress-vm","vwebbrowser-live-switch"]' || '["vwebbrowser-vm","vwebbrowser-egress-vm"]') }}
     env:
       CHECK: ${{ matrix.check }}
     steps:
@@ -124,7 +127,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RESULT: ${{ needs.vm.result }}
           # A green run closes the issue only when it ran every check the issue names.
-          LIVE_SWITCH_RAN: ${{ (github.event.schedule == '37 2 * * 0' || inputs.live-switch) && 'true' || 'false' }}
+          LIVE_SWITCH_RAN: ${{ (github.event.schedule == '37 2 * * 0' || inputs.live-switch || github.event_name == 'push') && 'true' || 'false' }}
           RUN_ID: ${{ github.run_id }}
           REF_NAME: ${{ github.ref_name }}
           SHA: ${{ github.sha }}
