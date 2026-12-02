@@ -68,6 +68,9 @@
   # vposture (#347, #351), last after muninn and drakkar: one new read-only unit and its
   # user. Rollback: delete this line.
   features.monitoring.vposture.enable = true;
+  # vleak (#367), last after muninn and drakkar: one new read-only unit (its own user, no
+  # privilege, Nice 19, idle I/O, MemoryMax 1G) and its account. Rollback: delete this line.
+  features.security.vleak.enable = true;
   features.nixos.graphics.amd.enable = true;
 
   # Anduril NixOS STIG V1R3, base-safe (68 controls). Mimir is the only host that
