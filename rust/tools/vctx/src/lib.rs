@@ -44,6 +44,8 @@ voltaic!(policy);
 voltaic!(audit);
 voltaic!(view);
 voltaic!(walk);
+voltaic!(lang);
+voltaic!(index);
 voltaic!(tools);
 voltaic!(mcp);
 voltaic!(app);
