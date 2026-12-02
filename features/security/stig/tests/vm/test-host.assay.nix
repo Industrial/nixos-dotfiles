@@ -1,4 +1,4 @@
-# Colocated suite: the VM specs for the 15 controls the test-host profile adds to base-safe.
+# Colocated suite: the VM specs for the 16 controls the test-host profile adds to base-safe.
 let
   assay = import ./../../../../../common/assay/default.nix;
   nixpkgsLib = (import <nixpkgs> {}).lib;
@@ -33,7 +33,7 @@ in
   assay.suite "stig-vm-test-host" {
     allSpecsWellFormed = assay.eq (builtins.concatLists (map harness.specProblems specs)) [];
     everyIdIsInTheManifest = assay.eq (builtins.all (id: builtins.elem id manifest.ids) ids) true;
-    specCount = assay.eq (builtins.length specs) 15;
+    specCount = assay.eq (builtins.length specs) 16;
 
     # Exactly the controls the profile adds: one spec each, none missing, none for a control
     # the profile does not carry. The two that live in the PAM stacks (V-268081, V-268170)

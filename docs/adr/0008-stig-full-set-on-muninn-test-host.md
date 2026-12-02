@@ -48,7 +48,7 @@ collector, a PKI and a mail address that the fleet does not have.
    | `V-268108`, `V-268109` | The fleet has no remote log collector |
    | `V-268124`, `V-268178` | No directory service, no PKI, no SSSD |
    | `V-268177`, `V-268179` | No PKCS#11 token is issued to the operator |
-   | `V-268153` | No mail transport to send AIDE reports through |
+   | `V-268153` | No mail transport to send AIDE reports through. Applied since #375 (2026-12-02), on vfim, with its alerts delivered to ntfy |
    | `V-268139` | usbguard needs a policy generated at the laptop; waits for the owner |
    | `V-268138` | The operator's password hash is not in Nix yet (#340, #341) |
    | `V-268158` | The 1 MB/s SSH limit would refuse the fleet's own store-path traffic |

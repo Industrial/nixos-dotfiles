@@ -47,18 +47,18 @@ in
     # Test names are the stig-V-<id> form the flake's checks and the moon task expect.
     namesAreStigPrefixed = assay.eq (builtins.all (id: builtins.match "V-[0-9]+" id != null) ids) true;
 
-    # Every control a fielded host configures has a VM test: base-safe's 68 (mimir) and the 15
+    # Every control a fielded host configures has a VM test: base-safe's 68 (mimir) and the 16
     # the test-host profile adds (muninn). That is the real exit criterion for runtime
     # verification, asserted rather than counted by hand. Two more (./pam.nix) are the PAM
-    # controls, tested for what they enforce. One of the 85, V-268132, is a control muninn
+    # controls, tested for what they enforce. One of the 86, V-268132, is a control muninn
     # excludes: its test is the evidence that nothing enforces it.
-    vmCoverageSoFar = assay.eq (builtins.length ids) 85;
+    vmCoverageSoFar = assay.eq (builtins.length ids) 86;
     totalControls = assay.eq manifest.count 103;
 
     coversEveryBaseSafeControl =
       assay.eq (builtins.filter (id: !builtins.elem id ids) (controlsOf (import ./../../profiles/base-safe.nix {}))) [];
 
-    # test-host imports base-safe and lists its own 16. Its own list is checked here and
+    # test-host imports base-safe and lists its own 17. Its own list is checked here and
     # base-safe's above, so the two together are everything muninn configures.
     coversEveryTestHostControl = let
       own = controlsOf (import ./../../profiles/test-host.nix {lib = nixpkgsLib;});
@@ -67,7 +67,7 @@ in
         count = builtins.length own;
         untested = builtins.filter (id: !builtins.elem id ids) own;
       } {
-        count = 16;
+        count = 17;
         untested = [];
       };
 
