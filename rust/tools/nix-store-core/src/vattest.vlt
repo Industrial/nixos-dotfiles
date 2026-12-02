@@ -249,9 +249,9 @@ check keys want text =
   if !(trusted keys (&r))
     return Err ("no trusted signature (#{signers (&r)})")
   checks = [mismatch "host" (&r.host) (Some (&want.host)), mismatch "commit" (&r.commit) (Some (&want.commit)), mismatch "toplevel" (&r.out) (Some (&want.out)), mismatch "closure" (&r.closure) (want.closure.as_ref ()), mismatch "tree" (&r.tree) (want.tree.as_ref ()), mismatch "flake.lock" (&r.lock) (want.lock.as_ref ())]
-  for c in checks
-    if c is Some why
-      return Err why
+  first = checks.into_iter () |> .flatten |> .next
+  if first is Some why
+    return Err why
   Ok r
 
 -- Golden tests.
