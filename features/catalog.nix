@@ -146,6 +146,7 @@
   ./media/vlc
 
   # monitoring
+  ./monitoring/alerting
   ./monitoring/grafana
   ./monitoring/homepage-dashboard
   ./monitoring/prometheus

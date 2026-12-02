@@ -39,6 +39,7 @@
   nfsServers = role "nfs-server";
   nfsClients = only fleet.nfsClients;
   relays = role "remote-desktop-relay";
+  alerting = only (filter (n: n != null) [fleet.alertingHost]);
 
   # Ports. Each is checked against the module that opens it in tailscale/policy.assay.nix.
   ports = {
@@ -49,6 +50,8 @@
     dashboards = "3000,4001,8083,9001"; # grafana, searx (homepage links it), homepage, prometheus
     relay = "21115-21119"; # RustDesk hbbs/hbbr; 21116 is TCP and UDP
     tearsheets = "8990"; # measured only: see `measured` below
+    alertmanager = toString fleet.alertmanagerPort; # features/monitoring/alerting
+    ntfy = toString fleet.ntfyPort; # features/monitoring/alerting
   };
 
   aliases = name: [name "${name}-v6"];
@@ -108,6 +111,18 @@
         from = operators;
         to = monitoring;
         port = ports.dashboards;
+      }
+      {
+        why = "alerts: monitoring hosts' Prometheus send to the alerting host's Alertmanager (#672)";
+        from = monitoring;
+        to = alerting;
+        port = ports.alertmanager;
+      }
+      {
+        why = "alerts: operator hosts read and subscribe to the alerting host's ntfy (#672)";
+        from = operators;
+        to = alerting;
+        port = ports.ntfy;
       }
       {
         why = "RustDesk: every host registers with and relays through the relay host";
