@@ -43,8 +43,13 @@ in
     neverDisablesRootSquash =
       assay.eq (lib.intersectLists allOptions ["no_root_squash" "no_all_squash" "insecure"]) [];
 
-    # rpcbind, nfsd, mountd: tailscale0 only.
-    tailscaleFirewall = assay.eq tailscalePorts [111 2049 20048];
+    # rpcbind, nfsd, mountd, statd, lockd: tailscale0 only.
+    tailscaleFirewall = assay.eq tailscalePorts [111 2049 20048 32765 32766];
+    tailscaleFirewallUdp = assay.eq cfg.networking.firewall.interfaces.tailscale0.allowedUDPPorts [32765 32766];
+    # Every NFS port pinned (#670): the allowlist names each one, no ephemeral range.
+    pinnedPorts = assay.eq [nfs.mountdPort nfs.statdPort nfs.lockdPort] [20048 32765 32766];
+    # The kernel never hands statd's or lockd's port to anything else.
+    pinnedBelowEphemeral = assay.eq (nfs.statdPort < 32768 && nfs.lockdPort < 32768) true;
     noGlobalTCPPorts = assay.eq cfg.networking.firewall.allowedTCPPorts nixos.baseline.networking.firewall.allowedTCPPorts;
     noGlobalUDPPorts = assay.eq cfg.networking.firewall.allowedUDPPorts nixos.baseline.networking.firewall.allowedUDPPorts;
     onlyTailscaleInterfaceOpened = assay.eq (builtins.attrNames cfg.networking.firewall.interfaces) ["tailscale0"];
