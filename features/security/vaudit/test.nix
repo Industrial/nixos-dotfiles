@@ -43,6 +43,10 @@ in
         ../../monitoring/alerting
       ];
       features.monitoring.textfile-collector.enable = true;
+      # No host key to decrypt ntfy's credentials with (#759): ntfy keeps open access here,
+      # so the test reads the topic without an account. The fleet's access control is
+      # features/monitoring/alerting's own suite.
+      features.monitoring.alerting.ntfyAuth.enable = false;
       networking.hostName = "mimir";
       services.timesyncd.enable = lib.mkForce true;
       services.prometheus.exporters.node = {
