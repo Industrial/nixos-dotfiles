@@ -25,6 +25,12 @@ features/ai/paperclip
 features/ai/cloudcli
 features/ai/openhands
 
+# --- Superseded by features/ai/llama-server + features/ai/pi (2026-12-03). -----------
+# linger: switch removed from hosts/drakkar/configuration.nix; on Linux it plans local
+# models for NVIDIA only. Still in features/catalog.nix, so `features.ai.linger.enable =
+# true;` on a host brings it back.
+features/ai/linger
+
 # --- Parked behind a commented-out import in profiles/communication.nix. -------------
 features/communication/fractal
 features/communication/teams
