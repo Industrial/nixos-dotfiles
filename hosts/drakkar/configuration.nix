@@ -32,6 +32,11 @@
   # run-it-yourself CLI.
   # features.ai.openhands.enable = true;
 
+  # Linger desktop (simplexai-labs/linger): local personal agent, the upstream Linux
+  # release in an FHS env. Drakkar only: it is the desktop with the GPU for its local
+  # models. Rollback: delete this line.
+  features.ai.linger.enable = true;
+
   # vdeploy (Voltaic) deploys drakkar: the `vdeploy` role in common/fleet.nix (GH-160); comin
   # is gone (GH-225). Rollback: `fleet deploy drakkar --legacy` (deploy-rs).
   features.nix.vdeploy.enable = true;
