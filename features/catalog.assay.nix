@@ -34,5 +34,5 @@ in
     # virtualisation.microvm-host is switched on by ai.agent-vm, which imports it (#353); a
     # selection-only evaluation does not see that. security.vfim is switched on the same way,
     # by the STIG control V-268153 that imports it (#375; muninn's test-host profile).
-    onlyCreativeParked = assay.eq (lib.filter (n: !builtins.elem n enabledSomewhere) names) ["ai.roam-code" "cli.nh" "cli.nix-output-monitor" "cli.nix-tree" "cli.nvd" "compartments.guest-kernel" "creative.gimp" "creative.obs-studio" "creative.openpencil" "security.vfim" "virtualisation.microvm-host"];
+    onlyCreativeParked = assay.eq (lib.filter (n: !builtins.elem n enabledSomewhere) names) ["ai.linger" "ai.roam-code" "cli.nh" "cli.nix-output-monitor" "cli.nix-tree" "cli.nvd" "compartments.guest-kernel" "creative.gimp" "creative.obs-studio" "creative.openpencil" "security.vfim" "virtualisation.microvm-host"];
   }

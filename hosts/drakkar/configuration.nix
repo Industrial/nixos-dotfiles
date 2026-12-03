@@ -32,10 +32,13 @@
   # run-it-yourself CLI.
   # features.ai.openhands.enable = true;
 
-  # Linger desktop (simplexai-labs/linger): local personal agent, the upstream Linux
-  # release in an FHS env. Drakkar only: it is the desktop with the GPU for its local
-  # models. Rollback: delete this line.
-  features.ai.linger.enable = true;
+  # Local LLM on the RX 6950 XT: llama.cpp's router (Vulkan) with Inkling 2 Mini as a user
+  # service on 127.0.0.1:9931, and Pi as the terminal agent for it (2026-12-03). Rollback:
+  # delete these two lines.
+  features.ai.llama-server.enable = true;
+  features.ai.pi.enable = true;
+  # Linger (features/ai/linger) is off in favour of the above: on Linux it plans models for
+  # NVIDIA only and ran nothing on this AMD GPU. Rollback: features.ai.linger.enable = true;
 
   # vdeploy (Voltaic) deploys drakkar: the `vdeploy` role in common/fleet.nix (GH-160); comin
   # is gone (GH-225). Rollback: `fleet deploy drakkar --legacy` (deploy-rs).

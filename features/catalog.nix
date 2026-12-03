@@ -23,7 +23,9 @@
   ./ai/agent-vm
   ./ai/claude-code
   ./ai/linger
+  ./ai/llama-server
   ./ai/paseo
+  ./ai/pi
   # Retired by vctx's code index (#661); off everywhere. The one way back: enable it
   # and revert the claude-setup take-over commit.
   ./ai/roam-code
