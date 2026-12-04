@@ -32,13 +32,11 @@
   # run-it-yourself CLI.
   # features.ai.openhands.enable = true;
 
-  # Local LLM on the RX 6950 XT: llama.cpp's router (Vulkan) with Inkling 2 Mini as a user
-  # service on 127.0.0.1:9931, and Pi as the terminal agent for it (2026-12-03). Rollback:
-  # delete these two lines.
-  features.ai.llama-server.enable = true;
-  features.ai.pi.enable = true;
-  # Linger (features/ai/linger) is off in favour of the above: on Linux it plans models for
-  # NVIDIA only and ran nothing on this AMD GPU. Rollback: features.ai.linger.enable = true;
+  # Local LLMs are off (owner, 2026-12-04). Tried and parked, each a one-line opt-in:
+  #   features.ai.llama-server.enable = true;  llama.cpp router (Vulkan) on 127.0.0.1:9931
+  #   features.ai.pi.enable = true;            Pi, the terminal agent for it
+  #   features.ai.linger.enable = true;        Linger (plans local models for NVIDIA only)
+  # The 8B DeepSeek R1 distills made unreliable tool calls in Pi; see those features.
 
   # vdeploy (Voltaic) deploys drakkar: the `vdeploy` role in common/fleet.nix (GH-160); comin
   # is gone (GH-225). Rollback: `fleet deploy drakkar --legacy` (deploy-rs).
