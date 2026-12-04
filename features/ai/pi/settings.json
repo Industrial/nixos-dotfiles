@@ -1,0 +1,5 @@
+{
+  "lastChangelogVersion": "1.6.0",
+  "defaultProvider": "llama.cpp",
+  "defaultModel": "inkling-2-mini"
+}
