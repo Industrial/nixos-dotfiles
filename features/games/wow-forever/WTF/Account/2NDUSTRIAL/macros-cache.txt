@@ -23,10 +23,10 @@ VER 3 0000000000000005 "Upkeep Buffs" "INV_MISC_QUESTIONMARK"
 /click idUpkeepBuffsButton
 END
 VER 3 0000000000000006 "Upkeep Health" "INV_MISC_QUESTIONMARK"
-#showtooltip [combat] item:3928; item:4607
-/use [combat] Superior Healing Potion; Delicious Cave Mold
+#showtooltip [combat] item:3928
+/use [combat] Superior Healing Potion
 END
 VER 3 0000000000000007 "Upkeep Mana" "INV_MISC_QUESTIONMARK"
-#showtooltip [combat] item:6149
-/use [combat] Greater Mana Potion
+#showtooltip [nocombat] item:1645
+/use [nocombat] Moonberry Juice
 END

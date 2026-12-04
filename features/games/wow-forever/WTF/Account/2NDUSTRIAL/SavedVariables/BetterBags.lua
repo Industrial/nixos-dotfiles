@@ -13,12 +13,18 @@ BetterBagsDB = {
 ["|cffa5a5ffRadiant Echoes|r"] = true,
 ["|cffa5a5ffA Greedy Emissary|r"] = true,
 ["|cffa5a5ffNoblegarden|r"] = true,
-["|cff1DDB7FRemix: Artifact|r"] = true,
+["|cff1dc7db20th Anniversary|r"] = true,
 ["|cffa5a5ffWinds of Mysterious Fortune|r"] = true,
 ["|cff1DDB7FRemix: Cache|r"] = true,
 ["|cffa5a5ffHallow's End|r"] = true,
-["|cff1dc7db20th Anniversary|r"] = true,
+["|cff1DDB7FRemix: Artifact|r"] = true,
 ["|cffa5a5ffDastardly Duos|r"] = true,
+},
+["global"] = {
+["changelog"] = {
+["autoOpen"] = false,
+["lastSeen"] = 1794767511,
+},
 },
 ["profileKeys"] = {
 ["Skelf Onyourshelf"] = "Default",
@@ -26,12 +32,6 @@ BetterBagsDB = {
 ["Banknspank Saladfingers"] = "Default",
 ["Derpnschmerp Gorkndork"] = "Default",
 ["Derpnschmerp Tanknspank"] = "Default",
-},
-["global"] = {
-["changelog"] = {
-["autoOpen"] = false,
-["lastSeen"] = 1794767511,
-},
 },
 ["profiles"] = {
 ["Default"] = {
@@ -44,8 +44,8 @@ BetterBagsDB = {
 ["name"] = "Bank",
 ["id"] = 1,
 ["kind"] = 1,
-["isDefault"] = true,
 ["order"] = 1,
+["isDefault"] = true,
 },
 },
 },
@@ -81,16 +81,6 @@ true,
 },
 ["name"] = "Teleporters",
 },
-["Hearthstones"] = {
-["enabled"] = {
-true,
-true,
-[0] = true,
-},
-["itemList"] = {
-},
-["name"] = "Hearthstones",
-},
 ["Low iLvl"] = {
 ["enabled"] = {
 true,
@@ -101,7 +91,18 @@ true,
 },
 ["name"] = "Low iLvl",
 },
+["Hearthstones"] = {
+["enabled"] = {
+true,
+true,
+[0] = true,
 },
+["itemList"] = {
+},
+["name"] = "Hearthstones",
+},
+},
+["showBagButton"] = false,
 ["searchRuleVersion"] = 2,
 ["showBankTabs"] = true,
 ["customCategoryFilters"] = {
@@ -120,35 +121,34 @@ true,
 ["groupCounter"] = {
 1,
 },
-["showBagButton"] = false,
 ["nextSectionSortSplit"] = true,
-["positions"] = {
-{
-["y"] = 10.71415710449219,
-["x"] = -378.3828125,
-["point"] = "CENTER",
-["scale"] = 1,
+["views"] = {
+4,
 },
-[0] = {
-["y"] = 95.0640869140625,
-["x"] = -609.5267944335938,
-["point"] = "CENTER",
-["scale"] = 1,
-},
-},
-["__bankDefaultTabsFixed"] = true,
-["firstTimeMenu"] = false,
 ["itemLevelColor"] = {
 ["maxItemLevelByCharacter"] = {
 ["Banknspank-"] = 43,
 ["Derpnschmerp-CAMWOW EU4 Realm 1 PvE"] = 50,
-["Derpnschmerp-"] = 51,
-["Banknspank-CAMWOW EU4 Realm 1 PvE"] = 55,
 ["Skelf-Classic Beta PvE 2"] = 10,
+["Banknspank-CAMWOW EU4 Realm 1 PvE"] = 55,
+["Derpnschmerp-"] = 51,
 },
 },
-["views"] = {
-4,
+["__bankDefaultTabsFixed"] = true,
+["firstTimeMenu"] = false,
+["positions"] = {
+{
+["y"] = -182.3948364257813,
+["x"] = -637.2177124023438,
+["point"] = "TOP",
+["scale"] = 1,
+},
+[0] = {
+["y"] = 103.9889144897461,
+["x"] = -666.7523193359375,
+["point"] = "BOTTOM",
+["scale"] = 1,
+},
 },
 ["__groupsScopedByKind"] = true,
 },
@@ -166,18 +166,18 @@ BetterBagsPerfDB = {
 ["nextId"] = 1,
 },
 ["settings"] = {
-["traceMaxCalls"] = 1000000,
-["traceCalls"] = true,
+["maxSessions"] = 10,
+["trackAllocations"] = false,
 ["excludedModules"] = "Debug, Localization",
 ["preset"] = "full",
-["maxSessions"] = 10,
+["traceMaxCalls"] = 1000000,
 ["maxDurationSec"] = 0,
-["trackAllocations"] = false,
-["calibrate"] = true,
+["traceCalls"] = true,
+["timelineFrames"] = 18000,
+["pauseGC"] = false,
 ["maxNodes"] = 5000,
 ["worstFrames"] = 10,
-["pauseGC"] = false,
-["timelineFrames"] = 18000,
+["calibrate"] = true,
 ["spikeThresholdMs"] = 16,
 ["traceArgs"] = true,
 },

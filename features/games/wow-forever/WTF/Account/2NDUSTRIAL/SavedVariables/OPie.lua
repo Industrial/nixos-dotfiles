@@ -2,10 +2,10 @@
 OPie_SavedData = {
 ["CharProfiles"] = {
 },
-["_OPieVersion"] = "8.10.4 (4.147)",
-["_StoreVersion"] = 122,
+["_OPieVersion"] = "8.10.5a (4.149)",
+["_StoreVersion"] = 148,
 ["_GameVersion"] = "1.60.1",
-["_StoreVersion2"] = 122,
+["_StoreVersion2"] = 148,
 ["GlobalStore"] = {
 ["news-lv"] = 810030,
 },
@@ -81,9 +81,9 @@ OPie_SavedData = {
 ["id"] = 20190,
 ["sliceToken"] = "ABueUoBZOrs",
 },
-["limit"] = "Derpnschmerp-Gorkndork",
-["save"] = true,
 ["name"] = "Hunter Aspects",
+["save"] = true,
+["limit"] = "Derpnschmerp-Gorkndork",
 },
 ["Hunter"] = {
 {
@@ -101,12 +101,9 @@ OPie_SavedData = {
 "terAspects",
 ["sliceToken"] = "ABueUoBZOrf",
 },
-["name"] = "Hunter",
-["save"] = true,
 ["limit"] = "Derpnschmerp-Gorkndork",
-},
-["OPieFlagStore"] = {
-["StoreVersion"] = 3,
+["save"] = true,
+["name"] = "Hunter",
 },
 ["PetControl"] = {
 {
@@ -119,9 +116,12 @@ OPie_SavedData = {
 "pet",
 ["sliceToken"] = "ABueUoBZOrw",
 },
-["name"] = "Pet Control",
-["save"] = true,
 ["limit"] = "Derpnschmerp-Gorkndork",
+["save"] = true,
+["name"] = "Pet Control",
+},
+["OPieFlagStore"] = {
+["StoreVersion"] = 3,
 },
 },
 },

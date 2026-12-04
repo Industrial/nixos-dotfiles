@@ -10,18 +10,12 @@ TomTomDB = {
 ["profiles"] = {
 ["Default"] = {
 ["arrow"] = {
-["setclosest"] = false,
 ["position"] = {
 "TOP",
 nil,
 "TOP",
 21.99252891540527,
 -1.69182562828064,
-},
-},
-["paste"] = {
-["button"] = {
-["showInCompartment"] = true,
 },
 },
 ["block"] = {
@@ -34,10 +28,18 @@ nil,
 -100,
 },
 },
+["paste"] = {
+["button"] = {
+["showInCompartment"] = true,
+},
+},
 },
 },
 }
 TomTomWaypointsM = {
+["global"] = {
+["pinFlagsLive"] = true,
+},
 ["profileKeys"] = {
 ["Skelf Onyourshelf"] = "Skelf Onyourshelf",
 ["Völundr Industrial"] = "Skelf Onyourshelf",
@@ -45,10 +47,38 @@ TomTomWaypointsM = {
 ["Derpnschmerp Gorkndork"] = "Derpnschmerp Gorkndork",
 ["Derpnschmerp Tanknspank"] = "Derpnschmerp Tanknspank",
 },
-["global"] = {
-["pinFlagsLive"] = true,
-},
 ["profiles"] = {
+["Derpnschmerp Tanknspank"] = {
+[1458] = {
+["1458:716000000:114000000:Ruins of Lordaeron"] = {
+1458,
+0.716,
+0.114,
+["arrivaldistance"] = 15,
+["crazy"] = true,
+["persistent"] = true,
+["desc"] = "Ruins of Lordaeron",
+["silent"] = true,
+["cleardistance"] = 10,
+["title"] = "Ruins of Lordaeron",
+["from"] = "?",
+["callbacks"] = {
+["distance"] = {
+},
+["minimap"] = {
+},
+["world"] = {
+},
+},
+["minimap"] = true,
+["world"] = true,
+},
+},
+},
+["Skelf Onyourshelf"] = {
+},
+["Banknspank Saladfingers"] = {
+},
 ["Derpnschmerp Gorkndork"] = {
 [1458] = {
 ["1458:716000000:114000000:Ruins of Lordaeron"] = {
@@ -96,39 +126,6 @@ TomTomWaypointsM = {
 ["cleardistance"] = 10,
 ["title"] = "Razorfen Downs",
 ["from"] = "?",
-["callbacks"] = {
-["distance"] = {
-[10] = nil --[[ skipped inline function ]],
-[15] = nil --[[ skipped inline function ]],
-},
-["world"] = {
-["onclick"] = nil --[[ skipped inline function ]],
-["tooltip_update"] = nil --[[ skipped inline function ]],
-["tooltip_show"] = nil --[[ skipped inline function ]],
-},
-["minimap"] = {
-["onclick"] = nil --[[ skipped inline function ]],
-["tooltip_update"] = nil --[[ skipped inline function ]],
-["tooltip_show"] = nil --[[ skipped inline function ]],
-},
-},
-["minimap"] = true,
-["world"] = true,
-},
-},
-[1446] = {
-["1446:338400000:495700000:Centipaar Swarmer"] = {
-1446,
-0.3384,
-0.4957,
-["arrivaldistance"] = 15,
-["crazy"] = true,
-["persistent"] = true,
-["desc"] = "Centipaar Swarmer",
-["silent"] = true,
-["cleardistance"] = 10,
-["title"] = "Centipaar Swarmer",
-["from"] = "Questie",
 ["callbacks"] = {
 ["distance"] = {
 [10] = nil --[[ skipped inline function ]],
@@ -212,37 +209,6 @@ TomTomWaypointsM = {
 ["minimap"] = true,
 ["world"] = true,
 },
-["1420:851000000:314000000:Scarlet Monastery - Cathedral"] = {
-1420,
-0.851,
-0.314,
-["arrivaldistance"] = 15,
-["crazy"] = true,
-["persistent"] = true,
-["desc"] = "Scarlet Monastery - Cathedral",
-["silent"] = true,
-["cleardistance"] = 10,
-["title"] = "Scarlet Monastery - Cathedral",
-["from"] = "?",
-["callbacks"] = {
-["distance"] = {
-[10] = nil --[[ skipped inline function ]],
-[15] = nil --[[ skipped inline function ]],
-},
-["world"] = {
-["onclick"] = nil --[[ skipped inline function ]],
-["tooltip_update"] = nil --[[ skipped inline function ]],
-["tooltip_show"] = nil --[[ skipped inline function ]],
-},
-["minimap"] = {
-["onclick"] = nil --[[ skipped inline function ]],
-["tooltip_update"] = nil --[[ skipped inline function ]],
-["tooltip_show"] = nil --[[ skipped inline function ]],
-},
-},
-["minimap"] = true,
-["world"] = true,
-},
 ["1420:851000000:314000000:Scarlet Monastery - Graveyard"] = {
 1420,
 0.851,
@@ -274,32 +240,32 @@ TomTomWaypointsM = {
 ["minimap"] = true,
 ["world"] = true,
 },
-},
-},
-["Skelf Onyourshelf"] = {
-},
-["Banknspank Saladfingers"] = {
-},
-["Derpnschmerp Tanknspank"] = {
-[1458] = {
-["1458:716000000:114000000:Ruins of Lordaeron"] = {
-1458,
-0.716,
-0.114,
+["1420:851000000:314000000:Scarlet Monastery - Cathedral"] = {
+1420,
+0.851,
+0.314,
 ["arrivaldistance"] = 15,
 ["crazy"] = true,
 ["persistent"] = true,
-["desc"] = "Ruins of Lordaeron",
+["desc"] = "Scarlet Monastery - Cathedral",
 ["silent"] = true,
 ["cleardistance"] = 10,
-["title"] = "Ruins of Lordaeron",
+["title"] = "Scarlet Monastery - Cathedral",
 ["from"] = "?",
 ["callbacks"] = {
 ["distance"] = {
+[10] = nil --[[ skipped inline function ]],
+[15] = nil --[[ skipped inline function ]],
 },
 ["world"] = {
+["onclick"] = nil --[[ skipped inline function ]],
+["tooltip_update"] = nil --[[ skipped inline function ]],
+["tooltip_show"] = nil --[[ skipped inline function ]],
 },
 ["minimap"] = {
+["onclick"] = nil --[[ skipped inline function ]],
+["tooltip_update"] = nil --[[ skipped inline function ]],
+["tooltip_show"] = nil --[[ skipped inline function ]],
 },
 },
 ["minimap"] = true,
