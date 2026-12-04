@@ -1,22 +1,31 @@
-# Local LLM on the GPU: llama.cpp's router server with Inkling 2 Mini, as a user service.
+# Local LLM on the GPU: llama.cpp's router server as a user service.
 #
 # Goal (owner, 2026-12-03): use the GPU fully, leave system RAM to the rest of the desktop.
 #
-#   - Every layer on the GPU (n-gpu-layers 999, fit off): a model that does not fit fails
-#     to load instead of quietly spilling layers into RAM.
-#   - RAM is capped by the unit (MemoryMax). The model's mmap'd pages are page cache inside
-#     that cgroup and are reclaimed under the cap; the prompt cache in RAM is limited to
-#     cache-ram MiB.
+#   - Every layer on the GPU (n-gpu-layers 999, fit off): llama.cpp puts no layer on the CPU.
+#   - It must also FIT next to the desktop, or amdgpu moves the overflow into system RAM
+#     (GTT) behind llama.cpp's back. Measured 2026-12-03: the desktop holds ~6 GB of the
+#     16 GB; Inkling 2 Mini (11.7 GB) at 64K context filled VRAM and pushed 7.3 GB into GTT,
+#     at 26 tok/s. So model + context cache + compute buffers must stay under ~10 GB.
+#   - load-mode dio: weights are read with direct I/O, not mmap'd, so they never sit in the
+#     page cache charged to this unit (it was ~5 GB with mmap). RAM is capped by the unit
+#     (MemoryMax), and the prompt cache in RAM is limited to cache-ram MiB.
 #   - Idle sleep: after sleep-idle-seconds without a request, the model and its KV cache
 #     leave VRAM (the GPU is free for games again); the next request reloads it.
 #
-# Router mode (no model on the command line) on 127.0.0.1:9931, the address Pi's built-in
-# llama.cpp provider uses by default. Models come from the preset INI below; the GGUF is a
-# fixed-output store path pinned to the Hugging Face revision and sha256 that SimplexAI's
-# Linger catalog validated (unsloth/Inkling-2-Mini-GGUF, UD-IQ3_XXS, 11.7 GB: an MoE sized
-# for 16 GB GPUs). Sampling is that catalog's recommendation for the model.
+# The model (owner's pick via llmfit, 2026-12-04): DeepSeek-R1-0528-Qwen3-8B "heretic"
+# (saidutta69/DeepSeek-R1-Qwen3-8B-heretic, MIT): the R1 distill of Qwen3-8B with refusals
+# removed by abliteration, standard `qwen3` architecture. Q5_K_M (5.9 GB) at 32K context
+# with an 8-bit KV cache (Qwen3-8B: 36 layers x 8 KV heads x 128 = ~73 KB/token at q8_0,
+# ~2.4 GB at 32K) is ~9 GB with buffers. The GGUF is a fixed-output store path pinned to
+# the Hugging Face revision and its LFS sha256. Sampling is DeepSeek's recommendation for
+# the R1 distills (temperature 0.6, top-p 0.95). Quantized V cache needs flash attention.
 #
-# The server needs llama.cpp with the `inkling2` architecture: ./package.nix.
+# Router mode (no model on the command line) on 127.0.0.1:9931, the address Pi's built-in
+# llama.cpp provider uses by default. Models come from the preset INI below.
+#
+# The engine is Unsloth's llama.cpp build (./package.nix), chosen for Inkling 2 Mini's
+# `inkling2` architecture; qwen3 needs nothing beyond upstream.
 #
 # A user service, not a system one: the GPU is the desktop user's (render node access via
 # the session), and nothing here needs root. Started at login (the router alone is small);
@@ -28,14 +37,14 @@
   llama = pkgs.callPackage ./package.nix {};
 
   port = 9931;
-  modelName = "inkling-2-mini";
+  modelName = "deepseek-r1-qwen3-8b-heretic";
 
   model = pkgs.fetchurl {
-    name = "Inkling-2-Mini-UD-IQ3_XXS.gguf";
-    url = "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/ae9327c5fbc7333116ba32eee78bb5d2bbefae4f/Inkling-2-Mini-UD-IQ3_XXS.gguf";
-    # Hugging Face x-linked-etag and Linger catalog sha256:
-    # bd7ef0865adf119b5183e45e741c629bafa649769b33b5ebf689bb4bcc4690d6 (11,663,309,504 bytes)
-    hash = "sha256-vX7whlrfEZtRg+RedBxim6+mSXabM7Xr9om7S8xGkNY=";
+    name = "DeepSeek-R1-Qwen3-8B-heretic-Q5_K_M.gguf";
+    url = "https://huggingface.co/saidutta69/DeepSeek-R1-Qwen3-8B-heretic/resolve/92b2f201e07c9dfdcf14cc8df41c9ec8f21044d9/DeepSeek-R1-Qwen3-8B-heretic-Q5_K_M.gguf";
+    # Hugging Face LFS sha256 at that revision:
+    # 12d62a8d06d536dd2117b6d2fc4bdbb7db327cb076822ae42918d7cad805180d (5,851,111,424 bytes)
+    hash = "sha256-EtYqjQbVNt0hF7bS/Evbt9syfLB2girkKRjXytgFGA0=";
   };
 
   presets = pkgs.writeText "llama-server-presets.ini" ''
@@ -44,18 +53,19 @@
     [*]
     n-gpu-layers = 999
     fit = off
-    flash-attn = auto
+    flash-attn = on
     jinja = true
     parallel = 1
     cache-ram = 2048
+    load-mode = dio
 
     [${modelName}]
     model = ${model}
-    c = 65536
-    temp = 1.0
-    top-p = 1.0
-    top-k = 0
-    min-p = 0.0
+    c = 32768
+    cache-type-k = q8_0
+    cache-type-v = q8_0
+    temp = 0.6
+    top-p = 0.95
   '';
 in {
   environment.systemPackages = [llama];
