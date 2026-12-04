@@ -8,8 +8,6 @@ ForeverDungeonJournalCharacterDB = {
 },
 ["trackerSlots"] = {
 },
-["arrowDone"] = {
-},
 ["lootFilter"] = {
 ["enabled"] = false,
 ["classOnly"] = false,
@@ -25,6 +23,13 @@ ForeverDungeonJournalCharacterDB = {
 },
 ["stats"] = {
 },
+},
+["arrowDone"] = {
+},
+["rpgOwner"] = {
+["class"] = "MAGE",
+["race"] = "Gnome",
+["faction"] = "Alliance",
 },
 ["arrowChains"] = {
 },

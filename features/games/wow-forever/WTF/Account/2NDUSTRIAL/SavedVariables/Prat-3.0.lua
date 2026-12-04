@@ -14,14 +14,14 @@ Prat3DB = {
 },
 ["profileKeys"] = {
 ["Banknspank Saladfingers"] = "Default",
-["Derpnschmerp Gorkndork"] = "Default",
 ["Derpnschmerp Tanknspank"] = "Default",
+["Derpnschmerp Gorkndork"] = "Default",
 },
 ["profiles"] = {
 ["Default"] = {
 ["modules"] = {
 ["EventNames"] = 3,
-["Alias"] = 2,
+["ChatLog"] = 2,
 ["Mentions"] = 2,
 ["PopupMessage"] = 2,
 ["AltNames"] = 2,
@@ -29,7 +29,7 @@ Prat3DB = {
 ["Paragraph"] = 2,
 ["KeyBindings"] = 2,
 ["LinkInfoIcons"] = 2,
-["ChatLog"] = 2,
+["Alias"] = 2,
 ["OriginalButtons"] = 2,
 },
 },

@@ -11,18 +11,18 @@ LeaSoundsDB = {
 ["MainPanelA"] = "CENTER",
 ["MainPanelY"] = 0,
 ["MainPanelW"] = 800,
-["SoundMusic"] = "On",
+["AutoPlayNext"] = "Off",
 ["MainPanelH"] = 616,
-["SoundUnplayable"] = "Off",
+["PlayInBackground"] = "On",
 ["MusicCatOff"] = {
 },
-["AutoPlayNext"] = "Off",
+["SoundMusic"] = "On",
 ["AddonLanguage"] = 1,
+["SoundSFX"] = "On",
+["ClickToPlay"] = "On",
 ["MutedSounds"] = {
 },
-["ClickToPlay"] = "On",
-["SoundSFX"] = "On",
 ["CollapsedHeadings"] = {
 },
-["PlayInBackground"] = "On",
+["SoundUnplayable"] = "Off",
 }

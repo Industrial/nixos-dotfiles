@@ -1,7 +1,7 @@
 
 BugGrabberDB = {
+["session"] = 396,
 ["lastSanitation"] = 3,
-["session"] = 383,
 ["errors"] = {
 {
 ["message"] = "...nterface/AddOns/idAutomation/src/lib/HookManager.lua:114: Usage: hooksecurefunc([table,] \"function\", hookfunc)",
@@ -29,8 +29,8 @@ BugGrabberDB = {
 },
 {
 ["message"] = "LUA_WARNING: Binding header IDAUTOMATION was attempted to be loaded more than once. Source: Interface/AddOns/idAutomation/Bindings.xml",
-["time"] = 1791890884,
 ["session"] = 5,
+["time"] = 1791890884,
 ["counter"] = 3,
 },
 {
@@ -67,20 +67,20 @@ BugGrabberDB = {
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/TradeSkillMaster/LibTSMSystem/Source/Operation/ShoppingOperation.lua:1 .../LibTSMSystem/Source/Operation/ShoppingOperation.lua:8: attempt to index local 'LibTSMSystem' (a nil value)",
-["time"] = 1792025866,
 ["session"] = 17,
+["time"] = 1792025866,
 ["counter"] = 1,
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/TradeSkillMaster/LibTSMSystem/Source/Operation/SniperOperation.lua:1 ...er/LibTSMSystem/Source/Operation/SniperOperation.lua:8: attempt to index local 'LibTSMSystem' (a nil value)",
-["time"] = 1792025866,
 ["session"] = 17,
+["time"] = 1792025866,
 ["counter"] = 1,
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/TradeSkillMaster/LibTSMSystem/Source/Operation/VendoringOperation.lua:1 ...LibTSMSystem/Source/Operation/VendoringOperation.lua:8: attempt to index local 'LibTSMSystem' (a nil value)",
-["time"] = 1792025866,
 ["session"] = 17,
+["time"] = 1792025866,
 ["counter"] = 1,
 },
 {
@@ -181,8 +181,8 @@ BugGrabberDB = {
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/idAutomation/idAutomation.xml:1 Interface/AddOns/idAutomation/idAutomation.xml(99:32): error: not well-formed (invalid token)",
-["time"] = 1794079211,
 ["session"] = 83,
+["time"] = 1794079211,
 ["counter"] = 1,
 },
 {
@@ -267,8 +267,8 @@ BugGrabberDB = {
 },
 {
 ["message"] = "LUA_WARNING: GetAuraDataByIndex(): Auras cannot be accessed when secret while tainted by 'ModernMapMarkers'\nLua Taint: ModernMapMarkers\n|cffffd200Stack:|r\n[C]: in function 'secureexecuterange'\n[Interface/AddOns/Blizzard_EditMode/Shared/EditModeManager.lua]:1054: in function <.../AddOns/Blizzard_EditMode/Shared/EditModeManager.lua:1050>\n[C]: in function 'pcall'\n[Interface/AddOns/Blizzard_EditMode/Shared/EditModeManager.lua]:1050: in function 'InvokeOnAnyEditModeSystemAnchorChanged'\n[Interface/AddOns/Blizzard_EditMode/Shared/EditModeManager.lua]:1036: in function 'UpdateLayoutInfo'\n[Interface/AddOns/Blizzard_EditMode/Shared/EditModeManager.lua]:206: in function <.../AddOns/Blizzard_EditMode/Shared/EditModeManager.lua:192>\n",
-["session"] = 110,
 ["time"] = 1794157366,
+["session"] = 110,
 ["counter"] = 1,
 },
 {
@@ -313,14 +313,14 @@ BugGrabberDB = {
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/WoWPro/WoWPro_Trade.lua:1 Interface/AddOns/WoWPro/WoWPro_Trade.lua:359: attempt to index local 'spellInfo' (a nil value)",
-["session"] = 112,
 ["time"] = 1794160223,
+["session"] = 112,
 ["counter"] = 1,
 },
 {
 ["message"] = "LUA_WARNING: ...zzard_EditMode/Mainline/EditModeManagerOverrides.lua:89: attempt to perform arithmetic on a nil value\n|cffffd200Stack:|r\n[C]: in function 'secureexecuterange'\n[Interface/AddOns/Blizzard_EditMode/Shared/EditModeManager.lua]:95: in function 'ShowSystemSelections' with args (self=EditModeManagerFrame <EditModeManager.xml:4>)\n[Interface/AddOns/Blizzard_EditMode/Shared/EditModeManager.lua]:103: in function 'EnterEditMode' with args (self=EditModeManagerFrame <EditModeManager.xml:4>)\n[Interface/AddOns/Blizzard_EditMode/Shared/EditModeManager.lua]:130: in function <.../AddOns/Blizzard_EditMode/Shared/EditModeManager.lua:128> with args (self=EditModeManagerFrame <EditModeManager.xml:4>)\n[C]: in function 'Show'\n[Interface/AddOns/Blizzard_UIParentPanelManager/Shared/UIParentPanelManager.lua]:498: in function 'SetUIPanel' with args (self=Frame <UIParentPanelManager.lua:152>, key=\"center\", frame=EditModeManagerFrame <EditModeManager.xml:4>, skipSetPoint=nil)\n[Interface/AddOns/Blizzard_UIParentPanelManager/Shared/UIParentPanelManager.lua]:294: in function 'ShowUIPanel' with args (self=Frame <UIParentPanelManager.lua:152>, frame=EditModeManagerFrame <EditModeManager.xml:4>, force=nil, contextKey=nil)\n[Interface/AddOns/Blizzard_UIParentPanelManager/Shared/UIParentPanelManager.lua]:129: in function <...UIParentPanelManager/Shared/UIParentPanelManager.lua:124> with args (self=Frame <UIParentPanelManager.lua:152>, attribute=\"panel-show\")\n[C]: in function 'SetAttribute'\n[Interface/AddOns/Blizzard_UIParentPanelManager/Shared/UIParentPanelManager.lua]:900: in function 'ShowUIPanel' with args (frame=EditModeManagerFrame <EditModeManager.xml:4>, force=nil, contextKey=nil)\n[Interface/AddOns/Blizzard_EditMode/Shared/EditModeManager.lua]:171: in function <.../AddOns/Blizzard_EditMode/Shared/EditModeManager.lua:171>\n[tail call]: ?\n[C]: in function 'securecallfunction'\n[Interface/AddOns/Blizzard_Menu/Menu.lua]:934: in function 'Pick' with args (self=<table>, menuInputContext=2, menuInputButtonName=\"LeftButton\")\n[Interface/AddOns/Blizzard_Menu/MenuTemplates.lua]:137: in function <Interface/AddOns/Blizzard_Menu/MenuTemplates.lua:131> with args (button=Button <Menu.lua:1150>, buttonName=\"LeftButton\")\n",
-["session"] = 112,
 ["time"] = 1794160610,
+["session"] = 112,
 ["counter"] = 2,
 },
 {
@@ -381,50 +381,50 @@ BugGrabberDB = {
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/Questie/Libs/AceConfig-3.0/AceConfig-3.0.xml:7 Error loading Interface/AddOns/Questie/Libs/AceConfig-3.0/AceConfig-3.0.lua",
-["time"] = 1794162092,
 ["session"] = 115,
+["time"] = 1794162092,
 ["counter"] = 1,
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/Questie/embeds.xml:21 Couldn't open Interface/AddOns/Questie/Libs/AceComm-3.0/AceComm-3.0.xml",
-["time"] = 1794162092,
 ["session"] = 115,
+["time"] = 1794162092,
 ["counter"] = 1,
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/Questie/embeds.xml:23 Couldn't open Interface/AddOns/Questie/Libs/LibSharedMedia-3.0/lib.xml",
-["time"] = 1794162092,
 ["session"] = 115,
+["time"] = 1794162092,
 ["counter"] = 1,
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/Questie/embeds.xml:24 Couldn't open Interface/AddOns/Questie/Libs/AceGUI-3.0-SharedMediaWidgets/widget.xml",
-["time"] = 1794162092,
 ["session"] = 115,
+["time"] = 1794162092,
 ["counter"] = 1,
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/Questie/embeds.xml:26 Error loading Interface/AddOns/Questie/Libs/LibDataBroker-1.1/LibDataBroker-1.1.lua",
-["time"] = 1794162092,
 ["session"] = 115,
+["time"] = 1794162092,
 ["counter"] = 1,
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/Questie/embeds.xml:27 Error loading Interface/AddOns/Questie/Libs/LibDBIcon-1.0/LibDBIcon-1.0.lua",
-["time"] = 1794162092,
 ["session"] = 115,
+["time"] = 1794162092,
 ["counter"] = 1,
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/Questie/embeds.xml:29 Error loading Interface/AddOns/Questie/Libs/Krowi_WorldMapButtons/Krowi_WorldMapButtons.lua",
-["time"] = 1794162092,
 ["session"] = 115,
+["time"] = 1794162092,
 ["counter"] = 1,
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/Questie/embeds.xml:32 Couldn't open Interface/AddOns/Questie/Libs/LibUIDropDownMenu/LibUIDropDownMenu.xml",
-["time"] = 1794162092,
 ["session"] = 115,
+["time"] = 1794162092,
 ["counter"] = 1,
 },
 {
@@ -509,8 +509,8 @@ BugGrabberDB = {
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/TradeSkillMaster/LibTSMTypes/Source/Settings/Classes/Types.lua:1 ...Master/LibTSMTypes/Source/Settings/Classes/Types.lua:8: attempt to index local 'LibTSMTypes' (a nil value)",
-["time"] = 1794359669,
 ["session"] = 149,
+["time"] = 1794359669,
 ["counter"] = 6,
 },
 {
@@ -643,8 +643,8 @@ BugGrabberDB = {
 },
 {
 ["message"] = "LUA_WARNING: Binding header AUXFOREVER was attempted to be loaded more than once. Source: Interface/AddOns/auxForever/Bindings.xml",
-["time"] = 1794897180,
 ["session"] = 222,
+["time"] = 1794897180,
 ["counter"] = 10,
 },
 {
@@ -1017,68 +1017,68 @@ BugGrabberDB = {
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/TradeSkillMaster/LibTSMTypes/Source/Settings/Classes/Migration.lua:1 ...er/LibTSMTypes/Source/Settings/Classes/Migration.lua:8: attempt to index local 'LibTSMTypes' (a nil value)",
-["session"] = 294,
 ["time"] = 1795406960,
+["session"] = 294,
 ["counter"] = 9,
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/TradeSkillMaster/LibTSMTypes/Source/Settings/Classes/Schema.lua:1 ...aster/LibTSMTypes/Source/Settings/Classes/Schema.lua:8: attempt to index local 'LibTSMTypes' (a nil value)",
-["session"] = 294,
 ["time"] = 1795406960,
+["session"] = 294,
 ["counter"] = 9,
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/TradeSkillMaster/LibTSMTypes/Source/Settings/Classes/View.lua:1 ...lMaster/LibTSMTypes/Source/Settings/Classes/View.lua:8: attempt to index local 'LibTSMTypes' (a nil value)",
-["session"] = 294,
 ["time"] = 1795406960,
+["session"] = 294,
 ["counter"] = 9,
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/TradeSkillMaster/LibTSMTypes/Source/Settings/Classes/DB.lua:1 ...illMaster/LibTSMTypes/Source/Settings/Classes/DB.lua:8: attempt to index local 'LibTSMTypes' (a nil value)",
-["session"] = 294,
 ["time"] = 1795406960,
+["session"] = 294,
 ["counter"] = 10,
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/TradeSkillMaster/LibTSMTypes/Source/Settings/Settings.lua:1 ...SkillMaster/LibTSMTypes/Source/Settings/Settings.lua:8: attempt to index local 'LibTSMTypes' (a nil value)",
-["session"] = 294,
 ["time"] = 1795406960,
+["session"] = 294,
 ["counter"] = 10,
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/TradeSkillMaster/LibTSMSystem/Source/Core.lua:1 ...AddOns/TradeSkillMaster/LibTSMSystem/Source/Core.lua:8: attempt to call a nil value",
-["session"] = 294,
 ["time"] = 1795406960,
+["session"] = 294,
 ["counter"] = 10,
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/TradeSkillMaster/LibTSMSystem/Source/Operation/Classes/Util.lua:1 ...aster/LibTSMSystem/Source/Operation/Classes/Util.lua:8: attempt to index local 'LibTSMSystem' (a nil value)",
-["session"] = 294,
 ["time"] = 1795406960,
+["session"] = 294,
 ["counter"] = 10,
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/TradeSkillMaster/LibTSMSystem/Source/Operation/AuctioningOperation.lua:1 ...ibTSMSystem/Source/Operation/AuctioningOperation.lua:8: attempt to index local 'LibTSMSystem' (a nil value)",
-["session"] = 294,
 ["time"] = 1795406960,
+["session"] = 294,
 ["counter"] = 10,
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/TradeSkillMaster/LibTSMSystem/Source/Operation/CraftingOperation.lua:1 .../LibTSMSystem/Source/Operation/CraftingOperation.lua:8: attempt to index local 'LibTSMSystem' (a nil value)",
-["session"] = 294,
 ["time"] = 1795406960,
+["session"] = 294,
 ["counter"] = 10,
 },
 {
 ["message"] = "LUA_WARNING: Interface/AddOns/TradeSkillMaster/LibTSMSystem/Source/Operation/MailingOperation.lua:1 ...r/LibTSMSystem/Source/Operation/MailingOperation.lua:8: attempt to index local 'LibTSMSystem' (a nil value)",
-["session"] = 294,
 ["time"] = 1795406960,
+["session"] = 294,
 ["counter"] = 4,
 },
 {
 ["message"] = "LUA_WARNING: GetAuraDataByIndex(): Auras cannot be accessed when secret while tainted by 'Questie'\nLua Taint: Questie\n|cffffd200Stack:|r\n[C]: in function 'secureexecuterange'\n[Interface/AddOns/Blizzard_EditMode/Shared/EditModeManager.lua]:1054: in function <.../AddOns/Blizzard_EditMode/Shared/EditModeManager.lua:1050>\n[C]: in function 'pcall'\n[Interface/AddOns/Blizzard_EditMode/Shared/EditModeManager.lua]:1050: in function 'InvokeOnAnyEditModeSystemAnchorChanged'\n[Interface/AddOns/Blizzard_EditMode/Shared/EditModeManager.lua]:1036: in function 'UpdateLayoutInfo'\n[Interface/AddOns/Blizzard_EditMode/Shared/EditModeManager.lua]:206: in function <.../AddOns/Blizzard_EditMode/Shared/EditModeManager.lua:192>\n",
-["time"] = 1795443297,
 ["session"] = 313,
+["time"] = 1795443297,
 ["counter"] = 2,
 },
 {
@@ -1210,12 +1210,28 @@ BugGrabberDB = {
 ["counter"] = 1,
 },
 {
+["message"] = "[ADDON_ACTION_FORBIDDEN] AddOn 'QuestieTrace' tried to call the protected function 'IsUserOAuthed()'.",
+["time"] = 1796293365,
+["locals"] = "self=<table>\nevent=\"ADDON_ACTION_FORBIDDEN\"\naddonName=\"QuestieTrace\"\naddonFunc=\"IsUserOAuthed()\"\nname=\"QuestieTrace\"\nbadAddons=<table>{\n QuestieTrace=true\n}\nL=<table>{\n NO_DISPLAY_2=\"|cffffff00The standard display is called BugSack, and can probably be found on the same site where you found !BugGrabber.|r\"\n ERROR_DETECTED=\"%s |cffffff00captured, click the link for more information.|r\"\n BUGGRABBER_STOPPED=\"|cffffff00There are too many errors in your UI. As a result, your game experience may be degraded. Disable or update the failing addons if you don't want to see this message again.|r\"\n USAGE=\"|cffffff00Usage: /buggrabber <1-%d>.|r\"\n STOP_NAG=\"|cffffff00!BugGrabber will not nag about missing a display addon again until next patch.|r\"\n NO_DISPLAY_STOP=\"|cffffff00If you don't want to be reminded about this again, run /stopnag.|r\"\n NO_DISPLAY_1=\"|cffffff00You seem to be running !BugGrabber with no display addon to go along with it. Although a slash command is provided for accessing error reports, a display can help you manage these errors in a more convenient way.|r\"\n ERROR_UNABLE=\"|cffffff00!BugGrabber is unable to retrieve errors from other players by itself. Please install BugSack or a similar display addon that might give you this functionality.|r\"\n ADDON_CALL_PROTECTED=\"[%s] AddOn '%s' tried to call the protected function '%s'.\"\n}\n",
+["stack"] = "[Interface/AddOns/!BugGrabber/BugGrabber.lua]:554: in function '?'\n[Interface/AddOns/!BugGrabber/BugGrabber.lua]:538: in function <Interface/AddOns/!BugGrabber/BugGrabber.lua:538>\n[C]: in function 'IsUserOAuthed'\n[Interface/AddOns/Blizzard_SettingsDefinitions_Frame/Social.lua]:295: in function <...AddOns/Blizzard_SettingsDefinitions_Frame/Social.lua:294>\n[tail call]: ?\n[Interface/AddOns/Blizzard_Settings_Shared/Blizzard_SettingControls.lua]:978: in function 'Init'\n[Interface/AddOns/Blizzard_SharedXML/Shared/Scroll/ScrollUtil.lua]:1699: in function <...dOns/Blizzard_SharedXML/Shared/Scroll/ScrollUtil.lua:1697>\n[C]: ?\n[Interface/AddOns/Blizzard_Settings_Shared/Blizzard_SettingsList.lua]:59: in function 'initializer'\n[Interface/AddOns/Blizzard_SharedXML/Shared/Scroll/ScrollBoxListView.lua]:400: in function 'InvokeInitializer'\n[Interface/AddOns/Blizzard_SharedXML/Shared/Scroll/ScrollBoxListView.lua]:418: in function <...izzard_SharedXML/Shared/Scroll/ScrollBoxListView.lua:417>\n[C]: in function 'secureexecuterange'\n...[Interface/AddOns/Blizzard_SharedXMLBase/CallbackRegistry.lua]:213: in function 'TriggerEvent'\n[Interface/AddOns/Blizzard_SharedXML/Shared/Scroll/ScrollBoxListView.lua]:350: in function 'SignalDataChangeEvent'\n[Interface/AddOns/Blizzard_SharedXML/Shared/Scroll/ScrollBoxListView.lua]:320: in function 'SetDataProvider'\n[Interface/AddOns/Blizzard_SharedXML/Shared/Scroll/ScrollBox.lua]:709: in function <...ddOns/Blizzard_SharedXML/Shared/Scroll/ScrollBox.lua:703>\n[C]: ?\n[Interface/AddOns/Blizzard_Settings_Shared/Blizzard_SettingsList.lua]:148: in function 'Display'\n[Interface/AddOns/Blizzard_Settings_Shared/Blizzard_SettingsPanel.lua]:945: in function 'DisplayLayout'\n[Interface/AddOns/Blizzard_Settings_Shared/Blizzard_SettingsPanel.lua]:732: in function <.../Blizzard_Settings_Shared/Blizzard_SettingsPanel.lua:686>\n[tail call]: ?\n[C]: ?\n",
+["session"] = 386,
+["counter"] = 1,
+},
+{
+["message"] = "[ADDON_ACTION_BLOCKED] AddOn 'idLevelUpGuild' tried to call the protected function 'UNKNOWN()'.",
+["time"] = 1796306851,
+["locals"] = "self=<table>\nevent=\"ADDON_ACTION_BLOCKED\"\naddonName=\"idLevelUpGuild\"\naddonFunc=\"UNKNOWN()\"\nname=\"idLevelUpGuild\"\nbadAddons=<table>{\n idLevelUpGuild=true\n}\nL=<table>{\n NO_DISPLAY_2=\"|cffffff00The standard display is called BugSack, and can probably be found on the same site where you found !BugGrabber.|r\"\n ERROR_DETECTED=\"%s |cffffff00captured, click the link for more information.|r\"\n BUGGRABBER_STOPPED=\"|cffffff00There are too many errors in your UI. As a result, your game experience may be degraded. Disable or update the failing addons if you don't want to see this message again.|r\"\n USAGE=\"|cffffff00Usage: /buggrabber <1-%d>.|r\"\n STOP_NAG=\"|cffffff00!BugGrabber will not nag about missing a display addon again until next patch.|r\"\n NO_DISPLAY_STOP=\"|cffffff00If you don't want to be reminded about this again, run /stopnag.|r\"\n NO_DISPLAY_1=\"|cffffff00You seem to be running !BugGrabber with no display addon to go along with it. Although a slash command is provided for accessing error reports, a display can help you manage these errors in a more convenient way.|r\"\n ERROR_UNABLE=\"|cffffff00!BugGrabber is unable to retrieve errors from other players by itself. Please install BugSack or a similar display addon that might give you this functionality.|r\"\n ADDON_CALL_PROTECTED=\"[%s] AddOn '%s' tried to call the protected function '%s'.\"\n}\n",
+["stack"] = "[Interface/AddOns/!BugGrabber/BugGrabber.lua]:554: in function '?'\n[Interface/AddOns/!BugGrabber/BugGrabber.lua]:538: in function <Interface/AddOns/!BugGrabber/BugGrabber.lua:538>\n[C]: ?\n[C]: ?\n[C]: in function 'SendChatMessage'\n[Interface/AddOns/Blizzard_DeprecatedChatInfo/Deprecated_ChatInfo.lua]:9: in function <.../Blizzard_DeprecatedChatInfo/Deprecated_ChatInfo.lua:8>\n[C]: in function 'SendChatMessage'\n[Interface/AddOns/idLevelUpGuild/idLevelUpGuild.lua]:1: in function <Interface/AddOns/idLevelUpGuild/idLevelUpGuild.lua:1>\n",
+["session"] = 389,
+["counter"] = 1,
+},
+{
 ["message"] = "bad argument #2 to '?' (Usage: C_Timer.After(seconds, callback))",
-["time"] = 1796037235,
+["time"] = 1796306851,
 ["locals"] = "",
 ["stack"] = "[Interface/AddOns/idLevelUpShot/idLevelUpShot.lua]:1: in function <Interface/AddOns/idLevelUpShot/idLevelUpShot.lua:1>\n",
-["session"] = 382,
-["counter"] = 13,
+["session"] = 389,
+["counter"] = 14,
 },
 },
 }

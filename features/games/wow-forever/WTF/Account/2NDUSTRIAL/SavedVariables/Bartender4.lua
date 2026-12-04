@@ -99,31 +99,31 @@ Bartender4DB = {
 ["Skelf Onyourshelf"] = {
 ["actionbars"] = {
 {
-["skin"] = {
-["Zoom"] = true,
-},
-["version"] = 3,
 ["position"] = {
 ["y"] = 94,
 ["x"] = -279.5,
 ["point"] = "BOTTOM",
 },
-["rows"] = 2,
+["version"] = 3,
+["skin"] = {
+["Zoom"] = true,
+},
 ["padding"] = 1,
+["rows"] = 2,
 ["WoW10Layout"] = true,
 ["states"] = {
 ["stance"] = {
 ["DRUID"] = {
-["moonkin"] = 9,
 ["bear"] = 4,
+["moonkin"] = 9,
 },
 },
 },
 },
 {
 ["enabled"] = false,
-["version"] = 3,
 ["WoW10Layout"] = true,
+["version"] = 3,
 ["position"] = {
 ["y"] = -223.9999237060547,
 ["x"] = -284.5003662109375,
@@ -131,19 +131,19 @@ Bartender4DB = {
 },
 },
 {
+["skin"] = {
+["Zoom"] = true,
+},
 ["version"] = 3,
-["flyoutDirection"] = "LEFT",
 ["position"] = {
 ["y"] = 186,
 ["x"] = -4,
 ["point"] = "BOTTOM",
 },
-["rows"] = 2,
 ["padding"] = 1,
+["rows"] = 2,
 ["WoW10Layout"] = true,
-["skin"] = {
-["Zoom"] = true,
-},
+["flyoutDirection"] = "LEFT",
 },
 {
 ["enabled"] = false,
@@ -162,34 +162,34 @@ Bartender4DB = {
 ["skin"] = {
 ["Zoom"] = true,
 },
+["rows"] = 2,
+["padding"] = 1,
+["WoW10Layout"] = true,
 ["position"] = {
 ["y"] = 94,
 ["x"] = -4,
 ["point"] = "BOTTOM",
 },
-["padding"] = 1,
-["WoW10Layout"] = true,
-["rows"] = 2,
 },
 {
-["skin"] = {
-["Zoom"] = true,
-},
-["version"] = 3,
 ["position"] = {
 ["y"] = 186,
 ["x"] = -279.5,
 ["point"] = "BOTTOM",
 },
-["rows"] = 2,
+["version"] = 3,
+["skin"] = {
+["Zoom"] = true,
+},
 ["padding"] = 1,
+["rows"] = 2,
 ["WoW10Layout"] = true,
 ["states"] = {
 ["enabled"] = true,
 ["stance"] = {
 ["DRUID"] = {
-["moonkin"] = 15,
 ["prowl"] = 14,
+["moonkin"] = 15,
 ["cat"] = 13,
 ["bear"] = 10,
 },
@@ -311,8 +311,8 @@ Bartender4DB = {
 ["enabled"] = true,
 ["stance"] = {
 ["DRUID"] = {
-["prowl"] = 14,
 ["moonkin"] = 15,
+["prowl"] = 14,
 ["cat"] = 13,
 ["bear"] = 10,
 },
@@ -345,9 +345,9 @@ Bartender4DB = {
 ["Derpnschmerp Gorkndork"] = {
 ["actionbars"] = {
 {
-["version"] = 3,
-["padding"] = 1.9,
 ["WoW10Layout"] = true,
+["padding"] = 1.9,
+["version"] = 3,
 ["position"] = {
 ["y"] = 51,
 ["x"] = -595.5,
@@ -356,8 +356,8 @@ Bartender4DB = {
 },
 {
 ["enabled"] = false,
-["version"] = 3,
 ["WoW10Layout"] = true,
+["version"] = 3,
 ["position"] = {
 ["y"] = -223.9999237060547,
 ["x"] = -284.5003662109375,
@@ -387,8 +387,8 @@ Bartender4DB = {
 ["version"] = 3,
 },
 {
-["version"] = 3,
 ["WoW10Layout"] = true,
+["version"] = 3,
 ["position"] = {
 ["y"] = 118,
 ["x"] = 4,
@@ -396,8 +396,8 @@ Bartender4DB = {
 },
 },
 {
-["version"] = 3,
 ["WoW10Layout"] = true,
+["version"] = 3,
 ["position"] = {
 ["y"] = 118,
 ["x"] = -570,
@@ -430,9 +430,9 @@ Bartender4DB = {
 ["Banknspank Saladfingers"] = {
 ["actionbars"] = {
 {
-["version"] = 3,
-["padding"] = 1.9,
 ["WoW10Layout"] = true,
+["padding"] = 1.9,
+["version"] = 3,
 ["position"] = {
 ["y"] = 51,
 ["x"] = -595.5,
@@ -441,8 +441,8 @@ Bartender4DB = {
 },
 {
 ["enabled"] = false,
-["version"] = 3,
 ["WoW10Layout"] = true,
+["version"] = 3,
 ["position"] = {
 ["y"] = -223.9999237060547,
 ["x"] = -284.5003662109375,
@@ -472,8 +472,8 @@ Bartender4DB = {
 ["version"] = 3,
 },
 {
-["version"] = 3,
 ["WoW10Layout"] = true,
+["version"] = 3,
 ["position"] = {
 ["y"] = 118,
 ["x"] = 4,
@@ -481,8 +481,8 @@ Bartender4DB = {
 },
 },
 {
-["version"] = 3,
 ["WoW10Layout"] = true,
+["version"] = 3,
 ["position"] = {
 ["y"] = 118,
 ["x"] = -570,
@@ -515,9 +515,9 @@ Bartender4DB = {
 ["Derpnschmerp Tanknspank"] = {
 ["actionbars"] = {
 {
-["version"] = 3,
-["padding"] = 1.9,
 ["WoW10Layout"] = true,
+["padding"] = 1.9,
+["version"] = 3,
 ["position"] = {
 ["y"] = 51,
 ["x"] = -595.5,
@@ -526,8 +526,8 @@ Bartender4DB = {
 },
 {
 ["enabled"] = false,
-["version"] = 3,
 ["WoW10Layout"] = true,
+["version"] = 3,
 ["position"] = {
 ["y"] = -223.9999237060547,
 ["x"] = -284.5003662109375,
@@ -557,8 +557,8 @@ Bartender4DB = {
 ["version"] = 3,
 },
 {
-["version"] = 3,
 ["WoW10Layout"] = true,
+["version"] = 3,
 ["position"] = {
 ["y"] = 118,
 ["x"] = 4,
@@ -566,8 +566,8 @@ Bartender4DB = {
 },
 },
 {
-["version"] = 3,
 ["WoW10Layout"] = true,
+["version"] = 3,
 ["position"] = {
 ["y"] = 118,
 ["x"] = -570,
@@ -747,13 +747,13 @@ Bartender4DB = {
 ["BlizzardArt"] = {
 ["profiles"] = {
 ["Skelf Onyourshelf"] = {
-["artLayout"] = "MODERNARTCLASSIC",
-["version"] = 3,
 ["position"] = {
 ["y"] = 57,
 ["x"] = -600,
 ["point"] = "BOTTOM",
 },
+["version"] = 3,
+["artLayout"] = "MODERNARTCLASSIC",
 },
 ["Default"] = {
 ["artLayout"] = "MODERNARTCLASSIC",
@@ -766,33 +766,33 @@ Bartender4DB = {
 },
 ["Derpnschmerp Gorkndork"] = {
 ["enabled"] = true,
+["artLayout"] = "MODERNARTCLASSIC",
+["version"] = 3,
 ["position"] = {
 ["y"] = 57,
 ["x"] = -600,
 ["point"] = "BOTTOM",
 },
-["version"] = 3,
-["artLayout"] = "MODERNARTCLASSIC",
 },
 ["Banknspank Saladfingers"] = {
 ["enabled"] = true,
-["artLayout"] = "MODERNARTCLASSIC",
-["version"] = 3,
 ["position"] = {
 ["y"] = 57,
 ["x"] = -600,
 ["point"] = "BOTTOM",
 },
+["version"] = 3,
+["artLayout"] = "MODERNARTCLASSIC",
 },
 ["Derpnschmerp Tanknspank"] = {
 ["enabled"] = true,
-["artLayout"] = "MODERNARTCLASSIC",
-["version"] = 3,
 ["position"] = {
 ["y"] = 57,
 ["x"] = -600,
 ["point"] = "BOTTOM",
 },
+["version"] = 3,
+["artLayout"] = "MODERNARTCLASSIC",
 },
 },
 },
@@ -845,26 +845,26 @@ Bartender4DB = {
 ["PetBar"] = {
 ["profiles"] = {
 ["Skelf Onyourshelf"] = {
-["skin"] = {
-["Zoom"] = true,
-},
-["version"] = 3,
 ["position"] = {
 ["y"] = 217,
 ["x"] = -163,
 ["point"] = "BOTTOM",
+},
+["version"] = 3,
+["skin"] = {
+["Zoom"] = true,
 },
 },
 ["Default"] = {
 ["skin"] = {
 ["Zoom"] = true,
 },
-["version"] = 3,
 ["position"] = {
 ["y"] = 217,
 ["x"] = -163,
 ["point"] = "BOTTOM",
 },
+["version"] = 3,
 },
 ["Derpnschmerp Gorkndork"] = {
 ["version"] = 3,
@@ -948,8 +948,8 @@ Bartender4DB = {
 ["Skelf Onyourshelf"] = {
 ["focuscastmodifier"] = false,
 ["blizzardVehicle"] = true,
-["buttonlock"] = false,
 ["outofrange"] = "hotkey",
+["buttonlock"] = false,
 },
 ["Default"] = {
 ["blizzardVehicle"] = true,

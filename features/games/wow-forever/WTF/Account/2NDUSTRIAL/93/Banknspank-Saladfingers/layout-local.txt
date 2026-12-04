@@ -17,6 +17,6 @@ Frame: BetterBagsBagBackpack
 FrameLevel: 500
 Anchor: TOP
 X: -359
-Y: -118
+Y: -96
 W: 300
-H: 191
+H: 213
