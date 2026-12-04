@@ -31,5 +31,5 @@ in
 
     # The local model by default: the provider and the preset name in features/ai/llama-server.
     defaultsToTheLocalRouter = assay.eq committed.defaultProvider "llama.cpp";
-    defaultsToInkling = assay.eq committed.defaultModel "inkling-2-mini";
+    defaultsToTheServedModel = assay.eq committed.defaultModel "deepseek-r1-qwen3-8b-heretic";
   }
