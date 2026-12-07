@@ -1390,11 +1390,11 @@
     "vwebbrowser-easylist": {
       "flake": false,
       "locked": {
-        "lastModified": 1796211960,
-        "narHash": "sha256-6pS/UrmWQkqfeBIZrDk9angtVWP5jSfDCKgADVWJPTg=",
+        "lastModified": 1796652538,
+        "narHash": "sha256-pTVrUVyyI3Sw4ZtgMxRJGliUrcjjEsJPgH99aAbEBHI=",
         "owner": "easylist",
         "repo": "easylist",
-        "rev": "6d2fc671e3c7566501aaba1b92bb92d2e6ed16bd",
+        "rev": "e586bd20c96f8ee80d158e26d7c73a32824b1c07",
         "type": "github"
       },
       "original": {
