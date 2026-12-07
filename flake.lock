@@ -1374,11 +1374,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796021517,
-        "narHash": "sha256-/w4hZ668hSwJCvML0W8s+LwzDzFgSkpOeE6cywFwmPo=",
+        "lastModified": 1796651616,
+        "narHash": "sha256-IVPxX/X2IsGBMgKd1J3jLpDhoR6J1b1nvutv7jTi6/w=",
         "owner": "Industrial",
         "repo": "voltaic",
-        "rev": "4c328b69e4f46f94f5fb20ac3fdfada8f4d432d9",
+        "rev": "25df1b3bc31492c3a4b229777aac03754823f9e3",
         "type": "github"
       },
       "original": {
