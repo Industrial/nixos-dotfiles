@@ -9,7 +9,9 @@
 import crate::daemon::daemon
 import crate::policy::{Line, ProcessInfo, Reading}
 import crate::ports::{DaemonEnv, DaemonError, Journal, Kill, KillError, Killer, Log, Memory, MemoryProbe, Owner, ProcessTable, Processes, env}
-import id_effect::{Effect, Exit, HNil, Layer, Never, fail, succeed, suspend, sync}
+#[cfg(test)]
+import id_effect::Exit
+import id_effect::{Effect, HNil, Layer, Never, fail, succeed, suspend, sync}
 import id_effect_cli::{RunMainConfig, run_main}
 import std::os::unix::fs::MetadataExt
 import std::process::ExitCode

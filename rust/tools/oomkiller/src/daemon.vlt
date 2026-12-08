@@ -8,6 +8,18 @@ import crate::ports::{DaemonEnv, DaemonError, Kill, Log, Memory, Owner, Processe
 import id_effect::{Effect, Need, Schedule, fail, need, succeed}
 import std::time::Duration
 
+-- `do` over Effect: one class and one instance, which `candidates`, `tick`,
+-- `step` and `fail_loudly` use. The chains over `Need<..>` bind a different
+-- type than the Effect they return, so they stay `.flat_map`.
+class Monad m
+  pure : a -> m<a>
+  bind : m<a> -> (a -> m<b>) -> m<b>
+
+#[voltaic::lowering(closure, static)]
+instance Monad (Effect e r)
+  pure a = succeed a
+  bind m f = m.flat_map f
+
 -- Seconds between memory checks. A check only refreshes memory totals (one
 -- read of /proc/meminfo); the process table is walked only past the threshold.
 -- At 5 seconds a parallel link or a large backtest could take a 61 GiB host
@@ -44,20 +56,20 @@ candidates : u32 -> Reading -> Effect<Tick, DaemonError, DaemonEnv>
 candidates uid r =
   table : Need<Processes> = need ()
   listed = table.flat_map (\t -> t.inner.snapshot ().widen ().any_env ())
-  listed.flat_map (move \ps -> act r (pick_victim ps uid))
+  do
+    ps <- listed
+    act r (pick_victim ps uid)
 
-decide : Reading -> Effect<Tick, DaemonError, DaemonEnv>
-decide r =
+-- One check. It fails only when the reading is unusable, which ends the daemon.
+export tick : Effect<Tick, DaemonError, DaemonEnv>
+tick = do
+  r <- reading ()
   | threshold_exceeded r.used r.total is Err e = fail $ DaemonError::MemoryUnreadable e
   | threshold_exceeded r.used r.total is Ok exceeded =
     | exceeded =
       reap r
     | _ =
       succeed Tick::Idle
-
--- One check. It fails only when the reading is unusable, which ends the daemon.
-export tick : Effect<Tick, DaemonError, DaemonEnv>
-tick = (reading ()).flat_map decide
 
 write : Vec<Line> -> Effect<(), DaemonError, DaemonEnv>
 write lines =
@@ -66,7 +78,10 @@ write lines =
 
 -- One check, journalled.
 export step : Effect<Tick, DaemonError, DaemonEnv>
-step = (tick ()).flat_map (\t -> (write $ journal $ &t).map (move \_ -> t))
+step = do
+  t <- tick ()
+  write $ journal $ &t
+  pure t
 
 -- `step`, repeated on `schedule` until a check fails.
 export run_on : given <Out: Send + 'static> Schedule<Out, Tick> -> Effect<Out, DaemonError, DaemonEnv>
@@ -76,7 +91,9 @@ run_on schedule = Effect::repeat crate::daemon::step schedule
 fail_loudly : DaemonError -> Effect<u64, DaemonError, DaemonEnv>
 fail_loudly e =
   line = Line::Warn $ e.to_string ()
-  (write $ [line].to_vec ()).flat_map (move \_ -> fail e)
+  do
+    write $ [line].to_vec ()
+    fail e
 
 -- The daemon: a check every INTERVAL_SECS, forever, until one fails.
 export daemon : Effect<u64, DaemonError, DaemonEnv>
