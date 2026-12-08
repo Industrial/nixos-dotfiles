@@ -933,27 +933,27 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
 name = "voltaic-ast"
-version = "0.3.0"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b664c5589f6065a05a32ef7d8627c0466ecc5ecb3d2cc0cd9a5371fe08c82f0"
+checksum = "c98344b55d5c21a804857e5a474cc166237698f4f19b3569ea144dac9c70b44e"
 dependencies = [
  "voltaic-lexer",
 ]
 
 [[package]]
 name = "voltaic-diag"
-version = "0.3.0"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a2d2bb581169096d769d035616885f63372d88e08fb58de7c3aea1211662137"
+checksum = "2fdf574035a25487ed17d1e3e441733b75d32b5360d7c8d923025605153868d1"
 dependencies = [
  "miette",
 ]
 
 [[package]]
 name = "voltaic-driver"
-version = "0.3.0"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2b47f2f8d329bfd8f39962169c4c3f4748eb784560aa8f1d8e1ed46ceb83329"
+checksum = "51412de8962eb16e363ddbdcedc30c1ffbb2aebcdc89c8161ce1dce73ffcb274"
 dependencies = [
  "blake3",
  "voltaic-ast",
@@ -966,9 +966,9 @@ dependencies = [
 
 [[package]]
 name = "voltaic-emit"
-version = "0.3.0"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a00d1a0ab7a519c00f0fe48db8c5e9ae2a24b171c1fab8f9e2422292c06c00f2"
+checksum = "3fa9907bb7cdc2fb131f487003559eed87cb28b6850113ac58f883509e1074bd"
 dependencies = [
  "voltaic-ast",
  "voltaic-diag",
@@ -976,9 +976,9 @@ dependencies = [
 
 [[package]]
 name = "voltaic-lattice"
-version = "0.3.0"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1531e65c784609b7516f3cc71663b7ee79a1c2575d5e4335d6faccee7aac9a6a"
+checksum = "c21c3cd694a2fde09c23b450098dcb083b8ae1a88e01da3f05222059a7b92cdd"
 dependencies = [
  "voltaic-ast",
  "voltaic-diag",
@@ -986,18 +986,18 @@ dependencies = [
 
 [[package]]
 name = "voltaic-lexer"
-version = "0.3.0"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c798741a5d3916d1dfa730b5ad5eb1358fc56d447f5f9162dc33cd13053d17c1"
+checksum = "39cde794ead47ccc91786b13d8de3f53ca6ad69cafeeab5b358d21695babeafd"
 dependencies = [
  "voltaic-diag",
 ]
 
 [[package]]
 name = "voltaic-parser"
-version = "0.3.0"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8836fc7c7aadc6406733a19d417f219e8533fdce6320729de4da33f4d5c377c1"
+checksum = "fed4309f856220b93e99e0d92d73b6628c21d8280d572c92206077392f1b0adc"
 dependencies = [
  "voltaic-ast",
  "voltaic-diag",

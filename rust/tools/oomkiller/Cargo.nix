@@ -3172,9 +3172,9 @@
       };
       "voltaic-ast" = rec {
         crateName = "voltaic-ast";
-        version = "0.3.0";
+        version = "2.0.0";
         edition = "2024";
-        sha256 = "1w42ikh1ydx5v46crlmkxk2yqrh4giidixrflc2ml1pni5alqriv";
+        sha256 = "0kmlf2faqk8lx9lkb6ziyjc7c8v6q564fnkyhl2ah8awbnsl90y9";
         libName = "voltaic_ast";
         dependencies = [
           {
@@ -3185,9 +3185,9 @@
       };
       "voltaic-diag" = rec {
         crateName = "voltaic-diag";
-        version = "0.3.0";
+        version = "2.0.0";
         edition = "2024";
-        sha256 = "0dr1cq8i5sisgkg5iyq8ivc74cznhml62dfhd7brd40nh6sjnbca";
+        sha256 = "1lb870ahamh24gcwimv0acmx6x9vfd0y9qyi2znqfm526m05gprg";
         libName = "voltaic_diag";
         dependencies = [
           {
@@ -3199,9 +3199,9 @@
       };
       "voltaic-driver" = rec {
         crateName = "voltaic-driver";
-        version = "0.3.0";
+        version = "2.0.0";
         edition = "2024";
-        sha256 = "0a9kp374dvg1v3qsh2jnhjvqwx7lqg26j8cn767zv6rjilppzd62";
+        sha256 = "0x5jzhzygp713hbci2fwpjpb5yqz1k1yvp6v7lv6xc9fjvl2shai";
         libName = "voltaic_driver";
         dependencies = [
           {
@@ -3236,9 +3236,9 @@
       };
       "voltaic-emit" = rec {
         crateName = "voltaic-emit";
-        version = "0.3.0";
+        version = "2.0.0";
         edition = "2024";
-        sha256 = "1wh0dk0948j2wbwviyn1f6qj8amfx72vi3g41w7w06d5nw51l3d0";
+        sha256 = "1gbl22g510zqb2n160c5nqlcp1zdkrah6w283w9zphndnxxr1a9z";
         libName = "voltaic_emit";
         dependencies = [
           {
@@ -3253,9 +3253,9 @@
       };
       "voltaic-lattice" = rec {
         crateName = "voltaic-lattice";
-        version = "0.3.0";
+        version = "2.0.0";
         edition = "2024";
-        sha256 = "0slsmixfxk7ssqsl6pjxaz1a2ygfnxiidirwdx8vf2a6g1ffcc8m";
+        sha256 = "1p9cp6kmj8120lzxl0cfm3hqlfq8rf6hjl5l4fff1zd2jkb3q762";
         libName = "voltaic_lattice";
         dependencies = [
           {
@@ -3270,9 +3270,9 @@
       };
       "voltaic-lexer" = rec {
         crateName = "voltaic-lexer";
-        version = "0.3.0";
+        version = "2.0.0";
         edition = "2024";
-        sha256 = "1h8p7l2i7k9kvii92pvz8inwb3rmn5gavd9hlzgx25irbld79667";
+        sha256 = "1zgamddnj8cd6mdspvmgkkb6mjjk7zgdh4vbg28wqz6lxaafgk9r";
         libName = "voltaic_lexer";
         dependencies = [
           {
@@ -3283,9 +3283,9 @@
       };
       "voltaic-parser" = rec {
         crateName = "voltaic-parser";
-        version = "0.3.0";
+        version = "2.0.0";
         edition = "2024";
-        sha256 = "1hbpqgaz8cyswjfp4833rvyk71cy45zl37d16dkl1imdg9ygqdl8";
+        sha256 = "1p0a3cpkjxv04292qmqd53c23332nrrjvng0k4zbj832hngk1m7y";
         libName = "voltaic_parser";
         dependencies = [
           {
