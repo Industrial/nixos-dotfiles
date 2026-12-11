@@ -429,6 +429,9 @@
       # wrong passwords lock the account at the console and through GDM's PAM service, and the
       # operator gets back in over SSH with a key and releases it (GH-349).
       // {stig-test-host-logon = import ./features/security/stig/tests/test-host-logon.nix {inherit pkgs inputs;};}
+      # mimir's user manager waits for /data (nofail), a failed /data still lets the operator
+      # in, and switching the drop-in in or out leaves the running manager alone.
+      // {mimir-user-manager-after-data = import ./hosts/mimir/user-manager-test.nix {inherit pkgs inputs;};}
       # features/nix/vverify's VM test: a corrupted store path is reported.
       // {vverify-vm = import ./features/nix/vverify/test.nix {inherit pkgs;};}
       # features/security/vfim (#375): STIG V-268153 on vfim under base-safe, switched in and
