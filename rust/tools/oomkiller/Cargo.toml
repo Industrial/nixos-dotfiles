@@ -22,8 +22,8 @@ id_effect_cli = { version = "=0.13.0", default-features = false }
 # Pinned exactly: the compiler decides what this daemon kills, and 0.2.0 has
 # silent miscompiles that 0.2.1 fixes. Bump deliberately, re-running the tests.
 [build-dependencies]
-voltaic-driver = "=0.3.0"
-voltaic-diag = "=0.3.0"
+voltaic-driver = "=2.0.0"
+voltaic-diag = "=2.0.0"
 
 [lib]
 name = "oomkiller"

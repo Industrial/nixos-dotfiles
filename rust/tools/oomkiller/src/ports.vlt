@@ -3,9 +3,9 @@
 -- identity in the environment. `live.vlt` holds the real implementations;
 -- the tests in `daemon.vlt` provide fakes through the same traits.
 
-import std::sync::Arc
-import id_effect::{Effect, Never, HCons, HNil, caps}
 import crate::policy::{Line, ProcessInfo, Reading}
+import id_effect::{Effect, HCons, HNil, Never, caps}
+import std::sync::Arc
 
 -- The daemon's one failure boundary. Both variants have the same caller
 -- response, which is to stop with exit 1; they stay apart because they tell
@@ -21,9 +21,9 @@ export data DaemonError
 
 instance std::fmt::Display DaemonError
   fmt : &self -> &mut std::fmt::Formatter<'_> -> std::fmt::Result
-  fmt self f = case self of
-    DaemonError::MemoryUnreadable reason -> write! \-> f \-> "Failed to read memory: #{reason}"
-    DaemonError::OwnerUnknown reason -> write! \-> f \-> "Failed to get current process metadata: #{reason}"
+  fmt self f =
+    | self is DaemonError::MemoryUnreadable reason = write! \-> f \-> "Failed to read memory: #{reason}"
+    | self is DaemonError::OwnerUnknown reason = write! \-> f \-> "Failed to get current process metadata: #{reason}"
 
 -- Used and total memory. Reading is infallible; whether a reading is usable
 -- is `policy.vlt`'s decision.
@@ -38,7 +38,9 @@ export class ProcessTable
 -- Why a kill failed: kill(1)'s stderr, or why it could not run. A failed kill
 -- is reported and the daemon carries on, so this is the whole error.
 #[derive(Clone, Debug, PartialEq, Eq)]
-export newtype KillError = KillError { export reason String }
+export newtype KillError = KillError {
+  export reason String,
+}
 
 -- SIGKILL one pid.
 export class Killer
@@ -49,24 +51,33 @@ export class Journal
   write : &self -> Vec<Line> -> Effect<(), Never>
 
 #[derive(Clone)]
-export newtype Memory = Memory { export inner Arc<dyn MemoryProbe + Send + Sync> }
+export newtype Memory = Memory {
+  export inner Arc<dyn MemoryProbe + Send + Sync>,
+}
 
 #[derive(Clone)]
-export newtype Processes = Processes { export inner Arc<dyn ProcessTable + Send + Sync> }
+export newtype Processes = Processes {
+  export inner Arc<dyn ProcessTable + Send + Sync>,
+}
 
 #[derive(Clone)]
-export newtype Kill = Kill { export inner Arc<dyn Killer + Send + Sync> }
+export newtype Kill = Kill {
+  export inner Arc<dyn Killer + Send + Sync>,
+}
 
 #[derive(Clone)]
-export newtype Log = Log { export inner Arc<dyn Journal + Send + Sync> }
+export newtype Log = Log {
+  export inner Arc<dyn Journal + Send + Sync>,
+}
 
 -- Whose processes may die: the uid the daemon runs as. A plain value, read
 -- once when the environment is built.
 #[derive(Clone, Copy, Debug)]
-export newtype Owner = Owner { export uid u32 }
+export newtype Owner = Owner {
+  export uid u32,
+}
 
 export type DaemonEnv = caps!(Memory, Processes, Kill, Log, Owner)
 
 export env : Memory -> Processes -> Kill -> Log -> Owner -> DaemonEnv
-env memory processes kill log owner =
-  HCons (Arc::new memory) (HCons (Arc::new processes) (HCons (Arc::new kill) (HCons (Arc::new log) (HCons (Arc::new owner) HNil))))
+env memory processes kill log owner = HCons (Arc::new memory) (HCons (Arc::new processes) (HCons (Arc::new kill) (HCons (Arc::new log) (HCons (Arc::new owner) HNil))))
