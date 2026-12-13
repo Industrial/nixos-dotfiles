@@ -57,6 +57,8 @@ rust """
           | Action::Reload
           | Action::Back
           | Action::Forward
+          | Action::BackMenu
+          | Action::ForwardMenu
           | Action::Home
           | Action::History
           | Action::Bookmark

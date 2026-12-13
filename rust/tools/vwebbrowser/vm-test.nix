@@ -1166,6 +1166,43 @@ in
           client.screenshot("mouse-forward")
           close_and_wait("HOME-OK")
 
+      def toolbar_click(x: int, button: int) -> None:
+          client.succeed(as_alice(
+              "sh -c 'eval $(xdotool getactivewindow getwindowgeometry --shell);"
+              f" xdotool mousemove --window $WINDOW {x} 22 click {button}'"
+          ))
+
+      with subtest("history menu: a right-click on Back lists B and A, newest first; picking A goes there and Forward is on; Shift+Alt+Left / Right open the menus (#711)"):
+          # A = home.html, B = back.html, C = middle.html, in one tab. Back
+          # is the toolbar's first button (the sidebar is 260 px), Forward
+          # the next one.
+          page("home.html", "HOME-OK")
+          for hm_path, hm_title in [("back.html", "BACK-READY"), ("middle.html", "MIDDLE-READY")]:
+              key("ctrl+l")
+              client.succeed(as_alice(f"xdotool type --delay 20 'https://${host}/{hm_path}'"))
+              key("Return")
+              wait_title(hm_title, timeout=60)
+          toolbar_click(282, 3)
+          client.sleep(1)
+          client.screenshot("history-menu-back")
+          # The second entry is A only when the menu lists B, then A.
+          key("Down")
+          key("Return")
+          wait_title("HOME-OK")
+          toolbar_click(320, 1)
+          wait_title("BACK-READY")
+          key("shift+alt+Left")
+          client.sleep(1)
+          client.screenshot("history-menu-key")
+          key("Return")
+          wait_title("HOME-OK")
+          key("shift+alt+Right")
+          client.sleep(1)
+          key("Down")
+          key("Return")
+          wait_title("MIDDLE-READY")
+          close_and_wait("MIDDLE-READY")
+
       with subtest("acceleration never: a page that starts a view transition keeps its web process, and is alive 20 s on (#566)"):
           # The VM runs hardware_acceleration = never. viewtransition.html
           # checks for document.startViewTransition first, as YouTube does,

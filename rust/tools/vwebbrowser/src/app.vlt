@@ -448,6 +448,15 @@ test "load events drive the loading and progress flags; a crash shows, and Reloa
   assert! \-> r.sent.contains (&(UiCmd::SetProgress t (Some 0.4)))
   assert! \-> r.sent.contains (&(UiCmd::Reload t))
 
+test "a history menu pick steps the tab's machine and sends GoToHistory; a step of 0 sends nothing"
+  t = tab 1
+  r = ran (scenario (.to_vec ([UiEvent::LoadStarted t (s "https://c.example/"), UiEvent::LoadFinished t, UiEvent::HistoryStep { tab = t, steps = -2 }, UiEvent::HistoryStep { tab = t, steps = 0 }, UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert! \-> r.sent.contains (&(UiCmd::GoToHistory t (-2)))
+  assert! \-> !r.sent.contains (&(UiCmd::GoToHistory t 0))
+  seen = renders (&r) |> .iter |> .map flags |> .collect : Vec<(bool, Option<f64>, bool)>
+  assert_eq! \-> seen.last () \-> Some (&(true, Some 0.0, false))
+
 test "illegal navigation events and events for closed tabs are dropped; the consumer goes on"
   t = tab 1
   r = ran (scenario (.to_vec ([UiEvent::LoadFinished t, UiEvent::LoadCommitted t, UiEvent::CloseRequested (tab 99), UiEvent::Progress (tab 42) 10, UiEvent::TitleChanged t (s "Still here"), UiEvent::WindowClosed])))
