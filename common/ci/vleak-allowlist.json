@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "entries": [
+    {
+      "rule": "*",
+      "path": "^[^/]+/source-(?:registry|git)-[0-9]+/",
+      "reason": "Crates vendored for a Rust build (cargo vendor directories): crates.io and git sources as published, with their test vectors. Public upstream code, not ours.",
+      "expires": "2027-06-01"
+    },
+    {
+      "rule": "*",
+      "path": "^(?:[a-z0-9]{32}-)?source/(?:cmd/generate/config/rules/|testdata/|detect/[^/]*_test\\.go$|config/config_test\\.go$)",
+      "reason": "gitleaks' own source (the rules vleak reads come from it): every rule's example secrets and its test data.",
+      "expires": "2027-06-01"
+    },
+    {
+      "rule": "*",
+      "path": "^(?:[a-z0-9]{32}-)?(?:source|nixos(?:-[0-9][0-9a-z.]*)?|nixpkgs|devenv-nixpkgs-patched)/(?:nixos|pkgs|maintainers|lib|doc)/",
+      "reason": "nixpkgs' source (flake inputs, channels): NixOS test snakeoil keys, package tests and documentation examples. Public.",
+      "expires": "2027-06-01"
+    },
+    {
+      "rule": "private-key|jwt|jwt-base64|curl-auth-user|curl-auth-header|pkcs12-file|ssh-private-key-file|age-secret-key|env-file|square-access-token|gcp-api-key|aws-access-token|discord-client-id|mattermost-access-token|azure-ad-client-secret|huggingface-.*|slack-.*|grafana-.*|facebook-.*|sidekiq-.*|stripe-access-token|heroku-api-key.*|sumologic-.*|okta-access-token|vault-.*",
+      "path": "(?:^|/)(?:tests?|testdata|test-assets|test_data|testcases|test-data|fixtures|examples?|spec|installed-tests|testing|__tests__)/",
+      "reason": "Test fixtures and examples in upstream packages: test keys, sample tokens, example curl commands. Never our own credential kinds (GitHub, Anthropic, Tailscale, the Claude login, gh, sops, .git), which no fixture entry covers.",
+      "expires": "2027-06-01"
+    },
+    {
+      "rule": "*",
+      "path": "^vleak-(?:planted|allowed-fixture|expired-fixture)(?:\\.drv)?(?:/|$)",
+      "reason": "The fake credentials vleak's own VM test plants (features/security/vleak/test.nix).",
+      "expires": "2027-06-01"
+    },
+    {
+      "rule": "private-key|jwt|jwt-base64|pkcs12-file|square-access-token|aws-access-token",
+      "path": "^[a-z0-9_-]+-[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][^/]*)?/(?:src/|benches/|examples/|aws-lc/|README\\.md$)",
+      "reason": "Unpacked crates (crates.io sources fetched for a build: pem, rsa, pkcs1/8, ed25519, schannel, sqlx, rcgen, rustls-pemfile, aws-lc-sys): doc-test and test-vector keys. Public.",
+      "expires": "2027-06-01"
+    },
+    {
+      "rule": "private-key|jwt|pkcs12-file|curl-auth-user|curl-auth-header|gcp-api-key|grafana-service-account-token|square-access-token|ssh-private-key-file",
+      "path": "^(?:erlang-[^/]*/lib/erlang/lib/|ruby-[^/]*/lib/ruby/gems/|go-[^/]*/share/go/src/|openssl-[^/]*-doc/|[^/]*/share/mime/packages/|cmake-[^/]*/share/cmake-[^/]*/Templates/|grafana-[^/]*/share/grafana/public/|[^/]*/share/vscode/extensions/|vscodium-[^/]*/lib/vscode/resources/|claude-desktop-[^/]*/lib/claude-desktop/resources/|omniroute-[^/]*/lib/omniroute/dist/|zfs-user-[^/]*/etc/zfs/zed\\.d/|[^/]*-go-modules/|apache-httpd-[^/]*/|privkey\\.snakeoil(?:\\.drv)?$)",
+      "reason": "Upstream packages as nixpkgs builds them: language runtimes' and libraries' bundled test certificates (Erlang, Ruby gems, Go), OpenSSL's docs, MIME magic for key files, CMake templates, Grafana's and editors' bundled assets, Electron apps' public Google API client keys, ZFS's example curl lines, vendored Go modules, nixpkgs' snakeoil key. Public; none ours.",
+      "expires": "2027-06-01"
+    },
+    {
+      "rule": "jwt",
+      "path": "^source/(?:crates/emerald-rt/src/jwt\\.rs|crates/emerald-cli/tests/|examples/jwt_proof\\.em|history/[^/]*-plan-114-jwt\\.md)$",
+      "reason": "Industrial/emerald's JWT verifier: forged and tampered test tokens signed with test keys (checked with the token redacted, 2026-12-02).",
+      "expires": "2027-06-01"
+    },
+    {
+      "rule": "private-key|jwt|pkcs12-file|curl-auth-user|curl-auth-header|discord-client-id|discord-client-secret|mattermost-access-token|sidekiq-secret",
+      "path": "(?:^|/)(?:docs?|website|samples|\\.agents|\\.cursor)/|(?:^|/)README\\.md$|\\.mdc?$",
+      "reason": "Documentation in upstream sources: example curl commands, sample bot ids and tokens, Windows sample signing keys, README examples.",
+      "expires": "2027-06-01"
+    },
+    {
+      "rule": "private-key|jwt|curl-auth-header",
+      "path": "^[^/]+-vendor/[a-z0-9_-]+-[0-9]+\\.[0-9]+\\.[0-9]+[^/]*/",
+      "reason": "Crates vendored in the flat cargo vendor layout (lean-ctx's): crates.io sources, doc-test keys and benches. Public.",
+      "expires": "2027-06-01"
+    },
+    {
+      "rule": "private-key|pkcs12-file|curl-auth-user|curl-auth-header|env-file|aws-amazon-bedrock-api-key-long-lived",
+      "path": "^(?:source/src/Signing/TestCertificate/|source/contrib/pgcrypto/(?:expected|sql)/|source/cmd/zed/zed\\.d/|source/internal/repository/test\\.private$|source/pytest_httpbin/certs/|source/agent/redact\\.py$|source/(?:haskell/)?\\.env$|ipa-priv-key\\.pem$|openssl-streams-cert\\.patch$|pnpm-[^/]*/libexec/pnpm/|homepage-dashboard-[^/]*/share/homepage/\\.next/|object_store-[^/]*/src/|rust-docs-[^/]*/share/doc/rust/html/|vscode-extension-ms-toolsai-jupyter-[^/]*/)",
+      "reason": "Upstream package files, each checked by path on 2026-12-02: VeraCrypt's code-signing test certificates, PostgreSQL's pgcrypto test vectors, ZFS's zed example, a Go project's test key, pytest-httpbin's test server key, hermes-agent's redaction tests, nix-vscode-extensions' committed .env, libcamera's published IPA signing key and a nixpkgs Haskell patch (nixpkgs files), the JS package manager's and homepage's bundles, object_store's doc comment, the Rust docs search index, the Jupyter extension's .env. Public.",
+      "expires": "2027-06-01"
+    },
+    {
+      "rule": "private-key",
+      "path": "^vwebbrowser-test-certs/(?:ca|site|untrusted)\\.key$",
+      "reason": "vwebbrowser's VM-test CA and site keys (rust/tools/vwebbrowser/vm-common.nix), generated for the test; nothing trusts them.",
+      "expires": "2027-06-01"
+    }
+  ]
+}

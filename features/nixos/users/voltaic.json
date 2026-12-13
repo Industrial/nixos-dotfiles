@@ -82,6 +82,18 @@
         }
       }
     },
+    "vleak": {
+      "groups": {
+        "vleak": {}
+      },
+      "users": {
+        "vleak": {
+          "description": "vleak, scans the Nix store for credentials",
+          "group": "vleak",
+          "isSystemUser": true
+        }
+      }
+    },
     "vposture": {
       "groups": {
         "vposture": {}

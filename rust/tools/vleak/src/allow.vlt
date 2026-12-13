@@ -1,0 +1,180 @@
+-- The allowlist: accepted findings, each with a reason and an expiry, as
+-- vci's CVE allowlist (common/ci/cve-allowlist.json) has them.
+--
+--   {"schema": 1, "entries": [
+--     {"rule": "private-key", "path": "^openssl-[0-9.]+/share/doc/", "hash": "3f2a…",
+--      "reason": "…", "expires": "2027-06-01"}]}
+--
+-- `rule` is a regex over the rule id, matched whole (`*` is any rule); `path` a regex over the finding's path with
+-- the store hash taken off (`<name>/<file inside>`, so an entry outlives a
+-- rebuild of the same package); `hash` (optional) pins the one secret by its
+-- hash prefix. Every entry needs a rule, a path, a reason and an expiry; one
+-- that has not is an error for the whole file, so a typo never silently
+-- suppresses. An entry is in force through its `expires` day (UTC), and an
+-- expired entry that still matches is reported as such.
+
+import regex::Regex
+import serde_json::Value
+
+export data Allow { export rule String, export rules Regex, export path Regex, export hash Option<String>, export reason String, export expires String }
+  deriving (Clone, Debug)
+
+-- What the allowlist says about one finding.
+export data Verdict = Open | Allowed String | Expired String
+  deriving (Clone, Debug, PartialEq)
+
+text_of : &Value -> &str -> Result<String, String>
+text_of v key =
+  v.get key |> .and_then (\x -> x.as_str ()) |> .map (\s -> s.trim () |> .to_string) |> .filter (\s -> !s.is_empty ()) |> .ok_or ("an allowlist entry has no #{key}")
+
+date_char : (usize, char) -> bool
+date_char p =
+  if p.0 == 4 || p.0 == 7
+    p.1 == '-'
+  else
+    p.1.is_ascii_digit ()
+
+-- A YYYY-MM-DD date.
+export is_date : &str -> bool
+is_date s = s.len () == 10 && (s.chars () |> .enumerate |> .all (\p -> date_char p))
+
+-- The rule regex, anchored: `*` is any rule.
+rules_of : &str -> Result<Regex, String>
+rules_of rule =
+  source = if rule == "*"
+    .to_string ".*"
+  else
+    "^(?:#{rule})$"
+  Regex::new (&source) |> .map_err (\e -> "the allowlist entry for #{rule} has a bad rule regex: #{e}")
+
+allow_of : &Value -> Result<Allow, String>
+allow_of e =
+  rule = (text_of e "rule")?
+  source = (text_of e "path")?
+  reason = (text_of e "reason")?
+  expires = (text_of e "expires")?
+  path = (Regex::new (&source) |> .map_err (\err -> "the allowlist entry for #{rule} has a bad path regex: #{err}"))?
+  hash = e.get "hash" |> .and_then (\h -> h.as_str ()) |> .map (\h -> h.to_string ())
+  if is_date (&expires)
+    Ok (Allow { rules = (rules_of (&rule))?, rule, path, hash, reason, expires })
+  else
+    Err "the allowlist entry for #{rule} expires on #{expires}: not a YYYY-MM-DD date"
+
+-- The allowlist's entries.
+export allowlist_of : &str -> Result<Vec<Allow>, String>
+allowlist_of text =
+  v = (serde_json::from_str text |> .map_err (\e -> "the allowlist is not JSON: #{e}"))? : Value
+  schema = v.get "schema" |> .and_then (\s -> s.as_u64 ())
+  if schema != Some 1
+    Err (.to_string "the allowlist is not schema 1")
+  else
+    case v.get "entries" |> .and_then (\e -> e.as_array ()) of
+      None -> Err (.to_string "the allowlist has no entries array")
+      Some entries ->
+        mut out = Vec::new () : Vec<Allow>
+        for e in entries
+          out.push ((allow_of e)?)
+        Ok out
+
+-- The allowlist from a file; no file is an empty allowlist.
+export load : Option<String> -> Result<Vec<Allow>, String>
+load file =
+  case file of
+    None -> Ok (Vec::new ())
+    Some f ->
+      t = (std::fs::read_to_string (&f) |> .map_err (\e -> "reading the allowlist #{f}: #{e}"))?
+      allowlist_of (&t) |> .map_err (\e -> "#{f}: #{e}")
+
+-- A finding's path as entries match it: the store path's name without its
+-- hash, then the file inside it.
+export subject : &str -> &str -> String
+subject store_path file =
+  base = std::path::Path::new store_path |> .file_name |> .map (\n -> n.to_string_lossy () |> .into_owned) |> .unwrap_or_default
+  name = base.split_once '-' |> .map (\p -> p.1.to_string ()) |> .unwrap_or base
+  if file.is_empty ()
+    name
+  else
+    "#{name}/#{file}"
+
+matches : &Allow -> &str -> &str -> &str -> bool
+matches a rule shown hash =
+  a.rules.is_match rule && a.path.is_match shown && (a.hash.as_ref () |> .map (\h -> hash.starts_with (h.as_str ())) |> .unwrap_or true)
+
+-- The verdict on one finding (rule, store path, file, hash) on `today`.
+export judge : &[Allow] -> &str -> &str -> &str -> &str -> &str -> Verdict
+judge entries today rule store_path file hash =
+  shown = subject store_path file
+  hits = entries.iter () |> .filter (\a -> matches a rule (&shown) hash) |> .collect : Vec<&Allow>
+  case hits.iter () |> .find (\a -> a.expires.as_str () >= today) of
+    Some a -> Allowed (a.reason.clone ())
+    None -> case hits.first () of
+      Some a -> Expired (a.reason.clone ())
+      None -> Open
+
+pad2 : u64 -> String
+pad2 n =
+  if n < 10
+    "0#{n}"
+  else
+    "#{n}"
+
+-- The UTC date (YYYY-MM-DD) of a Unix time (days to civil, H. Hinnant).
+export date_of : u64 -> String
+date_of secs =
+  z = secs / 86400 + 719468
+  era = z / 146097
+  doe = z - era * 146097
+  yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  mp = (5 * doy + 2) / 153
+  d = doy - (153 * mp + 2) / 5 + 1
+  m = if mp < 10
+    mp + 3
+  else
+    mp - 9
+  y = if m <= 2
+    yoe + era * 400 + 1
+  else
+    yoe + era * 400
+  "#{y}-#{pad2 m}-#{pad2 d}"
+
+#[cfg(test)]
+sample : Vec<Allow>
+sample =
+  text = crate::rules::fixture "allowlist.json"
+  allowlist_of (&text) |> .expect "the allowlist"
+
+test "entries match by rule, hash-less path and hash prefix, through their expiry day"
+  a = sample ()
+  p = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-openssl-3.0.1"
+  assert_eq! \-> judge (&a) "2026-12-02" "private-key" p "share/doc/test.pem" "aaaa11112222" \-> Allowed (.to_string "public test vector")
+  assert_eq! \-> judge (&a) "2027-01-02" "private-key" p "share/doc/test.pem" "aaaa11112222" \-> Expired (.to_string "public test vector")
+  assert_eq! \-> judge (&a) "2026-12-02" "github-pat" p "share/doc/test.pem" "aaaa11112222" \-> Open
+  assert_eq! \-> judge (&a) "2026-12-02" "private-key" p "etc/key.pem" "aaaa11112222" \-> Open
+  assert_eq! \-> judge (&a) "2026-12-02" "env-file" "/nix/store/x-source" ".env" "bbbb00000000" \-> Allowed (.to_string "pinned")
+  assert_eq! \-> judge (&a) "2026-12-02" "env-file" "/nix/store/x-source" ".env" "cccc00000000" \-> Open
+
+test "a rule is a regex matched whole; `*` is any rule"
+  a = sample ()
+  p = "/nix/store/x-lib"
+  assert_eq! \-> judge (&a) "2026-12-02" "jwt" p "tests/t.py" "00" \-> Allowed (.to_string "fixtures")
+  assert_eq! \-> judge (&a) "2026-12-02" "curl-auth-user" p "tests/t.py" "00" \-> Allowed (.to_string "fixtures")
+  assert_eq! \-> judge (&a) "2026-12-02" "jwt-base64" p "tests/t.py" "00" \-> Open
+  assert_eq! \-> judge (&a) "2026-12-02" "jwt" p "src/t.py" "00" \-> Open
+  assert! \-> rules_of "*" |> .map (\r -> r.is_match "anything") |> .unwrap_or false
+  assert! \-> rules_of "(" |> .is_err
+
+test "every field is required, and the expiry is a date"
+  assert! \-> allowlist_of "{\"schema\":1,\"entries\":[{\"rule\":\"x\",\"path\":\"y\",\"reason\":\"z\"}]}" |> .is_err
+  assert! \-> allowlist_of "{\"schema\":1,\"entries\":[{\"rule\":\"x\",\"path\":\"y\",\"reason\":\"z\",\"expires\":\"soon\"}]}" |> .is_err
+  assert! \-> allowlist_of "{\"schema\":1,\"entries\":[{\"rule\":\"x\",\"path\":\"(\",\"reason\":\"z\",\"expires\":\"2027-01-01\"}]}" |> .is_err
+  assert! \-> allowlist_of "{\"schema\":2,\"entries\":[]}" |> .is_err
+  assert_eq! \-> allowlist_of "{\"schema\":1,\"entries\":[]}" |> .map (\v -> v.len ()) \-> Ok 0
+  assert_eq! \-> load None |> .map (\v -> v.len ()) \-> Ok 0
+
+test "the subject drops the store hash"
+  assert_eq! \-> subject "/nix/store/abc-foo-1.0" "etc/x" \-> "foo-1.0/etc/x"
+  assert_eq! \-> subject "/nix/store/abc-foo.txt" "" \-> "foo.txt"
+
+test "dates: Unix time to UTC YYYY-MM-DD"
+  assert_eq! \-> (date_of 0, date_of 951782400, date_of 1796083200) \-> (.to_string "1970-01-01", .to_string "2000-02-29", .to_string "2026-12-01")

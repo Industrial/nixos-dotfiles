@@ -1,0 +1,329 @@
+-- One store path, scanned: every file under it read once and matched
+-- against the rule set, as gitleaks matches a file.
+--
+-- A file's display path is `<hash>-<name>/<path inside>`, what the rules'
+-- `path` regexes and the allowlists' `paths` see. For each file:
+--
+--   * the global allowlist's paths skip it whole (gitleaks' `node_modules`,
+--     Python's lib directories, images and fonts);
+--   * path rules (a `path` and no `regex`) match it by name, whatever its
+--     size or content (`.git/config`, `.env`, `.credentials.json`, `.p12`);
+--   * if it is at most `max_file` bytes and not binary (no NUL in its first
+--     8000 bytes, gitleaks' test), the content rules whose keywords occur in
+--     it run over it; a rule fires on each match whose secret passes the
+--     entropy floor and no allowlist (the rule's, then the global one).
+--
+-- A hit carries the rule and a hash prefix of the matched secret (the first
+-- 12 hex digits of its SHA-256), never the secret or the line it is on:
+-- nothing that leaves this module can be turned back into the secret. A path
+-- rule's hash is the file's content hash (its path's, for a file too large
+-- to read).
+--
+-- Symlinks are not followed: their targets are store paths of their own, or
+-- outside the store. The walk is one blocking read of one path; the caller
+-- runs it in `suspend`, `jobs` paths at a time, so memory is bounded by
+-- `jobs * max_file`.
+
+import std::collections::BTreeSet
+import std::fs
+import std::path::{Path, PathBuf}
+import regex::bytes::Captures
+import crate::rules::{Allowlist, Rule, RuleSet, Target, entropy, hex}
+
+-- What one rule found in one file. `file` is the path inside the store
+-- path ("" for a store path that is a single file).
+export data Hit { export file String, export rule String, export hash String }
+  deriving (Clone, Debug, PartialEq, Eq, PartialOrd, Ord)
+
+-- One store path's scan.
+export data Scanned
+  { export path String
+  , export hits Vec<Hit>
+  , export files u64
+  , export bytes u64
+  , export large u64
+  , export binary u64
+  , export unreadable u64
+  }
+  deriving (Clone, Debug, Default, PartialEq)
+
+-- How many hex digits of the SHA-256 stand in for a secret.
+export const HASH_CHARS : usize = 12
+
+-- How far into a file gitleaks looks for a NUL to call it binary.
+const BINARY_PROBE : usize = 8000
+
+-- The hash prefix of a secret.
+export fingerprint : &[u8] -> String
+fingerprint secret =
+  mut h = sha2::Sha256::default ()
+  sha2::Digest::update (&mut h) secret
+  digest = sha2::Digest::finalize h
+  hex (&digest) |> .chars |> .take HASH_CHARS |> .collect
+
+export is_binary : &[u8] -> bool
+is_binary content = content.iter () |> .take BINARY_PROBE |> .any (\b -> *b == 0)
+
+any_match : &[regex::bytes::Regex] -> &[u8] -> bool
+any_match rs subject = rs.iter () |> .any (\r -> r.is_match subject)
+
+stopped : &[String] -> &[u8] -> bool
+stopped words secret =
+  lower = String::from_utf8_lossy secret |> .to_lowercase
+  words.iter () |> .any (\w -> lower.contains (w.as_str ()))
+
+-- Whether an allowlist lets a finding go. Each check the allowlist states
+-- (paths, regexes on its target, stopwords on the secret) votes; with
+-- `condition = "AND"` every stated check must hold, else any one.
+export allows : &Allowlist -> &str -> &[u8] -> &[u8] -> &[u8] -> bool
+allows a path secret whole line =
+  target = case a.target of
+    Target::Secret -> secret
+    Target::Match -> whole
+    Target::Line -> line
+  mut votes = Vec::new () : Vec<bool>
+  if !(a.paths.is_empty ())
+    votes.push (any_match (&a.paths) (path.as_bytes ()))
+  if !(a.regexes.is_empty ())
+    votes.push (any_match (&a.regexes) target)
+  if !(a.stopwords.is_empty ())
+    votes.push (stopped (&a.stopwords) secret)
+  if votes.is_empty ()
+    false
+  else if a.all
+    votes.iter () |> .all (\v -> *v)
+  else
+    votes.iter () |> .any (\v -> *v)
+
+-- The line a match is on (the bytes between the newlines around it).
+export line_of : &[u8] -> usize -> usize -> &[u8]
+line_of content start end =
+  from = content[0 .. start].iter () |> .rposition (\b -> *b == b'\n') |> .map (\i -> i + 1) |> .unwrap_or 0
+  to = content[end .. content.len ()].iter () |> .position (\b -> *b == b'\n') |> .map (\i -> end + i) |> .unwrap_or (content.len ())
+  &content[from .. to]
+
+-- The secret of a match: `secretGroup` if the rule names one, else the
+-- first group that matched, else the whole match.
+secret_of : &Rule -> &Captures -> Option<(usize, usize)>
+secret_of r caps =
+  named = if r.secret_group > 0
+    caps.get r.secret_group
+  else
+    (1 .. caps.len ()) |> .find_map (\i -> caps.get i)
+  named |> .or (caps.get 0) |> .map (\m -> (m.start (), m.end ()))
+
+-- The rules a file's content can fire: those with no keyword, and those
+-- with a keyword in it.
+candidates : &RuleSet -> &[u8] -> BTreeSet<usize>
+candidates s content =
+  mut out = s.always.iter () |> .copied |> .collect : BTreeSet<usize>
+  for m in s.keywords.find_overlapping_iter content
+    out.insert (s.owners[m.pattern ().as_usize ()])
+  out
+
+-- Whether one match of a content rule is a finding (returns its hash).
+judged : &RuleSet -> &Rule -> &str -> &[u8] -> &Captures -> Option<String>
+judged s r path content caps =
+  whole = caps.get 0 |> .map (\m -> (m.start (), m.end ())) |> .unwrap_or ((0, 0))
+  (from, to) = (secret_of r caps)?
+  secret = &content[from .. to]
+  line = line_of content whole.0 whole.1
+  matched = &content[whole.0 .. whole.1]
+  low_entropy = r.entropy |> .map (\e -> entropy secret < e) |> .unwrap_or false
+  global = any_match (&s.global.regexes) secret || (!(s.global.stopwords.is_empty ()) && stopped (&s.global.stopwords) secret)
+  excused = r.allowlists.iter () |> .any (\a -> allows a path secret matched line)
+  if secret.is_empty () || low_entropy || global || excused
+    None
+  else
+    Some (fingerprint secret)
+
+-- The content rules' findings in one readable text file: (rule, hash).
+export content_hits : &RuleSet -> &str -> &[u8] -> Vec<(String, String)>
+content_hits s path content =
+  mut out = BTreeSet::new () : BTreeSet<(String, String)>
+  for i in candidates s content
+    r = &s.rules[i]
+    path_ok = r.path.as_ref () |> .map (\p -> p.is_match (path.as_bytes ())) |> .unwrap_or true
+    not_unless = r.unless.as_ref () |> .map (\u -> !(u.is_match content)) |> .unwrap_or true
+    if path_ok && not_unless
+      if r.regex.as_ref () is Some re
+        for caps in re.captures_iter content
+          if judged s r path content (&caps) is Some h
+            out.insert ((r.id.clone (), h))
+  out.into_iter () |> .collect
+
+-- The path rules' findings for one file: (rule, hash). `content` is None
+-- for a file too large to read.
+export path_hits : &RuleSet -> &str -> Option<&[u8]> -> Vec<(String, String)>
+path_hits s path content =
+  mut out = Vec::new () : Vec<(String, String)>
+  for r in s.rules.iter ()
+    if r.regex.is_none ()
+      if r.path.as_ref () is Some p
+        if p.is_match (path.as_bytes ())
+          unless_hit = case (r.unless.as_ref (), content) of
+            (Some u, Some c) -> u.is_match c
+            _ -> false
+          subject = content |> .unwrap_or (path.as_bytes ())
+          excused = r.allowlists.iter () |> .any (\a -> allows a path subject subject subject)
+          if !unless_hit && !excused
+            out.push ((r.id.clone (), fingerprint subject))
+  out
+
+-- The store path's own name (`<hash>-<name>`).
+base_of : &str -> String
+base_of store_path =
+  Path::new store_path |> .file_name |> .map (\n -> n.to_string_lossy () |> .into_owned) |> .unwrap_or_default
+
+joined : &str -> &str -> String
+joined base rel =
+  if rel.is_empty ()
+    base.to_string ()
+  else
+    "#{base}/#{rel}"
+
+child : &str -> &str -> String
+child rel name =
+  if rel.is_empty ()
+    name.to_string ()
+  else
+    "#{rel}/#{name}"
+
+record : &mut Scanned -> &str -> Vec<(String, String)> -> ()
+record out rel found =
+  for found_one in found
+    out.hits.push (Hit { file = rel.to_string (), rule = found_one.0, hash = found_one.1 })
+  ()
+
+-- One regular file.
+scan_file : &RuleSet -> u64 -> &mut Scanned -> &Path -> &str -> &str -> u64 -> ()
+scan_file s max_file out file shown rel size =
+  out.files += 1
+  if size > max_file
+    out.large += 1
+    record out rel (path_hits s shown None)
+  else
+    case fs::read file of
+      Err _ -> out.unreadable += 1
+      Ok content ->
+        out.bytes += u64::try_from (content.len ()) |> .unwrap_or 0
+        record out rel (path_hits s shown (Some (&content)))
+        if is_binary (&content)
+          out.binary += 1
+        else
+          record out rel (content_hits s shown (&content))
+  ()
+
+-- Scan one store path (blocking).
+export scan_path : &RuleSet -> u64 -> &str -> Scanned
+scan_path s max_file store_path =
+  base = base_of store_path
+  mut out = Scanned { path = store_path.to_string (), ...Scanned::default () }
+  mut stack = .to_vec ([(PathBuf::from store_path, String::new ())]) : Vec<(PathBuf, String)>
+  while stack.pop () is Some (p, rel)
+    shown = joined (&base) (&rel)
+    case fs::symlink_metadata (&p) of
+      Err _ -> out.unreadable += 1
+      Ok meta ->
+        if meta.is_dir ()
+          case fs::read_dir (&p) of
+            Err _ -> out.unreadable += 1
+            Ok entries ->
+              for e in entries
+                case e of
+                  Err _ -> out.unreadable += 1
+                  Ok entry ->
+                    name = entry.file_name () |> .to_string_lossy |> .into_owned
+                    stack.push ((entry.path (), child (&rel) (&name)))
+        else if meta.is_file ()
+          if !(any_match (&s.global.paths) (shown.as_bytes ()))
+            scan_file s max_file (&mut out) (&p) (&shown) (&rel) (meta.len ())
+  out.hits.sort ()
+  out.hits.dedup ()
+  out
+
+#[cfg(test)]
+rules : RuleSet
+rules =
+  crate::rules::rule_set (&[crate::rules::fixture "scan.toml"]) |> .expect "rules"
+
+#[cfg(test)]
+fake : String
+fake = ["ghp_", "Zx9Qw8Er7Ty6Ui5Op4As3Df2Gh1Jk0LmNbVc"].concat ()
+
+#[cfg(test)]
+scratch : &str -> PathBuf
+scratch name =
+  dir = std::env::temp_dir () |> .join (format! \-> "vleak-scan-#{name}-#{std::process::id ()}")
+  fs::remove_dir_all (&dir) |> .ok
+  fs::create_dir_all (&dir) |> .expect "a scratch dir"
+  dir
+
+test "a planted token is found by rule and hash, and the secret is nowhere in the hit"
+  dir = scratch "planted"
+  fs::create_dir_all (dir.join "etc") |> .expect "etc"
+  fs::write (dir.join "etc/config") ("api = \"#{fake ()}\"\n") |> .expect "the plant"
+  s = scan_path (&rules ()) 1048576 (&dir.to_string_lossy ())
+  assert_eq! \-> s.hits.len () \-> 1
+  assert_eq! \-> s.hits[0].rule \-> "github-pat"
+  assert_eq! \-> s.hits[0].file \-> "etc/config"
+  assert_eq! \-> s.hits[0].hash \-> fingerprint (fake ().as_bytes ())
+  shown = format! \-> "#{s:?}"
+  assert! \-> !(shown.contains (&fake ()))
+  assert! \-> !(shown.contains "Zx9Qw8Er7Ty6")
+  fs::remove_dir_all (&dir) |> .expect "cleanup"
+
+test "secret groups, entropy floors, rule and global allowlists"
+  s = rules ()
+  assert_eq! \-> content_hits (&s) "p" b"token = \"abcdef0123\"\n" |> .len \-> 1
+  assert_eq! \-> content_hits (&s) "p" b"token = \"abcdef0123\" # fixture\n" |> .len \-> 0
+  assert_eq! \-> content_hits (&s) "p" b"token = \"exampleabc\"\n" |> .len \-> 0
+  assert_eq! \-> content_hits (&s) "p" b"ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" |> .len \-> 0
+  hits = content_hits (&s) "p" b"token = \"abcdef0123\"\n"
+  assert_eq! \-> hits[0].1 \-> fingerprint b"abcdef0123"
+
+test "path rules match by name; unless spares sops ciphertext"
+  s = rules ()
+  assert_eq! \-> path_hits (&s) "h-source/.env" (Some (b"A=1" : &[u8])) |> .len \-> 1
+  assert_eq! \-> path_hits (&s) "h-source/.env.example" (Some (b"A=1" : &[u8])) |> .len \-> 0
+  assert_eq! \-> path_hits (&s) "h-source/secrets/a.yaml" (Some (b"key: hunter2" : &[u8])) |> .len \-> 1
+  assert_eq! \-> path_hits (&s) "h-source/secrets/a.yaml" (Some (b"key: ENC[AES256_GCM,data:x]" : &[u8])) |> .len \-> 0
+  assert_eq! \-> path_hits (&s) "h-source/.env" None |> .len \-> 1
+
+test "the global path allowlist skips a file; binaries get path rules only; symlinks are not followed"
+  dir = scratch "skips"
+  fs::create_dir_all (dir.join "node_modules/x") |> .expect "nm"
+  fs::write (dir.join "node_modules/x/t") (fake ()) |> .expect "nm file"
+  mut bin = b"\0ELF".to_vec ()
+  bin.extend (fake ().as_bytes ())
+  fs::write (dir.join "prog") (&bin) |> .expect "binary"
+  std::os::unix::fs::symlink "/etc/passwd" (dir.join "link") |> .expect "link"
+  s = scan_path (&rules ()) 1048576 (&dir.to_string_lossy ())
+  assert_eq! \-> s.hits.len () \-> 0
+  assert_eq! \-> (s.files, s.binary) \-> (1, 1)
+  fs::remove_dir_all (&dir) |> .expect "cleanup"
+
+test "a file over the cap is not read, but path rules still see it"
+  dir = scratch "large"
+  fs::write (dir.join ".env") (fake ()) |> .expect "env"
+  s = scan_path (&rules ()) 4 (&dir.to_string_lossy ())
+  assert_eq! \-> s.large \-> 1
+  rules_hit = s.hits.iter () |> .map (\h -> h.rule.as_str ()) |> .collect : Vec<&str>
+  assert_eq! \-> rules_hit \-> .to_vec (["env-file"])
+  fs::remove_dir_all (&dir) |> .expect "cleanup"
+
+test "a single-file store path, and one that is gone"
+  dir = scratch "single"
+  f = dir.join "abc-token.txt"
+  fs::write (&f) (fake ()) |> .expect "file"
+  s = scan_path (&rules ()) 1048576 (&f.to_string_lossy ())
+  assert_eq! \-> s.hits.len () \-> 1
+  assert_eq! \-> s.hits[0].file \-> ""
+  gone = scan_path (&rules ()) 1048576 "/nonexistent/vleak"
+  assert_eq! \-> gone.unreadable \-> 1
+  fs::remove_dir_all (&dir) |> .expect "cleanup"
+
+test "the line of a match"
+  c = b"a\nxx yy\nb"
+  assert_eq! \-> line_of c 3 4 \-> b"xx yy"
+  assert_eq! \-> line_of c 0 1 \-> b"a"

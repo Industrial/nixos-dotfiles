@@ -1,0 +1,17 @@
+[allowlist]
+paths = ['''(?:^|/)node_modules(?:/.*)?$''']
+stopwords = ["EXAMPLE"]
+
+[[rules]]
+id = "github-pat"
+regex = '''ghp_[0-9a-zA-Z]{36}'''
+keywords = ["ghp_"]
+
+[[rules]]
+id = "pkcs12-file"
+path = '''(?i)(?:^|\/)[^\/]+\.p(?:12|fx)$'''
+
+[[rules]]
+id = "broken"
+regex = '''(?<=x)y'''
+keywords = ["y"]
