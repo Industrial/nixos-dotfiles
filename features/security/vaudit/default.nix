@@ -58,8 +58,8 @@ in {
       type = lib.types.strMatching "[0-9]+[smhd]?";
       default = "5m";
       description = ''
-        How often a pass runs (vaudit's id_effect Schedule). Short enough that auditd's
-        rotation (8 MB x 5 by default) does not drop a file before it is read.'';
+        How often a pass runs (vaudit's id_effect Schedule). Short enough that, where auditd
+        rotates (num_logs of 2 or more), a file is not dropped before it is read.'';
     };
     retentionDays = lib.mkOption {
       type = lib.types.ints.positive;
@@ -170,6 +170,10 @@ in {
 
         Nice = 10;
         IOSchedulingClass = "idle";
+        # The log is read 8 MiB at a time and the day's name maps are bounded, so this is
+        # far more than a pass needs; it stops a fault from taking the host's memory.
+        MemoryHigh = "256M";
+        MemoryMax = "512M";
         PrivateTmp = true;
         PrivateDevices = true;
         PrivateNetwork = true;

@@ -25,8 +25,15 @@ renames files without changing their inodes, so a rotation loses nothing that wa
 disk. A position whose inode is gone was rotated away before vaudit finished reading it. That
 is counted as a **gap** (`vaudit_gaps_total`, the `VauditGap` alert), and the day is marked
 partial. The first day vaudit sees is partial too, because it starts mid-day. The pass runs
-every 5 minutes, which is well inside auditd's default 8 MB × 5 rotation even at the #349
-test's record rate.
+every 5 minutes.
+
+auditd only rotates when `num_logs` is 2 or more. The fleet leaves it unset, so
+`audit.log` is never rotated and keeps growing until the space actions fire. On muninn,
+vaudit's first pass (2026-12-02) found 7.27 million records covering 11 days in one file. vaudit
+reads the log 8 MiB at a time, so a file of any size costs the same memory; the unit is
+capped at 512 MB (`MemoryMax`). That first pass took about 95 s of CPU, and later passes read
+only what is new. Bounding the log itself (`num_logs`, `max_log_file`) is an auditd setting
+the STIG controls own, and vaudit does not touch it.
 
 ## What it produces
 
