@@ -235,6 +235,7 @@
   ./security/vaudit
   ./security/veracrypt
   ./security/vfim
+  ./security/vleak
   ./security/vwatch
   ./security/yubikey
 

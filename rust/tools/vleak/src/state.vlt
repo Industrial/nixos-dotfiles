@@ -1,0 +1,203 @@
+-- What vleak remembers between passes, and what it asks the store database.
+--
+-- Store paths are immutable, so a path scanned once never needs scanning
+-- again under the same rules. The store database numbers valid paths in the
+-- order they were registered (`ValidPaths.id`, AUTOINCREMENT, never reused),
+-- so "every path not yet scanned" is "every id above the watermark". A pass
+-- takes the next ids in order until its byte budget (their narSize) is
+-- spent, scans them, records their findings and moves the watermark past
+-- them; the next pass carries on. A change of rules (their digest) clears
+-- the findings and the watermark: the store is scanned again.
+--
+-- The state is a SQLite file of vleak's own, in rollback-journal mode, so a
+-- reader with no write access to its directory (vci's check, an operator)
+-- can open it read-only.
+--
+--   meta      (key, value)        `rules`: the digest; `watermark`: an id
+--   findings  (path, file, rule, hash)
+--
+-- A finding stays until its store path is no longer valid (collected).
+
+import rusqlite::{Connection, OpenFlags}
+import crate::scan::{Hit, Scanned}
+
+const SCHEMA : &str = "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS findings (path TEXT NOT NULL, file TEXT NOT NULL, rule TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (path, file, rule, hash));"
+
+-- A store path the database lists: its id, path and narSize.
+export data Listed { export id i64, export path String, export size u64 }
+  deriving (Clone, Debug, PartialEq)
+
+-- A recorded finding: the store path and what was found in it.
+export data Found { export path String, export hit Hit }
+  deriving (Clone, Debug, PartialEq, Eq, PartialOrd, Ord)
+
+export open : &str -> rusqlite::Result<Connection>
+open file =
+  conn = (Connection::open file)?
+  (conn.execute_batch "PRAGMA journal_mode = DELETE;")?
+  (conn.execute_batch SCHEMA)?
+  Ok conn
+
+-- The state, read-only (vci's check reads the service's state).
+export open_read : &str -> rusqlite::Result<Connection>
+open_read file =
+  Connection::open_with_flags file (OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+
+meta : &Connection -> &str -> rusqlite::Result<Option<String>>
+meta conn key =
+  mut stmt = (conn.prepare_cached "SELECT value FROM meta WHERE key = ?1")?
+  mut rows = (stmt.query ([key]))?
+  case (rows.next ())? of
+    Some row -> Ok (Some ((row.get 0)?))
+    None -> Ok None
+
+set_meta : &Connection -> &str -> &str -> rusqlite::Result<()>
+set_meta conn key value =
+  (conn.execute "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value" (key, value))?
+  Ok ()
+
+-- The watermark under the rules `digest`: 0, with the findings cleared,
+-- when the state was made under other rules (or is new).
+export watermark : &Connection -> &str -> rusqlite::Result<i64>
+watermark conn digest =
+  same = (meta conn "rules")? |> .map (\d -> d == digest) |> .unwrap_or false
+  if same
+    Ok ((meta conn "watermark")? |> .and_then (\w -> w.parse () |> .ok) |> .unwrap_or 0)
+  else
+    (conn.execute_batch "DELETE FROM findings;")?
+    (set_meta conn "rules" digest)?
+    (set_meta conn "watermark" "0")?
+    Ok 0
+
+-- The watermark as a reader sees it: None unless the state was made under
+-- the rules `digest`.
+export watermark_read : &Connection -> &str -> rusqlite::Result<Option<i64>>
+watermark_read conn digest =
+  same = (meta conn "rules")? |> .map (\d -> d == digest) |> .unwrap_or false
+  if same
+    Ok ((meta conn "watermark")? |> .and_then (\w -> w.parse () |> .ok))
+  else
+    Ok None
+
+-- Record a scanned batch and move the watermark to `upto`, in one
+-- transaction: a pass that dies leaves the state as it was.
+export record : &mut Connection -> &[Scanned] -> i64 -> rusqlite::Result<()>
+record conn batch upto =
+  tx = (conn.transaction ())?
+  for s in batch
+    for h in s.hits.iter ()
+      (tx.execute "INSERT OR IGNORE INTO findings (path, file, rule, hash) VALUES (?1, ?2, ?3, ?4)" (&s.path, &h.file, &h.rule, &h.hash))?
+  (set_meta (&tx) "watermark" (&upto.to_string ()))?
+  tx.commit ()
+
+-- Every recorded finding, in order.
+export findings : &Connection -> rusqlite::Result<Vec<Found>>
+findings conn =
+  mut stmt = (conn.prepare "SELECT path, file, rule, hash FROM findings ORDER BY path, file, rule, hash")?
+  rows = (stmt.query_map () (\r -> Ok (Found { path = (r.get 0)?, hit = Hit { file = (r.get 1)?, rule = (r.get 2)?, hash = (r.get 3)? } })))?
+  rows.collect ()
+
+-- The recorded findings of one store path.
+export findings_of : &Connection -> &str -> rusqlite::Result<Vec<Hit>>
+findings_of conn path =
+  mut stmt = (conn.prepare_cached "SELECT file, rule, hash FROM findings WHERE path = ?1 ORDER BY file, rule, hash")?
+  rows = (stmt.query_map ([path]) (\r -> Ok (Hit { file = (r.get 0)?, rule = (r.get 1)?, hash = (r.get 2)? })))?
+  rows.collect ()
+
+-- Drop the findings of store paths `valid` says are gone. Returns how many
+-- paths were dropped.
+export prune : given <F: Fn(&str) -> bool> &Connection -> F -> rusqlite::Result<usize>
+prune conn valid =
+  mut stmt = (conn.prepare "SELECT DISTINCT path FROM findings")?
+  paths = (stmt.query_map () (\r -> r.get 0))? |> .collect : rusqlite::Result<Vec<String>>
+  gone = (paths)? |> .into_iter |> .filter (\p -> !(valid (p.as_str ()))) |> .collect : Vec<String>
+  for p in gone.iter ()
+    (conn.execute "DELETE FROM findings WHERE path = ?1" ([p]))?
+  Ok (gone.len ())
+
+-- ---------------------------------------------------------- the store database
+
+-- The next store paths after `after`, in registration order, up to `budget`
+-- bytes of narSize (at least one path, so a path larger than the budget is
+-- still scanned) and at most `limit` paths.
+export next_batch : &Connection -> i64 -> u64 -> u64 -> rusqlite::Result<Vec<Listed>>
+next_batch conn after budget limit =
+  mut stmt = (conn.prepare "SELECT id, path, narSize FROM ValidPaths WHERE id > ?1 ORDER BY id LIMIT ?2")?
+  capped = i64::try_from limit |> .unwrap_or i64::MAX
+  rows = (stmt.query_map (after, capped) (\r -> Ok (Listed { id = (r.get 0)?, path = (r.get 1)?, size = (r.get 2 : rusqlite::Result<Option<i64>>)? |> .and_then (\n -> u64::try_from n |> .ok) |> .unwrap_or 0 })))?
+  all = (rows.collect () : rusqlite::Result<Vec<Listed>>)?
+  Ok (within all budget)
+
+-- The longest prefix within the budget, never empty unless `all` is.
+export within : Vec<Listed> -> u64 -> Vec<Listed>
+within all budget =
+  mut spent = 0u64
+  mut out = Vec::new () : Vec<Listed>
+  for l in all
+    if out.is_empty () || spent.saturating_add l.size <= budget
+      spent := spent.saturating_add l.size
+      out.push l
+  out
+
+-- How many store paths, and how many bytes, are still above `after`.
+export pending : &Connection -> i64 -> rusqlite::Result<(u64, u64)>
+pending conn after =
+  conn.query_row "SELECT count(*), coalesce(sum(narSize), 0) FROM ValidPaths WHERE id > ?1" ([after]) (\r -> Ok ((r.get 0 : rusqlite::Result<i64>)? |> u64::try_from |> .unwrap_or 0, (r.get 1 : rusqlite::Result<i64>)? |> u64::try_from |> .unwrap_or 0))
+
+-- A store path's id, if it is valid.
+export id_of : &Connection -> &str -> rusqlite::Result<Option<i64>>
+id_of conn path =
+  mut stmt = (conn.prepare_cached "SELECT id FROM ValidPaths WHERE path = ?1")?
+  mut rows = (stmt.query ([path]))?
+  case (rows.next ())? of
+    Some row -> Ok (Some ((row.get 0)?))
+    None -> Ok None
+
+#[cfg(test)]
+scanned : &str -> Vec<Hit> -> Scanned
+scanned path hits = Scanned { path = path.to_string (), hits, ...Scanned::default () }
+
+#[cfg(test)]
+hit : &str -> Hit
+hit rule = Hit { file = .to_string "etc/x", rule = rule.to_string (), hash = .to_string "abcdef012345" }
+
+test "findings and the watermark survive a reopen; new rules clear them"
+  dir = std::env::temp_dir () |> .join (format! \-> "vleak-state-#{std::process::id ()}")
+  std::fs::create_dir_all (&dir) |> .expect "dir"
+  file = dir.join "state.sqlite" |> .to_string_lossy |> .into_owned
+  std::fs::remove_file (&file) |> .ok
+  mut c = open (&file) |> .expect "open"
+  assert_eq! \-> watermark (&c) "r1" |> .expect "w" \-> 0
+  record (&mut c) (&[scanned "/nix/store/a-x" (.to_vec ([hit "private-key"])), scanned "/nix/store/b-y" (Vec::new ())]) 42 |> .expect "record"
+  drop c
+  r = open_read (&file) |> .expect "read-only"
+  assert_eq! \-> watermark_read (&r) "r1" |> .expect "w" \-> Some 42
+  assert_eq! \-> watermark_read (&r) "r2" |> .expect "w" \-> None
+  assert_eq! \-> findings_of (&r) "/nix/store/a-x" |> .expect "f" \-> .to_vec ([hit "private-key"])
+  drop r
+  c2 = open (&file) |> .expect "reopen"
+  assert_eq! \-> watermark (&c2) "r1" |> .expect "w" \-> 42
+  assert_eq! \-> findings (&c2) |> .expect "f" |> .len \-> 1
+  assert_eq! \-> prune (&c2) (\p -> p != "/nix/store/a-x") |> .expect "prune" \-> 1
+  assert_eq! \-> findings (&c2) |> .expect "f" |> .len \-> 0
+  assert_eq! \-> watermark (&c2) "r2" |> .expect "w" \-> 0
+  std::fs::remove_dir_all (&dir) |> .expect "cleanup"
+
+test "a batch is the registration-order prefix within the budget, never empty"
+  l = \i s -> Listed { id = i, path = format! \-> "/nix/store/#{i}", size = s }
+  all = .to_vec ([l 1 10, l 2 10, l 3 10])
+  assert_eq! \-> within (all.clone ()) 25 |> .len \-> 2
+  assert_eq! \-> within (all.clone ()) 5 |> .len \-> 1
+  assert_eq! \-> within (all.clone ()) 1000 |> .len \-> 3
+  assert_eq! \-> within (Vec::new ()) 1000 |> .len \-> 0
+
+test "the store's listing, pending count and ids"
+  conn = nix_store_core::testdb::memory_db (.to_vec ([("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-a", "sha256:00", Vec::new ()), ("/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-b", "sha256:00", Vec::new ())]))
+  b = next_batch (&conn) 0 1000000000 100 |> .expect "batch"
+  assert_eq! \-> b.len () \-> 2
+  first = b[0].id
+  assert_eq! \-> next_batch (&conn) first 1000000000 100 |> .expect "batch" |> .len \-> 1
+  left = pending (&conn) first |> .expect "pending"
+  assert_eq! \-> left.0 \-> 1
+  assert_eq! \-> id_of (&conn) "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-a" |> .expect "id" \-> Some first
+  assert_eq! \-> id_of (&conn) "/nix/store/none" |> .expect "id" \-> None

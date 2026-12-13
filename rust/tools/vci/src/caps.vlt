@@ -128,8 +128,20 @@ export newtype IssuesTool = IssuesTool (export Arc<dyn Issues + Send + Sync>)
 instance Clone IssuesTool
   clone : &self -> Self
   clone self = IssuesTool (Arc::clone (&self.0))
+-- The credential check of a built host's closure (#367): vleak on the out
+-- path's closure, with the vleak allowlist at the commit. None when the
+-- check is off; else the open findings and the seconds it took.
+export class Leak
+  check : &self -> String -> String -> String -> Effect<Option<(u64, u64)>, (String, u64), HNil>
+
+export newtype LeakTool = LeakTool (export Arc<dyn Leak + Send + Sync>)
+
+instance Clone LeakTool
+  clone : &self -> Self
+  clone self = LeakTool (Arc::clone (&self.0))
+
 -- Everything vci needs, wired once at the edge.
-export data Caps { export forge ForgeTool, export nix NixTool, export store StoreTool, export ledger LedgerTool, export status StatusTool, export gate GateTool, export evals EvalsTool, export scan ScanTool, export issues IssuesTool, export attest AttestTool }
+export data Caps { export forge ForgeTool, export nix NixTool, export store StoreTool, export ledger LedgerTool, export status StatusTool, export gate GateTool, export evals EvalsTool, export scan ScanTool, export issues IssuesTool, export attest AttestTool, export leak LeakTool }
   deriving (Clone)
 
 -- ---------------------------------------------------------------- live
@@ -839,6 +851,92 @@ instance Issues LiveIssues
     s = self.clone ()
     suspend (move \-> issues_filed s host note)
 
+-- ---------------------------------------------------------------- the leak check (#367)
+
+-- Where the vleak allowlist lives in the repository (read at the commit).
+export const LEAK_ALLOWLIST_PATH : &str = "common/ci/vleak-allowlist.json"
+
+-- Live Leak: `vleak` (None: the check is off), the vleak service's state
+-- (read-only, so paths its store pass scanned are not read again), the store
+-- database, and vci's clone for the allowlist at the commit. The report of
+-- (commit, host) is `<state>/leak/<sha>/<host>.json`: store paths, files,
+-- rules and hash prefixes, never a secret.
+export data LiveLeak { export vleak Option<String>, export vleak_state Option<String>, export db String, export git String, export repo String, export state String }
+  deriving (Debug, Clone)
+
+export leak_dir : &str -> &str -> String
+leak_dir state sha = Path::new state |> .join "leak" |> .join sha |> .to_string_lossy () |> .to_string
+
+-- The allowlist at `sha` into `dir`, when the commit has one.
+leak_allowlist : &LiveLeak -> &str -> &str -> Result<Option<String>, String>
+leak_allowlist s sha dir =
+  listed = (run (&cmd (&s.git) (strs (&["-C", s.repo.as_str (), "ls-tree", "--name-only", sha, "--", LEAK_ALLOWLIST_PATH]))))?
+  if listed.stdout.trim ().is_empty ()
+    Ok None
+  else
+    spec = "#{sha}:#{LEAK_ALLOWLIST_PATH}"
+    shown = (run (&cmd (&s.git) (strs (&["-C", s.repo.as_str (), "show", spec.as_str ()]))))?
+    file = Path::new dir |> .join "allowlist.json"
+    (write_atomic (&file) (&shown.stdout) |> .map_err (\e -> "writing #{file.display ()}: #{e}"))?
+    Ok (Some (file.to_string_lossy () |> .to_string))
+
+-- vleak's command line for one closure.
+export leak_cmd : &LiveLeak -> &str -> &str -> Option<String> -> &str -> Cmd
+leak_cmd s vleak out allowlist report =
+  mut args = strs (&["paths", "--closure", "--db", s.db.as_str (), "--report", report])
+  if &s.vleak_state is Some st
+    args.push (.to_string "--state")
+    args.push (st.clone ())
+  if allowlist is Some a
+    args.push (.to_string "--allowlist")
+    args.push a
+  args.push (out.to_string ())
+  cmd vleak args
+
+-- The open findings in a vleak report.
+export open_of : &str -> Result<u64, String>
+open_of text =
+  v = (serde_json::from_str text |> .map_err (\e -> "the vleak report is not JSON: #{e}"))? : serde_json::Value
+  v.get "open" |> .and_then (\n -> n.as_u64 ()) |> .ok_or (.to_string "the vleak report has no open count")
+
+-- The command for one closure, with its report file and allowlist ready.
+leak_prepared : &LiveLeak -> &str -> &str -> &str -> &str -> Result<(Cmd, String), String>
+leak_prepared s vleak sha host out =
+  dir = leak_dir (&s.state) sha
+  (fs::create_dir_all (&dir) |> .map_err (\e -> "creating #{dir}: #{e}"))?
+  report = Path::new (&dir) |> .join ("#{host}.json") |> .to_string_lossy () |> .to_string
+  fs::remove_file (&report) |> .ok
+  allowlist = (leak_allowlist s sha (&dir))?
+  Ok ((leak_cmd s vleak out allowlist (&report), report))
+
+-- What vleak's run says: exit 0 and exit 1 (open findings) both leave the
+-- report; anything without a report is the check's failure.
+export leak_read : &str -> Result<(), String> -> Result<u64, String>
+leak_read report ran =
+  case fs::read_to_string report of
+    Ok text -> open_of (&text)
+    Err _ -> case ran of
+      Ok _ -> Err (.to_string "vleak exited 0 without a report")
+      Err e -> Err "vleak failed without a report: #{tail_lines (&e) 10}"
+
+-- vleak is a tokio child (vdeploy's `exec`, as the scanners are), so a long
+-- check holds no executor thread.
+instance Leak LiveLeak
+  check : &self -> String -> String -> String -> Effect<Option<(u64, u64)>, (String, u64), HNil>
+  check self sha host out =
+    start = Instant::now ()
+    case self.vleak.clone () of
+      None -> succeed None
+      Some vleak -> case leak_prepared self (&vleak) (&sha) (&host) (&out) of
+        Err e -> fail ((e, secs_since start))
+        Ok (c, report) -> exec c |> .map (\_ -> Ok (())) |> .catch (\e -> succeed (Err e)) |> .flat_map (move \ran -> leak_done report ran start)
+
+leak_done : String -> Result<(), String> -> Instant -> Effect<Option<(u64, u64)>, (String, u64), HNil>
+leak_done report ran start =
+  case leak_read (&report) ran of
+    Ok n -> succeed (Some ((n, secs_since start)))
+    Err e -> fail ((e, secs_since start))
+
 -- The live capabilities.
 export data Wiring
   { export git String
@@ -860,6 +958,7 @@ export data Wiring
   , export issues LiveIssues
   , export attest_key_file Option<String>
   , export builder String
+  , export leak LiveLeak
   }
   deriving (Debug, Clone)
 
@@ -886,7 +985,8 @@ live w =
   scan = ScanTool (Arc::new (w.scan.clone ()))
   issues = IssuesTool (Arc::new (w.issues.clone ()))
   attest = AttestTool (Arc::new (LiveAttest { git = w.git.clone (), repo = w.repo.clone (), db = w.db.clone (), dir = vattest_dir (&w.state), key_file = w.attest_key_file.clone (), builder = w.builder.clone () }))
-  Caps { forge, nix, store, ledger, status, gate, evals, scan, issues, attest }
+  leak = LeakTool (Arc::new (w.leak.clone ()))
+  Caps { forge, nix, store, ledger, status, gate, evals, scan, issues, attest, leak }
 
 -- ---------------------------------------------------------------- scripted
 
@@ -922,6 +1022,9 @@ export data Scripted
   , export last_nightly u64
   , export attests Arc<Mutex<Vec<(String, String, String)>>>
   , export attest_off bool
+  , export leak_on bool
+  , export leaky Vec<String>
+  , export leak_broken Vec<String>
   }
   deriving (Clone, Default)
 
@@ -1127,13 +1230,29 @@ instance Issues Scripted
         v.push ((host, text))
       succeed true
 
+-- A scripted leak check: off unless `leak_on`; a host in `leaky` has one
+-- open finding, one in `leak_broken` fails the check.
+instance Leak Scripted
+  check : &self -> String -> String -> String -> Effect<Option<(u64, u64)>, (String, u64), HNil>
+  check self sha host out =
+    if !self.leak_on
+      succeed None
+    else
+      noted (&self.log) ("leak #{crate::refs::short (&sha)} #{host} #{out}")
+      if self.leak_broken.contains (&host)
+        fail ((.to_string "error: scripted vleak failure", 1))
+      else if self.leaky.contains (&host)
+        succeed (Some ((1, 2)))
+      else
+        succeed (Some ((0, 2)))
+
 scripted_keys : &Scanned -> BTreeSet<(String, String)>
 scripted_keys s = s.marks.iter () |> .map (\m -> crate::scan::key_of (&m.finding)) |> .collect
 
 export scripted_caps : Scripted -> Caps
 scripted_caps w =
   a = Arc::new w
-  Caps { forge = ForgeTool (a.clone ()), nix = NixTool (a.clone ()), store = StoreTool (a.clone ()), ledger = LedgerTool (a.clone ()), status = StatusTool (a.clone ()), gate = GateTool (a.clone ()), evals = EvalsTool (a.clone ()), scan = ScanTool (a.clone ()), attest = AttestTool (a.clone ()), issues = IssuesTool a }
+  Caps { forge = ForgeTool (a.clone ()), nix = NixTool (a.clone ()), store = StoreTool (a.clone ()), ledger = LedgerTool (a.clone ()), status = StatusTool (a.clone ()), gate = GateTool (a.clone ()), evals = EvalsTool (a.clone ()), scan = ScanTool (a.clone ()), attest = AttestTool (a.clone ()), issues = IssuesTool (a.clone ()), leak = LeakTool a }
 
 test "a status body is GitHub's, and posting without a token file does nothing"
   body = status_body "success" "built in 3s" "vci/drakkar"
@@ -1289,3 +1408,25 @@ test "live issues: off without a token; a forge that cannot be reached keeps the
   assert! \-> new.contains "\"labels\":[\"security\"]" && new.contains "\"title\""
   assert! \-> !(issue_json None "x" |> .contains "title")
   fs::remove_dir_all (&dir) |> .ok
+
+test "the leak check: vleak on the closure with the commit's allowlist; the report's open count; no report is an error"
+  s = LiveLeak { vleak = Some (.to_string "/bin/vleak"), vleak_state = Some (.to_string "/var/lib/vleak/state.sqlite"), db = .to_string "/nix/var/nix/db/db.sqlite", git = .to_string "git", repo = .to_string "/r", state = .to_string "/var/lib/vci" }
+  c = leak_cmd (&s) "/bin/vleak" "/nix/store/x-toplevel" (Some (.to_string "/a.json")) "/var/lib/vci/leak/abc/mimir.json"
+  assert_eq! \-> c.program \-> "/bin/vleak"
+  assert_eq! \-> c.args \-> strs (&["paths", "--closure", "--db", "/nix/var/nix/db/db.sqlite", "--report", "/var/lib/vci/leak/abc/mimir.json", "--state", "/var/lib/vleak/state.sqlite", "--allowlist", "/a.json", "/nix/store/x-toplevel"])
+  assert_eq! \-> leak_dir "/var/lib/vci" "abc" \-> "/var/lib/vci/leak/abc"
+  assert_eq! \-> open_of "{\"open\":3,\"findings\":[]}" \-> Ok 3
+  assert! \-> open_of "{}" |> .is_err
+  dir = std::env::temp_dir () |> .join (format! \-> "vci-leak-#{std::process::id ()}")
+  fs::create_dir_all (&dir) |> .expect "dir"
+  report = dir.join "h.json" |> .to_string_lossy () |> .to_string
+  -- Exit 1 with a report is the findings, not a failure.
+  fs::write (&report) "{\"open\":1}" |> .expect "report"
+  assert_eq! \-> leak_read (&report) (Err (.to_string "exit status: 1")) \-> Ok 1
+  fs::remove_file (&report) |> .expect "rm"
+  assert! \-> leak_read (&report) (Err (.to_string "no such rules")) |> .err |> .map (\e -> e.contains "no such rules") |> .unwrap_or false
+  fs::remove_dir_all (&dir) |> .ok
+  -- Off: no check at all.
+  off = LiveLeak { vleak = None, ...s }
+  r = id_effect::testing::run_test (off.check (.to_string "abc") (.to_string "mimir") (.to_string "/nix/store/x"))
+  assert_eq! \-> r |> .into_result |> .ok \-> Some None

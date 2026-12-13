@@ -1,0 +1,26 @@
+[allowlist]
+paths = ['''(?:^|/)node_modules(?:/.*)?$''']
+stopwords = ["example"]
+
+[[rules]]
+id = "github-pat"
+regex = '''ghp_[0-9a-zA-Z]{36}'''
+entropy = 3
+keywords = ["ghp_"]
+
+[[rules]]
+id = "assigned"
+regex = '''token\s*=\s*"([a-z0-9]{8,})"'''
+keywords = ["token"]
+[[rules.allowlists]]
+regexTarget = "line"
+regexes = ['''# fixture''']
+
+[[rules]]
+id = "env-file"
+path = '''(?:^|/)\.env$'''
+
+[[rules]]
+id = "sops-plaintext"
+path = '''(?:^|/)secrets/[^/]+\.yaml$'''
+unless = '''ENC\[AES256_GCM,'''

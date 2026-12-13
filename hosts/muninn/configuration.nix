@@ -79,6 +79,9 @@
   # unprivileged user, into vposture.prom. muninn first, then drakkar, then mimir.
   # Rollback: delete this line.
   features.monitoring.vposture.enable = true;
+  # vleak (#367): the store scanned for credentials, as its own unprivileged user, into
+  # vleak.prom / vleak.json. muninn first, then drakkar, then mimir. Rollback: delete this line.
+  features.security.vleak.enable = true;
   features.nixos.graphics.amd.enable = true;
 
   # Anduril NixOS STIG V1R3, test-host. muninn is the fleet's STIG test host (ADR-0008): it

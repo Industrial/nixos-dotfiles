@@ -7,6 +7,12 @@
 --       [--nix PROG] [--db FILE] [--systemctl PROG] [--max-load N] [--min-free-memory SIZE]
 --       [--own-host NAME] [--scan-host NAME...] [--sbomnix PROG] [--vulnxscan PROG]
 --       [--kev-url URL] [--scan-osv] [--scan-issues] [--attest-key-file FILE]
+--       [--vleak PROG [--vleak-state FILE]]
+--
+-- `--vleak` (#367) checks each built host's closure for credentials after the
+-- commit is built: `vleak paths --closure`, with common/ci/vleak-allowlist.json
+-- at the commit, status `leak/<host>`. `--vleak-state` is the vleak service's
+-- state, read so paths its store pass scanned are not read again.
 --
 -- `--scan-host` (repeatable; #345) scans that host's built toplevel for CVEs
 -- after the commit is built: sbomnix and vulnxscan, CISA's KEV feed from
@@ -28,7 +34,7 @@ import vdeploy::cli::parse_duration
 import crate::gate::{DEFAULT_MIN_FREE, size_parsed}
 import crate::scan::KEV_URL
 
-export const USAGE : &str = "usage: vci --host NAME [--host NAME...] [--once] [--url URL] [--branch NAME] [--pulls-url URL | --no-pulls] [--repo-slug OWNER/REPO] [--repo DIR] [--state-dir DIR] [--textfile-dir DIR] [--interval DURATION] [--status-token-file FILE] [--api URL] [--git PROG] [--curl PROG] [--nix PROG] [--db FILE] [--systemctl PROG] [--max-load N] [--min-free-memory SIZE] [--own-host NAME] [--scan-host NAME...] [--sbomnix PROG] [--vulnxscan PROG] [--kev-url URL] [--scan-osv] [--scan-issues] [--attest-key-file FILE]"
+export const USAGE : &str = "usage: vci --host NAME [--host NAME...] [--once] [--url URL] [--branch NAME] [--pulls-url URL | --no-pulls] [--repo-slug OWNER/REPO] [--repo DIR] [--state-dir DIR] [--textfile-dir DIR] [--interval DURATION] [--status-token-file FILE] [--api URL] [--git PROG] [--curl PROG] [--nix PROG] [--db FILE] [--systemctl PROG] [--max-load N] [--min-free-memory SIZE] [--own-host NAME] [--scan-host NAME...] [--sbomnix PROG] [--vulnxscan PROG] [--kev-url URL] [--scan-osv] [--scan-issues] [--attest-key-file FILE] [--vleak PROG [--vleak-state FILE]]"
 
 export const DEFAULT_SLUG : &str = "Industrial/nixos-dotfiles"
 
@@ -60,6 +66,8 @@ export data Options
   , export scan_osv bool
   , export scan_issues bool
   , export attest_key_file Option<String>
+  , export vleak Option<String>
+  , export vleak_state Option<String>
   , export help bool
   }
   deriving (Debug, Clone, PartialEq)
@@ -69,7 +77,7 @@ export pulls_url_of : &str -> &str -> String
 pulls_url_of api slug = "#{api}/repos/#{slug}/pulls?state=open&per_page=100"
 
 export defaults : Options
-defaults = Options { hosts = Vec::new (), once = false, url = "https://github.com/#{DEFAULT_SLUG}.git", branch = .to_string "main", pulls_url = Some (pulls_url_of "https://api.github.com" DEFAULT_SLUG), repo_slug = DEFAULT_SLUG.to_string (), repo = .to_string "/var/lib/vci/repo", state_dir = .to_string "/var/lib/vci", textfile_dir = None, interval = 120, token_file = None, api = .to_string "https://api.github.com", git = .to_string "git", curl = .to_string "curl", nix = .to_string "nix", db = (vdeploy::cli::defaults ()).db, systemctl = .to_string "systemctl", max_load = None, min_free = DEFAULT_MIN_FREE, own_host = None, scan_hosts = Vec::new (), sbomnix = .to_string "sbomnix", vulnxscan = .to_string "vulnxscan", kev_url = KEV_URL.to_string (), scan_osv = false, scan_issues = false, attest_key_file = None, help = false }
+defaults = Options { hosts = Vec::new (), once = false, url = "https://github.com/#{DEFAULT_SLUG}.git", branch = .to_string "main", pulls_url = Some (pulls_url_of "https://api.github.com" DEFAULT_SLUG), repo_slug = DEFAULT_SLUG.to_string (), repo = .to_string "/var/lib/vci/repo", state_dir = .to_string "/var/lib/vci", textfile_dir = None, interval = 120, token_file = None, api = .to_string "https://api.github.com", git = .to_string "git", curl = .to_string "curl", nix = .to_string "nix", db = (vdeploy::cli::defaults ()).db, systemctl = .to_string "systemctl", max_load = None, min_free = DEFAULT_MIN_FREE, own_host = None, scan_hosts = Vec::new (), sbomnix = .to_string "sbomnix", vulnxscan = .to_string "vulnxscan", kev_url = KEV_URL.to_string (), scan_osv = false, scan_issues = false, attest_key_file = None, vleak = None, vleak_state = None, help = false }
 
 value : Option<&String> -> &str -> Result<String, String>
 value v flag =
@@ -146,6 +154,10 @@ parse_args args =
         o.scan_issues := true
       "--attest-key-file" ->
         o.attest_key_file := Some ((value (it.next ()) "--attest-key-file")?)
+      "--vleak" ->
+        o.vleak := Some ((value (it.next ()) "--vleak")?)
+      "--vleak-state" ->
+        o.vleak_state := Some ((value (it.next ()) "--vleak-state")?)
       "--scan-osv" ->
         o.scan_osv := true
       "-h" ->
