@@ -114,7 +114,7 @@ in
       // {
         drakkar = "warn";
         mimir = "warn";
-        muninn = "warn";
+        muninn = "enforce";
       });
     # vci signs its records on the cache host only, with the sops key, never a store path.
     vattestKeyOnlyOnTheCacheHost = assay.eq (forAll (c: c.features.nix.vci.attest.keyFile != null)) (onAll false // {drakkar = true;});
