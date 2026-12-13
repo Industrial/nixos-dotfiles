@@ -32,9 +32,9 @@ in
     enablesServer = assay.eq nfs.enable true;
 
     exportsOnlyData = assay.eq (map (e: e.path) exports) ["/data"];
-    # drakkar and huginn by tailnet address, each a single /32 -- no subnets, no wildcards.
+    # drakkar, huginn and muninn by tailnet address, each a single /32 -- no subnets, no wildcards.
     exportsToTheNfsClientsOnly =
-      assay.eq (map (c: c.host) clients) ["100.69.213.35/32" "100.70.136.13/32"];
+      assay.eq (map (c: c.host) clients) ["100.69.213.35/32" "100.70.136.13/32" "100.91.184.44/32"];
     everyClientIsATailnetHost =
       assay.eq (builtins.all (c: builtins.match "100\\.[0-9]+\\.[0-9]+\\.[0-9]+/32" c.host != null) clients) true;
     sameOptionsForEveryClient =

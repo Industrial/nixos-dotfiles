@@ -1,9 +1,8 @@
 # Colocated suite for hosts/muninn/filesystems.nix.
 #
-# muninn is the work laptop and holds no personal files, so it must not mount mimir's /data
-# (mimir does not export to it either — common/fleet.assay.nix checks that the two agree).
-# The module is deliberately empty; these claims catch a mount re-added by habit, through
-# this module or any feature it pulls in. Everything else muninn mounts comes from ./disko.nix.
+# The module is deliberately empty: mimir's /data at /mnt/mimir comes from the nfs-client
+# feature (configuration.nix), never a second declaration here. These claims catch one
+# added by habit. Everything else muninn mounts comes from ./disko.nix.
 let
   assay = import ../../common/assay/default.nix;
   nixos = import ../../common/assay/nixos.nix;

@@ -1,6 +1,7 @@
 # Muninn system configuration (work laptop)
 # Acts as monitoring standby when mimir is down.
-# No personal files here: it does not mount mimir's NFS (see filesystems.nix).
+# Mounts mimir's /data at /mnt/mimir like drakkar (features.storage.nfs-client; the
+# "nfs-client" role in common/fleet.nix puts it in mimir's export list).
 {inputs, ...}: {
   imports = [
     inputs.disko.nixosModules.disko
@@ -123,4 +124,20 @@
   # Gate: checks.x86_64-linux.lanzaboote-vdeploy-vm-muninn (muninn's layout and hardening).
   features.hardening.secureBoot.enable = true;
   features.hardening.secureBoot.createKeys.enable = true;
+
+  # drakkar's features, minus the games and the cache host's own (vcache, vci): muninn
+  # stays a vpush client of drakkar's cache. Rollback: delete a line.
+  # vbump: per-input flake.lock bumps, one PR each; bin/update/flake runs it (GH-189).
+  features.cli.vbump.enable = true;
+  # vtailnet (#657): the tailnet policy's lockout check and guarded apply.
+  features.fleet.vtailnet.enable = true;
+  # vwebbrowser (WebKitGTK), installed beside librewolf, which stays the default browser.
+  features.network.vwebbrowser.enable = true;
+  # vdaemon-proxy (GH-157): every nix-daemon op logged to the journal as JSON, forwarded
+  # to the daemon (no conformance or native ops here; those are drakkar's).
+  features.nix.vdaemon-proxy.enable = true;
+  # vwatch (#348): STIG, OpenSSH and tracked upstreams watched daily, issues off (#608).
+  features.security.vwatch.enable = true;
+  # mimir's /data at /mnt/mimir, automounted over the tailnet (features/storage/nfs-client).
+  features.storage.nfs-client.enable = true;
 }
