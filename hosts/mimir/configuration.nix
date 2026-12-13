@@ -9,6 +9,7 @@
     ./disko.nix
     ./filesystems.nix
     ./hardware.nix
+    ./user-manager.nix
   ];
 
   # profiles.ai.enable = true;
