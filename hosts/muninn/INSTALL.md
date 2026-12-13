@@ -24,7 +24,7 @@ Inside the btrfs volume:
 
 No swap and no bulk disk. The volume has no top-level mountpoint; the comment in `disko.nix`
 explains why. `disko.assay.nix` pins the layout. The only other filesystem is the NFS
-automount of mimir in [`filesystems.nix`](./filesystems.nix); see [`DATA.md`](./DATA.md).
+automount of mimir from `features/storage/nfs-client`; see [`DATA.md`](./DATA.md).
 
 ## Reinstalling
 
@@ -83,6 +83,6 @@ systemctl status prometheus grafana    # the monitoring standby
 - **Disko refuses to wipe.** Only relevant with `--wipe`, which passes
   `--yes-wipe-all-disks` for you. If a previous attempt left mappings open,
   `cryptsetup close cryptroot` and `wipefs -a /dev/nvme0n1`, then retry.
-- **`/mnt/mimir` is empty.** Expected today: mimir does not export to muninn. See
+- **`/mnt/mimir` is empty.** mimir is down or not reachable over the tailnet yet. See
   [`DATA.md`](./DATA.md).
 - **Installed but will not boot.** Check the ESP got the loader: `ls /mnt/boot/EFI/systemd`.

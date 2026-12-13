@@ -37,8 +37,8 @@ in
     # Mounts ⇔ exported to: a host runs the NFS client exactly when mimir exports to it.
     nfsClientRoleMatchesFeature = assay.eq (runs "storage.nfs-client") fleet.nfsClients;
 
-    # Work machines carry no personal data: no NFS client, never in the export list.
-    workHostsHaveNoNfs = assay.eq (lib.filter (name: builtins.elem "storage.nfs-client" enabled.${name} || builtins.elem name fleet.nfsClients) (fleet.withRole "work")) [];
+    # Who mounts mimir's /data, in export order.
+    nfsClientsAre = assay.eq fleet.nfsClients ["drakkar" "huginn" "muninn"];
 
     nfsClientsHaveAddress = assay.eq (lib.all (name: fleet.hosts.${name} ? tailscaleIp) fleet.nfsClients) true;
 

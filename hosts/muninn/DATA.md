@@ -1,6 +1,6 @@
 # Muninn storage layout
 
-Declared in [`disko.nix`](./disko.nix) and [`filesystems.nix`](./filesystems.nix). One NVMe,
+Declared in [`disko.nix`](./disko.nix) and `features/storage/nfs-client`. One NVMe,
 no bulk disk, no swap.
 
 | Path | Device | Role |
@@ -19,8 +19,8 @@ mimir (`features/monitoring/prometheus`, `features/monitoring/grafana`).
 
 ## Shared storage
 
-Muninn is the only host that declares the `/mnt/mimir` mount. **Mimir's export list does
-not include muninn**: `clientHosts` in `features/storage/nfs-server` names drakkar and
-huginn only, so the server does not export `/data` to muninn's tailnet address. Because the
-mount is `nofail` and automounted, this shows up as an empty or failing `/mnt/mimir`, not a
-boot failure. Adding muninn's Tailscale IPv4 to `clientHosts` is what makes it work.
+Muninn carries the `nfs-client` role in `common/fleet.nix`, so `features/storage/nfs-client`
+mounts mimir's `/data` here and mimir's export list (`clientHosts` in
+`features/storage/nfs-server`) and the tailnet policy (`tailscale/policy.nix`) both include
+muninn's tailnet address. The mount is `nofail` and automounted: an unreachable mimir shows up
+as an empty or failing `/mnt/mimir`, not a boot failure.

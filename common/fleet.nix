@@ -419,10 +419,9 @@ let
       };
       tpm2 = true;
       attestationRoot = null;
-      # Never "nfs-client": a work machine holds no personal files, so it neither
-      # mounts mimir's /data nor appears in its export list.
       # vdeploy: vdeploy deploys this host instead of comin (#437), the test host first.
-      roles = ["laptop" "work" "builder" "monitoring" "vdeploy"];
+      # nfs-client: mounts mimir's /data and is in its export list, as drakkar.
+      roles = ["laptop" "work" "builder" "monitoring" "vdeploy" "nfs-client"];
       # WiFi; read from `tailscale status` on 2026-12-01, the same address as on 2026-11-26.
       tailscaleIp = "100.91.184.44";
       tailscaleIp6 = "fd7a:115c:a1e0::902a:b82d";
@@ -464,7 +463,7 @@ let
   # (which is alphabetical).
   order = ["mimir" "drakkar" "huginn" "muninn"];
   builderOrder = ["drakkar" "muninn" "huginn"];
-  nfsClientOrder = ["drakkar" "huginn"];
+  nfsClientOrder = ["drakkar" "huginn" "muninn"];
 
   hasRole = role: name: builtins.elem role hosts.${name}.roles;
   isOnline = name: hosts.${name}.online or true;

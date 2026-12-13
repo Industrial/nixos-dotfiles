@@ -1,4 +1,4 @@
-# Assay: NFS client for fleet bulk storage (drakkar, huginn mount mimir's /data).
+# Assay: NFS client for fleet bulk storage (drakkar, huginn, muninn mount mimir's /data).
 #
 # The feature installs nfs-utils and declares one on-demand mount of the "nfs-server" host's
 # /data at /mnt/<server>. It never opens a port and is never itself a server. Claims read

@@ -32,7 +32,7 @@ in
     # The facts the lockout check reads, from common/fleet.nix (what lockout-check.sh evaluated).
     factsFromTheFleet =
       assay.eq [facts.cache facts.monitoring facts.tablets facts.nfsClients facts.relay facts.server]
-      ["drakkar" ["mimir" "muninn"] ["huginn"] ["drakkar" "huginn"] "mimir" "mimir"];
+      ["drakkar" ["mimir" "muninn"] ["huginn"] ["drakkar" "huginn" "muninn"] "mimir" "mimir"];
     inCatalog = assay.eq (builtins.elem "fleet.vtailnet" selected) true;
     offUnlessSelected = assay.eq (builtins.elem "fleet.vtailnet" offByDefault) false;
   }

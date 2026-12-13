@@ -82,7 +82,9 @@
         "drakkar",
         "drakkar-v6",
         "huginn",
-        "huginn-v6"
+        "huginn-v6",
+        "muninn",
+        "muninn-v6"
       ]
     },
     {
@@ -362,6 +364,9 @@
         "huginn:22",
         "huginn:4243",
         "huginn:9002",
+        "mimir-v6:111",
+        "mimir-v6:20048",
+        "mimir-v6:2049",
         "mimir-v6:21115",
         "mimir-v6:21119",
         "mimir-v6:22",
@@ -374,6 +379,9 @@
         "mimir-v6:9001",
         "mimir-v6:9002",
         "mimir-v6:9093",
+        "mimir:111",
+        "mimir:20048",
+        "mimir:2049",
         "mimir:21115",
         "mimir:21119",
         "mimir:22",
