@@ -70,11 +70,14 @@ pub(super) fn set(shared: &Shared, group: String, items: Vec<UserContent>) {
 pub(super) fn apply(shared: &Shared, manager: &UserContentManager) {
     manager.remove_all_scripts();
     manager.remove_all_style_sheets();
+    // The security-key shim and its relay (webauthn.rs registers the handler
+    // they lead to): the browser's own, on every view, whatever the groups say.
+    for item in crate::webauthn::content() {
+        add(manager, &item);
+    }
     for item in shared.injection.borrow().items() {
         add(manager, item);
     }
-    // Every script went: the view's security-key shim goes back in.
-    super::webauthn::reapply(shared, manager);
 }
 
 fn add(manager: &UserContentManager, item: &UserContent) {

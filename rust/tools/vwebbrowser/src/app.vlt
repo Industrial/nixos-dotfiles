@@ -2459,7 +2459,7 @@ test "security key: a request the site may not make is refused with no dialog an
   assert! \-> (key_asks (&r)).is_empty ()
   assert! \-> (counted (&keys.begun)).is_empty ()
   assert! \-> logged (&r) "a security-key request was refused (SecurityError)"
-  assert! \-> logged (&r) "was not from the page's own top frame"
+  assert! \-> logged (&r) "was not from the page the tab shows"
 
 test "security key: with no key support the page is told it was not allowed"
   r = ran (scenario (.to_vec ([key_get 1 5 "https://site.test/login", UiEvent::WindowClosed])))
@@ -2479,3 +2479,24 @@ test "security key: an end the user must hear of stays in the dialog until it is
   ended = r.sent |> .iter |> .position (\c -> *c == UiCmd::EndSecurityKey 5)
   assert! \-> ended.is_some () && said < ended
   assert_eq! \-> keys.cancels.load std::sync::atomic::Ordering::SeqCst \-> 0
+
+test "security key: only the tab in front may ask; a page in the background is refused with no dialog"
+  keys = scripted (.to_vec ([touch ()]))
+  r = key_run (keys.clone ()) (.to_vec ([UiEvent::NewTabRequested, key_get 1 5 "https://site.test/login", key_get 2 6 "https://site.test/login", UiEvent::WindowClosed])) (Vec::new ())
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> answers (&r) \-> .to_vec ([(5, s "NotAllowedError")])
+  assert! \-> logged (&r) "its tab is not the one in front"
+  assert! \-> key_asks (&r) |> .iter |> .all (\a -> a.0 == 6)
+  assert_eq! \-> (counted (&keys.begun)).len () \-> 1
+
+test "security key: a site whose certificate error was bypassed may not ask"
+  keys = scripted (.to_vec ([touch ()]))
+  t = tab 1
+  tls = UiEvent::TlsFailed { tab = t, uri = s "https://untrusted.test/", certificate = crate::ui::CertificateInfo { subject = s "untrusted.test", issuer = s "untrusted.test", valid_from = s "2026-01-01", valid_until = s "2036-01-01" }, problems = .to_vec ([crate::ui::TlsProblem::UnknownIssuer]) }
+  proceed = UiEvent::InternalAction { tab = t, uri = s "vwb-action:error/proceed" }
+  r = key_run (keys.clone ()) (.to_vec ([UiEvent::LoadStarted t (s "https://untrusted.test/"), tls, proceed, key_get 1 5 "https://untrusted.test/", UiEvent::WindowClosed])) (Vec::new ())
+  assert_exit_success (&r.exit) (&())
+  assert! \-> logged (&r) "despite its certificate"
+  assert_eq! \-> answers (&r) \-> .to_vec ([(5, s "NotAllowedError")])
+  assert! \-> logged (&r) "the site's certificate was not accepted"
+  assert! \-> (counted (&keys.begun)).is_empty ()

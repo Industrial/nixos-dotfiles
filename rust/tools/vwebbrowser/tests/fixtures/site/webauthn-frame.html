@@ -3,25 +3,30 @@
 <title>WA-FRAME</title>
 <script>
 // Loaded in a frame from another origin by webauthn.html?step=frame (#819).
-// It has no navigator.credentials (the shim is the top frame's), so it
-// posts to the browser's script message handler itself, as a hostile frame
-// would to get an assertion for the page around it. Every answer must be a
-// refusal: the page's title becomes WA-frame-refused, else what it got.
+// A hostile frame wants an assertion for the page around it. Every way in
+// must be shut: it has no navigator.credentials (the shim is the top
+// frame's), it cannot see the browser's script message handler (that lives
+// in a script world of the browser's own), raising the shim's event on its
+// own document reaches no relay (the relay is the top frame's too), and it
+// cannot raise it on the page's document (another origin). The page's title
+// becomes WA-frame-refused, else what got through.
 ;(async () => {
-  const handler = window.webkit && webkit.messageHandlers && webkit.messageHandlers.vwbWebauthn
-  const request = '{"type":"get","options":{"challenge":"Y2hhbGxlbmdl","rpId":"site.test"}}'
-  const tries = [request, 'guess\n' + request, '\n' + request, '00000000000000000000000000000000\n' + request]
+  const request = '1\n{"type":"get","options":{"challenge":"Y2hhbGxlbmdl","rpId":"site.test"}}'
   const got = []
   if (typeof navigator.credentials !== 'undefined') got.push('frame-has-credentials')
-  if (!handler) got.push('no-handler')
-  for (const message of handler ? tries : []) {
-    try {
-      const answer = JSON.parse(await handler.postMessage(message))
-      if (answer.ok !== false || answer.error !== 'NotAllowedError') got.push('answered')
-    } catch (e) {
-      got.push('threw')
-    }
+  const handlers = window.webkit && window.webkit.messageHandlers
+  if (handlers && handlers.vwbWebauthn) got.push('frame-sees-handler')
+  let answered = false
+  document.addEventListener('vwebbrowser-webauthn-reply', () => { answered = true })
+  document.dispatchEvent(new CustomEvent('vwebbrowser-webauthn-request', { detail: request }))
+  try {
+    parent.document.dispatchEvent(new CustomEvent('vwebbrowser-webauthn-request', { detail: request }))
+    got.push('frame-reached-the-page')
+  } catch (e) {
+    if (e.name !== 'SecurityError') got.push('threw-' + e.name)
   }
+  await new Promise((resolve) => setTimeout(resolve, 1500))
+  if (answered) got.push('frame-was-answered')
   parent.postMessage(got.length ? got.join('_') : 'refused', '*')
 })()
 </script>

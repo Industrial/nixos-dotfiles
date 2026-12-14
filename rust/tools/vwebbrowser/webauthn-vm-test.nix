@@ -30,8 +30,8 @@
 # - with a PIN and user verification required: a wrong PIN asks again, the
 #   right one signs in (the relying party checks the flag), and the PIN is in
 #   no file under the home and not in the log;
-# - a frame from another origin that posts to the script message handler
-#   itself gets nothing, and no dialog shows;
+# - neither the page nor a frame from another origin can see the script message
+#   handler, and such a frame cannot reach the relay either: it gets nothing;
 # - the U2F-only key registers and signs in;
 # - the browser exits 0.
 {pkgs}: let
@@ -159,9 +159,9 @@ in
       client.succeed("xauth merge ~alice/.Xauthority")
       client.wait_until_succeeds(as_alice("wmctrl -m"), timeout=120)
 
-      with subtest("a page gets PublicKeyCredential and navigator.credentials; no built-in authenticator is claimed"):
+      with subtest("a page gets PublicKeyCredential and navigator.credentials, but not the script message handler; no built-in authenticator is claimed"):
           client.succeed(as_alice("${launch} 'https://${host}/webauthn.html?step=ready' >/dev/null 2>&1 &"))
-          wait_title("WA-ready-function-function-uvpa_false")
+          wait_title("WA-ready-function-function-uvpa_false-handler_false")
 
       with subtest("no key: the dialog asks for one, and the request ends at the page's timeout"):
           step("step=register&timeout=10000", None)
@@ -206,18 +206,14 @@ in
           assert_no_pin()
           client.fail(f"grep -q ${pin} {vwb_log}")
 
-      with subtest("a frame from another origin that posts to the handler itself gets nothing, and no dialog shows"):
+      with subtest("a frame from another origin sees no handler, reaches no relay, and gets nothing; no dialog shows"):
           step("step=frame", None)
-          # refused: every answer was a refusal. no-handler: WebKit no longer
-          # shows the handler to frames at all, which is as good.
           try:
-              client.wait_until_succeeds(as_alice("xdotool getactivewindow getwindowname") + " | grep -Eq '^WA-frame-(refused|no-handler)-'", timeout=60)
+              client.wait_until_succeeds(as_alice("xdotool getactivewindow getwindowname") + " | grep -q '^WA-frame-refused-'", timeout=60)
           except Exception:
               client.execute("echo " + shlex.quote(f"window title: {title()}") + " >&2")
               raise
           no_dialog()
-          if "refused" in title():
-              client.succeed(f"grep -q \"security-key request that was not from the page's own top frame was refused\" {vwb_log}")
 
       with subtest("a U2F-only key registers and signs in"):
           unplug()

@@ -2316,11 +2316,25 @@ webauthn_of =
     let tabs = ~Tabs;
     tabs.webauthn.clone()
 
--- The edge refused a request that did not carry the token of the page the
--- tab shows (a frame posting to the handler itself, a page the tab has
--- left): it was answered there. Worth a warning: no page of ours does that.
+-- The edge refused a request that was not from the page the tab shows (a
+-- page the tab has left, a sandboxed document): it was answered there.
 webauthn_foreign : TabId -> Effect<Flow, TabsError, TabsEnv>
-webauthn_foreign tab = warn_on ("tab #{tab.id}: a security-key request that was not from the page's own top frame was refused")
+webauthn_foreign tab = warn_on ("tab #{tab.id}: a security-key request that was not from the page the tab shows was refused")
+
+-- Why the tab may not ask now, if it may not: it is not the tab the user
+-- is looking at (a page in the background cannot raise the dialog, or hold
+-- the one ceremony there is), or its site is one whose certificate error
+-- the user bypassed (whoever answers there may not be the site). The page
+-- taking its own request back is always heard.
+export key_barred : &State -> &Guard -> TabId -> &str -> Option<&'static str>
+key_barred st lenience tab uri =
+  host = crate::blocker::host_of uri |> .unwrap_or_default
+  if st.selected != Some tab || st.focused != st.window
+    Some "its tab is not the one in front"
+  else if lenience.overridden.contains (&host)
+    Some "the site's certificate was not accepted"
+  else
+    None
 
 -- The dialog for `ceremony`, waiting for `status`.
 export key_dialog : &Ceremony -> Option<&KeyStatus> -> UiCmd
@@ -2342,13 +2356,16 @@ webauthn_requested tab nonce uri request =
     let w = ~webauthn_of();
     let active = ~w.active.get::<TabsError, HNil>();
     let plan = crate::webauthn::plan(&uri, &request, active.is_some(), tab, nonce);
-    ~webauthn_planned(w, tab, nonce, active, plan)
+    let st = ~now();
+    let lenience = ~lenient();
+    ~webauthn_planned(w, tab, nonce, active, plan, key_barred(&st, &lenience, tab, &uri))
 
-webauthn_planned : Webauthn -> TabId -> u64 -> Option<Ceremony> -> Plan -> Effect<Flow, TabsError, TabsEnv>
-webauthn_planned w tab nonce active plan = case plan of
-  Plan::Refuse error why -> webauthn_refused tab nonce error why
-  Plan::Withdraw -> webauthn_withdrawn w tab nonce active
-  Plan::Start job ceremony -> webauthn_begun (w.clone ()) (ceremony.clone ()) (w.keys.0.begin job)
+webauthn_planned : Webauthn -> TabId -> u64 -> Option<Ceremony> -> Plan -> Option<&'static str> -> Effect<Flow, TabsError, TabsEnv>
+webauthn_planned w tab nonce active plan barred = case (plan, barred) of
+  (Plan::Refuse error why, _) -> webauthn_refused tab nonce error why
+  (Plan::Withdraw, _) -> webauthn_withdrawn w tab nonce active
+  (Plan::Start _ _, Some why) -> webauthn_refused tab nonce DomError::NotAllowed (why.to_string ())
+  (Plan::Start job ceremony, None) -> webauthn_begun (w.clone ()) (ceremony.clone ()) (w.keys.0.begin job)
 
 -- The page gets the error's name; why is the log's.
 webauthn_refused : TabId -> u64 -> DomError -> String -> Effect<Flow, TabsError, TabsEnv>
@@ -2365,29 +2382,30 @@ webauthn_withdrawn w tab nonce active =
     ~cmd(UiCmd::AnswerWebauthn { nonce, body: crate::webauthn::refusal_json(DomError::NotAllowed) });
     ~key_cancelled_if(w, of_tab(active, tab), "the page withdrew it")
 
-webauthn_begun : Webauthn -> Ceremony -> Result<(), String> -> Effect<Flow, TabsError, TabsEnv>
+webauthn_begun : Webauthn -> Ceremony -> Result<u64, String> -> Effect<Flow, TabsError, TabsEnv>
 webauthn_begun w ceremony begun = case begun of
   Err why -> webauthn_refused ceremony.tab ceremony.nonce DomError::NotAllowed why
-  Ok _ -> webauthn_running w ceremony
+  Ok number -> webauthn_running w ceremony number
 
-webauthn_running : Webauthn -> Ceremony -> Effect<Flow, TabsError, TabsEnv>
-webauthn_running w ceremony =
+webauthn_running : Webauthn -> Ceremony -> u64 -> Effect<Flow, TabsError, TabsEnv>
+webauthn_running w ceremony number =
   effect!
     ~w.active.set::<TabsError, HNil>(Some(ceremony.clone()));
     ~crate::log::info::<TabsError>(format!("tab {}: {} asks to {} a security key", ceremony.tab.id, ceremony.site, if ceremony.create { "register" } else { "verify" }));
     ~cmd(key_dialog(&ceremony, None));
-    let _watch = ~key_watch(w.keys.clone(), ceremony.tab, ceremony.nonce).fork();
+    let _watch = ~key_watch(w.keys.clone(), number, ceremony.tab, ceremony.nonce).fork();
     Flow::Continue
 
--- The running ceremony's reports, each one a SecurityKeyReport for the
--- consumer, until the key says it is over. A child of the consumer's
--- fiber, so it ends with the consumer.
-key_watch : Keys -> TabId -> u64 -> Effect<(), TabsError, TabsEnv>
-key_watch keys tab nonce =
+-- The reports of the key's run `number`, each one a SecurityKeyReport for the
+-- consumer, until the key says that run is over (or another has begun: a
+-- cancelled ceremony's watcher never reads the next one's reports). A
+-- child of the consumer's fiber, so it ends with the consumer.
+key_watch : Keys -> u64 -> TabId -> u64 -> Effect<(), TabsError, TabsEnv>
+key_watch keys number tab nonce =
   effect!
     let events = ~UiEvents;
     let queue = events.0.clone();
-    let reports: Stream<KeyReport, UiError, HNil> = Stream::unfold_effect((), move |()| keys.0.next().map(|r| r.map(|report| (report, ()))));
+    let reports: Stream<KeyReport, UiError, HNil> = Stream::unfold_effect((), move |()| keys.0.next(number).map(|r| r.map(|report| (report, ()))));
     ~reports.run_for_each_effect(move |report| queue.offer::<UiError, HNil>(UiEvent::SecurityKeyReport { tab, nonce, report }).map(|_| ()))
 
 key_report : u64 -> KeyReport -> Effect<Flow, TabsError, TabsEnv>

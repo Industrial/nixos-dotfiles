@@ -3,21 +3,25 @@
 // WebKitGTK gives a page neither PublicKeyCredential nor
 // navigator.credentials, so this defines both, at document start, in the
 // page's own world, in the top frame only (src/webauthn.vlt). create() and
-// get() go to the browser as JSON; the browser decides the origin, checks
-// the RP ID, builds the client data and talks to the key. Nothing the page
-// could forge here is trusted there.
+// get() go out as JSON; the browser decides the origin, checks the RP ID,
+// builds the client data and talks to the key.
 //
-// TOKEN marks a request as this script's. It lives in this closure only:
-// no function the page can reach has it in its source text, and everything
-// used after the page's scripts may have run (JSON, Promise, the handler's
-// postMessage, typed arrays) is taken here, before they do.
+// This script is the page's API and nothing more: it runs among the page's
+// own scripts, so NOTHING here is trusted, and it cannot reach the browser.
+// It hands a request to src/webauthn-relay.js, which runs in a script world
+// of the browser's own, as a DOM event on the document, and gets the answer
+// back the same way. Whatever a page does to this script, or to the
+// built-ins it uses, it can only ask what it could ask anyway.
 ;(function () {
   'use strict'
-  const TOKEN = '__VWB_TOKEN__'
-  const handlers = window.webkit && window.webkit.messageHandlers
-  const handler = handlers && handlers['__VWB_HANDLER__']
-  if (!handler || window.top !== window) return
-  const post = handler.postMessage.bind(handler)
+  if (window.top !== window) return
+  const EVENT = '__VWB_EVENT__'
+  const doc = document
+  const listen = doc.addEventListener.bind(doc)
+  const unlisten = doc.removeEventListener.bind(doc)
+  const dispatch = doc.dispatchEvent.bind(doc)
+  const Custom = CustomEvent
+  const random = Math.random
   const stringify = JSON.stringify
   const parse = JSON.parse
   const P = Promise
@@ -216,8 +220,22 @@
     return freeze(credential)
   }
 
-  // One request to the browser: the token, a line break, the JSON.
-  const ask = (message) => post(TOKEN + '\n' + stringify(message))
+  // One request to the relay: an id of this script's own, a line break,
+  // the JSON. The answer is the event with the same id.
+  let asked = 0
+  const ask = (message) =>
+    new P((resolve) => {
+      asked += 1
+      const id = asked + '-' + String(random()).slice(2)
+      const heard = (event) => {
+        const detail = event.detail
+        if (typeof detail !== 'string' || detail.slice(0, id.length + 1) !== id + '\n') return
+        unlisten(EVENT + '-reply', heard)
+        resolve(detail.slice(id.length + 1))
+      }
+      listen(EVENT + '-reply', heard)
+      dispatch(new Custom(EVENT + '-request', { detail: id + '\n' + stringify(message) }))
+    })
 
   const ceremony = (type, options, signal) =>
     new P((resolve, reject) => {
@@ -233,10 +251,14 @@
         return
       }
       let aborted = false
+      // Answered already (refused at once, say): an abort after that takes
+      // nothing back, least of all another call's ceremony.
+      let settled = false
       if (signal)
         signal.addEventListener(
           'abort',
           () => {
+            if (settled) return
             aborted = true
             ask({ type: 'cancel' })
             reject(signal.reason || error('AbortError', 'The operation was aborted.'))
@@ -245,6 +267,7 @@
         )
       ask(message).then(
         (text) => {
+          settled = true
           if (aborted) return
           let answer
           try {

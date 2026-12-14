@@ -975,12 +975,17 @@ own (WebKit bug 205350), so vwebbrowser is the WebAuthn client:
   Suffix List, compiled in), and an AppID must be on the same site. The
   client data is built and hashed by the browser. Pages must be https, or
   on `localhost`.
-- **Only the page's own top frame can ask.** WebKitGTK shows the browser's
-  script message handler to every frame of a page and does not say which one
-  called. So each navigation gets a secret token that only the top frame's
-  script holds, and a request is taken only with a token of the document
-  the tab loaded last. A frame that posts to the handler itself, and a page
-  the tab has left, get `NotAllowedError` and no dialog; the log notes it.
+- **Only the page's own top frame can ask, and the page cannot reach the
+  browser directly.** WebKitGTK does not say which frame, or what origin, a
+  script message comes from. So the browser's message handler lives in a
+  script world of its own that no page script and no frame can see. The one
+  script there runs in the top frame only and tells the browser what origin
+  its document has; the page's side can only hand it a request. A request
+  is taken only from the page the tab loaded last, and only from the tab in
+  front. A frame, a page the tab has left, a sandboxed document and a tab
+  in the background get `NotAllowedError` and no dialog.
+- **Never on a site whose certificate error you bypassed.** After "Proceed
+  anyway" whoever answers may not be the site, so it gets no security key.
 - **Nothing is stored.** No table, no file, in any window or container. The
   PIN goes from the dialog to the key library: it is never logged or
   written, and the browser's own copy is wiped once it is handed over.
@@ -1135,7 +1140,7 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
   (`tests/fixtures/webauthn/rp.py`, python-fido2) verifies every answer on
   its side. Registration and sign-in; no key until the timeout; Escape; an
   excluded key; a PIN with a wrong try first; a frame from another origin
-  posting to the handler itself; the U2F key; the PIN in no file. nixpkgs
+  that tries every way in; the U2F key; the PIN in no file. nixpkgs
   builds QEMU without those keys, so this check builds QEMU itself.
 - `nix build .#checks.x86_64-linux.vwebbrowser-live-switch -L`
   (`features/network/vwebbrowser/test-live-switch.nix`): drakkar's own
@@ -1162,11 +1167,9 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
   passkeys (a site's "use a passkey from this device" finds none), no
   sign-in with a phone (QR), no Bluetooth or NFC keys, no autofill of
   passkeys in sign-in forms (conditional mediation), and no WebAuthn inside
-  frames: only a page's top frame can ask. A page brought back by Back or
-  Forward must be reloaded before it can ask (the browser takes a request
-  only from the document a tab loaded last, and such a page is an earlier
-  one). There is no page to manage a key (set or change its PIN, list or
-  delete its credentials): use the key maker's tool.
+  frames: only a page's top frame can ask. There is no page to manage a key
+  (set or change its PIN, list or delete its credentials): use the key
+  maker's tool.
 
 - **No WebRTC.** Video and voice calls (Meet, Jitsi, Teams) do not work:
   nixpkgs builds WebKitGTK without its experimental features, WebRTC among

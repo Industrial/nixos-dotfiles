@@ -711,7 +711,7 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_load_changed(move |view, event| {
         let uri = text(view.uri());
-        // The shim tokens issued for this navigation are this page's.
+        // The page a security-key request may be for is this one now.
         if event == LoadEvent::Committed {
             super::webauthn::committed(&s, view, &uri);
         }
@@ -845,10 +845,6 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
             return true;
         }
         scripts_before(&s, view, decision, kind);
-        // Documents made from here on get a shim token of their own.
-        if kind == PolicyDecisionType::NavigationAction {
-            super::webauthn::rotate(&s, view);
-        }
         // A host's first page this session waits for its scriptlets.
         super::cosmetic::decide(&s, decision, kind)
     });

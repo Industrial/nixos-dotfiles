@@ -2,15 +2,20 @@
 --
 -- WebKitGTK has no WebAuthn: 2.54 gives a page neither PublicKeyCredential
 -- nor navigator.credentials (WebKit bug 205350). So the browser is the
--- WebAuthn client itself, in four parts:
+-- WebAuthn client itself, in five parts:
 --
 --   shim     src/webauthn.js: at document start, in the page's own world,
 --            in the TOP FRAME ONLY, it defines PublicKeyCredential and
---            navigator.credentials and posts each create() / get() to the
---            script message handler HANDLER.
---   edge     gtk_edge/webauthn.rs puts the shim in every view, works out
---            which document a request is from, holds it, and sends
---            WebauthnRequested with the address that document COMMITTED.
+--            navigator.credentials. It is the page's API and is trusted
+--            with nothing: it can only raise a DOM event on its document.
+--   relay    src/webauthn-relay.js: in the top frame only, in the script
+--            world WORLD, which is the browser's own. It hears that event
+--            and posts the request to the script message handler HANDLER,
+--            with the origin of the document it runs in.
+--   edge     gtk_edge/webauthn.rs registers the handler in WORLD alone,
+--            takes a request only from the page the view committed last,
+--            holds it, and sends WebauthnRequested with that page's
+--            COMMITTED address.
 --   here     `plan` decides what a request becomes; `answer_json` and
 --            `refusal_json` are what the page gets back; `prompt` is what
 --            the dialog says. All pure.
@@ -26,16 +31,24 @@
 --                crossOrigin false).
 --   RP ID        the origin's host, or a registrable suffix of it that is
 --                not a public suffix (the Public Suffix List, compiled in).
---   top frame    WebKitGTK shows the handler to every frame and does not
---                say which one called (its signal carries a value and a
---                reply, nothing else). The shim runs in the top frame only
---                and holds a token in a closure no other script can read.
---                The edge issues a new token for every navigation and
---                knows which document has which; a request without the
---                token of the document the view shows is refused there
---                (WebauthnForeign), so a frame that posts to the handler
---                itself, or a page the view has left, gets nothing.
+--   top frame    WebKitGTK's script message says neither which frame
+--                posted it nor from what origin (its signal carries a
+--                value and a reply, nothing else), and a handler in the
+--                page's world is visible to every frame of the page. So
+--                the handler lives in WORLD only: page scripts and frames
+--                cannot see it, and the one script there, the relay, runs
+--                in the top frame alone, on built-ins no page script can
+--                reach. A frame of another origin cannot raise the event
+--                on the page's document either.
+--   document     the relay says what origin its document has, as its own
+--                world sees it. The edge takes the request only when that
+--                is the origin of the page the view committed last, in a
+--                secure context: a page the view has left, a sandboxed
+--                document (origin "null") and an about:blank written into
+--                by another page are refused there (WebauthnForeign).
 --   scheme       https, or http on localhost (a secure context).
+--   in front     only the tab the user is looking at may ask (tabs.vlt),
+--                and never a site whose certificate error was bypassed.
 --
 -- Nothing of a ceremony is stored: no table, no file. The PIN is a
 -- ui::Secret from the dialog to the key and nowhere else.
@@ -47,10 +60,20 @@
 import std::sync::Arc
 import id_effect::{Effect, Ref}
 import crate::error::UiError
-import crate::ui::{KeyAnswer, KeyFailure, KeyReport, KeyStatus, Secret, TabId}
+import crate::ui::{Frames, Injected, KeyAnswer, KeyFailure, KeyReport, KeyStatus, RunAt, Secret, TabId, UserContent, World}
 
--- The script message handler the shim posts to.
+-- What the shim and the relay are called in the log.
+export const GROUP : &str = "webauthn"
+
+-- The script world of the relay and of the handler: the browser's own.
+export const WORLD : &str = "vwebbrowser-webauthn"
+
+-- The script message handler the relay posts to (in WORLD only).
 export const HANDLER : &str = "vwbWebauthn"
+
+-- The DOM events between the shim and the relay: this name with "-request"
+-- and "-reply".
+export const EVENT : &str = "vwebbrowser-webauthn"
 
 -- The longest request the edge passes on (bytes); a longer one is refused.
 export const REQUEST_CAP : usize = 65536
@@ -114,13 +137,15 @@ export data Prompt { export title String, export message String, export pin bool
   deriving (Debug, Clone, PartialEq, Eq)
 
 -- The security key, as a port. `begin` starts a ceremony and returns at
--- once (Err: it could not start). `next` is its next report, None once it
--- is over; it never fails (UiError is the seam's error type, unused).
--- `pin` and `account` answer a Pin or Accounts status; `cancel` ends the
--- ceremony, which then reports Failed Cancelled.
+-- once with its run number (Err: it could not start). `next` is the next
+-- report of that run, None once it is over or another run has begun (a
+-- watcher of a cancelled ceremony never reads the next one's reports); it
+-- never fails (UiError is the seam's error type, unused). `pin` and
+-- `account` answer a Pin or Accounts status; `cancel` ends the ceremony,
+-- which then reports Failed Cancelled.
 export class KeyPort
-  begin : &self -> Job -> Result<(), String>
-  next : &self -> Effect<Option<KeyReport>, UiError>
+  begin : &self -> Job -> Result<u64, String>
+  next : &self -> u64 -> Effect<Option<KeyReport>, UiError>
   pin : &self -> Secret -> ()
   account : &self -> usize -> ()
   cancel : &self -> ()
@@ -147,21 +172,32 @@ over keys = Webauthn { keys, ...fresh () }
 export live : Webauthn
 live = Webauthn { keys = Keys (Arc::new (LiveKeys::default ())), active = Ref::new None }
 
--- The pages the shim goes into: every web page (WebKit's `*` scheme is
+-- The pages the scripts go into: every web page (WebKit's `*` scheme is
 -- http and https).
 export pages : Vec<String>
 pages = .to_vec ([.to_string "*://*/*"])
+
+-- The two scripts every view gets (the edge adds them itself, with the
+-- handler): the relay in the browser's own world and the shim in the
+-- page's, both at document start and in the top frame only.
+export content : Vec<UserContent>
+content = .to_vec ([UserContent { id = "#{GROUP} relay", source = relay (), injected = Injected::Script RunAt::DocumentStart (World::Isolated (.to_string WORLD)), frames = Frames::TopFrame, allow = pages (), block = Vec::new () }, UserContent { id = "#{GROUP} shim", source = shim (), injected = Injected::Script RunAt::DocumentStart World::Page, frames = Frames::TopFrame, allow = pages (), block = Vec::new () }])
 
 rust """
   use base64::Engine as _;
   use sha2::Digest as _;
 
-  /// The page shim, with its two placeholders.
   const SHIM: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/webauthn.js"));
+  const RELAY: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/webauthn-relay.js"));
 
-  /// The shim carrying `token`, with the handler's name filled in.
-  pub fn shim(token: &str) -> String {
-      SHIM.replace("__VWB_TOKEN__", token).replace("__VWB_HANDLER__", HANDLER)
+  /// The page shim, with the events' name filled in.
+  pub fn shim() -> String {
+      SHIM.replace("__VWB_EVENT__", EVENT)
+  }
+
+  /// The relay, with the events' and the handler's names filled in.
+  pub fn relay() -> String {
+      RELAY.replace("__VWB_EVENT__", EVENT).replace("__VWB_HANDLER__", HANDLER)
   }
 
   /// The origin of a web page's address (http or https), None for any
@@ -171,12 +207,16 @@ rust """
       matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
   }
 
-  /// A shim token: 128 bits from the system, as hex.
-  pub fn fresh_token() -> String {
-      use rand::RngCore as _;
-      let mut bytes = [0u8; 16];
-      rand::rngs::OsRng.fill_bytes(&mut bytes);
-      bytes.iter().map(|b| format!("{b:02x}")).collect()
+  /// The page's request out of the relay's message, when the relay's
+  /// document is the page the view committed last at `committed`: a secure
+  /// context whose origin is that address's. None: not that page's (a page
+  /// the view has left, a sandboxed document, one with no web address).
+  pub fn admitted(committed: Option<&str>, message: &str) -> Option<String> {
+      let relayed: serde_json::Value = serde_json::from_str(message).ok()?;
+      let origin = relayed.get("origin")?.as_str()?;
+      let body = relayed.get("body")?.as_str()?;
+      let ours = web_origin(committed?)?;
+      (relayed.get("secure")?.as_bool()? && origin == ours && body.len() <= REQUEST_CAP).then(|| body.to_string())
   }
 
   fn b64(bytes: &[u8]) -> String {
@@ -580,10 +620,10 @@ rust """
   pub struct NoKeys;
 
   impl KeyPort for NoKeys {
-      fn begin(&self, _job: Job) -> Result<(), String> {
+      fn begin(&self, _job: Job) -> Result<u64, String> {
           Err("no security key support here".to_string())
       }
-      fn next(&self) -> Effect<Option<KeyReport>, UiError> {
+      fn next(&self, _run: u64) -> Effect<Option<KeyReport>, UiError> {
           id_effect::succeed(None)
       }
       fn pin(&self, _pin: Secret) {}
@@ -615,12 +655,15 @@ rust """
   }
 
   impl KeyPort for ScriptedKeys {
-      fn begin(&self, job: Job) -> Result<(), String> {
-          held(&self.begun).push(job);
-          if self.refuses { Err("the scripted key refuses".to_string()) } else { Ok(()) }
+      fn begin(&self, job: Job) -> Result<u64, String> {
+          let mut begun = held(&self.begun);
+          begun.push(job);
+          if self.refuses { Err("the scripted key refuses".to_string()) } else { Ok(begun.len() as u64) }
       }
-      fn next(&self) -> Effect<Option<KeyReport>, UiError> {
-          id_effect::succeed(held(&self.reports).pop_front())
+      fn next(&self, run: u64) -> Effect<Option<KeyReport>, UiError> {
+          // Only the run begun last has reports.
+          let current = held(&self.begun).len() as u64 == run;
+          id_effect::succeed(if current { held(&self.reports).pop_front() } else { None })
       }
       fn pin(&self, pin: Secret) {
           held(&self.pins).push(pin.reveal().len());
@@ -652,6 +695,8 @@ rust """
 
   /// One running ceremony's channels.
   struct Run {
+      /// Which ceremony this is: a watcher reads only its own.
+      number: u64,
       status: std::sync::Mutex<Receiver<StatusUpdate>>,
       result: std::sync::Mutex<Receiver<KeyReport>>,
       pin: std::sync::Mutex<Option<Sender<Pin>>>,
@@ -663,6 +708,7 @@ rust """
   pub struct LiveKeys {
       service: std::sync::Mutex<Option<AuthenticatorService>>,
       run: std::sync::Mutex<Option<Arc<Run>>>,
+      runs: std::sync::atomic::AtomicU64,
   }
 
   fn verification(v: Verify) -> UserVerificationRequirement {
@@ -901,22 +947,25 @@ rust """
   }
 
   impl KeyPort for LiveKeys {
-      fn begin(&self, job: Job) -> Result<(), String> {
+      fn begin(&self, job: Job) -> Result<u64, String> {
           let (status_tx, status_rx) = channel();
           let (result_tx, result_rx) = channel();
           self.started(job, status_tx, result_tx)?;
+          let number = self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
           *held(&self.run) = Some(Arc::new(Run {
+              number,
               status: std::sync::Mutex::new(status_rx),
               result: std::sync::Mutex::new(result_rx),
               pin: std::sync::Mutex::new(None),
               account: std::sync::Mutex::new(None),
               over: std::sync::atomic::AtomicBool::new(false),
           }));
-          Ok(())
+          Ok(number)
       }
 
-      fn next(&self) -> Effect<Option<KeyReport>, UiError> {
-          let run = held(&self.run).clone();
+      fn next(&self, number: u64) -> Effect<Option<KeyReport>, UiError> {
+          // The run asked for, never the one begun since.
+          let run = held(&self.run).clone().filter(|r| r.number == number);
           id_effect::from_async(move || async move {
               let Some(run) = run else {
                   return Ok(None);
@@ -1133,15 +1182,45 @@ test "the dialog names the committed site, asks for the PIN only when the key do
   several = prompt (&(fixtures::ceremony false)) (Some (&(KeyStatus::Accounts (.to_vec ([.to_string "a", .to_string "b"])))))
   assert_eq! \-> several.accounts.len () \-> 2
 
-test "the shim carries its token and the handler's name, and a token is 128 bits, new each time"
-  source = shim "abc123"
-  assert! \-> source.contains "const TOKEN = 'abc123'"
-  assert! \-> source.contains HANDLER
-  assert! \-> !(source.contains "__VWB_")
+test "the relay runs in the browser's own world and alone knows the handler; the shim is the page's and knows only the event"
+  items = content ()
+  assert_eq! \-> items.len () \-> 2
+  assert_eq! \-> items[0].injected \-> Injected::Script RunAt::DocumentStart (World::Isolated (.to_string WORLD))
+  assert_eq! \-> items[1].injected \-> Injected::Script RunAt::DocumentStart World::Page
+  assert! \-> items.iter ().all (\i -> i.frames == Frames::TopFrame && i.allow == pages ())
+  assert! \-> items[0].source.contains HANDLER
+  assert! \-> !(items[1].source.contains HANDLER)
+  assert! \-> !(items[1].source.contains "messageHandlers")
+  assert! \-> items.iter ().all (\i -> i.source.contains EVENT && !(i.source.contains "__VWB_"))
+
+rust """
+  #[cfg(test)]
+  fn relayed(origin: &str, secure: bool, body: &str) -> String {
+      serde_json::json!({ "origin": origin, "secure": secure, "body": body }).to_string()
+  }
+"""
+
+test "a request is taken only from the page the view committed last: its origin, in a secure context"
+  at = Some "https://site.test/login?next=1"
+  assert_eq! \-> admitted at (&(relayed "https://site.test" true "{}")) \-> Some (.to_string "{}")
+  -- A page the view has left (it posts as the next page commits).
+  assert_eq! \-> admitted at (&(relayed "https://evil.test" true "{}")) \-> None
+  -- A sandboxed document, and one with no origin of its own.
+  assert_eq! \-> admitted at (&(relayed "null" true "{}")) \-> None
+  -- Another port or scheme is another origin.
+  assert_eq! \-> admitted at (&(relayed "https://site.test:8443" true "{}")) \-> None
+  assert_eq! \-> admitted at (&(relayed "http://site.test" true "{}")) \-> None
+  -- Not a secure context.
+  assert_eq! \-> admitted at (&(relayed "https://site.test" false "{}")) \-> None
+  -- The view shows no web page (an internal page, a file, nothing yet).
+  assert_eq! \-> admitted None (&(relayed "https://site.test" true "{}")) \-> None
+  assert_eq! \-> admitted (Some "vwb:settings") (&(relayed "https://site.test" true "{}")) \-> None
+  assert_eq! \-> admitted (Some "about:blank") (&(relayed "https://site.test" true "{}")) \-> None
+  -- Not the relay's message at all.
+  assert_eq! \-> admitted at "{\"type\":\"get\"}" \-> None
+  assert_eq! \-> admitted at "not json" \-> None
   assert_eq! \-> web_origin "https://Site.Test:8443/a?b" \-> Some (.to_string "https://site.test:8443")
   assert_eq! \-> web_origin "file:///tmp/a.html" \-> None
-  assert_eq! \-> (fresh_token ()).len () \-> 32
-  assert! \-> fresh_token () != fresh_token ()
 
 test "a PIN is never printed"
   pin = Secret::new (.to_string "123456")

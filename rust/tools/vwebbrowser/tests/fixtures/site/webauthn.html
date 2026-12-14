@@ -25,7 +25,9 @@ const timed = (options) => {
 const run = async () => {
   if (step === 'ready') {
     const uvpa = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()
-    return done(typeof PublicKeyCredential + '-' + typeof navigator.credentials.create + '-uvpa_' + uvpa)
+    // The browser's script message handler is not for the page to see.
+    const seen = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.vwbWebauthn)
+    return done(typeof PublicKeyCredential + '-' + typeof navigator.credentials.create + '-uvpa_' + uvpa + '-handler_' + seen)
   }
   if (step === 'register') {
     const options = await post('register/begin?' + flags())
