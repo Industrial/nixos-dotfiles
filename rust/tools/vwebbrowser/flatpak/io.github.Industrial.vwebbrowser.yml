@@ -37,6 +37,9 @@ finish-args:
   - --device=dri
   # HTML5 audio.
   - --socket=pulseaudio
+  # USB security keys (WebAuthn, #819): a key is a hidraw device, and there is
+  # no narrower permission for one.
+  - --device=all
   # download_dir. The save dialog (download_ask) and Open / Show in folder go
   # through the FileChooser and OpenURI portals, which need no permission.
   - --filesystem=xdg-download

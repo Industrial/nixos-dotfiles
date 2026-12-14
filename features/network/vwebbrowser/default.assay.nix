@@ -61,6 +61,10 @@ in
   assay.suite "network-vwebbrowser" {
     installsTheCrate = assay.eq (map (p: p.path) crates) [../../../rust/tools/vwebbrowser/default.nix];
     noOverrides = assay.eq (map (p: p.args) crates) [{}];
+    # Security keys (#819) ride on systemd's own udev rules (fido_id, uaccess), which
+    # every host has: the feature adds no hidraw rule of its own.
+    keysRideOnSystemdsRules =
+      assay.eq [(builtins.any (p: lib.getName p == "systemd") without.services.udev.packages) (lib.hasInfix "hidraw" without.services.udev.extraRules)] [true false];
 
     inSystemPackages = assay.eq (builtins.length (browsers without)) 1;
     providesTheBinary = assay.eq (map (p: p.meta.mainProgram) (browsers without)) ["vwebbrowser"];

@@ -27,6 +27,11 @@
 # `features.network.vwebbrowser.geolocation = true;` turns services.geoclue2 on. Off by
 # default, so a page asking for the location gets nothing even when allowed.
 #
+# Security keys (WebAuthn, #819) need nothing here: systemd's own udev rules mark a
+# FIDO device (60-fido-id.rules: ID_SECURITY_TOKEN) and give it to the user at the seat
+# (70-uaccess.rules), which is all the browser's key library needs. This module adds no
+# udev rule and no group (rust/tools/vwebbrowser/webauthn-vm-test.nix proves the ACL).
+#
 # Rollback: of the default, drop the host's `features.network.vwebbrowser.default` line
 # (librewolf stays installed and is the default again on the next switch); of the whole
 # browser, drop its `features.network.vwebbrowser.enable` line.

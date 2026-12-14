@@ -23,6 +23,11 @@ and the user's own choice (LibreWolf) is the default again.
 
 ## Features (0.5.0)
 
+Since 0.5.0, not yet in a release:
+
+- Sign-in with USB security keys (WebAuthn: FIDO2 and U2F), with the
+  browser as the client, since WebKitGTK has none (#819).
+
 New in 0.5.0, from the gap list (#628):
 
 - A shortcut cheat sheet, `vwb:shortcuts` (Ctrl+?), generated from the
@@ -950,6 +955,45 @@ nothing is saved or logged. No network session (Default, a container, a
 private window) has WebKit's persistent credential store on, so a password
 cannot reach the desktop's keyring either (#556).
 
+## Security keys (WebAuthn)
+
+A site can ask for a USB security key (FIDO2, or an older U2F key) to
+register it or to sign in with it: `navigator.credentials.create()` and
+`.get()` with `publicKey` options (#819). WebKitGTK has no WebAuthn of its
+own (WebKit bug 205350), so vwebbrowser is the WebAuthn client:
+
+- A dialog names the site and says what the key waits for: a touch, its
+  PIN (with the tries left after a wrong one), which key when several are
+  plugged in, which account when the key holds several for the site.
+  Cancel, Escape or closing it ends the request. Loading another page in the
+  tab, or closing the tab, ends it too. One request runs at a time.
+- The key is spoken to by Mozilla's `authenticator` library (the one Firefox
+  uses), over USB only.
+- **What binds a signature to a site is the browser's, never the page's.**
+  The origin is the address the page was loaded from, as the browser knows
+  it. The RP ID must be that host or a registrable suffix of it (the Public
+  Suffix List, compiled in), and an AppID must be on the same site. The
+  client data is built and hashed by the browser. Pages must be https, or
+  on `localhost`.
+- **Only the page's own top frame can ask.** WebKitGTK shows the browser's
+  script message handler to every frame of a page and does not say which one
+  called. So each navigation gets a secret token that only the top frame's
+  script holds, and a request is taken only with a token of the document
+  the tab loaded last. A frame that posts to the handler itself, and a page
+  the tab has left, get `NotAllowedError` and no dialog; the log notes it.
+- **Nothing is stored.** No table, no file, in any window or container. The
+  PIN goes from the dialog to the key library: it is never logged or
+  written, and the browser's own copy is wiped once it is handed over.
+  Credentials live on the key.
+- The site is asked nothing about your key's make and model unless it
+  requests an attestation; then the dialog says so.
+
+On NixOS the user at the seat can use a plugged-in key with no setup:
+systemd's own udev rules mark FIDO devices and give them to the logged-in
+user. In the Flatpak it needs `--device=all` (below).
+
+What is not done is under Known gaps.
+
 ## Flatpak
 
 Outside NixOS, vwebbrowser installs as the Flatpak
@@ -998,6 +1042,7 @@ The manifest's `finish-args` grant this much and no more:
 | `--socket=wayland`, `--socket=fallback-x11`, `--share=ipc` | the window: Wayland, or X11 where there is no Wayland |
 | `--device=dri` | GPU rendering (`VWEBBROWSER_HARDWARE_ACCELERATION`) |
 | `--socket=pulseaudio` | audio and video sound |
+| `--device=all` | USB security keys (WebAuthn): a key is a `hidraw` device, and Flatpak has no narrower permission for one. It opens every device node the user can already open to the app |
 | `--filesystem=xdg-download` | `download_dir`, the XDG download folder |
 
 There is no access to the rest of home. The save dialog (`download_ask = true`)
@@ -1083,6 +1128,15 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
 - `nix build .#checks.x86_64-linux.vwebbrowser-egress-vm -L`
   (`egress-vm-test.nix`): the browser's own network traffic, counted and
   dropped by nftables in the VM.
+- `nix build .#checks.x86_64-linux.vwebbrowser-webauthn-vm -L`
+  (`webauthn-vm-test.nix`, #819): security keys with no real key. QEMU's
+  emulated FIDO2 key (CanoKey) and U2F key are plugged in and out through
+  its monitor, and a relying party on the test server
+  (`tests/fixtures/webauthn/rp.py`, python-fido2) verifies every answer on
+  its side. Registration and sign-in; no key until the timeout; Escape; an
+  excluded key; a PIN with a wrong try first; a frame from another origin
+  posting to the handler itself; the U2F key; the PIN in no file. nixpkgs
+  builds QEMU without those keys, so this check builds QEMU itself.
 - `nix build .#checks.x86_64-linux.vwebbrowser-live-switch -L`
   (`features/network/vwebbrowser/test-live-switch.nix`): drakkar's own
   configuration, booted without the default and with a LibreWolf pin in the
@@ -1091,7 +1145,8 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
   `xdg-open` starting the right browser.
 - Nightly (#709, `.github/workflows/vwebbrowser-nightly.yml`): the VM checks
   above against main on a GitHub-hosted runner with KVM, at 02:37 UTC:
-  `vwebbrowser-vm` and `vwebbrowser-egress-vm` every night, and
+  `vwebbrowser-vm`, `vwebbrowser-egress-vm` and `vwebbrowser-webauthn-vm`
+  every night, and
   `vwebbrowser-live-switch` only on Sundays, because it builds drakkar's
   whole system first (about 2450 derivations on the runner). By hand:
   `gh workflow run vwebbrowser-nightly.yml --ref main`, and add
@@ -1102,6 +1157,16 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
   (`bin/ci/vwebbrowser-nightly-issue`). No fleet host is involved.
 
 ## Known gaps (0.5.0)
+
+- **Security keys: USB only.** No built-in authenticator and no synced
+  passkeys (a site's "use a passkey from this device" finds none), no
+  sign-in with a phone (QR), no Bluetooth or NFC keys, no autofill of
+  passkeys in sign-in forms (conditional mediation), and no WebAuthn inside
+  frames: only a page's top frame can ask. A page brought back by Back or
+  Forward must be reloaded before it can ask (the browser takes a request
+  only from the document a tab loaded last, and such a page is an earlier
+  one). There is no page to manage a key (set or change its PIN, list or
+  delete its credentials): use the key maker's tool.
 
 - **No WebRTC.** Video and voice calls (Meet, Jitsi, Teams) do not work:
   nixpkgs builds WebKitGTK without its experimental features, WebRTC among
