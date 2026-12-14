@@ -116,6 +116,12 @@ spellUsable = function(name)
   end
   return nil, nil
 end
+local spellPassive
+spellPassive = function(id)
+  local C = _G.C_Spell
+  local fn = (C and C.IsSpellPassive) or _G.IsPassiveSpell
+  return readable(safe(fn, id)) == true
+end
 Snapshot.readSpell = function(id)
   local name, icon = spellInfo(id)
   name = readable(name)
@@ -129,6 +135,7 @@ Snapshot.readSpell = function(id)
   end
   s.known = spellKnown(id, name)
   if s.known then
+    s.passive = spellPassive(id) or nil
     local usable, noMana = spellUsable(name)
     if usable == nil then
       s.usable = nil
@@ -154,9 +161,11 @@ Snapshot.readAuras = function(unit)
       if isSecret(data) or isSecret(data.name) or isSecret(data.spellId) then
         return nil, "aura data is secret"
       end
-      local fromPlayer = data.sourceUnit == "player" or data.sourceUnit == "pet"
-      if isSecret(data.sourceUnit) then
-        fromPlayer = false
+      -- true: ours; false: somebody else's (a caster with no unit token has
+      -- no sourceUnit); nil: the source is secret, so unknown.
+      local fromPlayer = nil
+      if not isSecret(data.sourceUnit) then
+        fromPlayer = data.sourceUnit == "player" or data.sourceUnit == "pet"
       end
       list[#list + 1] = {
         name = data.name,
@@ -184,11 +193,15 @@ Snapshot.readAuras = function(unit)
       if isSecret(name) or isSecret(spellId) then
         return nil, "aura data is secret"
       end
+      local fromPlayer = nil
+      if not isSecret(source) then
+        fromPlayer = source == "player" or source == "pet"
+      end
       list[#list + 1] = {
         name = name,
         spellId = spellId,
         expires = readable(expires),
-        fromPlayer = source == "player" or source == "pet"
+        fromPlayer = fromPlayer
       }
     end
     return list
@@ -240,6 +253,31 @@ Snapshot.readUnit = function(unit)
   local mainTank = _G.GetPartyAssignment and readable(safe(_G.GetPartyAssignment, "MAINTANK", unit))
   local role = _G.UnitGroupRolesAssigned and readable(safe(_G.UnitGroupRolesAssigned, unit))
   ud.tank = mainTank == true or role == "TANK"
+  return ud
+end
+-- The current target, when it is somebody else's character we can help: the
+-- buffs button serves them first. Unreadable auras drop the target rather than
+-- block the whole snapshot.
+Snapshot.readTarget = function()
+  local yes
+  yes = function(fn, ...)
+    return readable(safe(fn, ...)) == true
+  end
+  if not (yes(_G.UnitExists, "target") and yes(_G.UnitIsPlayer, "target")) then
+    return nil
+  end
+  if yes(_G.UnitIsUnit, "target", "player") or not yes(_G.UnitCanAssist, "player", "target") then
+    return nil
+  end
+  local ud = Snapshot.readUnit("target")
+  if not (ud.exists) then
+    return nil
+  end
+  local auras = Snapshot.readAuras("target")
+  if not (auras) then
+    return nil
+  end
+  ud.auras = auras
   return ud
 end
 -- Who the group buffs go to after the player, in order: the player's own
@@ -495,6 +533,9 @@ Snapshot.build = function(classRules, opts)
         ud.auras = auras
       end
       snap.units[unit] = ud
+    end
+    if not (snap.unreadable) then
+      snap.units.target = Snapshot.readTarget()
     end
   end
   local pet = snap.units.pet or { }

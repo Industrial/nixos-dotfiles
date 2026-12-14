@@ -228,7 +228,7 @@ return describe("Upkeep PALADIN", function()
     end)
   end)
   describe("blessings", function()
-    it("orders aura -> own blessing -> party blessings by class", function()
+    it("orders aura -> own blessing -> party blessings in party order", function()
       local snap = paladinSnap()
       snap.units.party1 = party("WARRIOR", false)
       snap.units.party2 = party("MAGE", true)
@@ -238,8 +238,8 @@ return describe("Upkeep PALADIN", function()
         "Devotion Aura@player",
         "Blessing of Wisdom@player",
         "Blessing of Might@party1",
-        "Blessing of Might@party3",
         "Blessing of Wisdom@party2",
+        "Blessing of Might@party3",
         "Blessing of Wisdom@party4"
       }, doSteps(Engine, snap, Rules.forClass("PALADIN")))
     end)
@@ -286,7 +286,7 @@ return describe("Upkeep PALADIN", function()
         "Blessing of Might@party1"
       }, doSteps(Engine, snap, Rules.forClass("PALADIN")))
     end)
-    return it("skips blessings the paladin does not know", function()
+    it("skips blessings the paladin does not know; a hybrid falls back to Might", function()
       local snap = paladinSnap()
       snap.spells[ID.WISDOM] = unknown("Blessing of Wisdom")
       snap.units.player.auras = {
@@ -295,8 +295,72 @@ return describe("Upkeep PALADIN", function()
       snap.units.party1 = party("MAGE", true)
       snap.units.party2 = party("WARRIOR", false)
       return assert.are.same({
+        "Blessing of Might@player",
         "Blessing of Might@party2"
       }, doSteps(Engine, snap, Rules.forClass("PALADIN")))
+    end)
+    return describe("stacking with another paladin", function()
+      local theirs = function(name)
+        return aura(name, { fromPlayer = false })
+      end
+      local mine = function(name)
+        return aura(name, { fromPlayer = true })
+      end
+      local withKings = function()
+        local snap = paladinSnap()
+        snap.spells[ID.KINGS] = known("Blessing of Kings")
+        snap.units.player.auras = {
+          aura("Devotion Aura"),
+          mine("Blessing of Kings")
+        }
+        return snap
+      end
+      it("a warrior with somebody's Kings gets Might", function()
+        local snap = withKings()
+        snap.units.party1 = party("WARRIOR", false, { theirs("Blessing of Kings") })
+        local step = Engine.nextStep(snap, Rules.forClass("PALADIN"))
+        assert.are.equal("Blessing of Might", step.spell)
+        assert.are.equal("party1", step.unit)
+        return assert.are.equal("missing (stacks with Blessing of Kings)", step.reason)
+      end)
+      it("a paladin with somebody's Wisdom gets Kings", function()
+        local snap = withKings()
+        snap.units.party1 = party("PALADIN", true, { theirs("Blessing of Wisdom") })
+        return assert.are.same({
+          "Blessing of Kings@party1"
+        }, doSteps(Engine, snap, Rules.forClass("PALADIN")))
+      end)
+      it("counts somebody's Greater blessing as that kind", function()
+        local snap = withKings()
+        snap.units.party1 = party("PRIEST", true, { theirs("Greater Blessing of Kings") })
+        return assert.are.same({
+          "Blessing of Wisdom@party1"
+        }, doSteps(Engine, snap, Rules.forClass("PALADIN")))
+      end)
+      it("is done once ours sits next to theirs", function()
+        local snap = withKings()
+        snap.units.party1 = party("WARRIOR", false, {
+          theirs("Blessing of Kings"),
+          mine("Blessing of Might")
+        })
+        return assert.are.same({ }, doSteps(Engine, snap, Rules.forClass("PALADIN")))
+      end)
+      it("casts nothing when every useful blessing is already there", function()
+        local snap = withKings()
+        snap.units.party1 = party("MAGE", true, {
+          theirs("Blessing of Kings"),
+          theirs("Blessing of Wisdom")
+        })
+        return assert.are.same({ }, doSteps(Engine, snap, Rules.forClass("PALADIN")))
+      end)
+      return it("blesses a friendly target first, around what they already have", function()
+        local snap = withKings()
+        snap.units.player.auras = { aura("Devotion Aura") }
+        snap.units.target = party("WARRIOR", false, { theirs("Blessing of Kings") })
+        local steps = doSteps(Engine, snap, Rules.forClass("PALADIN"))
+        assert.are.equal("Blessing of Might@target", steps[1])
+        return assert.are.equal("Blessing of Kings@player", steps[2])
+      end)
     end)
   end)
   return describe("Righteous Fury", function()

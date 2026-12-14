@@ -28,11 +28,11 @@ local MIGHT_CLASSES = {
   WARRIOR = true,
   ROGUE = true
 }
-local knowsKings
-knowsKings = function(snap)
-  local s = snap and snap.spells and snap.spells[SPELL.BLESSING_OF_KINGS]
-  return (s and s.known and s.name) and true or false
-end
+local WISDOM_ONLY_CLASSES = {
+  PRIEST = true,
+  MAGE = true,
+  WARLOCK = true
+}
 local blessingFor
 blessingFor = function(classToken, unitData)
   if MIGHT_CLASSES[classToken] then
@@ -43,13 +43,29 @@ blessingFor = function(classToken, unitData)
   end
   return "might"
 end
-local wantsMight
-wantsMight = function(cls, ud)
-  return blessingFor(cls, ud) == "might"
-end
-local wantsWisdom
-wantsWisdom = function(cls, ud)
-  return blessingFor(cls, ud) == "wisdom"
+-- The blessings worth giving a unit, best first. Blessings of one kind from
+-- two paladins do not stack, but different kinds do, so the engine walks this
+-- list past whatever another paladin already put on the unit: a warrior with
+-- somebody's Kings gets Might, a paladin with somebody's Wisdom gets Kings.
+local blessingsFor
+blessingsFor = function(classToken, unitData)
+  if blessingFor(classToken, unitData) == "might" then
+    return {
+      "kings",
+      "might"
+    }
+  end
+  if WISDOM_ONLY_CLASSES[classToken] then
+    return {
+      "kings",
+      "wisdom"
+    }
+  end
+  return {
+    "kings",
+    "wisdom",
+    "might"
+  }
 end
 -- Righteous Fury only when tanking, which for a paladin means a shield in the
 -- off hand. A healer with a shield can cancel it; a two-hander never gets it.
@@ -57,10 +73,6 @@ local holdsShield
 holdsShield = function(snap)
   local oh = snap and snap.weapon and snap.weapon.oh
   return (oh and oh.isShield) == true
-end
-local withoutKings
-withoutKings = function(snap)
-  return not knowsKings(snap)
 end
 R.register("PALADIN", R.classRules({
   role = "hybrid",
@@ -76,32 +88,33 @@ R.register("PALADIN", R.classRules({
       short = true,
       refresh = 30
     }),
-    R.groupBuff(SPELL.BLESSING_OF_KINGS, {
-      targets = "all",
-      satisfiedBy = {
-        SPELL.GREATER_BLESSING_OF_KINGS
-      },
-      when = knowsKings
-    }),
-    R.groupBuff(SPELL.BLESSING_OF_MIGHT, {
-      targets = wantsMight,
-      satisfiedBy = {
-        SPELL.GREATER_BLESSING_OF_MIGHT
-      },
-      when = withoutKings
-    }),
-    R.groupBuff(SPELL.BLESSING_OF_WISDOM, {
-      targets = wantsWisdom,
-      satisfiedBy = {
-        SPELL.GREATER_BLESSING_OF_WISDOM
-      },
-      when = withoutKings
+    R.choiceBuff({
+      label = "Blessing",
+      priority = blessingsFor,
+      choices = {
+        {
+          key = "kings",
+          spells = SPELL.BLESSING_OF_KINGS,
+          satisfiedBy = SPELL.GREATER_BLESSING_OF_KINGS
+        },
+        {
+          key = "might",
+          spells = SPELL.BLESSING_OF_MIGHT,
+          satisfiedBy = SPELL.GREATER_BLESSING_OF_MIGHT
+        },
+        {
+          key = "wisdom",
+          spells = SPELL.BLESSING_OF_WISDOM,
+          satisfiedBy = SPELL.GREATER_BLESSING_OF_WISDOM
+        }
+      }
     })
   }
 }))
 _G.idUpkeep_UpkeepClassPALADIN = {
   SPELL = SPELL,
   blessingFor = blessingFor,
+  blessingsFor = blessingsFor,
   holdsShield = holdsShield
 }
 return SPELL

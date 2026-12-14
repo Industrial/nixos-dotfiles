@@ -11,10 +11,12 @@ local FALLBACK_KINDS = {
     selfBuff = true
   },
   ["Spell.Buff.Party"] = {
-    groupBuff = true
+    groupBuff = true,
+    choiceBuff = true
   },
   ["Spell.Buff.Raid"] = {
-    groupBuff = true
+    groupBuff = true,
+    choiceBuff = true
   },
   ["Spell.Conjure"] = {
     conjure = true

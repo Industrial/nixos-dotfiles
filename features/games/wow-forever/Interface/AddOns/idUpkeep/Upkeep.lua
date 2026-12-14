@@ -30,6 +30,7 @@ local UPDATE_DELAY = 0.25
 local RECENT_WINDOW = 1.5
 local WATCHED_UNITS = {
   player = true,
+  target = true,
   pet = true,
   party1 = true,
   party2 = true,
@@ -55,6 +56,7 @@ local PLAIN_EVENTS = {
   "LEARNED_SPELL_IN_TAB",
   "PLAYER_LEVEL_UP",
   "ZONE_CHANGED_NEW_AREA",
+  "PLAYER_TARGET_CHANGED",
   "PLAYER_ENTERING_WORLD"
 }
 local PLAYER_UNIT_EVENTS = {
@@ -92,7 +94,7 @@ do
       {
         variable = "enable",
         name = "Enable Upkeep",
-        tooltip = "Three keys: buffs (out of combat), health and mana (any time). Bind them under Key Bindings > idUpkeep.",
+        tooltip = "Three keys: buffs (out of combat; a friendly player you target is buffed first), health and mana (any time). Bind them under Key Bindings > idUpkeep.",
         position = 1
       },
       {
