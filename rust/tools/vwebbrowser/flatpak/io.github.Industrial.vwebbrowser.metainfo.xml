@@ -53,6 +53,11 @@
   </branding>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.5.1" date="2026-12-14">
+      <description>
+        <p>Sign-in with USB security keys (WebAuthn: FIDO2 and U2F). WebKitGTK has no WebAuthn, so the browser is the client itself: a dialog names the site and asks for the key, a touch or its PIN, and nothing is stored. The Flatpak gains access to devices for this.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-02">
       <description>
         <p>A shortcut cheat sheet (Ctrl+?), muting a tab with an audio indicator in the sidebar, middle-click and a link context menu, the mouse's back and forward buttons and touchpad gestures, pinned tabs, search keywords for several search engines, and Clear browsing data by time range (Ctrl+Shift+Delete).</p>

@@ -21,9 +21,9 @@ and X11 WM class), and the desktop entry is named after it:
 `hosts/drakkar/configuration.nix`. On the next deploy the links are removed
 and the user's own choice (LibreWolf) is the default again.
 
-## Features (0.5.0)
+## Features (0.5.1)
 
-Since 0.5.0, not yet in a release:
+New in 0.5.1:
 
 - Sign-in with USB security keys (WebAuthn: FIDO2 and U2F), with the
   browser as the client, since WebKitGTK has none (#819).
@@ -1080,8 +1080,8 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
    ```yaml
    - type: git
      url: https://github.com/Industrial/nixos-dotfiles.git
-     tag: vwebbrowser-v0.5.0
-     commit: <the tag's commit, `git rev-list -n1 vwebbrowser-v0.5.0`>
+     tag: vwebbrowser-v0.5.1
+     commit: <the tag's commit, `git rev-list -n1 vwebbrowser-v0.5.1`>
    ```
 5. Optionally, a `flathub.json` with `{"only-arches": ["x86_64"]}`, for
    x86_64 only (the build is tested there and nowhere else).
@@ -1161,7 +1161,7 @@ request to `flathub/flathub` (https://docs.flathub.org/docs/for-app-authors/subm
   without live-switch when live-switch is what failed
   (`bin/ci/vwebbrowser-nightly-issue`). No fleet host is involved.
 
-## Known gaps (0.5.0)
+## Known gaps (0.5.1)
 
 - **Security keys: USB only.** No built-in authenticator and no synced
   passkeys (a site's "use a passkey from this device" finds none), no

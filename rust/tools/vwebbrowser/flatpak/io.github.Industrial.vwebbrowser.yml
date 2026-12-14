@@ -89,16 +89,16 @@ modules:
       # (#708). vbump moves that input weekly; this mirror moves at each
       # release, as uAssets does.
       - type: archive
-        url: https://github.com/easylist/easylist/archive/6d2fc671e3c7566501aaba1b92bb92d2e6ed16bd.tar.gz
-        sha256: 8f020578cf009b05e60c8d779eb54f94c3cfdf04c9704efab7ec18a8fc802213
+        url: https://github.com/easylist/easylist/archive/e586bd20c96f8ee80d158e26d7c73a32824b1c07.tar.gz
+        sha256: 7f99e6012db554be891ac7f6e2f0f70f4a2d9e37103a907e11815d776f7fbb5b
         dest: easylist
       # uBlock Origin's lists (uAssets, GPL-3.0) at flake.lock's
       # vwebbrowser-uassets rev, the commit default.nix builds. vbump moves
       # that input weekly; this mirror moves at each release (README
       # "Keeping the lists fresh").
       - type: archive
-        url: https://github.com/uBlockOrigin/uAssets/archive/93b0e56afa92abf4918cc26242b3761936fcb84a.tar.gz
-        sha256: 6b834273accefddacaa718808234c7852cc36f534adf6c0d605f493b6cd3c0d6
+        url: https://github.com/uBlockOrigin/uAssets/archive/a44012890e9088b9d17645db3cc044745cb91b4f.tar.gz
+        sha256: d8bb1ea26e4358cc6122afabeaa2552d21d06d128d52a3f77b4b2a1c24d56e3a
         dest: uassets
       # uBlock Origin at default.nix's tag (GPL-3.0; README "Licence").
       - type: archive
