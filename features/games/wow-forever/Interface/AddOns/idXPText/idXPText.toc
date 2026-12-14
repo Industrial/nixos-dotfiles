@@ -1,0 +1,5 @@
+## Interface: 16001
+## Title: idXPText
+## Notes: XP bar text is always shown and reads "(total - gained) / last gain = repetitions left".
+## SavedVariablesPerCharacter: idXPTextDB
+idXPText.lua
