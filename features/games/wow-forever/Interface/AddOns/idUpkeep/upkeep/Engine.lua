@@ -5,7 +5,10 @@ end
 local lua_type = _G.type
 local tostring = _G.tostring
 local Engine = { }
+-- "target" comes first: a friendly player targeted on purpose is buffed before
+-- anything else, and the rest of the order follows once they are covered.
 local PHASES = {
+  "target",
   "pet",
   "conjure",
   "selfLong",
@@ -19,6 +22,7 @@ local PHASES = {
 Engine.PHASES = PHASES
 Engine.PHASE_GROUPS = {
   buffs = {
+    "target",
     "pet",
     "conjure",
     "selfLong",
@@ -162,10 +166,18 @@ firstKnown = function(snap, ids)
   end
   return nil
 end
+-- Names that are only ever a proc, never something to press. Omen of Clarity
+-- shows up as "Clearcasting" on clients where the talent is passive.
+local PROC_ONLY = {
+  Clearcasting = true
+}
 local castable
 castable = function(s)
   if not (s and s.known and s.name) then
     return false, "spell not known"
+  end
+  if s.passive or PROC_ONLY[s.name] then
+    return false, "passive (nothing to cast)"
   end
   if s.noMana then
     return false, "insufficient mana/power"
@@ -333,29 +345,25 @@ EVAL.selfBuff = function(ctx, rule, phase)
     buffOnUnit(ctx, rule, phase, "player", castId, s)
   }
 end
-EVAL.groupBuff = function(ctx, rule, phase)
-  local snap = ctx.snap
-  local castId, s = firstKnown(snap, rule.spells)
-  if not (castId) then
-    return {
-      entry(phase, ruleLabel(snap, rule, rule.spells[1]), "skip", "spell not known")
-    }
-  end
+-- The units a group rule looks at in a phase: the player (selfLong), the
+-- current friendly target (target), or the party, raid and pet (group).
+local unitsFor
+unitsFor = function(ctx, rule, phase)
   if phase == "selfLong" then
-    local player = unitOf(snap, "player")
-    if not (player and wantsBuff(rule.targets, player)) then
-      return { }
-    end
     return {
-      buffOnUnit(ctx, rule, phase, "player", castId, s)
+      "player"
     }
   end
-  local out = { }
+  if phase == "target" then
+    return {
+      "target"
+    }
+  end
   local units = { }
   if ctx.opts.includeParty then
     -- Party first, then the raid by subgroup (Snapshot.groupUnits); a rule
     -- scoped to the party stops before the raid.
-    local order = snap.groupOrder or PARTY_UNITS
+    local order = ctx.snap.groupOrder or PARTY_UNITS
     for _index_0 = 1, #order do
       local u = order[_index_0]
       if not (rule.scope == "party" and u:find("^raid")) then
@@ -366,27 +374,125 @@ EVAL.groupBuff = function(ctx, rule, phase)
   if rule.includePet then
     units[#units + 1] = "pet"
   end
+  return units
+end
+local eachUnit
+eachUnit = function(ctx, rule, phase, fn)
+  local out = { }
+  local units = unitsFor(ctx, rule, phase)
   for _index_0 = 1, #units do
-    local _continue_0 = false
-    repeat
-      local unit = units[_index_0]
-      local ud = unitOf(snap, unit)
-      if not (ud and ud.exists) then
-        _continue_0 = true
-        break
-      end
-      if not (wantsBuff(rule.targets, ud)) then
-        _continue_0 = true
-        break
-      end
-      out[#out + 1] = buffOnUnit(ctx, rule, phase, unit, castId, s)
-      _continue_0 = true
-    until true
-    if not _continue_0 then
-      break
+    local unit = units[_index_0]
+    local ud = unitOf(ctx.snap, unit)
+    if ud and (unit == "player" or ud.exists) and wantsBuff(rule.targets, ud) then
+      out[#out + 1] = fn(unit, ud)
     end
   end
   return out
+end
+EVAL.groupBuff = function(ctx, rule, phase)
+  local snap = ctx.snap
+  local castId, s = firstKnown(snap, rule.spells)
+  if not (castId) then
+    if phase == "target" then
+      return { }
+    end
+    return {
+      entry(phase, ruleLabel(snap, rule, rule.spells[1]), "skip", "spell not known")
+    }
+  end
+  return eachUnit(ctx, rule, phase, function(unit)
+    return buffOnUnit(ctx, rule, phase, unit, castId, s)
+  end)
+end
+-- One buff out of several that exclude each other per caster but stack across
+-- casters (paladin blessings). Per unit: walk the rule's priority for that
+-- unit, drop what somebody else already put there, cast the first one left.
+-- An aura whose source is unknown counts as ours, so it is never overwritten
+-- in a loop.
+local choiceOnUnit
+choiceOnUnit = function(ctx, rule, phase, unit, ud)
+  local snap = ctx.snap
+  local suffix = unit ~= "player" and (" -> " .. tostring(unit)) or ""
+  local byKey, others, mine, taken = { }, { }, nil, nil
+  local _list_0 = rule.choices
+  for _index_0 = 1, #_list_0 do
+    local c = _list_0[_index_0]
+    byKey[c.key] = c
+    local ids = { }
+    for _, id in ipairs(c.spells) do
+      ids[#ids + 1] = id
+    end
+    for _, id in ipairs(c.satisfiedBy or { }) do
+      ids[#ids + 1] = id
+    end
+    local aura = findAura(snap, ud, ids, c.auraNames)
+    if aura then
+      if aura.fromPlayer == false then
+        others[c.key] = true
+        taken = taken or aura.name
+      else
+        mine = {
+          key = c.key,
+          aura = aura
+        }
+      end
+    end
+  end
+  local want, castId, s, anyKnown = nil, nil, nil, false
+  local _list_1 = rule.priority(ud.class, ud)
+  for _index_0 = 1, #_list_1 do
+    local c = byKey[_list_1[_index_0]]
+    local id, sp = nil, nil
+    if c then
+      id, sp = firstKnown(snap, c.spells)
+    end
+    if id then
+      anyKnown = true
+      if not others[c.key] then
+        want, castId, s = c, id, sp
+        break
+      end
+    end
+  end
+  local base = rule.label or "Buff"
+  if not (want) then
+    if anyKnown then
+      return entry(phase, base .. suffix, "done", "already has it from someone else")
+    end
+    return entry(phase, base .. suffix, "skip", "spell not known")
+  end
+  local label = tostring(s.name) .. suffix
+  local left = nil
+  if mine and mine.key == want.key then
+    left = remaining(snap, mine.aura)
+    if left > rule.refresh then
+      return entry(phase, label, "done", "active (" .. tostring(fmtSeconds(left)) .. ")")
+    end
+  end
+  if unit ~= "player" then
+    local ok, why = targetable(ud)
+    if not (ok) then
+      return entry(phase, label, "skip", why)
+    end
+  end
+  local ok, why = castable(s)
+  if not (ok) then
+    return entry(phase, label, "skip", why)
+  end
+  local reason
+  if left then
+    reason = "expiring (" .. tostring(fmtSeconds(left)) .. ")"
+  elseif taken then
+    reason = "missing (stacks with " .. tostring(taken) .. ")"
+  else
+    reason = "missing"
+  end
+  return offer(ctx, phase, label, spellStep(snap, phase, castId, s, unit, label, reason))
+end
+EVAL.choiceBuff = function(ctx, rule, phase)
+  return eachUnit(ctx, rule, phase, function(unit, ud)
+    return choiceOnUnit(ctx, rule, phase, unit, ud)
+  end)
 end
 EVAL.pet = function(ctx, rule, phase)
   local snap = ctx.snap

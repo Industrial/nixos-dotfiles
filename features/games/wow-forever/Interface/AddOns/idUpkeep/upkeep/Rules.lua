@@ -1,6 +1,7 @@
 local lua_type = _G.type
 local Rules = { }
 Rules.PHASES = {
+  "target",
   "pet",
   "conjure",
   "selfLong",
@@ -48,12 +49,57 @@ Rules.groupBuff = function(spell, opts)
   return {
     kind = "groupBuff",
     phases = {
+      target = true,
       selfLong = true,
       group = true
     },
     spells = asList(spell),
     satisfiedBy = asList(opts.satisfiedBy),
     auraNames = asList(opts.auraNames),
+    refresh = opts.refresh or 60,
+    targets = opts.targets or "all",
+    includePet = opts.includePet == true,
+    scope = opts.scope,
+    when = opts.when,
+    label = opts.label
+  }
+end
+-- One of several buffs that exclude each other per caster and stack across
+-- casters. choices: { key, spells, satisfiedBy }; priority(class, unitData)
+-- answers the keys to try for that unit, best first.
+Rules.choiceBuff = function(opts)
+  if opts == nil then
+    opts = { }
+  end
+  local spells, satisfiedBy, choices = { }, { }, { }
+  local _list_0 = (opts.choices or { })
+  for _index_0 = 1, #_list_0 do
+    local c = _list_0[_index_0]
+    local choice = {
+      key = c.key,
+      spells = asList(c.spells),
+      satisfiedBy = asList(c.satisfiedBy),
+      auraNames = asList(c.auraNames)
+    }
+    choices[#choices + 1] = choice
+    for _, id in ipairs(choice.spells) do
+      spells[#spells + 1] = id
+    end
+    for _, id in ipairs(choice.satisfiedBy) do
+      satisfiedBy[#satisfiedBy + 1] = id
+    end
+  end
+  return {
+    kind = "choiceBuff",
+    phases = {
+      target = true,
+      selfLong = true,
+      group = true
+    },
+    choices = choices,
+    priority = opts.priority,
+    spells = spells,
+    satisfiedBy = satisfiedBy,
     refresh = opts.refresh or 60,
     targets = opts.targets or "all",
     includePet = opts.includePet == true,
