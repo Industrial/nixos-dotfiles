@@ -1,0 +1,4 @@
+## Interface: 16001
+## Title: idAutoGossip
+## Notes: Picks the only option when an NPC offers exactly one and no quests. Hold Shift to see the window.
+idAutoGossip.lua

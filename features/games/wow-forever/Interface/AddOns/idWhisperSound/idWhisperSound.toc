@@ -1,0 +1,4 @@
+## Interface: 16001
+## Title: idWhisperSound
+## Notes: Plays the whisper sound on every incoming whisper, also while the game is in the background.
+idWhisperSound.lua

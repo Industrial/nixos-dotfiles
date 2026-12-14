@@ -1,0 +1,4 @@
+## Interface: 16001
+## Title: idDeleteConfirm
+## Notes: Types DELETE for you when destroying a good item; you still click the button.
+idDeleteConfirm.lua
