@@ -1,0 +1,4 @@
+## Interface: 16001
+## Title: idPlayedOnLevel
+## Notes: On level up, prints how long the level you just finished took.
+idPlayedOnLevel.lua
