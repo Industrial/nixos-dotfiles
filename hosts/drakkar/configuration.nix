@@ -107,6 +107,22 @@
   # vhealth (Voltaic): the probes drakkar's features declare (vcache, node_exporter, sshd,
   # vverify's metrics), checked every minute into node_exporter; `vhealth check` (GH-180).
   features.nix.vhealth.enable = true;
+  # equilibrium: Industrial's repositories kept on each other's latest releases, as the
+  # operator (the agent uses the operator's Claude Code login), with an installation-wide
+  # token of the vbump app. Inert, with a warning, until `vbump-app-key` is in
+  # secrets/hosts/drakkar.json (docs/runbooks/equilibrium.md).
+  # Rollback: `features.nix.equilibrium.enable = lib.mkForce false;`.
+  features.nix.equilibrium.enable = true;
+  features.nix.equilibrium.repos = [
+    {github = "Industrial/id_effect";}
+    {github = "Industrial/voltaic";}
+    {github = "Industrial/assay";}
+    {
+      github = "Industrial/equilibrium";
+      # Voltaic 2.0.0 is not pursued: stay on 0.3.0.
+      ignore = ["voltaic-driver" "voltaic-diag"];
+    }
+  ];
   features.storage.nfs-client.enable = true;
   # vbuild (Voltaic) replaces build-remote as the Nix build hook (GH-156). drakkar
   # has no remote builders, so its visible effect is an immediate decline.

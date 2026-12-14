@@ -123,6 +123,14 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    # The dependency-equilibrium reconciler over Industrial's repositories
+    # (features/nix/equilibrium): `packages.<system>.default`, its one binary wrapped with
+    # gh, git and curl as a PATH fallback. Its only input is nixpkgs, which follows ours.
+    equilibrium = {
+      url = "github:Industrial/equilibrium";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     deploy-rs = {
       url = "github:serokell/deploy-rs";
       inputs.nixpkgs.follows = "nixpkgs";

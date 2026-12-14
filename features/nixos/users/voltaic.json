@@ -1,5 +1,17 @@
 {
   "fragments": {
+    "equilibrium-token": {
+      "groups": {
+        "equilibrium": {}
+      },
+      "users": {
+        "equilibrium-token": {
+          "description": "equilibrium-token, the GitHub App token equilibrium works with",
+          "group": "equilibrium",
+          "isSystemUser": true
+        }
+      }
+    },
     "flexget": {
       "groups": {
         "flexget": {}

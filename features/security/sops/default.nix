@@ -20,6 +20,10 @@
 # host's own file if it has the key, else from secrets/shared.json. It is off on every host
 # until the owner has written the secret; the assertion refuses to turn it on before that.
 #
+# The vbump GitHub App's key for equilibrium (features/nix/equilibrium): `vbump-app-key` in
+# the host's own file. Where it exists and equilibrium is on, it is decrypted root-only and
+# becomes `features.nix.equilibrium.app.privateKeyFile`; absent, equilibrium stays inert.
+#
 # Rollback: `features.security.sops.enable = lib.mkForce false;` on the host.
 {
   config,
@@ -57,6 +61,11 @@
   attestKey = "vci-attest-key";
   hasAttestKey = hasHostFile && (lib.importJSON hostFile) ? ${attestKey};
   vciOn = config.features.nix.vci.enable or false;
+  # The vbump GitHub App's private key for equilibrium's token: `vbump-app-key` in the
+  # host's own file only, delivered where features/nix/equilibrium is on.
+  appKey = "vbump-app-key";
+  hasAppKey = hasHostFile && (lib.importJSON hostFile) ? ${appKey};
+  equilibriumOn = config.features.nix.equilibrium.enable or false;
   storeKeyFileIsOverridden = options.features.security.sops.storeSigningKey.sopsFile.highestPrio < (lib.mkOptionDefault null).priority;
   # A VM test points sopsFile at a fixture (a build output, unreadable at evaluation).
   passwordFileIsOverridden = options.features.security.sops.operatorPassword.sopsFile.highestPrio < (lib.mkOptionDefault null).priority;
@@ -175,6 +184,20 @@ in {
     # Where vci's module is imported (every fleet host; not every test node).
     (lib.optionalAttrs (options ? features && options.features ? nix && options.features.nix ? vci) {
       features.nix.vci.attest.keyFile = lib.mkIf (vciOn && hasAttestKey) config.sops.secrets.${attestKey}.path;
+    })
+
+    (lib.mkIf (equilibriumOn && hasAppKey) {
+      # Root-owned, 0400: only equilibrium-token reads it, through LoadCredential
+      # (features/nix/equilibrium); the operator, whom equilibrium runs as, never does.
+      sops.secrets.${appKey} = {
+        owner = "root";
+        mode = "0400";
+        restartUnits = ["equilibrium-token.service"];
+      };
+    })
+    # Where equilibrium's module is imported (every fleet host; not every test node).
+    (lib.optionalAttrs (options ? features && options.features ? nix && options.features.nix ? equilibrium) {
+      features.nix.equilibrium.app.privateKeyFile = lib.mkIf (equilibriumOn && hasAppKey) (lib.mkDefault config.sops.secrets.${appKey}.path);
     })
 
     (lib.mkIf cfg.operatorPassword.enable {

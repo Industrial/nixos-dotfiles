@@ -50,6 +50,32 @@ let
       }
     ];
   signingOff = eval [../../nixos/users/default.nix {networking.hostName = "muninn";}];
+  # equilibrium's app key (`vbump-app-key`): on drakkar, with the feature on (its switch
+  # declared as lib/features.nix does) and off. No host's file has the key yet.
+  equilibriumOn = on:
+    nixos.eval {
+      inputs.equilibrium.packages.x86_64-linux.default = {
+        type = "derivation";
+        name = "equilibrium-stub";
+        outPath = "/nix/store/00000000000000000000000000000000-equilibrium-stub";
+      };
+      modules = [
+        ./default.nix
+        ssh
+        ../../nix/equilibrium/default.nix
+        {
+          options.features.nix.equilibrium.enable = lib.mkEnableOption "equilibrium";
+          config = {
+            networking.hostName = "drakkar";
+            features.nix.equilibrium = {
+              enable = on;
+              repos = [{github = "Industrial/equilibrium";}];
+            };
+          };
+        }
+      ];
+    };
+  hostHasAppKey = (lib.importJSON ../../../secrets/hosts/drakkar.json) ? vbump-app-key;
   refusesSigning = cfg: lib.any (m: lib.hasPrefix "features.hardening.storeSigning needs" m) (failed cfg);
   passwordUsers = cfg: lib.mapAttrs (_: u: u.hashedPasswordFile) (lib.filterAttrs (_: u: u.hashedPasswordFile != null) cfg.users.users);
   failed = cfg: map (a: a.message) (lib.filter (a: !a.assertion) cfg.assertions);
@@ -104,6 +130,19 @@ in
     (map (h: ["root" "0400" "/run/secrets/nix-store-signing-key" "${h}.json"]) ["muninn" "drakkar" "mimir"]);
     signingKeyIsTheConfiguredFile =
       assay.eq (signingOn "muninn").features.hardening.storeSigning.secretKeyFile (signingOn "muninn").sops.secrets.nix-store-signing-key.path;
+    # equilibrium's app key: declared, and the feature's key file, only where the host's
+    # file has `vbump-app-key` and the feature is on; never with the feature off.
+    appKeyOnlyWhenPresent = assay.eq (map (on: let
+      c = equilibriumOn on;
+    in [(c.sops.secrets ? vbump-app-key) (c.features.nix.equilibrium.app.privateKeyFile != null)]) [true false])
+    [[hostHasAppKey hostHasAppKey] [false false]];
+    appKeyAsDeclared = assay.eq (
+      if hostHasAppKey
+      then let
+        s = (equilibriumOn true).sops.secrets.vbump-app-key;
+      in [s.owner s.mode s.restartUnits (equilibriumOn true).features.nix.equilibrium.app.privateKeyFile]
+      else ["root" "0400" ["equilibrium-token.service"] "/run/secrets/vbump-app-key"]
+    ) ["root" "0400" ["equilibrium-token.service"] "/run/secrets/vbump-app-key"];
     signingKeyRestartsTheDaemon =
       assay.eq (signingOn "muninn").sops.secrets.nix-store-signing-key.restartUnits ["nix-daemon.service"];
   }

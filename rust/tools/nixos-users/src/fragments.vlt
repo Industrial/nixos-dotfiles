@@ -78,6 +78,15 @@ vci_token _ out =
   define out (&USERS) NORMAL (named "vci-token" (system_user "vci" "vci-token, the GitHub App token vci posts statuses with"))
   Ok ()
 
+-- features/nix/equilibrium: the minter of equilibrium's GitHub App token. Its
+-- primary group `equilibrium` is the token file's (0440); the equilibrium unit
+-- (the operator) joins it as a supplementary group, and never reads the key.
+equilibrium_token : &View -> &mut Out -> Result<(), EvalError>
+equilibrium_token _ out =
+  define out (&USERS) NORMAL (named "equilibrium-token" (system_user "equilibrium" "equilibrium-token, the GitHub App token equilibrium works with"))
+  define out (&GROUPS) NORMAL (named "equilibrium" (Group::default ()))
+  Ok ()
+
 -- features/security/vwatch: the upstream security-baseline watcher (#348).
 vwatch : &View -> &mut Out -> Result<(), EvalError>
 vwatch _ out =
@@ -158,6 +167,7 @@ export fragments : Vec<Fragment>
 fragments =
   both = [USERS.path, GROUPS.path].to_vec ()
   vec![
+    fragment("equilibrium-token", "features/nix/equilibrium", both.clone(), equilibrium_token),
     fragment("flexget", "features/media/flexget", both.clone(), flexget),
     fragment("operator", "features/nixos/users", vec![OPERATOR.path], operator),
     fragment("root", "features/nixos/users", vec![USERS.path], root),

@@ -4,6 +4,7 @@
 --
 --   vci-token --app-id ID --key-file FILE --out FILE [--repo-slug OWNER/REPO]
 --             [--every DURATION] [--once] [--api URL] [--curl PROG] [--openssl PROG]
+--             [--issues] [--wide]
 --
 -- Each refresh: a JWT for the app (RS256, signed by `openssl dgst -sha256
 -- -sign` with the app's private key; valid nine minutes), the app's
@@ -12,6 +13,11 @@
 -- `statuses: write` (`POST /app/installations/<id>/access_tokens`). GitHub's
 -- tokens last an hour; the default refresh is every 30 minutes. The token is
 -- written atomically to `--out`, which vci reads at every post.
+--
+-- `--wide` (features/nix/equilibrium): the installation is still found
+-- through `--repo-slug`, but the token is not narrowed at all (the request
+-- body is `{}`), so it carries the app's own permissions on every repository
+-- the app is installed on. `--issues` adds nothing to a wide token.
 --
 -- The key is a file path, never a value: the NixOS feature hands it over with
 -- systemd's LoadCredential from a root-only file. The JWT goes to curl on
@@ -35,7 +41,7 @@ import crate::cli::DEFAULT_SLUG
 import crate::common::{VciError, lifted}
 import crate::common::VciError::{Token, Usage}
 
-export const USAGE : &str = "usage: vci-token --app-id ID --key-file FILE --out FILE [--repo-slug OWNER/REPO] [--every DURATION] [--once] [--api URL] [--curl PROG] [--openssl PROG] [--issues]"
+export const USAGE : &str = "usage: vci-token --app-id ID --key-file FILE --out FILE [--repo-slug OWNER/REPO] [--every DURATION] [--once] [--api URL] [--curl PROG] [--openssl PROG] [--issues] [--wide]"
 
 -- The JWT header: always RS256.
 export const HEADER : &str = "{\"alg\":\"RS256\",\"typ\":\"JWT\"}"
@@ -92,6 +98,15 @@ request_body slug issues =
   m.insert (.to_string "permissions") (serde_json::Value::Object perms)
   serde_json::Value::Object m |> .to_string
 
+-- The token request for `m`: with `--wide`, no narrowing at all (every
+-- repository the app is installed on, the app's own permissions).
+export body_of : &Minter -> String
+body_of m =
+  if m.wide
+    .to_string "{}"
+  else
+    request_body (&m.repo_slug) m.issues
+
 -- What minting needs: the app, its key file, the repository, where the token
 -- goes, and the programs (tests: scripts).
 export data Minter
@@ -103,6 +118,7 @@ export data Minter
   , export openssl String
   , export out String
   , export issues bool
+  , export wide bool
   }
   deriving (Debug, Clone, PartialEq, Eq)
 
@@ -160,7 +176,7 @@ installation_of m jwt =
 export token_of : &Minter -> &str -> u64 -> Result<(String, String), VciError>
 token_of m jwt id =
   url = "#{m.api}/app/installations/#{id}/access_tokens"
-  v = (called m jwt (Some (request_body (&m.repo_slug) m.issues)) (&url))?
+  v = (called m jwt (Some (body_of m)) (&url))?
   token = (v.get "token" |> .and_then (\x -> x.as_str ()) |> .map (\s -> s.to_string ()) |> .ok_or (Token ("#{url}: no token")))?
   expires = v.get "expires_at" |> .and_then (\x -> x.as_str ()) |> .map (\s -> s.to_string ()) |> .unwrap_or_default
   Ok ((token, expires))
@@ -207,7 +223,7 @@ value v flag =
 
 export parse_args : &[String] -> Result<Options, String>
 parse_args args =
-  mut m = Minter { app_id = String::new (), key_file = String::new (), repo_slug = DEFAULT_SLUG.to_string (), api = .to_string "https://api.github.com", curl = .to_string "curl", openssl = .to_string "openssl", out = String::new (), issues = false }
+  mut m = Minter { app_id = String::new (), key_file = String::new (), repo_slug = DEFAULT_SLUG.to_string (), api = .to_string "https://api.github.com", curl = .to_string "curl", openssl = .to_string "openssl", out = String::new (), issues = false, wide = false }
   mut every = DEFAULT_EVERY
   mut once = false
   mut help = false
@@ -233,6 +249,8 @@ parse_args args =
         every := (parse_duration (&v) |> .filter (\n -> *n > 0) |> .ok_or ("--every: not a positive duration: #{v}"))?
       "--issues" ->
         m.issues := true
+      "--wide" ->
+        m.wide := true
       "--once" ->
         once := true
       "-h" ->
@@ -303,6 +321,17 @@ test "the token asked for is this repository's, commit statuses only"
   assert_eq! \-> request_body "Industrial/nixos-dotfiles" true \-> with_issues
   i = parse_args (&strs (&["--app-id", "1", "--key-file", "/k", "--out", "/o", "--issues"])) |> .expect "options"
   assert! \-> i.minter.issues
+  assert! \-> !(i.minter.wide)
+
+test "a wide token asks for no narrowing: every repository the app is installed on"
+  w = parse_args (&strs (&["--app-id", "1", "--key-file", "/k", "--out", "/o", "--repo-slug", "Industrial/equilibrium", "--wide"])) |> .expect "options"
+  assert! \-> w.minter.wide
+  -- Literals with braces are bound first: inside a macro argument Voltaic escapes them.
+  empty = "{}"
+  assert_eq! \-> body_of (&w.minter) \-> empty
+  -- Without --wide the body is the narrowed one, unchanged.
+  narrow = parse_args (&strs (&["--app-id", "1", "--key-file", "/k", "--out", "/o"])) |> .expect "options"
+  assert_eq! \-> body_of (&narrow.minter) \-> request_body DEFAULT_SLUG false
 
 test "the command line needs the app, the key and the output; the rest defaults"
   o = parse_args (&strs (&["--app-id", "5886494", "--key-file", "/run/credentials/vci-token.service/app-key", "--out", "/run/vci-token/token"])) |> .expect "options"
@@ -325,7 +354,7 @@ world name curl_exit =
   curl = "#!/bin/sh\necho \"$*\" >> #{root}/argv.log\ncat >> #{root}/stdin.log\nfor a; do last=$a; done\ncase \"$last\" in\n  *access_tokens) echo '{\"token\":\"ghs_minted\",\"expires_at\":\"2026-11-23T13:00:00Z\"}' ;;\n  *installation) echo '{\"id\":42}' ;;\nesac\nexit #{curl_exit}\n"
   std::fs::write ("#{root}/curl") curl |> .expect "curl"
   run (&cmd "chmod" (strs (&["+x", "#{root}/openssl" |> .as_str, "#{root}/curl" |> .as_str]))) |> .expect "chmod"
-  Minter { app_id = .to_string "5886494", key_file = "#{root}/key.pem", repo_slug = .to_string "o/r", api = .to_string "https://api.example", curl = "#{root}/curl", openssl = "#{root}/openssl", out = "#{root}/token", issues = false }
+  Minter { app_id = .to_string "5886494", key_file = "#{root}/key.pem", repo_slug = .to_string "o/r", api = .to_string "https://api.example", curl = "#{root}/curl", openssl = "#{root}/openssl", out = "#{root}/token", issues = false, wide = false }
 
 #[cfg(test)]
 dir_of : &Minter -> String
@@ -342,6 +371,18 @@ test "a mint signs a JWT, finds the installation, writes the token, and keeps th
   stdin = std::fs::read_to_string ("#{root}/stdin.log") |> .unwrap_or_default
   -- Both calls carry the same JWT: header.claims.signature, "sig" signed.
   assert_eq! \-> stdin.lines () |> .filter (\l -> l.starts_with "Authorization: Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9." && l.ends_with ".c2ln") |> .count \-> 2
+  std::fs::remove_dir_all (&root) |> .ok
+
+test "a wide mint finds the installation through the slug and asks for no repositories"
+  base = world "wide" "0"
+  m = Minter { wide = true, ...base }
+  root = dir_of (&m)
+  assert_eq! \-> minted_now (&m) |> .ok \-> Some (.to_string "2026-11-23T13:00:00Z")
+  assert_eq! \-> std::fs::read_to_string (&m.out) |> .ok \-> Some (.to_string "ghs_minted\n")
+  argv = std::fs::read_to_string ("#{root}/argv.log") |> .unwrap_or_default
+  assert! \-> argv.contains "https://api.example/repos/o/r/installation" && argv.contains "https://api.example/app/installations/42/access_tokens"
+  posted = "--data-binary {}"
+  assert! \-> argv.contains posted && !(argv.contains "repositories") && !(argv.contains "permissions")
   std::fs::remove_dir_all (&root) |> .ok
 
 test "a failed call writes nothing and says which call; the refresh survives it"

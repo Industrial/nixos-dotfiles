@@ -236,6 +236,7 @@ The crate's second binary mints that token:
 ```
 vci-token --app-id ID --key-file FILE --out FILE [--repo-slug OWNER/REPO]
           [--every DURATION] [--once] [--api URL] [--curl PROG] [--openssl PROG] [--issues]
+          [--wide]
 ```
 
 Each refresh signs a JWT for the app (RS256, `openssl dgst -sha256 -sign` with the
@@ -250,6 +251,13 @@ when `features.nix.vci.statusApp.privateKeyFile` is set (null by default): the k
 from a root-only file through `LoadCredential`, and the token lands in
 `/run/vci-token/token` (vci-token:vci, 0440), which vci reads. Setup:
 `docs/runbooks/updates.md` §7.
+
+`--wide` (features/nix/equilibrium) mints an installation-wide token instead: the
+installation is still found through `--repo-slug`, but the request body is `{}`, so the
+token carries the app's own permissions on every repository the app is installed on
+(`--issues` adds nothing to it). The `equilibrium-token` unit runs it that way and writes
+`/run/equilibrium-token/token` (`docs/runbooks/equilibrium.md`). Without `--wide` the
+request is unchanged.
 
 ## Tests
 
