@@ -30,7 +30,9 @@
     const id = detail.slice(0, cut)
     const answer = (text) =>
       document.dispatchEvent(
-        new CustomEvent(EVENT + '-reply', { detail: id + '\n' + (typeof text === 'string' ? text : REFUSED) }),
+        new CustomEvent(EVENT + '-reply', {
+          detail: id + '\n' + (typeof text === 'string' ? text : REFUSED),
+        }),
       )
     handler
       .postMessage(

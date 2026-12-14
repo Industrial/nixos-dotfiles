@@ -43,7 +43,8 @@
   const enc = (source) => {
     let bytes
     if (source instanceof AB) bytes = new U8(source)
-    else if (isView(source)) bytes = new U8(source.buffer, source.byteOffset, source.byteLength)
+    else if (isView(source))
+      bytes = new U8(source.buffer, source.byteOffset, source.byteLength)
     else throw new TypeErr('a BufferSource is required')
     let text = ''
     for (let i = 0; i < bytes.length; i++) text += fromCharCode(bytes[i])
@@ -62,7 +63,10 @@
   const named = (list) =>
     list === undefined || list === null
       ? undefined
-      : Array.prototype.map.call(list, (c) => ({ type: c.type, id: bytesOf(c.id) }))
+      : Array.prototype.map.call(list, (c) => ({
+          type: c.type,
+          id: bytesOf(c.id),
+        }))
 
   // The options, with only the members the browser reads, buffers as text.
   const creation = (o) => ({
@@ -73,10 +77,13 @@
       displayName: o.user.displayName,
     },
     challenge: bytesOf(o.challenge),
-    pubKeyCredParams: Array.prototype.map.call(o.pubKeyCredParams || [], (p) => ({
-      type: p.type,
-      alg: p.alg,
-    })),
+    pubKeyCredParams: Array.prototype.map.call(
+      o.pubKeyCredParams || [],
+      (p) => ({
+        type: p.type,
+        alg: p.alg,
+      }),
+    ),
     timeout: o.timeout,
     excludeCredentials: named(o.excludeCredentials),
     authenticatorSelection: o.authenticatorSelection && {
@@ -155,8 +162,14 @@
     }
   }
   tag(AuthenticatorResponse.prototype, 'AuthenticatorResponse')
-  tag(AuthenticatorAttestationResponse.prototype, 'AuthenticatorAttestationResponse')
-  tag(AuthenticatorAssertionResponse.prototype, 'AuthenticatorAssertionResponse')
+  tag(
+    AuthenticatorAttestationResponse.prototype,
+    'AuthenticatorAttestationResponse',
+  )
+  tag(
+    AuthenticatorAssertionResponse.prototype,
+    'AuthenticatorAssertionResponse',
+  )
   tag(Credential.prototype, 'Credential')
   tag(PublicKeyCredential.prototype, 'PublicKeyCredential')
 
@@ -208,7 +221,9 @@
     value(credential, 'type', 'public-key')
     value(credential, 'authenticatorAttachment', c.authenticatorAttachment)
     value(credential, 'response', response)
-    value(credential, 'getClientExtensionResults', () => parse(stringify(extensions)))
+    value(credential, 'getClientExtensionResults', () =>
+      parse(stringify(extensions)),
+    )
     value(credential, 'toJSON', () => ({
       id: c.id,
       rawId: c.id,
@@ -229,23 +244,36 @@
       const id = asked + '-' + String(random()).slice(2)
       const heard = (event) => {
         const detail = event.detail
-        if (typeof detail !== 'string' || detail.slice(0, id.length + 1) !== id + '\n') return
+        if (
+          typeof detail !== 'string' ||
+          detail.slice(0, id.length + 1) !== id + '\n'
+        )
+          return
         unlisten(EVENT + '-reply', heard)
         resolve(detail.slice(id.length + 1))
       }
       listen(EVENT + '-reply', heard)
-      dispatch(new Custom(EVENT + '-request', { detail: id + '\n' + stringify(message) }))
+      dispatch(
+        new Custom(EVENT + '-request', {
+          detail: id + '\n' + stringify(message),
+        }),
+      )
     })
 
   const ceremony = (type, options, signal) =>
     new P((resolve, reject) => {
       if (signal && signal.aborted) {
-        reject(signal.reason || error('AbortError', 'The operation was aborted.'))
+        reject(
+          signal.reason || error('AbortError', 'The operation was aborted.'),
+        )
         return
       }
       let message
       try {
-        message = { type, options: type === 'create' ? creation(options) : request(options) }
+        message = {
+          type,
+          options: type === 'create' ? creation(options) : request(options),
+        }
       } catch (e) {
         reject(error('TypeError', 'The options are not valid.'))
         return
@@ -261,7 +289,10 @@
             if (settled) return
             aborted = true
             ask({ type: 'cancel' })
-            reject(signal.reason || error('AbortError', 'The operation was aborted.'))
+            reject(
+              signal.reason ||
+                error('AbortError', 'The operation was aborted.'),
+            )
           },
           { once: true },
         )
@@ -286,7 +317,12 @@
         },
         () => {
           if (!aborted)
-            reject(error('NotAllowedError', 'The operation either timed out or was not allowed.'))
+            reject(
+              error(
+                'NotAllowedError',
+                'The operation either timed out or was not allowed.',
+              ),
+            )
         },
       )
     })
@@ -294,18 +330,32 @@
   const container = {
     create(options) {
       if (!options || !options.publicKey)
-        return P.reject(error('NotSupportedError', 'Only publicKey credentials can be created.'))
+        return P.reject(
+          error(
+            'NotSupportedError',
+            'Only publicKey credentials can be created.',
+          ),
+        )
       return ceremony('create', options.publicKey, options.signal)
     },
     get(options) {
       if (!options || !options.publicKey)
-        return P.reject(error('NotSupportedError', 'Only publicKey credentials can be requested.'))
+        return P.reject(
+          error(
+            'NotSupportedError',
+            'Only publicKey credentials can be requested.',
+          ),
+        )
       if (options.mediation === 'conditional')
-        return P.reject(error('NotSupportedError', 'Conditional mediation is not supported.'))
+        return P.reject(
+          error('NotSupportedError', 'Conditional mediation is not supported.'),
+        )
       return ceremony('get', options.publicKey, options.signal)
     },
     store() {
-      return P.reject(error('NotSupportedError', 'Credentials cannot be stored.'))
+      return P.reject(
+        error('NotSupportedError', 'Credentials cannot be stored.'),
+      )
     },
     preventSilentAccess() {
       return P.resolve()
@@ -315,7 +365,12 @@
   freeze(container)
 
   const global = (name, v) =>
-    define(window, name, { value: v, writable: true, configurable: true, enumerable: false })
+    define(window, name, {
+      value: v,
+      writable: true,
+      configurable: true,
+      enumerable: false,
+    })
   global('PublicKeyCredential', PublicKeyCredential)
   global('AuthenticatorResponse', AuthenticatorResponse)
   global('AuthenticatorAttestationResponse', AuthenticatorAttestationResponse)
