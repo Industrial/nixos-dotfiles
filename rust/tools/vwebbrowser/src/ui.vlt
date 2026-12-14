@@ -155,6 +155,89 @@ export data TlsProblem
   | Other
   deriving (Debug, Clone, Copy, PartialEq, Eq)
 
+-- Security keys (webauthn.vlt, #819).
+--
+-- What a ceremony waits for, as the key library reports it: a touch; a key
+-- to be plugged in (Insert: it found none); a touch on one of several keys
+-- (Choose); the key's PIN (`wrong` after a refused one, with the tries the
+-- key has left when it says); another go at the key's own check, a
+-- fingerprint (Retry); which of the accounts the key holds for the site
+-- (Accounts: their names, in the key's order); or a key that refuses PINs
+-- (Locked: `forever` until it is reset, else until it is unplugged and put
+-- back).
+export data KeyStatus
+  = Touch
+  | Insert
+  | Choose
+  | Pin { wrong bool, retries Option<u8> }
+  | Retry (Option<u8>)
+  | Accounts (Vec<String>)
+  | Locked { forever bool }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- What the key made. Registered: the new credential's id, the attestation
+-- object and the authenticator data inside it, the key's algorithm (COSE)
+-- and its public key as SubjectPublicKeyInfo when the browser can encode
+-- it, and whether the credential is discoverable when the key says.
+-- Signed: the credential that signed, the authenticator data and the
+-- signature over it and the client data's hash, the user handle of a
+-- discoverable credential, and whether the U2F AppID was the one used.
+export data KeyAnswer
+  = Registered { credential Vec<u8>, attestation Vec<u8>, auth_data Vec<u8>, algorithm i64, public_key Option<Vec<u8>>, resident Option<bool> }
+  | Signed { credential Vec<u8>, auth_data Vec<u8>, signature Vec<u8>, user Option<Vec<u8>>, app_id Option<bool> }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- Why a ceremony made nothing: cancelled (by the user, the page or the
+-- browser); the key already holds a credential the site excluded; the key
+-- has no PIN and the site requires one; the key refuses PINs; the key
+-- cannot do what was asked; or anything else (no key, the wrong key, time
+-- ran out), with the library's words for the log.
+export data KeyFailure
+  = Cancelled
+  | Excluded
+  | NoPin
+  | PinLocked
+  | Unsupported
+  | Refused String
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- One report from a running ceremony: what it waits for, or its end.
+export data KeyReport
+  = Status KeyStatus
+  | Done KeyAnswer
+  | Failed KeyFailure
+  deriving (Debug, Clone, PartialEq, Eq)
+
+rust """
+  /// A security key's PIN on its way from the dialog to the key: never
+  /// printed (its Debug says so), never stored, and wiped when dropped.
+  #[derive(Clone, PartialEq, Eq)]
+  pub struct Secret(String);
+
+  impl Secret {
+      pub fn new(text: String) -> Self {
+          Secret(text)
+      }
+
+      /// The PIN itself, for the key library only.
+      pub fn reveal(&self) -> &str {
+          &self.0
+      }
+  }
+
+  impl std::fmt::Debug for Secret {
+      fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+          f.write_str("Secret(redacted)")
+      }
+  }
+
+  impl Drop for Secret {
+      fn drop(&mut self) {
+          zeroize::Zeroize::zeroize(&mut self.0);
+      }
+  }
+"""
+
 -- A certificate as the TLS error page shows it ("" where it says nothing;
 -- the dates are the edge's, YYYY-MM-DD).
 export data CertificateInfo { export subject String, export issuer String, export valid_from String, export valid_until String }
@@ -321,6 +404,13 @@ export data LinkTarget
 --   AskPermission  the inline permission bar for the request `nonce` of
 --                  `tab`, saying `message`; shown while `tab` is selected
 --   ResolvePermission  answer the request `nonce` (and hide its bar)
+--   AskSecurityKey the security-key dialog of the ceremony `nonce` over
+--                  `tab`'s window, made or brought up to date: its title
+--                  and words, a PIN field with `pin`, and one button per
+--                  account when the key holds several for the site
+--   EndSecurityKey that dialog goes (the ceremony is over)
+--   AnswerWebauthn the page's WebauthnRequested `nonce` is answered with
+--                  `body` (JSON: the credential, or the error's name)
 --   ShowSitePanel  the site-info popover for `tab` (opened, or brought up
 --                  to date while open); dropped unless `tab` is selected
 --   ScriptsOff     the sites (hosts) where JavaScript is off: the whole
@@ -417,6 +507,9 @@ export data UiCmd
   | AskCredentials { key u64, title String, message String }
   | AskPermission { tab TabId, nonce u64, message String }
   | ResolvePermission { nonce u64, allow bool }
+  | AskSecurityKey { tab TabId, nonce u64, title String, message String, pin bool, accounts Vec<String> }
+  | EndSecurityKey u64
+  | AnswerWebauthn { nonce u64, body String }
   | ShowSitePanel { tab TabId, panel SitePanel }
   | ScriptsOff (Vec<String>)
   | ClearSiteData { host String, container String }
@@ -513,6 +606,15 @@ export data UiCmd
 -- edge-local `nonce` until ResolvePermission (a request nobody answers is
 -- denied when WebKit drops it). PermissionAnswered is the bar's Allow / Deny,
 -- with its "Remember for this site".
+--
+-- Security keys (webauthn.vlt, #819): WebauthnRequested is the page shim's
+-- message for the page at `uri` (the address the edge knows the view
+-- committed, never the page's word for it), held by the edge under the
+-- edge-local `nonce` until AnswerWebauthn; `request` is the page's text and
+-- UNTRUSTED. SecurityKeyPin, SecurityKeyAccount and SecurityKeyCancelled
+-- are the dialog's: the PIN typed, the account chosen, Cancel (or the
+-- dialog closed). SecurityKeyReport is not the window's: the Tabs service's
+-- own watcher sends one for every report of the running ceremony.
 --
 -- Site panel (sitepanel.vlt): SitePanelRequested is the site-info button
 -- (or Ctrl+I) for the tab; JavascriptToggled, KeepLoggedInToggled,
@@ -653,6 +755,12 @@ export data UiEvent
   | ArticleFetched { request u64, uri String, article Option<Article> }
   | PermissionRequested { tab TabId, nonce u64, uri String, kinds Vec<PermissionKind> }
   | PermissionAnswered { tab TabId, nonce u64, allow bool, remember bool }
+  | WebauthnRequested { tab TabId, nonce u64, uri String, request String }
+  | WebauthnForeign TabId
+  | SecurityKeyPin { tab TabId, nonce u64, pin Secret }
+  | SecurityKeyAccount { tab TabId, nonce u64, index usize }
+  | SecurityKeyCancelled { tab TabId, nonce u64 }
+  | SecurityKeyReport { tab TabId, nonce u64, report KeyReport }
   | SitePanelRequested TabId
   | JavascriptToggled TabId bool
   | KeepLoggedInToggled TabId bool

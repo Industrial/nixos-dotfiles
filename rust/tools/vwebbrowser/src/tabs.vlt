@@ -71,7 +71,8 @@ import crate::errorpages::Answer
 import crate::settings::{HwAccel, Settings}
 import crate::state::{StateEnv, StateError}
 import crate::tabtree::TabTree
-import crate::ui::{DropPlace, LinkTarget, PermissionKind, TabId, TabRow, TreeSnapshot, Ui, UiCmd, UiEvent, UiEvents, ViewConfig, WindowId, ZoomStep}
+import crate::ui::{DropPlace, KeyReport, KeyStatus, LinkTarget, PermissionKind, Secret, TabId, TabRow, TreeSnapshot, Ui, UiCmd, UiEvent, UiEvents, ViewConfig, WindowId, ZoomStep}
+import crate::webauthn::{Ceremony, DomError, Keys, Plan, Prompt, Webauthn}
 import crate::permissions::{Ask, Decision}
 import crate::hints::{Followed, Step}
 
@@ -160,11 +161,11 @@ initial = State { tree = crate::tabtree::empty (), tabs = BTreeMap::new (), sele
 -- its last form's answer, and the store it reads and writes. `idle`: the
 -- IdleTicks each tab has been in the background for (idle_step).
 #[derive(Clone)]
-export data Tabs { export cell SubscriptionRef<State>, export typed crate::suggest::Typed, export lenience Ref<Guard>, export saved Ref<Option<Settings>>, export form Ref<crate::settingspage::Form>, export store crate::settings::SettingsStore, export idle Ref<BTreeMap<TabId, u64>>, export scripts crate::userscripts::Scripts, export cosmetic crate::cosmetic::Cosmetic, export hints Ref<Option<crate::hints::Mode>> }
+export data Tabs { export cell SubscriptionRef<State>, export typed crate::suggest::Typed, export lenience Ref<Guard>, export saved Ref<Option<Settings>>, export form Ref<crate::settingspage::Form>, export store crate::settings::SettingsStore, export idle Ref<BTreeMap<TabId, u64>>, export scripts crate::userscripts::Scripts, export cosmetic crate::cosmetic::Cosmetic, export hints Ref<Option<crate::hints::Mode>>, export webauthn Webauthn }
 
 -- A fresh, empty Tabs; its settings store is in memory and empty.
 export fresh : Tabs
-fresh = Tabs { cell = SubscriptionRef::new (initial ()), typed = crate::suggest::fresh (), lenience = Ref::new (Guard::default ()), saved = Ref::new None, form = Ref::new (crate::settingspage::Form::default ()), store = crate::settings::memory_store (crate::settings::EnvVars::default ()) (BTreeMap::new ()), idle = Ref::new (BTreeMap::new ()), scripts = crate::userscripts::fresh (), cosmetic = crate::cosmetic::fresh (), hints = Ref::new None }
+fresh = Tabs { cell = SubscriptionRef::new (initial ()), typed = crate::suggest::fresh (), lenience = Ref::new (Guard::default ()), saved = Ref::new None, form = Ref::new (crate::settingspage::Form::default ()), store = crate::settings::memory_store (crate::settings::EnvVars::default ()) (BTreeMap::new ()), idle = Ref::new (BTreeMap::new ()), scripts = crate::userscripts::fresh (), cosmetic = crate::cosmetic::fresh (), hints = Ref::new None, webauthn = crate::webauthn::fresh () }
 
 -- A fresh Tabs whose settings store is `store`.
 export with_store : crate::settings::SettingsStore -> Tabs
@@ -173,7 +174,7 @@ with_store store = Tabs { store, ...fresh () }
 -- The program's Tabs: vwb:settings saves to the disk; the user scripts
 -- and styles are read from the configuration directory.
 export live : Tabs
-live = Tabs { scripts = crate::userscripts::live (), ...with_store (crate::settings::live_store ()) }
+live = Tabs { scripts = crate::userscripts::live (), webauthn = crate::webauthn::live (), ...with_store (crate::settings::live_store ()) }
 
 export type TabsCell = caps!(Tabs)
 
@@ -700,6 +701,7 @@ rust """
           | E::PinToggled(t)
           | E::Unloaded(t)
           | E::UnloadDeclined(t)
+          | E::WebauthnForeign(t)
           | E::StateRefused(t) => Some(*t),
           E::SessionState { tab, .. } => Some(*tab),
           E::LoadFailed { tab, .. }
@@ -713,6 +715,11 @@ rust """
           | E::AddressTyping { tab, .. }
           | E::PermissionRequested { tab, .. }
           | E::PermissionAnswered { tab, .. }
+          | E::WebauthnRequested { tab, .. }
+          | E::SecurityKeyPin { tab, .. }
+          | E::SecurityKeyAccount { tab, .. }
+          | E::SecurityKeyCancelled { tab, .. }
+          | E::SecurityKeyReport { tab, .. }
           | E::HttpsUpgraded { tab, .. }
           | E::MoveRequested { tab, .. }
           | E::HistoryState { tab, .. }
@@ -884,6 +891,7 @@ close_tab id =
     node.exit(info.nav.pid(), ExitReason::Shutdown);
     ~store(next.clone());
     ~each_cmd(denials(&info.asks));
+    ~key_left(id);
     ~cmd(UiCmd::CloseTab(id));
     ~after_close(next, selected)
 
@@ -1748,11 +1756,13 @@ on_site info host = crate::blocker::host_of (&info.uri) == Some (host.to_string 
 -- A load starts (or is redirected) to `uri`: the tab's content filters
 -- follow that site's switch first, before the page asks for anything else,
 -- then the machine steps. The page it leaves gets no answer to the
--- permission requests it left waiting: they are denied.
+-- permission requests it left waiting: they are denied, and its
+-- security-key ceremony is cancelled.
 started : TabId -> String -> NavEvent -> Effect<Flow, TabsError, TabsEnv>
 started id uri event =
   effect!
     ~denied_pending(id);
+    ~key_left(id);
     ~primed(id, uri);
     ~nav_event(id, event)
 
@@ -2287,6 +2297,202 @@ reader_offered shown tab uri on =
       ~info_on(crate::reader::offer_note(&uri, on))
   else
     succeed Flow::Continue
+
+-- Security keys (webauthn.vlt, #819).
+--
+-- A page's request (WebauthnRequested) is planned (webauthn::plan): refused
+-- with an error, or started on the key. One ceremony runs at a time, in the
+-- Webauthn capability's `active`. While it runs, the watcher beside the
+-- consumer turns each report of the key into a SecurityKeyReport, so every
+-- step is taken here, in order: a status brings the dialog up to date, the
+-- end answers the page (AnswerWebauthn) and closes the dialog. The ceremony
+-- is cancelled when its tab loads another page or closes, when the page
+-- withdraws it, and on the dialog's Cancel. A report or an answer for a
+-- ceremony that is over is dropped. Only the site is logged.
+
+webauthn_of : Effect<Webauthn, TabsError, TabsEnv>
+webauthn_of =
+  effect!
+    let tabs = ~Tabs;
+    tabs.webauthn.clone()
+
+-- The edge refused a request that was not from the page the tab shows (a
+-- page the tab has left, a sandboxed document): it was answered there.
+webauthn_foreign : TabId -> Effect<Flow, TabsError, TabsEnv>
+webauthn_foreign tab = warn_on ("tab #{tab.id}: a security-key request that was not from the page the tab shows was refused")
+
+-- Why the tab may not ask now, if it may not: it is not the tab the user
+-- is looking at (a page in the background cannot raise the dialog, or hold
+-- the one ceremony there is), or its site is one whose certificate error
+-- the user bypassed (whoever answers there may not be the site). The page
+-- taking its own request back is always heard.
+export key_barred : &State -> &Guard -> TabId -> &str -> Option<&'static str>
+key_barred st lenience tab uri =
+  host = crate::blocker::host_of uri |> .unwrap_or_default
+  if st.selected != Some tab || st.focused != st.window
+    Some "its tab is not the one in front"
+  else if lenience.overridden.contains (&host)
+    Some "the site's certificate was not accepted"
+  else
+    None
+
+-- The dialog for `ceremony`, waiting for `status`.
+export key_dialog : &Ceremony -> Option<&KeyStatus> -> UiCmd
+key_dialog ceremony status =
+  p = crate::webauthn::prompt ceremony status
+  UiCmd::AskSecurityKey { tab = ceremony.tab, nonce = ceremony.nonce, title = p.title, message = p.message, pin = p.pin, accounts = p.accounts }
+
+-- `active` when it is the ceremony `nonce`.
+current : Option<Ceremony> -> u64 -> Option<Ceremony>
+current active nonce = active.filter (\c -> c.nonce == nonce)
+
+-- `active` when it is `tab`'s.
+of_tab : Option<Ceremony> -> TabId -> Option<Ceremony>
+of_tab active tab = active.filter (\c -> c.tab == tab)
+
+webauthn_requested : TabId -> u64 -> String -> String -> Effect<Flow, TabsError, TabsEnv>
+webauthn_requested tab nonce uri request =
+  effect!
+    let w = ~webauthn_of();
+    let active = ~w.active.get::<TabsError, HNil>();
+    let plan = crate::webauthn::plan(&uri, &request, active.is_some(), tab, nonce);
+    let st = ~now();
+    let lenience = ~lenient();
+    ~webauthn_planned(w, tab, nonce, active, plan, key_barred(&st, &lenience, tab, &uri))
+
+webauthn_planned : Webauthn -> TabId -> u64 -> Option<Ceremony> -> Plan -> Option<&'static str> -> Effect<Flow, TabsError, TabsEnv>
+webauthn_planned w tab nonce active plan barred = case (plan, barred) of
+  (Plan::Refuse error why, _) -> webauthn_refused tab nonce error why
+  (Plan::Withdraw, _) -> webauthn_withdrawn w tab nonce active
+  (Plan::Start _ _, Some why) -> webauthn_refused tab nonce DomError::NotAllowed (why.to_string ())
+  (Plan::Start job ceremony, None) -> webauthn_begun (w.clone ()) (ceremony.clone ()) (w.keys.0.begin job)
+
+-- The page gets the error's name; why is the log's.
+webauthn_refused : TabId -> u64 -> DomError -> String -> Effect<Flow, TabsError, TabsEnv>
+webauthn_refused tab nonce error why =
+  effect!
+    ~crate::log::info::<TabsError>(format!("tab {}: a security-key request was refused ({}): {why}", tab.id, crate::webauthn::name_of(error)));
+    ~sent(UiCmd::AnswerWebauthn { nonce, body: crate::webauthn::refusal_json(error) })
+
+-- The page took its request back: that message is answered, and the
+-- tab's ceremony, if it runs, ends.
+webauthn_withdrawn : Webauthn -> TabId -> u64 -> Option<Ceremony> -> Effect<Flow, TabsError, TabsEnv>
+webauthn_withdrawn w tab nonce active =
+  effect!
+    ~cmd(UiCmd::AnswerWebauthn { nonce, body: crate::webauthn::refusal_json(DomError::NotAllowed) });
+    ~key_cancelled_if(w, of_tab(active, tab), "the page withdrew it")
+
+webauthn_begun : Webauthn -> Ceremony -> Result<u64, String> -> Effect<Flow, TabsError, TabsEnv>
+webauthn_begun w ceremony begun = case begun of
+  Err why -> webauthn_refused ceremony.tab ceremony.nonce DomError::NotAllowed why
+  Ok number -> webauthn_running w ceremony number
+
+webauthn_running : Webauthn -> Ceremony -> u64 -> Effect<Flow, TabsError, TabsEnv>
+webauthn_running w ceremony number =
+  effect!
+    ~w.active.set::<TabsError, HNil>(Some(ceremony.clone()));
+    ~crate::log::info::<TabsError>(format!("tab {}: {} asks to {} a security key", ceremony.tab.id, ceremony.site, if ceremony.create { "register" } else { "verify" }));
+    ~cmd(key_dialog(&ceremony, None));
+    let _watch = ~key_watch(w.keys.clone(), number, ceremony.tab, ceremony.nonce).fork();
+    Flow::Continue
+
+-- The reports of the key's run `number`, each one a SecurityKeyReport for the
+-- consumer, until the key says that run is over (or another has begun: a
+-- cancelled ceremony's watcher never reads the next one's reports). A
+-- child of the consumer's fiber, so it ends with the consumer.
+key_watch : Keys -> u64 -> TabId -> u64 -> Effect<(), TabsError, TabsEnv>
+key_watch keys number tab nonce =
+  effect!
+    let events = ~UiEvents;
+    let queue = events.0.clone();
+    let reports: Stream<KeyReport, UiError, HNil> = Stream::unfold_effect((), move |()| keys.0.next(number).map(|r| r.map(|report| (report, ()))));
+    ~reports.run_for_each_effect(move |report| queue.offer::<UiError, HNil>(UiEvent::SecurityKeyReport { tab, nonce, report }).map(|_| ()))
+
+key_report : u64 -> KeyReport -> Effect<Flow, TabsError, TabsEnv>
+key_report nonce report =
+  effect!
+    let w = ~webauthn_of();
+    let active = ~w.active.get::<TabsError, HNil>();
+    ~key_reported(w, current(active, nonce), report)
+
+key_reported : Webauthn -> Option<Ceremony> -> KeyReport -> Effect<Flow, TabsError, TabsEnv>
+key_reported w found report = case found of
+  Some c -> key_stepped w c report
+  None -> succeed Flow::Continue
+
+key_stepped : Webauthn -> Ceremony -> KeyReport -> Effect<Flow, TabsError, TabsEnv>
+key_stepped w c report = case report of
+  KeyReport::Status status -> sent (key_dialog (&c) (Some (&status)))
+  KeyReport::Done answer -> key_ended w (c.clone ()) (crate::webauthn::answer_json (&c) (&answer)) (.to_string "done") None
+  KeyReport::Failed failure -> key_ended w (c.clone ()) (crate::webauthn::refusal_json (crate::webauthn::error_of (&failure))) (crate::webauthn::note_of (&failure)) (crate::webauthn::farewell (&c) (&failure))
+
+-- The ceremony is over: the page is answered and the dialog goes, unless
+-- it has a last word for the user (`stays`: a key with no PIN, a blocked
+-- one), which its Close button ends.
+key_ended : Webauthn -> Ceremony -> String -> String -> Option<Prompt> -> Effect<Flow, TabsError, TabsEnv>
+key_ended w c body note stays =
+  effect!
+    ~w.active.set::<TabsError, HNil>(None);
+    ~cmd(key_closing(&c, stays));
+    ~cmd(UiCmd::AnswerWebauthn { nonce: c.nonce, body });
+    ~crate::log::info::<TabsError>(format!("tab {}: security key for {}: {note}", c.tab.id, c.site));
+    Flow::Continue
+
+export key_closing : &Ceremony -> Option<Prompt> -> UiCmd
+key_closing c stays = case stays of
+  Some p -> UiCmd::AskSecurityKey { tab = c.tab, nonce = c.nonce, title = p.title, message = p.message, pin = false, accounts = Vec::new () }
+  None -> UiCmd::EndSecurityKey c.nonce
+
+key_cancelled_if : Webauthn -> Option<Ceremony> -> &'static str -> Effect<Flow, TabsError, TabsEnv>
+key_cancelled_if w found why = case found of
+  Some c -> key_cancelled w c why
+  None -> succeed Flow::Continue
+
+key_cancelled : Webauthn -> Ceremony -> &'static str -> Effect<Flow, TabsError, TabsEnv>
+key_cancelled w c why =
+  effect!
+    w.keys.0.cancel();
+    ~key_ended(w, c, crate::webauthn::refusal_json(DomError::NotAllowed), format!("cancelled ({why})"), None)
+
+-- The dialog's Cancel (or its Close, once the ceremony is over): the
+-- dialog goes, and the ceremony with it if it still runs.
+key_dismissed : u64 -> Effect<Flow, TabsError, TabsEnv>
+key_dismissed nonce =
+  effect!
+    let w = ~webauthn_of();
+    let active = ~w.active.get::<TabsError, HNil>();
+    ~cmd(UiCmd::EndSecurityKey(nonce));
+    ~key_cancelled_if(w, current(active, nonce), "by the user")
+
+-- The PIN typed, for the key and nothing else.
+key_pin : u64 -> Secret -> Effect<Flow, TabsError, TabsEnv>
+key_pin nonce pin =
+  effect!
+    let w = ~webauthn_of();
+    let active = ~w.active.get::<TabsError, HNil>();
+    if current(active, nonce).is_some() {
+        w.keys.0.pin(pin);
+    }
+    Flow::Continue
+
+key_account : u64 -> usize -> Effect<Flow, TabsError, TabsEnv>
+key_account nonce index =
+  effect!
+    let w = ~webauthn_of();
+    let active = ~w.active.get::<TabsError, HNil>();
+    if current(active, nonce).is_some() {
+        w.keys.0.account(index);
+    }
+    Flow::Continue
+
+-- The tab leaves its page (another load, or it closes): its ceremony ends.
+key_left : TabId -> Effect<(), TabsError, TabsEnv>
+key_left tab =
+  effect!
+    let w = ~webauthn_of();
+    let active = ~w.active.get::<TabsError, HNil>();
+    let _ = ~key_cancelled_if(w, of_tab(active, tab), "the page was left");
+    ()
 
 -- Permissions (permissions.vlt).
 
@@ -3148,6 +3354,12 @@ handle event = case event of
   UiEvent::ArticleFetched { request, uri, article } -> sent (UiCmd::InternalPageResponse { request, html = crate::reader::reader_page (&uri) article })
   UiEvent::PermissionRequested { tab, nonce, uri, kinds } -> permission_requested tab nonce uri kinds
   UiEvent::PermissionAnswered { tab, nonce, allow, remember } -> permission_answered tab nonce allow remember
+  UiEvent::WebauthnRequested { tab, nonce, uri, request } -> webauthn_requested tab nonce uri request
+  UiEvent::WebauthnForeign tab -> webauthn_foreign tab
+  UiEvent::SecurityKeyPin { nonce, pin, .. } -> key_pin nonce pin
+  UiEvent::SecurityKeyAccount { nonce, index, .. } -> key_account nonce index
+  UiEvent::SecurityKeyCancelled { nonce, .. } -> key_dismissed nonce
+  UiEvent::SecurityKeyReport { nonce, report, .. } -> key_report nonce report
   UiEvent::SitePanelRequested id -> site_panel id
   UiEvent::JavascriptToggled id enabled -> scripts_toggled id enabled
   UiEvent::KeepLoggedInToggled id keep -> keep_toggled id keep

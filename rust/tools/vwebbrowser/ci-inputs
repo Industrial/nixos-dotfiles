@@ -12,5 +12,7 @@ pango
 gdk-pixbuf
 graphene
 harfbuzz
+# authenticator (#819): libudev-sys finds the security key through udev.
+udev
 # No sqlite: sqlx-sqlite builds its bundled copy (default.nix sets
 # dontCargoUseSystemLibs so the package does the same).

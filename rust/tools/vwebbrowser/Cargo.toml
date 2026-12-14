@@ -60,6 +60,29 @@ gtk4 = { version = "0.11", features = ["v4_14"] }
 webkit6 = { version = "0.6.1", features = ["v2_42"] }
 # The reader view's article (src/gtk_edge/reader.rs) and the log tests' JSON lines.
 serde_json = "1"
+# WebAuthn with USB security keys (src/webauthn.vlt, #819). WebKitGTK has no
+# WebAuthn, so the browser is the client: `authenticator` is Mozilla's CTAP2 /
+# U2F library (what Firefox uses), USB HID only, with its pure-Rust crypto (no
+# NSS, no OpenSSL). Pinned to a commit: it speaks to the key. From git, at
+# 0.6.2 and Firefox's fixes after it: crates.io's newest (0.5.0) fails to
+# read the device info of a key that advertises an algorithm it does not
+# know (ML-DSA, COSE -48) and then silently treats that key as U2F-only (no
+# PIN, no discoverable credentials); 0.6 skips what it does not know and is
+# not published. Back to a crates.io version when one has that. psl is the
+# Public Suffix List compiled in (an RP ID must not be a public suffix);
+# sha2 hashes the client data; base64 and serde_cbor (the library's own, so
+# one CBOR encoder) are the wire forms of the answer; tokio runs the
+# library's blocking receive off the fibres' threads; zeroize wipes the
+# PIN (ui::Secret) when it is dropped.
+authenticator = { git = "https://github.com/mozilla/authenticator-rs", rev = "57545a63474731f89dac32d398f7801d459298c4", default-features = false, features = [
+  "crypto_rust",
+] }
+psl = "2"
+sha2 = "0.10"
+base64 = "0.22"
+serde_cbor = { package = "serde_cbor_2", version = "0.13" }
+tokio = { version = "1", features = ["rt"] }
+zeroize = "1"
 
 
 # Voltaic as a library: build.rs compiles src/*.vlt into OUT_DIR. Exact pin;

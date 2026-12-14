@@ -18,6 +18,9 @@
   glib-networking,
   libsoup_3,
   gst_all_1,
+  # WebAuthn (src/webauthn.vlt, #819): the `authenticator` crate finds a
+  # security key through libudev and talks to it over hidraw.
+  udev,
   fetchFromGitHub,
   runCommand,
   nodejs,
@@ -101,6 +104,16 @@
       "Readability-readerable.js" = "a98d28805804c1986ceed470678a3f409f150ee7f1d227f8c8239c005d21de65";
     };
   };
+
+  # Security keys (src/webauthn.vlt, #819): Mozilla's `authenticator`, from
+  # git at the commit Cargo.toml pins (0.6 is not on crates.io; Cargo.toml
+  # says why it must be 0.6). The hash of that commit's tree, by the name and
+  # version Cargo.lock gives it. To update: the rev in Cargo.toml, `cargo
+  # update -p authenticator`, then this hash (`nix flake prefetch
+  # github:mozilla/authenticator-rs/<rev>`), and flatpak/cargo-sources.json.
+  cargoGitHashes = {
+    "authenticator-0.6.2" = "sha256-97s9O8OEDD34WMSaVJP6Se0NEqDI2Ifyn7fAOKBcfcg=";
+  };
 in
   rustPlatform.buildRustPackage {
     pname = "vwebbrowser";
@@ -122,7 +135,10 @@ in
       ];
     };
 
-    cargoLock.lockFile = ./Cargo.lock;
+    cargoLock = {
+      lockFile = ./Cargo.lock;
+      outputHashes = cargoGitHashes;
+    };
 
     # sqlx-sqlite (src/state.vlt) builds its bundled SQLite. nixpkgs'
     # cargoUseSystemLibs hook would have libsqlite3-sys link a system libsqlite3
@@ -147,6 +163,7 @@ in
       gst_all_1.gst-plugins-good
       gst_all_1.gst-plugins-bad
       gst_all_1.gst-libav
+      udev
     ];
 
     # The tests are the Voltaic `test` blocks: run_test with a fake window, no
@@ -171,7 +188,7 @@ in
       gappsWrapperArgs+=(--suffix XDG_DATA_DIRS : ${lib.makeSearchPath "share" spellDictionaries})
     '';
 
-    passthru = {inherit easylist filterLists uassets uassetsLists trustedLists ublock scriptletResources spellDictionaries readability;};
+    passthru = {inherit cargoGitHashes easylist filterLists uassets uassetsLists trustedLists ublock scriptletResources spellDictionaries readability;};
 
     meta = {
       description = "A minimal WebKitGTK browser on Voltaic + id_effect";

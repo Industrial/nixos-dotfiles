@@ -691,6 +691,7 @@ fn text(value: Option<glib::GString>) -> String {
 /// Every WebKit signal the program hears about, routed through `tag`.
 pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
     super::pagetools::wire(view, shared);
+    super::webauthn::wire(view, tag, shared);
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_title_notify(move |view| {
         let title = text(view.title());
@@ -710,6 +711,10 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
     let (t, s) = (tag.clone(), shared.clone());
     view.connect_load_changed(move |view, event| {
         let uri = text(view.uri());
+        // The page a security-key request may be for is this one now.
+        if event == LoadEvent::Committed {
+            super::webauthn::committed(&s, view, &uri);
+        }
         // HTTPS-only, for the main frame (load-changed is its alone): a
         // plain http load that got past decide-policy (a script's, or a
         // frame-like `Other` navigation) is stopped before it commits and

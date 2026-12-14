@@ -2310,3 +2310,193 @@ test "session state: WebKit refusing the bytes drops them (logged); a private wi
   written = executed (&private) crate::session::INSERT_SQL |> .into_iter |> .map (\p -> p[9].clone ()) |> .collect : Vec<SqlValue>
   assert! \-> written.contains (&(SqlValue::Bytes (.to_vec ([8u8]))))
   assert! \-> !(written.contains (&(SqlValue::Bytes (.to_vec ([9u8])))))
+
+-- Security keys (webauthn.vlt, #819)
+
+#[cfg(test)]
+scripted : Vec<crate::ui::KeyReport> -> Arc<crate::webauthn::ScriptedKeys>
+scripted reports = Arc::new (crate::webauthn::ScriptedKeys::with reports)
+
+-- A run over the scripted key: `events` at once, then `steps` on virtual time.
+#[cfg(test)]
+key_run : Arc<crate::webauthn::ScriptedKeys> -> Vec<UiEvent> -> Vec<(u64, Vec<UiEvent>)> -> Run
+key_run keys events steps = ran_fed (scenario events) (id_effect_sql::TestSqlClient::new ()) (Tabs { webauthn = crate::webauthn::over (crate::webauthn::Keys keys), ...crate::tabs::fresh () }) steps
+
+-- A page of tab `t` at `uri` asks for an assertion (as the edge reports it).
+#[cfg(test)]
+key_get : u64 -> u64 -> &str -> UiEvent
+key_get t nonce uri = UiEvent::WebauthnRequested { tab = tab t, nonce, uri = s uri, request = s KEY_GET }
+
+#[cfg(test)]
+signed : crate::ui::KeyReport
+signed = crate::ui::KeyReport::Done (crate::ui::KeyAnswer::Signed { credential = .to_vec (b"cred"), auth_data = .to_vec (b"auth"), signature = .to_vec (b"sig"), user = None, app_id = None })
+
+#[cfg(test)]
+touch : crate::ui::KeyReport
+touch = crate::ui::KeyReport::Status crate::ui::KeyStatus::Touch
+
+#[cfg(test)]
+closing : Vec<(u64, Vec<UiEvent>)>
+closing = .to_vec ([(1, .to_vec ([UiEvent::WindowClosed]))])
+
+rust """
+  #[cfg(test)]
+  const KEY_GET: &str = r#"{"type":"get","options":{"challenge":"Y2hhbGxlbmdl","allowCredentials":[{"type":"public-key","id":"Y3JlZA"}]}}"#;
+
+  /// The pages' answers, in order: the request's nonce and "ok" or the error's name.
+  #[cfg(test)]
+  fn answers(r: &Run) -> Vec<(u64, String)> {
+      r.sent
+          .iter()
+          .filter_map(|c| match c {
+              UiCmd::AnswerWebauthn { nonce, body } => {
+                  let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+                  let said = if v["ok"] == serde_json::json!(true) { "ok".to_string() } else { v["error"].as_str().unwrap_or("?").to_string() };
+                  Some((*nonce, said))
+              }
+              _ => None,
+          })
+          .collect()
+  }
+
+  /// The dialog's states, in order: the ceremony, whether a PIN is asked, the words.
+  #[cfg(test)]
+  fn key_asks(r: &Run) -> Vec<(u64, bool, String)> {
+      r.sent
+          .iter()
+          .filter_map(|c| match c {
+              UiCmd::AskSecurityKey { nonce, pin, message, .. } => Some((*nonce, *pin, message.clone())),
+              _ => None,
+          })
+          .collect()
+  }
+
+  #[cfg(test)]
+  fn counted<T: Clone>(m: &Mutex<Vec<T>>) -> Vec<T> {
+      m.lock().unwrap_or_else(PoisonError::into_inner).clone()
+  }
+
+  /// Everything a run printed, sent to the window or wrote to the store, as text.
+  #[cfg(test)]
+  fn traces(r: &Run) -> String {
+      format!("{:?}\n{:?}\n{:?}", crate::log::lines(&r.log), r.sent, r.sql.recorded_executes())
+  }
+"""
+
+test "security key: a page on its own site gets the dialog, then the key's answer, and the dialog goes"
+  keys = scripted (.to_vec ([touch (), signed ()]))
+  r = key_run (keys.clone ()) (.to_vec ([key_get 1 5 "https://site.test/login"])) (closing ())
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> answers (&r) \-> .to_vec ([(5, s "ok")])
+  asks = key_asks (&r)
+  assert! \-> !asks.is_empty ()
+  assert! \-> asks[0].2.starts_with "site.test wants to verify your security key."
+  assert! \-> !asks[0].1
+  asked = r.sent |> .iter |> .position (\c -> matches!(c, UiCmd::AskSecurityKey { nonce: 5, .. }))
+  answered = r.sent |> .iter |> .position (\c -> matches!(c, UiCmd::AnswerWebauthn { nonce: 5, .. }))
+  assert! \-> asked.is_some () && asked < answered
+  assert! \-> r.sent.contains (&(UiCmd::EndSecurityKey 5))
+  assert_eq! \-> (counted (&keys.begun)).len () \-> 1
+  assert! \-> logged (&r) "site.test asks to verify a security key"
+  assert! \-> logged (&r) "security key for site.test: done"
+
+test "security key: the PIN goes to the key and nowhere else: not the log, not the window, not the store"
+  keys = scripted (.to_vec ([crate::ui::KeyReport::Status (crate::ui::KeyStatus::Pin { wrong = false, retries = None })]))
+  pin = UiEvent::SecurityKeyPin { tab = tab 1, nonce = 5, pin = crate::ui::Secret::new (s "271828") }
+  cancel = UiEvent::SecurityKeyCancelled { tab = tab 1, nonce = 5 }
+  steps = .to_vec ([(1, .to_vec ([pin])), (1, .to_vec ([cancel])), (1, .to_vec ([UiEvent::WindowClosed]))])
+  r = key_run (keys.clone ()) (.to_vec ([key_get 1 5 "https://site.test/login"])) steps
+  assert_exit_success (&r.exit) (&())
+  assert! \-> key_asks (&r) |> .iter |> .any (\a -> a.1 && a.2.contains "Enter your security key's PIN.")
+  assert_eq! \-> counted (&keys.pins) \-> .to_vec ([6])
+  seen = traces (&r)
+  assert! \-> !(seen.contains "271828")
+  assert! \-> !(seen.contains "Y2hhbGxlbmdl")
+  assert_eq! \-> keys.cancels.load std::sync::atomic::Ordering::SeqCst \-> 1
+  assert_eq! \-> answers (&r) \-> .to_vec ([(5, s "NotAllowedError")])
+  assert! \-> r.sent.contains (&(UiCmd::EndSecurityKey 5))
+
+test "security key: a second request is refused while one runs"
+  keys = scripted (.to_vec ([touch ()]))
+  r = key_run (keys.clone ()) (.to_vec ([key_get 1 5 "https://site.test/login", key_get 1 6 "https://site.test/login"])) (closing ())
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> answers (&r) \-> .to_vec ([(6, s "NotAllowedError")])
+  assert_eq! \-> (counted (&keys.begun)).len () \-> 1
+
+test "security key: a navigation cancels the ceremony, and a late PIN for it reaches no key"
+  keys = scripted (.to_vec ([touch ()]))
+  late = UiEvent::SecurityKeyPin { tab = tab 1, nonce = 5, pin = crate::ui::Secret::new (s "271828") }
+  r = key_run (keys.clone ()) (.to_vec ([key_get 1 5 "https://site.test/login", UiEvent::LoadStarted (tab 1) (s "https://other.test/"), late, UiEvent::WindowClosed])) (Vec::new ())
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> answers (&r) \-> .to_vec ([(5, s "NotAllowedError")])
+  assert_eq! \-> keys.cancels.load std::sync::atomic::Ordering::SeqCst \-> 1
+  assert! \-> (counted (&keys.pins)).is_empty ()
+  assert! \-> r.sent.contains (&(UiCmd::EndSecurityKey 5))
+  assert! \-> logged (&r) "cancelled (the page was left)"
+
+test "security key: closing the tab cancels its ceremony before its view goes"
+  keys = scripted (.to_vec ([touch ()]))
+  r = key_run (keys.clone ()) (.to_vec ([UiEvent::NewTabRequested, key_get 2 8 "https://site.test/login", UiEvent::CloseRequested (tab 2), UiEvent::PageClosed (tab 2), UiEvent::WindowClosed])) (Vec::new ())
+  assert_exit_success (&r.exit) (&())
+  answered = r.sent |> .iter |> .position (\c -> matches!(c, UiCmd::AnswerWebauthn { nonce: 8, .. }))
+  closed = r.sent |> .iter |> .position (\c -> *c == UiCmd::CloseTab (tab 2))
+  assert! \-> answered.is_some () && answered < closed
+  assert_eq! \-> keys.cancels.load std::sync::atomic::Ordering::SeqCst \-> 1
+
+test "security key: the page may withdraw its request (an aborted signal)"
+  keys = scripted (.to_vec ([touch ()]))
+  withdrawn = UiEvent::WebauthnRequested { tab = tab 1, nonce = 6, uri = s "https://site.test/login", request = s "{\"type\":\"cancel\"}" }
+  r = key_run (keys.clone ()) (.to_vec ([key_get 1 5 "https://site.test/login", withdrawn, UiEvent::WindowClosed])) (Vec::new ())
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> answers (&r) \-> .to_vec ([(6, s "NotAllowedError"), (5, s "NotAllowedError")])
+  assert_eq! \-> keys.cancels.load std::sync::atomic::Ordering::SeqCst \-> 1
+
+test "security key: a request the site may not make is refused with no dialog and nothing asked of the key"
+  keys = scripted (Vec::new ())
+  r = key_run (keys.clone ()) (.to_vec ([key_get 1 5 "http://site.test/login", key_get 1 6 "file:///tmp/a.html", UiEvent::WebauthnForeign (tab 1), UiEvent::WindowClosed])) (Vec::new ())
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> answers (&r) \-> .to_vec ([(5, s "SecurityError"), (6, s "SecurityError")])
+  assert! \-> (key_asks (&r)).is_empty ()
+  assert! \-> (counted (&keys.begun)).is_empty ()
+  assert! \-> logged (&r) "a security-key request was refused (SecurityError)"
+  assert! \-> logged (&r) "was not from the page the tab shows"
+
+test "security key: with no key support the page is told it was not allowed"
+  r = ran (scenario (.to_vec ([key_get 1 5 "https://site.test/login", UiEvent::WindowClosed])))
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> answers (&r) \-> .to_vec ([(5, s "NotAllowedError")])
+  assert! \-> (key_asks (&r)).is_empty ()
+
+test "security key: an end the user must hear of stays in the dialog until it is closed"
+  keys = scripted (.to_vec ([crate::ui::KeyReport::Failed crate::ui::KeyFailure::NoPin]))
+  close = UiEvent::SecurityKeyCancelled { tab = tab 1, nonce = 5 }
+  r = key_run (keys.clone ()) (.to_vec ([key_get 1 5 "https://site.test/login"])) (.to_vec ([(1, .to_vec ([close])), (1, .to_vec ([UiEvent::WindowClosed]))]))
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> answers (&r) \-> .to_vec ([(5, s "NotAllowedError")])
+  last = key_asks (&r) |> .last |> .cloned |> .expect "the dialog's last word"
+  assert! \-> last.2.contains "this key has none"
+  said = r.sent |> .iter |> .rposition (\c -> matches!(c, UiCmd::AskSecurityKey { nonce: 5, .. }))
+  ended = r.sent |> .iter |> .position (\c -> *c == UiCmd::EndSecurityKey 5)
+  assert! \-> ended.is_some () && said < ended
+  assert_eq! \-> keys.cancels.load std::sync::atomic::Ordering::SeqCst \-> 0
+
+test "security key: only the tab in front may ask; a page in the background is refused with no dialog"
+  keys = scripted (.to_vec ([touch ()]))
+  r = key_run (keys.clone ()) (.to_vec ([UiEvent::NewTabRequested, key_get 1 5 "https://site.test/login", key_get 2 6 "https://site.test/login", UiEvent::WindowClosed])) (Vec::new ())
+  assert_exit_success (&r.exit) (&())
+  assert_eq! \-> answers (&r) \-> .to_vec ([(5, s "NotAllowedError")])
+  assert! \-> logged (&r) "its tab is not the one in front"
+  assert! \-> key_asks (&r) |> .iter |> .all (\a -> a.0 == 6)
+  assert_eq! \-> (counted (&keys.begun)).len () \-> 1
+
+test "security key: a site whose certificate error was bypassed may not ask"
+  keys = scripted (.to_vec ([touch ()]))
+  t = tab 1
+  tls = UiEvent::TlsFailed { tab = t, uri = s "https://untrusted.test/", certificate = crate::ui::CertificateInfo { subject = s "untrusted.test", issuer = s "untrusted.test", valid_from = s "2026-01-01", valid_until = s "2036-01-01" }, problems = .to_vec ([crate::ui::TlsProblem::UnknownIssuer]) }
+  proceed = UiEvent::InternalAction { tab = t, uri = s "vwb-action:error/proceed" }
+  r = key_run (keys.clone ()) (.to_vec ([UiEvent::LoadStarted t (s "https://untrusted.test/"), tls, proceed, key_get 1 5 "https://untrusted.test/", UiEvent::WindowClosed])) (Vec::new ())
+  assert_exit_success (&r.exit) (&())
+  assert! \-> logged (&r) "despite its certificate"
+  assert_eq! \-> answers (&r) \-> .to_vec ([(5, s "NotAllowedError")])
+  assert! \-> logged (&r) "the site's certificate was not accepted"
+  assert! \-> (counted (&keys.begun)).is_empty ()

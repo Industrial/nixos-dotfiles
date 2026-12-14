@@ -465,6 +465,10 @@
       # vwebbrowser's egress proof: a full session behind a client firewall that
       # lets only the fixture server through refuses nothing (egress-vm-test.nix).
       // {vwebbrowser-egress-vm = import ./rust/tools/vwebbrowser/egress-vm-test.nix {inherit pkgs;};}
+      # vwebbrowser's WebAuthn test (#819): QEMU's emulated security keys (a FIDO2 key with
+      # a PIN, a U2F-only key) against a relying party that verifies on its side
+      # (webauthn-vm-test.nix). It builds QEMU with those keys, so it is a check of its own.
+      // {vwebbrowser-webauthn-vm = import ./rust/tools/vwebbrowser/webauthn-vm-test.nix {inherit pkgs;};}
       # vwebbrowser's take-over of the default browser on drakkar, switched into and out of
       # live, probed as the user (features/network/vwebbrowser/test-live-switch.nix, #492).
       // {vwebbrowser-live-switch = import ./features/network/vwebbrowser/test-live-switch.nix {inherit pkgs inputs;};}
