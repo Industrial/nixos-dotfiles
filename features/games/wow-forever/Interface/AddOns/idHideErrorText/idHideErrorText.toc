@@ -1,0 +1,4 @@
+## Interface: 16001
+## Title: idHideErrorText
+## Notes: Hides the red error text ("Out of range", "Not enough mana"); quest progress and other yellow messages stay.
+idHideErrorText.lua
