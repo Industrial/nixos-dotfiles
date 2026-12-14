@@ -327,6 +327,26 @@
         "type": "github"
       }
     },
+    "equilibrium": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797210443,
+        "narHash": "sha256-FgEN1+7lMCT6iM5kngTvFXamoLPa4D3RjjKk1soJhGQ=",
+        "owner": "Industrial",
+        "repo": "equilibrium",
+        "rev": "a61e88d0bfee6470fd74d5d578dc74d92b567c1d",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "repo": "equilibrium",
+        "type": "github"
+      }
+    },
     "firefox-gnome-theme": {
       "flake": false,
       "locked": {
@@ -1134,6 +1154,7 @@
         "deploy-rs": "deploy-rs",
         "disko": "disko",
         "emerald": "emerald",
+        "equilibrium": "equilibrium",
         "flake-compat": "flake-compat",
         "flake-parts": "flake-parts",
         "flake-utils": "flake-utils",

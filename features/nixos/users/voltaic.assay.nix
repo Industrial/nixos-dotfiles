@@ -19,6 +19,15 @@ let
 
   # The pre-#457 Nix definitions, as they were in each feature.
   frozen = {
+    # Added after #457 (features/nix/equilibrium): the token minter, group `equilibrium`.
+    equilibrium-token = {
+      users.equilibrium-token = {
+        isSystemUser = true;
+        group = "equilibrium";
+        description = "equilibrium-token, the GitHub App token equilibrium works with";
+      };
+      groups.equilibrium = {};
+    };
     flexget = {
       users.flexget = {
         isSystemUser = true;

@@ -1,0 +1,100 @@
+# Colocated suite for features/nix/equilibrium/default.nix: the token minter and the
+# reconciler, as whom they run and with what argv, the generated TOML, and that nothing
+# runs (only a warning) while the GitHub App's key is absent.
+let
+  assay = import ../../../common/assay/default.nix;
+  nixos = import ../../../common/assay/nixos.nix;
+  inherit (nixos) lib;
+  operator = nixos.defaultSettings.username;
+
+  # A stand-in for the flake input's package: its path is all a unit needs.
+  stub = {
+    type = "derivation";
+    name = "equilibrium-stub";
+    outPath = "/nix/store/00000000000000000000000000000000-equilibrium-stub";
+  };
+  stubInputs = {equilibrium.packages.x86_64-linux.default = stub;};
+
+  repos = [
+    {github = "Industrial/id_effect";}
+    {
+      github = "Industrial/equilibrium";
+      ignore = ["voltaic-driver" "voltaic-diag"];
+    }
+  ];
+  keyed = nixos.eval {
+    inputs = stubInputs;
+    modules = [
+      ./default.nix
+      {
+        features.nix.equilibrium = {
+          inherit repos;
+          app.privateKeyFile = "/run/secrets/vbump-app-key";
+        };
+      }
+    ];
+  };
+  keyless = nixos.eval {
+    inputs = stubInputs;
+    modules = [./default.nix {features.nix.equilibrium = {inherit repos;};}];
+  };
+  noRepos = nixos.eval {
+    inputs = stubInputs;
+    modules = [./default.nix {features.nix.equilibrium.app.privateKeyFile = "/k";}];
+  };
+  failed = c: map (a: a.message) (builtins.filter (a: !a.assertion) c.assertions);
+
+  minter = keyed.systemd.services.equilibrium-token;
+  minterExec = minter.serviceConfig.ExecStart;
+  svc = keyed.systemd.services.equilibrium;
+  exec = svc.serviceConfig.ExecStart;
+  # The generated TOML's value (pkgs.formats.toml writes it at build; read back here
+  # without building anything).
+  toml = keyed.features.nix.equilibrium.configValue;
+  pathOf = svc.environment.PATH;
+in
+  assay.suite "nix-equilibrium" {
+    # The key is absent: neither unit, no minter account, and a warning naming the runbook.
+    noUnitsWithoutKey = assay.eq [(keyless.systemd.services ? equilibrium) (keyless.systemd.services ? equilibrium-token) (keyless.users.users ? equilibrium-token)] [false false false];
+    warnsWithoutKey = assay.eq (lib.any (w: lib.hasInfix "docs/runbooks/equilibrium.md" w && lib.hasInfix "vbump-app-key" w) keyless.warnings) true;
+    noWarningWithKey = assay.eq (lib.any (w: lib.hasInfix "features.nix.equilibrium" w) keyed.warnings) false;
+    evaluatesClean = assay.eq (failed keyed) [];
+    refusesNoRepos = assay.eq (lib.any (m: lib.hasInfix "at least one repository" m) (failed noRepos)) true;
+
+    # The minter: its own account (group equilibrium), the key only as its credential,
+    # the vbump app, the installation found through equilibrium's repository, and --wide.
+    minterUser = assay.eq [minter.serviceConfig.User minter.serviceConfig.Group keyed.users.users.equilibrium-token.group keyed.users.users.equilibrium-token.isSystemUser] ["equilibrium-token" "equilibrium" "equilibrium" true];
+    keyAsMinterCredential = assay.eq minter.serviceConfig.LoadCredential ["app-key:/run/secrets/vbump-app-key"];
+    keyPathOnlyByCredentialDir = assay.eq [(lib.hasInfix "--key-file %d/app-key" minterExec) (lib.hasInfix "vbump-app-key" minterExec)] [true false];
+    minterArgv = assay.eq (map (s: lib.hasInfix s minterExec) ["/bin/vci-token " "--app-id 5886494" "--repo-slug Industrial/equilibrium" "--every 30m" "--out /run/equilibrium-token/token" "--wide"]) [true true true true true true];
+    minterToolsAbsolute = assay.eq (map (f: lib.hasInfix "${f} /nix/store/" minterExec) ["--curl" "--openssl"]) [true true];
+    tokenFileForTheGroup = assay.eq [minter.serviceConfig.UMask minter.serviceConfig.RuntimeDirectory minter.serviceConfig.RuntimeDirectoryMode minter.serviceConfig.RuntimeDirectoryPreserve] ["0227" "equilibrium-token" "0750" "yes"];
+    minterSandboxed = assay.eq [minter.serviceConfig.ProtectSystem minter.serviceConfig.ProtectHome minter.serviceConfig.NoNewPrivileges minter.serviceConfig.CapabilityBoundingSet] ["strict" true true ""];
+
+    # equilibrium: the operator, with the token's group, never the key.
+    runsAsTheOperator = assay.eq [svc.serviceConfig.User svc.serviceConfig.SupplementaryGroups svc.environment.HOME] [operator ["equilibrium"] "/home/${operator}"];
+    neverSeesTheKey = assay.eq [(svc.serviceConfig ? LoadCredential) (lib.hasInfix "vbump-app" exec)] [false false];
+    watchArgv = assay.eq [(lib.hasPrefix "${stub.outPath}/bin/equilibrium watch --config /nix/store/" exec) (lib.hasSuffix "-equilibrium.toml" exec)] [true true];
+    afterTheMinter = assay.eq (map (u: builtins.elem "equilibrium-token.service" svc.${u}) ["wants" "after"]) [true true];
+    restartsAndStopsCleanly = assay.eq [svc.serviceConfig.Restart svc.serviceConfig.SuccessExitStatus svc.serviceConfig.CacheDirectory] ["on-failure" "130" "equilibrium"];
+    # The operator's PATH order: setuid wrappers, the user's profiles, the system's.
+    operatorPath = assay.eq (map (p: lib.hasInfix p pathOf) ["/run/wrappers/bin" "/home/${operator}/.nix-profile/bin" "/etc/profiles/per-user/${operator}/bin" "/run/current-system/sw/bin"]) [true true true true];
+    fallbackTools = assay.eq (map (n: lib.hasInfix "-${n}-" pathOf) ["gh" "git" "curl" "cargo"]) [true true true true];
+
+    # The TOML equilibrium reads.
+    tokenFileInToml = assay.eq toml.github {token_file = "/run/equilibrium-token/token";};
+    cacheAndInterval = assay.eq [toml.cache toml.interval] ["/var/cache/equilibrium" "30m"];
+    agentInToml = assay.eq toml.agent {
+      command = ["claude" "-p" "{brief}"];
+      max_attempts = 3;
+      concurrency = 1;
+      timeout = "45m";
+    };
+    reposInToml = assay.eq toml.repo [
+      {github = "Industrial/id_effect";}
+      {
+        github = "Industrial/equilibrium";
+        ignore = ["voltaic-driver" "voltaic-diag"];
+      }
+    ];
+  }

@@ -177,6 +177,7 @@
   ./nix/vdeploy
   ./nix/vhealth
   ./nix/vci
+  ./nix/equilibrium
 
   # nixos
   ./nixos
