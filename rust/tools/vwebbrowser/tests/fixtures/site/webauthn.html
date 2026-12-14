@@ -1,0 +1,67 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WA-LOADING</title>
+<body>
+<p>WebAuthn fixture (webauthn-vm-test.nix, #819).</p>
+<script>
+// ?step=ready | register | authenticate | frame, with &uv=required,
+// &exclude=1, &timeout=<ms> and &n=<tag>. The title ends up
+// WA-<step>-<OK or the error's name>[-<tag>]; the relying party (/rp/, on
+// the server) verifies every answer, so OK means verified there.
+const q = new URLSearchParams(location.search)
+const step = q.get('step') || 'ready'
+const tag = q.get('n') ? '-' + q.get('n') : ''
+const done = (what) => { document.title = 'WA-' + step + '-' + what + tag }
+const post = async (path, body) => {
+  const r = await fetch('/rp/' + path, { method: 'POST', body: body === undefined ? '' : JSON.stringify(body) })
+  if (!r.ok) throw new Error('RP-' + (await r.text()).replace(/[^A-Za-z0-9]+/g, '_').slice(0, 60))
+  return r.json()
+}
+const flags = () => (q.get('uv') ? 'uv=' + q.get('uv') + '&' : '') + (q.get('exclude') ? 'exclude=1' : '')
+const timed = (options) => {
+  if (q.get('timeout')) options.timeout = Number(q.get('timeout'))
+  return options
+}
+const run = async () => {
+  if (step === 'ready') {
+    const uvpa = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()
+    return done(typeof PublicKeyCredential + '-' + typeof navigator.credentials.create + '-uvpa_' + uvpa)
+  }
+  if (step === 'register') {
+    const options = await post('register/begin?' + flags())
+    const publicKey = timed(PublicKeyCredential.parseCreationOptionsFromJSON(options.publicKey || options))
+    const credential = await navigator.credentials.create({ publicKey })
+    // What a site reads besides toJSON(): the buffers and the methods.
+    if (!(credential.rawId instanceof ArrayBuffer) || !(credential.response.attestationObject instanceof ArrayBuffer)) throw new Error('SHAPE')
+    if (credential.response.getTransports()[0] !== 'usb' || credential.type !== 'public-key') throw new Error('SHAPE')
+    await post('register/complete', credential.toJSON())
+    return done('OK')
+  }
+  if (step === 'authenticate') {
+    // Moving within the document (a fragment, history.pushState) loads no
+    // new page: the document keeps its right to ask.
+    location.hash = '#moved'
+    history.pushState(null, '', location.pathname + location.search + '#pushed')
+    const options = await post('authenticate/begin?' + flags())
+    const publicKey = timed(PublicKeyCredential.parseRequestOptionsFromJSON(options.publicKey || options))
+    const credential = await navigator.credentials.get({ publicKey })
+    if (!(credential.response.signature instanceof ArrayBuffer)) throw new Error('SHAPE')
+    await post('authenticate/complete', credential.toJSON())
+    return done('OK')
+  }
+  if (step === 'frame') {
+    // A cross-origin frame posts to the script message handler itself
+    // (www.youtube.com is the test server under another name; tracker.test
+    // would do, but the test's filter list blocks it).
+    const said = await new Promise((resolve) => {
+      addEventListener('message', (e) => resolve(String(e.data)), { once: true })
+      const frame = document.createElement('iframe')
+      frame.src = 'https://www.youtube.com/webauthn-frame.html'
+      document.body.appendChild(frame)
+    })
+    return done(said)
+  }
+  done('UNKNOWN')
+}
+run().catch((e) => done(e && e.name && e.name !== 'Error' ? e.name : String(e && e.message)))
+</script>

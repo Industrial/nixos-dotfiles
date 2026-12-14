@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WA-FRAME</title>
+<script>
+// Loaded in a frame from another origin by webauthn.html?step=frame (#819).
+// It has no navigator.credentials (the shim is the top frame's), so it
+// posts to the browser's script message handler itself, as a hostile frame
+// would to get an assertion for the page around it. Every answer must be a
+// refusal: the page's title becomes WA-frame-refused, else what it got.
+;(async () => {
+  const handler = window.webkit && webkit.messageHandlers && webkit.messageHandlers.vwbWebauthn
+  const request = '{"type":"get","options":{"challenge":"Y2hhbGxlbmdl","rpId":"site.test"}}'
+  const tries = [request, 'guess\n' + request, '\n' + request, '00000000000000000000000000000000\n' + request]
+  const got = []
+  if (typeof navigator.credentials !== 'undefined') got.push('frame-has-credentials')
+  if (!handler) got.push('no-handler')
+  for (const message of handler ? tries : []) {
+    try {
+      const answer = JSON.parse(await handler.postMessage(message))
+      if (answer.ok !== false || answer.error !== 'NotAllowedError') got.push('answered')
+    } catch (e) {
+      got.push('threw')
+    }
+  }
+  parent.postMessage(got.length ? got.join('_') : 'refused', '*')
+})()
+</script>

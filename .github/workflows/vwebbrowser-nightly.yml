@@ -8,14 +8,16 @@
 # vwebbrowser-live-switch runs weekly (Sundays), not nightly: it builds drakkar's whole
 # system first, and measured on the first dispatch that is 2452 derivations to build on
 # top of 10.4 GiB fetched (734 built in the first 72 min). The other two take 10-25 min.
+# vwebbrowser-webauthn-vm (#819) runs nightly too: it builds QEMU with its emulated
+# security keys first (nixpkgs builds neither in), then boots its two VMs.
 #
-#   gh workflow run vwebbrowser-nightly.yml --ref main                    # the nightly two
-#   gh workflow run vwebbrowser-nightly.yml --ref main -f live-switch=true  # all three
+#   gh workflow run vwebbrowser-nightly.yml --ref main                    # the nightly three
+#   gh workflow run vwebbrowser-nightly.yml --ref main -f live-switch=true  # all four
 name: vwebbrowser nightly
 on:
   schedule:
     # 02:37 UTC: off the hour, after the European evening's merges. Mondays to Saturdays
-    # the two VM checks; Sundays all three. The matrix below keys on this exact string.
+    # the three VM checks; Sundays all four. The matrix below keys on this exact string.
     - cron: '37 2 * * 1-6'
     - cron: '37 2 * * 0'
   workflow_dispatch:
@@ -43,7 +45,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: ${{ fromJSON((github.event.schedule == '37 2 * * 0' || inputs.live-switch) && '["vwebbrowser-vm","vwebbrowser-egress-vm","vwebbrowser-live-switch"]' || '["vwebbrowser-vm","vwebbrowser-egress-vm"]') }}
+        check: ${{ fromJSON((github.event.schedule == '37 2 * * 0' || inputs.live-switch) && '["vwebbrowser-vm","vwebbrowser-egress-vm","vwebbrowser-webauthn-vm","vwebbrowser-live-switch"]' || '["vwebbrowser-vm","vwebbrowser-egress-vm","vwebbrowser-webauthn-vm"]') }}
     env:
       CHECK: ${{ matrix.check }}
     steps:
