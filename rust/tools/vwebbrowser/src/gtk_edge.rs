@@ -44,6 +44,7 @@ mod sidebar;
 mod sitepanel;
 mod suggest;
 mod view;
+mod webauthn;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -193,6 +194,9 @@ struct Common {
     auths: RefCell<failures::Auths>,
     /// Permission requests waiting for the program, and the bar's asks.
     permissions: permissions::Pending,
+    /// Security keys: each view's shim tokens, the pages' requests waiting
+    /// for the program, and the ceremonies' dialogs (webauthn.rs).
+    keys: webauthn::Keys,
     /// HTTPS-only: the hosts `AllowHttp` let load over plain http (this
     /// session only).
     http_allowed: RefCell<HashSet<String>>,
@@ -436,6 +440,7 @@ fn tab_of(cmd: &UiCmd) -> Option<TabId> {
         | UiCmd::FetchArticle { tab, .. }
         | UiCmd::ShowErrorPage { tab, .. }
         | UiCmd::AskPermission { tab, .. }
+        | UiCmd::AskSecurityKey { tab, .. }
         | UiCmd::ShowSitePanel { tab, .. }
         | UiCmd::ShowHints { tab, .. }
         | UiCmd::EndHints { tab, .. } => Some(*tab),
@@ -758,6 +763,18 @@ fn command_in(reg: &mut Registry, at: WindowId, cmd: UiCmd) {
             message,
         } => permissions::ask(&shared, tab, nonce, message),
         UiCmd::ResolvePermission { nonce, allow } => permissions::resolve(&shared, nonce, allow),
+        UiCmd::AskSecurityKey {
+            tab,
+            nonce,
+            title,
+            message,
+            pin,
+            accounts,
+        } => webauthn::ask(
+            &shared, &w.window, tab, nonce, &title, &message, pin, &accounts,
+        ),
+        UiCmd::EndSecurityKey(nonce) => webauthn::end(&shared, nonce),
+        UiCmd::AnswerWebauthn { nonce, body } => webauthn::answer(&shared, nonce, &body),
         UiCmd::ShowSitePanel { tab, panel } => {
             if shared.selected.get() == Some(tab) {
                 w.site.show(&shared, tab, &panel);
@@ -1708,6 +1725,7 @@ pub fn run(launch: app::Launch, args: &[String]) -> ExitCode {
         history: RefCell::default(),
         auths: RefCell::default(),
         permissions: permissions::Pending::default(),
+        keys: webauthn::Keys::default(),
         tags: RefCell::new(HashMap::new()),
         related: RefCell::new(HashSet::new()),
         requests: RefCell::new(HashMap::new()),

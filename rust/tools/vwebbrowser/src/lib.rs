@@ -70,5 +70,6 @@ voltaic!(containers);
 voltaic!(cheatsheet);
 voltaic!(cleardata);
 voltaic!(viewtransition);
+voltaic!(webauthn);
 
 pub mod gtk_edge;

@@ -73,6 +73,8 @@ pub(super) fn apply(shared: &Shared, manager: &UserContentManager) {
     for item in shared.injection.borrow().items() {
         add(manager, item);
     }
+    // Every script went: the view's security-key shim goes back in.
+    super::webauthn::reapply(shared, manager);
 }
 
 fn add(manager: &UserContentManager, item: &UserContent) {

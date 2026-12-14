@@ -1,0 +1,1142 @@
+-- WebAuthn with USB security keys (#819).
+--
+-- WebKitGTK has no WebAuthn: 2.54 gives a page neither PublicKeyCredential
+-- nor navigator.credentials (WebKit bug 205350). So the browser is the
+-- WebAuthn client itself, in four parts:
+--
+--   shim     src/webauthn.js: at document start, in the page's own world,
+--            in the TOP FRAME ONLY, it defines PublicKeyCredential and
+--            navigator.credentials and posts each create() / get() to the
+--            script message handler HANDLER.
+--   edge     gtk_edge/webauthn.rs puts the shim in every view, works out
+--            which document a request is from, holds it, and sends
+--            WebauthnRequested with the address that document COMMITTED.
+--   here     `plan` decides what a request becomes; `answer_json` and
+--            `refusal_json` are what the page gets back; `prompt` is what
+--            the dialog says. All pure.
+--   key      the `KeyPort` capability: the live one is Mozilla's
+--            `authenticator` library (CTAP2 and U2F over USB HID), tests
+--            use a scripted one. tabs.vlt runs the ceremony over it.
+--
+-- What binds a signature to a site is decided here, never by the page:
+--
+--   origin       from the committed address. The request's own idea of
+--                where it is, if it has one, is not read.
+--   client data  built and hashed here (type, challenge, origin,
+--                crossOrigin false).
+--   RP ID        the origin's host, or a registrable suffix of it that is
+--                not a public suffix (the Public Suffix List, compiled in).
+--   top frame    WebKitGTK shows the handler to every frame and does not
+--                say which one called (its signal carries a value and a
+--                reply, nothing else). The shim runs in the top frame only
+--                and holds a token in a closure no other script can read.
+--                The edge issues a new token for every navigation and
+--                knows which document has which; a request without the
+--                token of the document the view shows is refused there
+--                (WebauthnForeign), so a frame that posts to the handler
+--                itself, or a page the view has left, gets nothing.
+--   scheme       https, or http on localhost (a secure context).
+--
+-- Nothing of a ceremony is stored: no table, no file. The PIN is a
+-- ui::Secret from the dialog to the key and nowhere else.
+--
+-- Not done (README, Known gaps): platform authenticators and synced
+-- passkeys, phone sign-in, Bluetooth and NFC keys, autofill (conditional
+-- mediation), WebAuthn in frames, a page to manage the key.
+
+import std::sync::Arc
+import id_effect::{Effect, Ref}
+import crate::error::UiError
+import crate::ui::{KeyAnswer, KeyFailure, KeyReport, KeyStatus, Secret, TabId}
+
+-- The script message handler the shim posts to.
+export const HANDLER : &str = "vwbWebauthn"
+
+-- The longest request the edge passes on (bytes); a longer one is refused.
+export const REQUEST_CAP : usize = 65536
+
+-- How long a ceremony may take when the page does not say (ms), and the
+-- bounds a page's own timeout is kept within.
+export const TIMEOUT_MS : u64 = 60000
+export const TIMEOUT_MIN_MS : u64 = 10000
+export const TIMEOUT_MAX_MS : u64 = 120000
+
+-- How much the key is asked to check the user (its PIN or fingerprint).
+export data Verify
+  = Discouraged
+  | Preferred
+  | Required
+  deriving (Debug, Clone, Copy, PartialEq, Eq)
+
+-- A credential the page names: its id and nothing else (the transports a
+-- page lists are hints for other kinds of key).
+export data Named { export id Vec<u8> }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- What the key is asked to do. `client_hash` is the SHA-256 of the client
+-- data (32 bytes). Register: `algorithms` are COSE numbers the library
+-- knows, in the page's order; `resident` asks for a discoverable
+-- credential; `anonymous`: the site did not ask who made the key, so the
+-- attestation is removed.
+export data Job
+  = Register { rp_id String, rp_name String, origin String, user_id Vec<u8>, user_name String, user_display String, algorithms Vec<i64>, exclude Vec<Named>, verify Verify, resident Verify, cred_props bool, anonymous bool, timeout_ms u64, client_hash Vec<u8> }
+  | Sign { rp_id String, origin String, allow Vec<Named>, verify Verify, app_id Option<String>, timeout_ms u64, client_hash Vec<u8> }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- The DOMException a refused request rejects with.
+export data DomError
+  = NotAllowed
+  | Security
+  | InvalidState
+  | NotSupported
+  | TypeMismatch
+  deriving (Debug, Clone, Copy, PartialEq, Eq)
+
+-- The ceremony in progress: whose it is (the tab, the edge's nonce for the
+-- page's request), the site as the dialog names it and the RP ID, what it
+-- does, the client data it signs, and what the answer must carry.
+export data Ceremony { export tab TabId, export nonce u64, export site String, export rp_id String, export create bool, export client_data Vec<u8>, export cred_props bool, export app_id bool, export anonymous bool }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- What a page's request becomes: refused with an error (and why, for the
+-- log), the page taking back the ceremony it started (Withdraw), or a
+-- ceremony to run. Made once per request and taken apart at once, so
+-- the size of Start is of no account.
+#[allow(clippy::large_enum_variant)]
+export data Plan
+  = Refuse DomError String
+  | Withdraw
+  | Start Job Ceremony
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- What the dialog shows.
+export data Prompt { export title String, export message String, export pin bool, export accounts Vec<String> }
+  deriving (Debug, Clone, PartialEq, Eq)
+
+-- The security key, as a port. `begin` starts a ceremony and returns at
+-- once (Err: it could not start). `next` is its next report, None once it
+-- is over; it never fails (UiError is the seam's error type, unused).
+-- `pin` and `account` answer a Pin or Accounts status; `cancel` ends the
+-- ceremony, which then reports Failed Cancelled.
+export class KeyPort
+  begin : &self -> Job -> Result<(), String>
+  next : &self -> Effect<Option<KeyReport>, UiError>
+  pin : &self -> Secret -> ()
+  account : &self -> usize -> ()
+  cancel : &self -> ()
+
+export newtype Keys = Keys (export Arc<dyn KeyPort + Send + Sync>)
+
+instance Clone Keys
+  clone : &self -> Self
+  clone self = Keys (Arc::clone (&self.0))
+
+-- The capability: the key, and the one ceremony in progress (None: none).
+#[derive(Clone)]
+export data Webauthn { export keys Keys, export active Ref<Option<Ceremony>> }
+
+-- No key at all: what tests of everything else run on.
+export fresh : Webauthn
+fresh = Webauthn { keys = Keys (Arc::new NoKeys), active = Ref::new None }
+
+-- `fresh`, over `keys`.
+export over : Keys -> Webauthn
+over keys = Webauthn { keys, ...fresh () }
+
+-- The program's: USB security keys.
+export live : Webauthn
+live = Webauthn { keys = Keys (Arc::new (LiveKeys::default ())), active = Ref::new None }
+
+-- The pages the shim goes into: every web page (WebKit's `*` scheme is
+-- http and https).
+export pages : Vec<String>
+pages = .to_vec ([.to_string "*://*/*"])
+
+rust """
+  use base64::Engine as _;
+  use sha2::Digest as _;
+
+  /// The page shim, with its two placeholders.
+  const SHIM: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/webauthn.js"));
+
+  /// The shim carrying `token`, with the handler's name filled in.
+  pub fn shim(token: &str) -> String {
+      SHIM.replace("__VWB_TOKEN__", token).replace("__VWB_HANDLER__", HANDLER)
+  }
+
+  /// The origin of a web page's address (http or https), None for any
+  /// other: what the edge compares documents by.
+  pub fn web_origin(uri: &str) -> Option<String> {
+      let url = url::Url::parse(uri).ok()?;
+      matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
+  }
+
+  /// A shim token: 128 bits from the system, as hex.
+  pub fn fresh_token() -> String {
+      use rand::RngCore as _;
+      let mut bytes = [0u8; 16];
+      rand::rngs::OsRng.fill_bytes(&mut bytes);
+      bytes.iter().map(|b| format!("{b:02x}")).collect()
+  }
+
+  fn b64(bytes: &[u8]) -> String {
+      base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+  }
+
+  fn unb64(text: &str) -> Option<Vec<u8>> {
+      base64::engine::general_purpose::URL_SAFE_NO_PAD
+          .decode(text.trim_end_matches('='))
+          .ok()
+  }
+
+  /// The DOMException's name.
+  pub fn name_of(error: DomError) -> &'static str {
+      match error {
+          DomError::NotAllowed => "NotAllowedError",
+          DomError::Security => "SecurityError",
+          DomError::InvalidState => "InvalidStateError",
+          DomError::NotSupported => "NotSupportedError",
+          DomError::TypeMismatch => "TypeError",
+      }
+  }
+
+  /// The origin (`scheme://host[:port]`) and host of the committed address,
+  /// when a page there may use a security key: https, or http on localhost.
+  /// The host is a domain name, never an IP address (an RP ID is a domain).
+  pub fn origin_of(uri: &str) -> Result<(String, String), String> {
+      let url = url::Url::parse(uri).map_err(|_| "the page has no address".to_string())?;
+      let host = match url.host() {
+          Some(url::Host::Domain(d)) => d.to_ascii_lowercase(),
+          Some(_) => return Err("the page's host is an IP address, not a domain".to_string()),
+          None => return Err("the page has no host".to_string()),
+      };
+      let local = host == "localhost" || host.ends_with(".localhost");
+      match url.scheme() {
+          "https" => {}
+          "http" if local => {}
+          other => return Err(format!("the page is {other}, not https")),
+      }
+      Ok((url.origin().ascii_serialization(), host))
+  }
+
+  /// Whether a page on `host` may use the RP ID `rp_id`: the host itself,
+  /// or a suffix of it on a label boundary that has a registrable domain
+  /// (so not a public suffix: `co.uk`, `github.io`).
+  pub fn rp_allowed(host: &str, rp_id: &str) -> bool {
+      let (host, rp_id) = (host.to_ascii_lowercase(), rp_id.to_ascii_lowercase());
+      if rp_id.is_empty() || rp_id.starts_with('.') || rp_id.ends_with('.') {
+          return false;
+      }
+      if host == rp_id {
+          return true;
+      }
+      host.ends_with(&format!(".{rp_id}")) && psl::domain_str(&rp_id).is_some()
+  }
+
+  /// Whether a page on `host` may name the U2F AppID `app_id`: an https
+  /// address on the same registrable domain.
+  pub fn app_id_allowed(host: &str, app_id: &str) -> bool {
+      let Ok(url) = url::Url::parse(app_id) else {
+          return false;
+      };
+      let Some(url::Host::Domain(theirs)) = url.host() else {
+          return false;
+      };
+      let theirs = theirs.to_ascii_lowercase();
+      let host = host.to_ascii_lowercase();
+      url.scheme() == "https"
+          && match (psl::domain_str(&theirs), psl::domain_str(&host)) {
+              (Some(a), Some(b)) => a == b,
+              _ => theirs == host,
+          }
+  }
+
+  /// The client data, serialized as the specification orders it.
+  pub fn client_data(create: bool, challenge: &[u8], origin: &str) -> Vec<u8> {
+      let kind = if create { "webauthn.create" } else { "webauthn.get" };
+      // serde_json's string form: the origin is ASCII (an origin's serialization).
+      let origin = serde_json::Value::String(origin.to_string()).to_string();
+      format!(
+          "{{\"type\":\"{kind}\",\"challenge\":\"{}\",\"origin\":{origin},\"crossOrigin\":false}}",
+          b64(challenge)
+      )
+      .into_bytes()
+  }
+
+  fn hash(bytes: &[u8]) -> Vec<u8> {
+      sha2::Sha256::digest(bytes).to_vec()
+  }
+
+  type Refusal = (DomError, String);
+
+  fn refuse<T>(error: DomError, why: &str) -> Result<T, Refusal> {
+      Err((error, why.to_string()))
+  }
+
+  fn bytes_at(v: &serde_json::Value, key: &str, max: usize) -> Result<Vec<u8>, Refusal> {
+      let text = v.get(key).and_then(|x| x.as_str());
+      match text.and_then(unb64) {
+          Some(bytes) if !bytes.is_empty() && bytes.len() <= max => Ok(bytes),
+          _ => refuse(DomError::TypeMismatch, &format!("`{key}` is missing or not bytes")),
+      }
+  }
+
+  fn text_at(v: &serde_json::Value, key: &str) -> String {
+      v.get(key).and_then(|x| x.as_str()).unwrap_or_default().chars().take(256).collect()
+  }
+
+  fn verify_at(v: &serde_json::Value, key: &str) -> Verify {
+      match v.get(key).and_then(|x| x.as_str()) {
+          Some("required") => Verify::Required,
+          Some("discouraged") => Verify::Discouraged,
+          _ => Verify::Preferred,
+      }
+  }
+
+  /// The credentials a page lists (`excludeCredentials`, `allowCredentials`).
+  fn named_at(v: &serde_json::Value, key: &str) -> Result<Vec<Named>, Refusal> {
+      let Some(list) = v.get(key).and_then(|x| x.as_array()) else {
+          return Ok(Vec::new());
+      };
+      if list.len() > 64 {
+          return refuse(DomError::TypeMismatch, &format!("`{key}` lists too many credentials"));
+      }
+      list.iter()
+          .filter(|c| c.get("type").and_then(|t| t.as_str()).unwrap_or("public-key") == "public-key")
+          .map(|c| bytes_at(c, "id", 1023).map(|id| Named { id }))
+          .collect()
+  }
+
+  fn timeout_at(v: &serde_json::Value) -> u64 {
+      v.get("timeout")
+          .and_then(|t| t.as_u64())
+          .unwrap_or(TIMEOUT_MS)
+          .clamp(TIMEOUT_MIN_MS, TIMEOUT_MAX_MS)
+  }
+
+  fn rp_id_at(v: &serde_json::Value, host: &str) -> Result<String, Refusal> {
+      let rp_id = match v.as_str() {
+          Some(id) => id.to_ascii_lowercase(),
+          None => host.to_string(),
+      };
+      if rp_allowed(host, &rp_id) {
+          Ok(rp_id)
+      } else {
+          refuse(DomError::Security, "the RP ID is not this site's")
+      }
+  }
+
+  /// The COSE algorithms the key library can ask a key for.
+  fn usable(alg: i64) -> bool {
+      authenticator::crypto::COSEAlgorithm::try_from(alg).is_ok()
+  }
+
+  fn register(options: &serde_json::Value, origin: &str, host: &str, tab: TabId, nonce: u64) -> Result<(Job, Ceremony), Refusal> {
+      let null = serde_json::Value::Null;
+      let rp = options.get("rp").unwrap_or(&null);
+      let rp_id = rp_id_at(rp.get("id").unwrap_or(&null), host)?;
+      let user = options.get("user").unwrap_or(&null);
+      let user_id = bytes_at(user, "id", 64)?;
+      let challenge = bytes_at(options, "challenge", 1024)?;
+      let params = options.get("pubKeyCredParams").and_then(|p| p.as_array()).cloned().unwrap_or_default();
+      let asked: Vec<i64> = params
+          .iter()
+          .filter(|p| p.get("type").and_then(|t| t.as_str()) == Some("public-key"))
+          .filter_map(|p| p.get("alg").and_then(|a| a.as_i64()))
+          .collect();
+      // None listed: the specification's defaults, ES256 then RS256.
+      let asked = if params.is_empty() { vec![-7, -257] } else { asked };
+      let algorithms: Vec<i64> = asked.into_iter().filter(|a| usable(*a)).collect();
+      if algorithms.is_empty() {
+          return refuse(DomError::NotSupported, "none of the algorithms the site accepts is known");
+      }
+      let selection = options.get("authenticatorSelection").unwrap_or(&null);
+      if selection.get("authenticatorAttachment").and_then(|a| a.as_str()) == Some("platform") {
+          return refuse(DomError::NotAllowed, "the site wants a built-in authenticator; there is none");
+      }
+      let resident = match selection.get("residentKey").and_then(|r| r.as_str()) {
+          Some("required") => Verify::Required,
+          Some("preferred") => Verify::Preferred,
+          Some(_) => Verify::Discouraged,
+          None if selection.get("requireResidentKey").and_then(|r| r.as_bool()) == Some(true) => Verify::Required,
+          None => Verify::Discouraged,
+      };
+      let anonymous = !matches!(
+          options.get("attestation").and_then(|a| a.as_str()),
+          Some("direct" | "indirect" | "enterprise")
+      );
+      let cred_props = options
+          .get("extensions")
+          .and_then(|e| e.get("credProps"))
+          .and_then(|c| c.as_bool())
+          == Some(true);
+      let data = client_data(true, &challenge, origin);
+      let job = Job::Register {
+          rp_id: rp_id.clone(),
+          rp_name: text_at(rp, "name"),
+          origin: origin.to_string(),
+          user_id,
+          user_name: text_at(user, "name"),
+          user_display: text_at(user, "displayName"),
+          algorithms,
+          exclude: named_at(options, "excludeCredentials")?,
+          verify: verify_at(selection, "userVerification"),
+          resident,
+          cred_props,
+          anonymous,
+          timeout_ms: timeout_at(options),
+          client_hash: hash(&data),
+      };
+      let ceremony = Ceremony { tab, nonce, site: host.to_string(), rp_id, create: true, client_data: data, cred_props, app_id: false, anonymous };
+      Ok((job, ceremony))
+  }
+
+  fn sign(options: &serde_json::Value, origin: &str, host: &str, tab: TabId, nonce: u64) -> Result<(Job, Ceremony), Refusal> {
+      let null = serde_json::Value::Null;
+      let rp_id = rp_id_at(options.get("rpId").unwrap_or(&null), host)?;
+      let challenge = bytes_at(options, "challenge", 1024)?;
+      let app_id = options
+          .get("extensions")
+          .and_then(|e| e.get("appid"))
+          .and_then(|a| a.as_str())
+          .map(str::to_string);
+      if let Some(id) = &app_id {
+          if !app_id_allowed(host, id) {
+              return refuse(DomError::Security, "the AppID is not this site's");
+          }
+      }
+      let data = client_data(false, &challenge, origin);
+      let job = Job::Sign {
+          rp_id: rp_id.clone(),
+          origin: origin.to_string(),
+          allow: named_at(options, "allowCredentials")?,
+          verify: verify_at(options, "userVerification"),
+          app_id: app_id.clone(),
+          timeout_ms: timeout_at(options),
+          client_hash: hash(&data),
+      };
+      let ceremony = Ceremony { tab, nonce, site: host.to_string(), rp_id, create: false, client_data: data, cred_props: false, app_id: app_id.is_some(), anonymous: true };
+      Ok((job, ceremony))
+  }
+
+  /// What the request `body` of the page at `uri` (the committed address of
+  /// the document that sent it, as the edge worked out) becomes. `busy`: a
+  /// ceremony is in progress.
+  pub fn plan(uri: &str, body: &str, busy: bool, tab: TabId, nonce: u64) -> Plan {
+      if body.len() > REQUEST_CAP {
+          return Plan::Refuse(DomError::TypeMismatch, "the request is too long".to_string());
+      }
+      let Ok(request) = serde_json::from_str::<serde_json::Value>(body) else {
+          return Plan::Refuse(DomError::TypeMismatch, "the request is not JSON".to_string());
+      };
+      let kind = request.get("type").and_then(|t| t.as_str()).unwrap_or_default();
+      if kind == "cancel" {
+          return Plan::Withdraw;
+      }
+      let (origin, host) = match origin_of(uri) {
+          Ok(found) => found,
+          Err(why) => return Plan::Refuse(DomError::Security, why),
+      };
+      if busy {
+          return Plan::Refuse(DomError::NotAllowed, "another security-key request is in progress".to_string());
+      }
+      let null = serde_json::Value::Null;
+      let options = request.get("options").unwrap_or(&null);
+      let made = match kind {
+          "create" => register(options, &origin, &host, tab, nonce),
+          "get" => sign(options, &origin, &host, tab, nonce),
+          _ => refuse(DomError::TypeMismatch, "neither create nor get"),
+      };
+      match made {
+          Ok((job, ceremony)) => Plan::Start(job, ceremony),
+          Err((error, why)) => Plan::Refuse(error, why),
+      }
+  }
+
+  /// The page's answer for a refusal. The page learns the error's name and
+  /// nothing of why (that is the log's).
+  pub fn refusal_json(error: DomError) -> String {
+      serde_json::json!({ "ok": false, "error": name_of(error) }).to_string()
+  }
+
+  /// The error a failed ceremony rejects with.
+  pub fn error_of(failure: &KeyFailure) -> DomError {
+      match failure {
+          KeyFailure::Excluded => DomError::InvalidState,
+          KeyFailure::Unsupported => DomError::NotSupported,
+          KeyFailure::Cancelled | KeyFailure::NoPin | KeyFailure::PinLocked | KeyFailure::Refused(_) => DomError::NotAllowed,
+      }
+  }
+
+  /// What the log says a failed ceremony ended with.
+  pub fn note_of(failure: &KeyFailure) -> String {
+      match failure {
+          KeyFailure::Cancelled => "cancelled".to_string(),
+          KeyFailure::Excluded => "the key is registered there already".to_string(),
+          KeyFailure::NoPin => "the key has no PIN".to_string(),
+          KeyFailure::PinLocked => "the key refuses PINs".to_string(),
+          KeyFailure::Unsupported => "the key cannot do what the site asked".to_string(),
+          KeyFailure::Refused(why) => format!("nothing made ({why})"),
+      }
+  }
+
+  /// The dialog's last word, for an end the user must be told of: what it
+  /// shows (with a Close button only) once the ceremony is over.
+  pub fn farewell(ceremony: &Ceremony, failure: &KeyFailure) -> Option<Prompt> {
+      let said = match failure {
+          KeyFailure::NoPin => "This site needs a security key with a PIN, and this key has none. Set one with your key's own tool, then try again.",
+          KeyFailure::PinLocked => "The key refuses PINs. Unplug it and put it back; if it stays blocked, it must be reset before it can be used.",
+          KeyFailure::Excluded => "This security key is registered with the site already.",
+          KeyFailure::Unsupported => "This security key cannot do what the site asked for.",
+          KeyFailure::Cancelled | KeyFailure::Refused(_) => return None,
+      };
+      Some(Prompt { title: "Security key".to_string(), message: format!("{}: {said}", ceremony.site), pin: false, accounts: Vec::new() })
+  }
+
+  /// The page's answer for what the key made: the credential, its buffers
+  /// as base64url (the shim turns them back into ArrayBuffers).
+  pub fn answer_json(ceremony: &Ceremony, answer: &KeyAnswer) -> String {
+      let client = b64(&ceremony.client_data);
+      let (id, response, extensions) = match answer {
+          KeyAnswer::Registered { credential, attestation, auth_data, algorithm, public_key, resident } => {
+              let mut extensions = serde_json::Map::new();
+              if let (true, Some(rk)) = (ceremony.cred_props, resident) {
+                  extensions.insert("credProps".to_string(), serde_json::json!({ "rk": rk }));
+              }
+              let response = serde_json::json!({
+                  "clientDataJSON": client,
+                  "attestationObject": b64(attestation),
+                  "authenticatorData": b64(auth_data),
+                  "publicKey": public_key.as_deref().map(b64),
+                  "publicKeyAlgorithm": algorithm,
+                  "transports": ["usb"],
+              });
+              (credential, response, extensions)
+          }
+          KeyAnswer::Signed { credential, auth_data, signature, user, app_id } => {
+              let mut extensions = serde_json::Map::new();
+              if ceremony.app_id {
+                  extensions.insert("appid".to_string(), serde_json::json!(app_id.unwrap_or(false)));
+              }
+              let response = serde_json::json!({
+                  "clientDataJSON": client,
+                  "authenticatorData": b64(auth_data),
+                  "signature": b64(signature),
+                  "userHandle": user.as_deref().map(b64),
+              });
+              (credential, response, extensions)
+          }
+      };
+      serde_json::json!({
+          "ok": true,
+          "create": ceremony.create,
+          "credential": {
+              "id": b64(id),
+              "type": "public-key",
+              "authenticatorAttachment": "cross-platform",
+              "response": response,
+              "clientExtensionResults": extensions,
+          },
+      })
+      .to_string()
+  }
+
+  fn tries(left: Option<u8>) -> String {
+      match left {
+          Some(1) => " One try left.".to_string(),
+          Some(n) => format!(" {n} tries left."),
+          None => String::new(),
+      }
+  }
+
+  /// What the dialog says for the ceremony, while it waits for `status`
+  /// (None: it has just started). The site is the committed page's host.
+  pub fn prompt(ceremony: &Ceremony, status: Option<&KeyStatus>) -> Prompt {
+      let wants = if ceremony.create { "register a security key" } else { "verify your security key" };
+      let mut asks = format!("{} wants to {wants}.", ceremony.site);
+      if ceremony.rp_id != ceremony.site {
+          asks.push_str(&format!(" The key will be used for {}.", ceremony.rp_id));
+      }
+      if ceremony.create && !ceremony.anonymous {
+          asks.push_str(" It also asks for your key's make and model.");
+      }
+      let (step, pin, accounts) = match status {
+          None | Some(KeyStatus::Touch) => ("Insert your security key and touch it.".to_string(), false, Vec::new()),
+          Some(KeyStatus::Choose) => ("Several security keys are connected. Touch the one to use.".to_string(), false, Vec::new()),
+          Some(KeyStatus::Pin { wrong: false, .. }) => ("Enter your security key's PIN.".to_string(), true, Vec::new()),
+          Some(KeyStatus::Pin { wrong: true, retries }) => (format!("That PIN was wrong.{} Enter your security key's PIN.", tries(*retries)), true, Vec::new()),
+          Some(KeyStatus::Retry(left)) => (format!("The key did not recognise you.{} Try again.", tries(*left)), false, Vec::new()),
+          Some(KeyStatus::Accounts(names)) => ("Choose the account to sign in with.".to_string(), false, names.clone()),
+          Some(KeyStatus::Locked { forever: false }) => ("The key refuses PINs for now. Unplug it, put it back and try again.".to_string(), false, Vec::new()),
+          Some(KeyStatus::Locked { forever: true }) => ("The key's PIN is blocked. The key must be reset before it can be used.".to_string(), false, Vec::new()),
+      };
+      Prompt { title: "Security key".to_string(), message: format!("{asks}\n\n{step}"), pin, accounts }
+  }
+
+  /// The port of a browser with no security-key support: nothing starts.
+  pub struct NoKeys;
+
+  impl KeyPort for NoKeys {
+      fn begin(&self, _job: Job) -> Result<(), String> {
+          Err("no security key support here".to_string())
+      }
+      fn next(&self) -> Effect<Option<KeyReport>, UiError> {
+          id_effect::succeed(None)
+      }
+      fn pin(&self, _pin: Secret) {}
+      fn account(&self, _index: usize) {}
+      fn cancel(&self) {}
+  }
+
+  /// A scripted key, for tests: `begin` succeeds unless `refuses`, `next`
+  /// hands out `reports` in order and then None, and what it was told is
+  /// kept (the jobs begun, the PINs' lengths, the accounts, the cancels).
+  #[derive(Default)]
+  pub struct ScriptedKeys {
+      pub refuses: bool,
+      pub reports: std::sync::Mutex<std::collections::VecDeque<KeyReport>>,
+      pub begun: std::sync::Mutex<Vec<Job>>,
+      pub pins: std::sync::Mutex<Vec<usize>>,
+      pub accounts: std::sync::Mutex<Vec<usize>>,
+      pub cancels: std::sync::atomic::AtomicUsize,
+  }
+
+  impl ScriptedKeys {
+      pub fn with(reports: Vec<KeyReport>) -> Self {
+          ScriptedKeys { reports: std::sync::Mutex::new(reports.into()), ..Default::default() }
+      }
+  }
+
+  fn held<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+      m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+  }
+
+  impl KeyPort for ScriptedKeys {
+      fn begin(&self, job: Job) -> Result<(), String> {
+          held(&self.begun).push(job);
+          if self.refuses { Err("the scripted key refuses".to_string()) } else { Ok(()) }
+      }
+      fn next(&self) -> Effect<Option<KeyReport>, UiError> {
+          id_effect::succeed(held(&self.reports).pop_front())
+      }
+      fn pin(&self, pin: Secret) {
+          held(&self.pins).push(pin.reveal().len());
+      }
+      fn account(&self, index: usize) {
+          held(&self.accounts).push(index);
+      }
+      fn cancel(&self) {
+          self.cancels.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+      }
+  }
+
+  // The live key: Mozilla's `authenticator` (CTAP2 and U2F over USB HID).
+  //
+  // The library runs a ceremony on threads of its own and reports through
+  // two channels: status updates (a touch is needed, the PIN, ...) and, by
+  // callback, the result. `next` reads them on tokio's blocking pool, one
+  // report per call, so no fibre's thread ever waits on a key.
+
+  use authenticator::authenticatorservice::{AuthenticatorService, RegisterArgs, SignArgs};
+  use authenticator::ctap2::server::{
+      AuthenticationExtensionsClientInputs, PublicKeyCredentialDescriptor, PublicKeyCredentialParameters,
+      PublicKeyCredentialUserEntity, RelyingParty, ResidentKeyRequirement, UserVerificationRequirement,
+  };
+  use authenticator::errors::AuthenticatorError;
+  use authenticator::statecallback::StateCallback;
+  use authenticator::{Pin, StatusPinUv, StatusUpdate};
+  use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+
+  /// One running ceremony's channels.
+  struct Run {
+      status: std::sync::Mutex<Receiver<StatusUpdate>>,
+      result: std::sync::Mutex<Receiver<KeyReport>>,
+      pin: std::sync::Mutex<Option<Sender<Pin>>>,
+      account: std::sync::Mutex<Option<Sender<Option<usize>>>>,
+      over: std::sync::atomic::AtomicBool,
+  }
+
+  #[derive(Default)]
+  pub struct LiveKeys {
+      service: std::sync::Mutex<Option<AuthenticatorService>>,
+      run: std::sync::Mutex<Option<Arc<Run>>>,
+  }
+
+  fn verification(v: Verify) -> UserVerificationRequirement {
+      match v {
+          Verify::Discouraged => UserVerificationRequirement::Discouraged,
+          Verify::Preferred => UserVerificationRequirement::Preferred,
+          Verify::Required => UserVerificationRequirement::Required,
+      }
+  }
+
+  fn residency(v: Verify) -> ResidentKeyRequirement {
+      match v {
+          Verify::Discouraged => ResidentKeyRequirement::Discouraged,
+          Verify::Preferred => ResidentKeyRequirement::Preferred,
+          Verify::Required => ResidentKeyRequirement::Required,
+      }
+  }
+
+  fn described(named: &[Named]) -> Vec<PublicKeyCredentialDescriptor> {
+      named
+          .iter()
+          .map(|n| PublicKeyCredentialDescriptor { id: n.id.clone(), transports: Vec::new() })
+          .collect()
+  }
+
+  fn hash_of(bytes: &[u8]) -> Result<[u8; 32], String> {
+      <[u8; 32]>::try_from(bytes).map_err(|_| "the client data hash is not 32 bytes".to_string())
+  }
+
+  /// The library's failure, as the program's.
+  fn failure_of(error: AuthenticatorError) -> KeyFailure {
+      use authenticator::PinError;
+      match error {
+          AuthenticatorError::CancelledByUser => KeyFailure::Cancelled,
+          AuthenticatorError::CredentialExcluded => KeyFailure::Excluded,
+          AuthenticatorError::UnsupportedOption(_) => KeyFailure::Unsupported,
+          AuthenticatorError::PinError(PinError::PinNotSet) => KeyFailure::NoPin,
+          AuthenticatorError::PinError(PinError::PinBlocked | PinError::PinAuthBlocked | PinError::UvBlocked) => KeyFailure::PinLocked,
+          // Its Debug names the kind of failure and never a PIN (Pin's own Debug is redacted).
+          other => KeyFailure::Refused(format!("{other:?}").chars().take(200).collect()),
+      }
+  }
+
+  /// SubjectPublicKeyInfo (DER) for the key kinds with a fixed encoding:
+  /// P-256 and Ed25519. None for the others (the page gets null, as the
+  /// specification allows for an algorithm the client cannot encode).
+  fn spki(key: &authenticator::crypto::COSEKey) -> Option<Vec<u8>> {
+      use authenticator::crypto::{COSEKeyType, Curve};
+      match &key.key {
+          COSEKeyType::EC2(ec) if ec.curve == Curve::SECP256R1 && ec.x.len() == 32 && ec.y.len() == 32 => {
+              let mut der = vec![
+                  0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a,
+                  0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04,
+              ];
+              der.extend_from_slice(&ec.x);
+              der.extend_from_slice(&ec.y);
+              Some(der)
+          }
+          COSEKeyType::OKP(okp) if okp.curve == Curve::Ed25519 && okp.x.len() == 32 => {
+              let mut der = vec![0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
+              der.extend_from_slice(&okp.x);
+              Some(der)
+          }
+          _ => None,
+      }
+  }
+
+  fn registered(mut made: authenticator::RegisterResult, anonymous: bool) -> KeyReport {
+      if anonymous {
+          made.att_obj.anonymize();
+      }
+      let Some(data) = made.att_obj.auth_data.credential_data.as_ref() else {
+          return KeyReport::Failed(KeyFailure::Refused("the key returned no credential".to_string()));
+      };
+      let credential = data.credential_id.clone();
+      let algorithm = data.credential_public_key.alg as i64;
+      let public_key = spki(&data.credential_public_key);
+      let Ok(attestation) = serde_cbor::to_vec(&made.att_obj) else {
+          return KeyReport::Failed(KeyFailure::Refused("the attestation could not be encoded".to_string()));
+      };
+      KeyReport::Done(KeyAnswer::Registered {
+          credential,
+          attestation,
+          auth_data: made.att_obj.auth_data.to_vec(),
+          algorithm,
+          public_key,
+          resident: made.extensions.cred_props.as_ref().map(|p| p.rk),
+      })
+  }
+
+  fn signed(made: authenticator::SignResult, allow: &[Named]) -> KeyReport {
+      // A CTAP 2.0 key may leave the credential out when only one was allowed.
+      let credential = match (&made.assertion.credentials, allow) {
+          (Some(c), _) => c.id.clone(),
+          (None, [only]) => only.id.clone(),
+          (None, _) => return KeyReport::Failed(KeyFailure::Refused("the key did not say which credential signed".to_string())),
+      };
+      KeyReport::Done(KeyAnswer::Signed {
+          credential,
+          auth_data: made.assertion.auth_data.to_vec(),
+          signature: made.assertion.signature.clone(),
+          user: made.assertion.user.as_ref().map(|u| u.id.clone()),
+          app_id: made.extensions.app_id,
+      })
+  }
+
+  impl LiveKeys {
+      /// The library's service, made on first use (it starts the USB monitor).
+      fn started(&self, job: Job, status: Sender<StatusUpdate>, result: Sender<KeyReport>) -> Result<(), String> {
+          let mut service = held(&self.service);
+          if service.is_none() {
+              let mut made = AuthenticatorService::new().map_err(|e| format!("{e:?}"))?;
+              made.add_u2f_usb_hid_platform_transports();
+              *service = Some(made);
+          }
+          let Some(service) = service.as_mut() else {
+              return Err("no key service".to_string());
+          };
+          match job {
+              Job::Register { rp_id, rp_name, origin, user_id, user_name, user_display, algorithms, exclude, verify, resident, cred_props, anonymous, timeout_ms, client_hash } => {
+                  let args = RegisterArgs {
+                      client_data_hash: hash_of(&client_hash)?,
+                      relying_party: RelyingParty { id: rp_id, name: Some(rp_name).filter(|n| !n.is_empty()) },
+                      origin,
+                      user: PublicKeyCredentialUserEntity {
+                          id: user_id,
+                          name: Some(user_name).filter(|n| !n.is_empty()),
+                          display_name: Some(user_display).filter(|n| !n.is_empty()),
+                      },
+                      pub_cred_params: algorithms
+                          .into_iter()
+                          .filter_map(|a| authenticator::crypto::COSEAlgorithm::try_from(a).ok())
+                          .map(|alg| PublicKeyCredentialParameters { alg })
+                          .collect(),
+                      exclude_list: described(&exclude),
+                      user_verification_req: verification(verify),
+                      resident_key_req: residency(resident),
+                      extensions: AuthenticationExtensionsClientInputs { cred_props: cred_props.then_some(true), ..Default::default() },
+                      pin: None,
+                      use_ctap1_fallback: false,
+                  };
+                  let callback = StateCallback::new(Box::new(move |made: authenticator::Result<authenticator::RegisterResult>| {
+                      let report = match made {
+                          Ok(made) => registered(made, anonymous),
+                          Err(e) => KeyReport::Failed(failure_of(e)),
+                      };
+                      let _ = result.send(report);
+                  }));
+                  service.register(timeout_ms, args, status, callback).map_err(|e| format!("{e:?}"))
+              }
+              Job::Sign { rp_id, origin, allow, verify, app_id, timeout_ms, client_hash } => {
+                  let args = SignArgs {
+                      client_data_hash: hash_of(&client_hash)?,
+                      origin,
+                      relying_party_id: rp_id,
+                      allow_list: described(&allow),
+                      user_verification_req: verification(verify),
+                      user_presence_req: true,
+                      extensions: AuthenticationExtensionsClientInputs { app_id, ..Default::default() },
+                      pin: None,
+                      use_ctap1_fallback: false,
+                  };
+                  let callback = StateCallback::new(Box::new(move |made: authenticator::Result<authenticator::SignResult>| {
+                      let report = match made {
+                          Ok(made) => signed(made, &allow),
+                          Err(e) => KeyReport::Failed(failure_of(e)),
+                      };
+                      let _ = result.send(report);
+                  }));
+                  service.sign(timeout_ms, args, status, callback).map_err(|e| format!("{e:?}"))
+              }
+          }
+      }
+  }
+
+  /// The next report of `run`, waiting for it (on a blocking thread). The
+  /// result wins over a status still queued; a status the program has no
+  /// use for is passed over. None: the ceremony is over.
+  fn awaited(run: &Run) -> Option<KeyReport> {
+      use std::sync::atomic::Ordering;
+      if run.over.load(Ordering::SeqCst) {
+          return None;
+      }
+      let status = held(&run.status);
+      let result = held(&run.result);
+      loop {
+          if let Ok(report) = result.try_recv() {
+              run.over.store(true, Ordering::SeqCst);
+              return Some(report);
+          }
+          let update = match status.recv_timeout(std::time::Duration::from_millis(200)) {
+              Ok(update) => update,
+              Err(RecvTimeoutError::Timeout) => continue,
+              Err(RecvTimeoutError::Disconnected) => {
+                  // The library is done: its result is there, or it never came.
+                  run.over.store(true, Ordering::SeqCst);
+                  return Some(result.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or_else(|_| {
+                      KeyReport::Failed(KeyFailure::Refused("the key library ended without a result".to_string()))
+                  }));
+              }
+          };
+          let status = match update {
+              StatusUpdate::PresenceRequired => KeyStatus::Touch,
+              StatusUpdate::SelectDeviceNotice => KeyStatus::Choose,
+              StatusUpdate::PinUvError(StatusPinUv::PinRequired(sender)) => {
+                  *held(&run.pin) = Some(sender);
+                  KeyStatus::Pin { wrong: false, retries: None }
+              }
+              StatusUpdate::PinUvError(StatusPinUv::InvalidPin(sender, retries)) => {
+                  *held(&run.pin) = Some(sender);
+                  KeyStatus::Pin { wrong: true, retries }
+              }
+              StatusUpdate::PinUvError(StatusPinUv::InvalidUv(retries)) => KeyStatus::Retry(retries),
+              StatusUpdate::PinUvError(StatusPinUv::PinAuthBlocked) => KeyStatus::Locked { forever: false },
+              StatusUpdate::PinUvError(StatusPinUv::PinBlocked | StatusPinUv::UvBlocked) => KeyStatus::Locked { forever: true },
+              StatusUpdate::SelectResultNotice(sender, users) => {
+                  *held(&run.account) = Some(sender);
+                  KeyStatus::Accounts(
+                      users
+                          .iter()
+                          .map(|u| u.display_name.clone().or_else(|| u.name.clone()).unwrap_or_else(|| "(no name)".to_string()))
+                          .collect(),
+                  )
+              }
+              // Its failure follows as the result; key management is not ours.
+              StatusUpdate::PinUvError(_) | StatusUpdate::InteractiveManagement(_) => continue,
+          };
+          return Some(KeyReport::Status(status));
+      }
+  }
+
+  impl KeyPort for LiveKeys {
+      fn begin(&self, job: Job) -> Result<(), String> {
+          let (status_tx, status_rx) = channel();
+          let (result_tx, result_rx) = channel();
+          self.started(job, status_tx, result_tx)?;
+          *held(&self.run) = Some(Arc::new(Run {
+              status: std::sync::Mutex::new(status_rx),
+              result: std::sync::Mutex::new(result_rx),
+              pin: std::sync::Mutex::new(None),
+              account: std::sync::Mutex::new(None),
+              over: std::sync::atomic::AtomicBool::new(false),
+          }));
+          Ok(())
+      }
+
+      fn next(&self) -> Effect<Option<KeyReport>, UiError> {
+          let run = held(&self.run).clone();
+          id_effect::from_async(move || async move {
+              let Some(run) = run else {
+                  return Ok(None);
+              };
+              // A blocking thread that could not be had, or was lost, ends the ceremony.
+              Ok(tokio::task::spawn_blocking(move || awaited(&run)).await.unwrap_or(None))
+          })
+      }
+
+      fn pin(&self, pin: Secret) {
+          let run = held(&self.run).clone();
+          if let Some(sender) = run.and_then(|r| held(&r.pin).take()) {
+              let _ = sender.send(Pin::new(pin.reveal()));
+          }
+      }
+
+      fn account(&self, index: usize) {
+          let run = held(&self.run).clone();
+          if let Some(sender) = run.and_then(|r| held(&r.account).take()) {
+              let _ = sender.send(Some(index));
+          }
+      }
+
+      fn cancel(&self) {
+          let run = held(&self.run).clone();
+          if let Some(run) = run {
+              // A ceremony waiting for a PIN or an account goes on to its end.
+              drop(held(&run.pin).take());
+              if let Some(sender) = held(&run.account).take() {
+                  let _ = sender.send(None);
+              }
+          }
+          if let Some(service) = held(&self.service).as_mut() {
+              let _ = service.cancel();
+          }
+      }
+  }
+"""
+
+-- Tests
+
+rust """
+  #[cfg(test)]
+  mod fixtures {
+      use super::*;
+
+      pub fn tab() -> TabId {
+          TabId { id: 1 }
+      }
+
+      /// A `create` for `rp_id` (None: the page's host), as the shim sends it.
+      pub fn create(rp_id: Option<&str>) -> String {
+          let rp = match rp_id {
+              Some(id) => serde_json::json!({ "id": id, "name": "Site" }),
+              None => serde_json::json!({ "name": "Site" }),
+          };
+          let body = serde_json::json!({ "type": "create", "options": {
+              "rp": rp,
+              "user": { "id": "AQID", "name": "me", "displayName": "Me" },
+              "challenge": "Y2hhbGxlbmdl",
+              "pubKeyCredParams": [{ "type": "public-key", "alg": -7 }],
+          }});
+          body.to_string()
+      }
+
+      pub fn get(extra: serde_json::Value) -> String {
+          let mut options = serde_json::json!({ "challenge": "Y2hhbGxlbmdl", "allowCredentials": [{ "type": "public-key", "id": "Y3JlZA" }] });
+          if let (Some(o), Some(e)) = (options.as_object_mut(), extra.as_object()) {
+              o.extend(e.clone());
+          }
+          serde_json::json!({ "type": "get", "options": options }).to_string()
+      }
+
+      pub fn planned(uri: &str, message: &str) -> Plan {
+          plan(uri, message, false, tab(), 7)
+      }
+
+      pub fn refused(p: &Plan) -> Option<DomError> {
+          match p {
+              Plan::Refuse(e, _) => Some(*e),
+              _ => None,
+          }
+      }
+
+      pub fn ceremony(create: bool) -> Ceremony {
+          Ceremony { tab: tab(), nonce: 7, site: "site.test".into(), rp_id: "site.test".into(), create, client_data: b"{}".to_vec(), cred_props: true, app_id: true, anonymous: true }
+      }
+
+      pub fn json(text: &str) -> serde_json::Value {
+          serde_json::from_str(text).unwrap_or(serde_json::Value::Null)
+      }
+  }
+"""
+
+test "RP ID: the host, or a registrable suffix of it; never a public suffix, an unrelated host or a partial label"
+  assert! \-> rp_allowed "login.site.test" "login.site.test"
+  assert! \-> rp_allowed "login.site.test" "site.test"
+  assert! \-> rp_allowed "a.b.example.co.uk" "example.co.uk"
+  assert! \-> rp_allowed "GitHub.com" "github.com"
+  assert! \-> !(rp_allowed "login.site.test" "test")
+  assert! \-> !(rp_allowed "a.example.co.uk" "co.uk")
+  assert! \-> !(rp_allowed "user.github.io" "github.io")
+  assert! \-> !(rp_allowed "site.test" "other.test")
+  assert! \-> !(rp_allowed "evilsite.test" "site.test")
+  assert! \-> !(rp_allowed "site.test" "login.site.test")
+  assert! \-> !(rp_allowed "site.test" "")
+  assert! \-> !(rp_allowed "site.test" ".test")
+  assert! \-> rp_allowed "localhost" "localhost"
+
+test "origin: https, or http on localhost; never plain http, an IP address or a page with no host"
+  assert_eq! \-> origin_of "https://Site.Test:8443/a?b#c" \-> Ok ((.to_string "https://site.test:8443", .to_string "site.test"))
+  assert_eq! \-> origin_of "https://site.test/" \-> Ok ((.to_string "https://site.test", .to_string "site.test"))
+  assert_eq! \-> origin_of "http://localhost:8000/" \-> Ok ((.to_string "http://localhost:8000", .to_string "localhost"))
+  assert! \-> (origin_of "http://site.test/").is_err ()
+  assert! \-> (origin_of "https://127.0.0.1/").is_err ()
+  assert! \-> (origin_of "https://[::1]/").is_err ()
+  assert! \-> (origin_of "file:///tmp/a.html").is_err ()
+  assert! \-> (origin_of "vwb:settings").is_err ()
+  assert! \-> (origin_of "").is_err ()
+
+test "client data: type, challenge, origin and crossOrigin false, in that order, byte for byte"
+  made = String::from_utf8 (client_data true (b"challenge") "https://site.test") |> .unwrap_or_default
+  wanted = .to_string "{\"type\":\"webauthn.create\",\"challenge\":\"Y2hhbGxlbmdl\",\"origin\":\"https://site.test\",\"crossOrigin\":false}"
+  assert_eq! \-> made \-> wanted
+  got = String::from_utf8 (client_data false (b"challenge") "https://site.test") |> .unwrap_or_default
+  assert! \-> got.starts_with "{\"type\":\"webauthn.get\","
+
+test "plan: a create on the page's own site starts, with the origin of the committed address"
+  p = fixtures::planned "https://login.site.test/signup" (&(fixtures::create (Some "site.test")))
+  started = matches!(&p, Plan::Start(Job::Register { rp_id, origin, algorithms, anonymous: true, timeout_ms: 60000, client_hash, .. }, c) if rp_id == "site.test" && origin == "https://login.site.test" && algorithms == &vec![-7] && client_hash.len() == 32 && c.site == "login.site.test" && c.create && c.nonce == 7)
+  assert! \-> started
+
+test "plan: the origin is the committed address's, whatever the request claims"
+  body = serde_json::json!({ "type": "get", "origin": "https://bank.test", "options": { "challenge": "Y2hhbGxlbmdl", "origin": "https://bank.test" } })
+  p = fixtures::planned "https://evil.test/" (&(body.to_string ()))
+  theirs = matches!(&p, Plan::Start(Job::Sign { rp_id, origin, .. }, c) if rp_id == "evil.test" && origin == "https://evil.test" && String::from_utf8_lossy(&c.client_data).contains("\"origin\":\"https://evil.test\""))
+  assert! \-> theirs
+
+test "plan: no RP ID means the page's host"
+  p = fixtures::planned "https://login.site.test/" (&(fixtures::create None))
+  assert! \-> matches!(&p, Plan::Start(Job::Register { rp_id, .. }, _) if rp_id == "login.site.test")
+
+test "plan: an RP ID that is not the site's is a SecurityError"
+  assert_eq! \-> fixtures::refused (&(fixtures::planned "https://evil.test/" (&(fixtures::create (Some "site.test"))))) \-> Some DomError::Security
+  assert_eq! \-> fixtures::refused (&(fixtures::planned "https://a.example.co.uk/" (&(fixtures::create (Some "co.uk"))))) \-> Some DomError::Security
+
+test "plan: plain http, and a page with no site, are refused"
+  assert_eq! \-> fixtures::refused (&(fixtures::planned "http://site.test/" (&(fixtures::create None)))) \-> Some DomError::Security
+  assert_eq! \-> fixtures::refused (&(fixtures::planned "file:///tmp/a.html" (&(fixtures::create None)))) \-> Some DomError::Security
+
+test "plan: a second ceremony is refused while one runs, but the page may still withdraw its own"
+  busy = plan "https://site.test/" (&(fixtures::create None)) true (fixtures::tab ()) 8
+  assert_eq! \-> fixtures::refused (&busy) \-> Some DomError::NotAllowed
+  cancel = .to_string "{\"type\":\"cancel\"}"
+  assert_eq! \-> plan "https://site.test/" (&cancel) true (fixtures::tab ()) 9 \-> Plan::Withdraw
+
+test "plan: a get carries its allowed credentials, and an AppID only of the same site"
+  ok = fixtures::planned "https://www.site.test/" (&(fixtures::get (serde_json::json!({ "extensions": { "appid": "https://site.test/u2f.json" } }))))
+  kept = matches!(&ok, Plan::Start(Job::Sign { allow, app_id: Some(a), .. }, c) if allow.len() == 1 && allow[0].id == b"cred" && a == "https://site.test/u2f.json" && c.app_id && !c.create)
+  assert! \-> kept
+  foreign = fixtures::planned "https://www.site.test/" (&(fixtures::get (serde_json::json!({ "extensions": { "appid": "https://other.test/u2f.json" } }))))
+  assert_eq! \-> fixtures::refused (&foreign) \-> Some DomError::Security
+
+test "plan: a timeout is kept within bounds; no known algorithm, or a built-in authenticator, cannot be served"
+  long = fixtures::planned "https://site.test/" (&(fixtures::get (serde_json::json!({ "timeout": 86400000 }))))
+  assert! \-> matches!(&long, Plan::Start(Job::Sign { timeout_ms: 120000, .. }, _))
+  short = fixtures::planned "https://site.test/" (&(fixtures::get (serde_json::json!({ "timeout": 1 }))))
+  assert! \-> matches!(&short, Plan::Start(Job::Sign { timeout_ms: 10000, .. }, _))
+  odd = (fixtures::create None).replace "-7" "-99999"
+  assert_eq! \-> fixtures::refused (&(fixtures::planned "https://site.test/" (&odd))) \-> Some DomError::NotSupported
+  built_in = (fixtures::create None).replace "\"challenge\"" "\"authenticatorSelection\":{\"authenticatorAttachment\":\"platform\"},\"challenge\""
+  assert_eq! \-> fixtures::refused (&(fixtures::planned "https://site.test/" (&built_in))) \-> Some DomError::NotAllowed
+
+test "plan: a request that is not what the shim sends is a TypeError"
+  junk = .to_string "not json"
+  assert_eq! \-> fixtures::refused (&(fixtures::planned "https://site.test/" (&junk))) \-> Some DomError::TypeMismatch
+  no_challenge = (fixtures::create None).replace "Y2hhbGxlbmdl" ""
+  assert_eq! \-> fixtures::refused (&(fixtures::planned "https://site.test/" (&no_challenge))) \-> Some DomError::TypeMismatch
+
+test "answers: a registration carries the client data the browser built, and credProps only when asked and known"
+  answer = KeyAnswer::Registered { credential = .to_vec (b"cred"), attestation = .to_vec (b"att"), auth_data = .to_vec (b"auth"), algorithm = -7, public_key = None, resident = Some false }
+  v = fixtures::json (&(answer_json (&(fixtures::ceremony true)) (&answer)))
+  assert_eq! \-> v["ok"] \-> serde_json::json!(true)
+  assert_eq! \-> v["credential"]["id"] \-> serde_json::json!("Y3JlZA")
+  assert_eq! \-> v["credential"]["response"]["clientDataJSON"] \-> serde_json::json!("e30")
+  assert_eq! \-> v["credential"]["response"]["attestationObject"] \-> serde_json::json!("YXR0")
+  assert_eq! \-> v["credential"]["response"]["publicKey"] \-> serde_json::Value::Null
+  assert_eq! \-> v["credential"]["clientExtensionResults"]["credProps"]["rk"] \-> serde_json::json!(false)
+
+test "answers: an assertion carries its signature, the user handle when there is one, and the AppID's use when asked"
+  answer = KeyAnswer::Signed { credential = .to_vec (b"cred"), auth_data = .to_vec (b"auth"), signature = .to_vec (b"sig"), user = None, app_id = Some true }
+  v = fixtures::json (&(answer_json (&(fixtures::ceremony false)) (&answer)))
+  assert_eq! \-> v["credential"]["response"]["signature"] \-> serde_json::json!("c2ln")
+  assert_eq! \-> v["credential"]["response"]["userHandle"] \-> serde_json::Value::Null
+  assert_eq! \-> v["credential"]["clientExtensionResults"]["appid"] \-> serde_json::json!(true)
+
+test "refusals: the page learns the error's name and nothing else"
+  assert_eq! \-> fixtures::json (&(refusal_json DomError::NotAllowed)) \-> serde_json::json!({ "ok": false, "error": "NotAllowedError" })
+  assert_eq! \-> name_of (error_of (&KeyFailure::Excluded)) \-> "InvalidStateError"
+  assert_eq! \-> name_of (error_of (&KeyFailure::Unsupported)) \-> "NotSupportedError"
+  assert_eq! \-> name_of (error_of (&(KeyFailure::Refused (.to_string "anything")))) \-> "NotAllowedError"
+  assert_eq! \-> name_of (error_of (&KeyFailure::Cancelled)) \-> "NotAllowedError"
+
+test "the dialog names the committed site, asks for the PIN only when the key does, and counts the tries left"
+  c = fixtures::ceremony false
+  first = prompt (&c) None
+  assert! \-> first.message.starts_with "site.test wants to verify your security key."
+  assert! \-> !first.pin
+  wrong = prompt (&c) (Some (&(KeyStatus::Pin { wrong = true, retries = Some 3 })))
+  assert! \-> wrong.pin
+  assert! \-> wrong.message.contains "That PIN was wrong. 3 tries left."
+  other = prompt (&(Ceremony { rp_id = .to_string "example.test", create = true, anonymous = false, ...c })) None
+  assert! \-> other.message.contains "wants to register a security key. The key will be used for example.test. It also asks for your key's make and model."
+  several = prompt (&(fixtures::ceremony false)) (Some (&(KeyStatus::Accounts (.to_vec ([.to_string "a", .to_string "b"])))))
+  assert_eq! \-> several.accounts.len () \-> 2
+
+test "the shim carries its token and the handler's name, and a token is 128 bits, new each time"
+  source = shim "abc123"
+  assert! \-> source.contains "const TOKEN = 'abc123'"
+  assert! \-> source.contains HANDLER
+  assert! \-> !(source.contains "__VWB_")
+  assert_eq! \-> web_origin "https://Site.Test:8443/a?b" \-> Some (.to_string "https://site.test:8443")
+  assert_eq! \-> web_origin "file:///tmp/a.html" \-> None
+  assert_eq! \-> (fresh_token ()).len () \-> 32
+  assert! \-> fresh_token () != fresh_token ()
+
+test "a PIN is never printed"
+  pin = Secret::new (.to_string "123456")
+  shown = format!("{:?}", pin)
+  assert_eq! \-> shown \-> .to_string "Secret(redacted)"
+  event = format!("{:?}", crate::ui::UiEvent::SecurityKeyPin { tab: fixtures::tab(), nonce: 1, pin })
+  assert! \-> !(event.contains "123456")
