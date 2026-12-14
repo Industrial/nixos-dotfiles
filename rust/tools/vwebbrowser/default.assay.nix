@@ -37,6 +37,18 @@ in
     wrappedForGApps = assay.eq (builtins.elem "wrap-gapps-hook" (names pkg.nativeBuildInputs)) true;
     # Without glib-networking every https:// page fails with a TLS error.
     hasGlibNetworking = assay.eq (builtins.elem "glib-networking" (names pkg.buildInputs)) true;
+    # Security keys (#819): the key library finds a key through libudev, and
+    # is the USB-only one with its pure-Rust crypto, pinned exactly (it speaks
+    # to the key). No NSS, no OpenSSL, no Bluetooth stack.
+    hasUdev = assay.eq (builtins.any (n: lib.hasPrefix "systemd" n || n == "udev") (names pkg.buildInputs)) true;
+    # A commit of upstream, never a branch: 0.6 is not on crates.io (Cargo.toml says why).
+    keyLibraryPinned =
+      assay.eq [(builtins.stringLength manifest.dependencies.authenticator.rev) (manifest.dependencies.authenticator ? branch) manifest.dependencies.authenticator.default-features manifest.dependencies.authenticator.features] [40 false false ["crypto_rust"]];
+    # The one git source in Cargo.lock has its hash in default.nix, under the
+    # version the lock names, so the build fetches nothing unpinned.
+    gitSourcesHashed =
+      assay.eq (builtins.attrNames pkg.passthru.cargoGitHashes)
+      (map (p: "${p.name}-${p.version}") (builtins.filter (p: lib.hasPrefix "git+" (p.source or "")) (builtins.fromTOML (builtins.readFile ./Cargo.lock)).package));
     # GTK and WebKit link through pkg-config whatever the hook says; it is off
     # so libsqlite3-sys (sqlx, src/state.vlt) builds its bundled SQLite
     # instead of linking a libsqlite3 that is not in the inputs (#170).

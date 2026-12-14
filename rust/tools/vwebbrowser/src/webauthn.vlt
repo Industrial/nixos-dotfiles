@@ -560,17 +560,20 @@ rust """
       if ceremony.create && !ceremony.anonymous {
           asks.push_str(" It also asks for your key's make and model.");
       }
-      let (step, pin, accounts) = match status {
-          None | Some(KeyStatus::Touch) => ("Insert your security key and touch it.".to_string(), false, Vec::new()),
-          Some(KeyStatus::Choose) => ("Several security keys are connected. Touch the one to use.".to_string(), false, Vec::new()),
-          Some(KeyStatus::Pin { wrong: false, .. }) => ("Enter your security key's PIN.".to_string(), true, Vec::new()),
-          Some(KeyStatus::Pin { wrong: true, retries }) => (format!("That PIN was wrong.{} Enter your security key's PIN.", tries(*retries)), true, Vec::new()),
-          Some(KeyStatus::Retry(left)) => (format!("The key did not recognise you.{} Try again.", tries(*left)), false, Vec::new()),
-          Some(KeyStatus::Accounts(names)) => ("Choose the account to sign in with.".to_string(), false, names.clone()),
-          Some(KeyStatus::Locked { forever: false }) => ("The key refuses PINs for now. Unplug it, put it back and try again.".to_string(), false, Vec::new()),
-          Some(KeyStatus::Locked { forever: true }) => ("The key's PIN is blocked. The key must be reset before it can be used.".to_string(), false, Vec::new()),
+      // The title says what the dialog waits for (a window list and a
+      // screen reader show it before the words).
+      let (title, step, pin, accounts) = match status {
+          None | Some(KeyStatus::Touch) => ("Touch your security key", "Insert your security key and touch it.".to_string(), false, Vec::new()),
+          Some(KeyStatus::Insert) => ("Insert your security key", "No security key is plugged in. Insert yours and touch it.".to_string(), false, Vec::new()),
+          Some(KeyStatus::Choose) => ("Choose a security key", "Several security keys are connected. Touch the one to use.".to_string(), false, Vec::new()),
+          Some(KeyStatus::Pin { wrong: false, .. }) => ("Security key PIN", "Enter your security key's PIN.".to_string(), true, Vec::new()),
+          Some(KeyStatus::Pin { wrong: true, retries }) => ("Wrong security key PIN", format!("That PIN was wrong.{} Enter your security key's PIN.", tries(*retries)), true, Vec::new()),
+          Some(KeyStatus::Retry(left)) => ("Security key: try again", format!("The key did not recognise you.{} Try again.", tries(*left)), false, Vec::new()),
+          Some(KeyStatus::Accounts(names)) => ("Choose an account", "Choose the account to sign in with.".to_string(), false, names.clone()),
+          Some(KeyStatus::Locked { forever: false }) => ("Security key blocked", "The key refuses PINs for now. Unplug it, put it back and try again.".to_string(), false, Vec::new()),
+          Some(KeyStatus::Locked { forever: true }) => ("Security key blocked", "The key's PIN is blocked. The key must be reset before it can be used.".to_string(), false, Vec::new()),
       };
-      Prompt { title: "Security key".to_string(), message: format!("{asks}\n\n{step}"), pin, accounts }
+      Prompt { title: title.to_string(), message: format!("{asks}\n\n{step}"), pin, accounts }
   }
 
   /// The port of a browser with no security-key support: nothing starts.
@@ -884,8 +887,14 @@ rust """
                           .collect(),
                   )
               }
-              // Its failure follows as the result; key management is not ours.
-              StatusUpdate::PinUvError(_) | StatusUpdate::InteractiveManagement(_) => continue,
+              StatusUpdate::NoDevicesFound => KeyStatus::Insert,
+              // Its failure follows as the result; key management is not ours;
+              // large blobs are never asked for (its sender is dropped); and
+              // what goes over the wire is nobody's to log.
+              StatusUpdate::PinUvError(_)
+              | StatusUpdate::InteractiveManagement(_)
+              | StatusUpdate::LargeBlobData(_, _)
+              | StatusUpdate::RequestLogging(_, _) => continue,
           };
           return Some(KeyReport::Status(status));
       }
@@ -1140,3 +1149,27 @@ test "a PIN is never printed"
   assert_eq! \-> shown \-> .to_string "Secret(redacted)"
   event = format!("{:?}", crate::ui::UiEvent::SecurityKeyPin { tab: fixtures::tab(), nonce: 1, pin })
   assert! \-> !(event.contains "123456")
+
+rust """
+  /// A real key's answer to "what are you" (CanoKey, CTAP 2.1, captured in
+  /// webauthn-vm-test.nix): it lists three algorithms, the last one ML-DSA
+  /// (COSE -48).
+  #[cfg(test)]
+  const KEY_INFO_WITH_AN_UNKNOWN_ALGORITHM: &str = "ad0183665532465f5632684649444f5f325f30684649444f5f325f3102846863726564426c6f626b6372656450726f746563746b686d61632d7365637265746c6c61726765426c6f624b65790350244eb29ee0904e4981fe1f20f8d3b8f404a662726bf568637265644d676d74f569636c69656e7450696ef46a6c61726765426c6f6273f56e70696e557641757468546f6b656ef5706d616b654372656455764e6f74527164f5051905140682010207080818460982636e6663637573620a83a263616c672664747970656a7075626c69632d6b6579a263616c672764747970656a7075626c69632d6b6579a263616c67382f64747970656a7075626c69632d6b65790b1910000e18c90f1820";
+
+  #[cfg(test)]
+  fn key_info() -> Result<authenticator::AuthenticatorInfo, String> {
+      let hex = KEY_INFO_WITH_AN_UNKNOWN_ALGORITHM;
+      let bytes: Vec<u8> = (0..hex.len() / 2)
+          .filter_map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok())
+          .collect();
+      serde_cbor::from_slice(&bytes).map_err(|e| e.to_string())
+  }
+"""
+
+test "the key library reads a key that advertises an algorithm it does not know, and keeps it a FIDO2 key"
+  -- authenticator 0.5.0 failed here ("invalid value: integer `-48`") and then
+  -- used the key as U2F-only: no PIN, no discoverable credentials (#819).
+  info = key_info ()
+  assert! \-> info.is_ok ()
+  assert! \-> info.is_ok_and (\i -> i.max_supported_version () == authenticator::ctap2::commands::get_info::AuthenticatorVersion::FIDO_2_1 && i.options.client_pin == Some false)

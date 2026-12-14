@@ -157,15 +157,17 @@ export data TlsProblem
 
 -- Security keys (webauthn.vlt, #819).
 --
--- What a ceremony waits for, as the key library reports it: a touch; a
--- touch on one of several keys (Choose); the key's PIN (`wrong` after a
--- refused one, with the tries the key has left when it says); another go
--- at the key's own check, a fingerprint (Retry); which of the accounts
--- the key holds for the site (Accounts: their names, in the key's order);
--- or a key that refuses PINs (Locked: `forever` until it is reset, else
--- until it is unplugged and put back).
+-- What a ceremony waits for, as the key library reports it: a touch; a key
+-- to be plugged in (Insert: it found none); a touch on one of several keys
+-- (Choose); the key's PIN (`wrong` after a refused one, with the tries the
+-- key has left when it says); another go at the key's own check, a
+-- fingerprint (Retry); which of the accounts the key holds for the site
+-- (Accounts: their names, in the key's order); or a key that refuses PINs
+-- (Locked: `forever` until it is reset, else until it is unplugged and put
+-- back).
 export data KeyStatus
   = Touch
+  | Insert
   | Choose
   | Pin { wrong bool, retries Option<u8> }
   | Retry (Option<u8>)

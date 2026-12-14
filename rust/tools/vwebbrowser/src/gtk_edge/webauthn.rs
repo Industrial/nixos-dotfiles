@@ -12,11 +12,15 @@
 //!   its own shim token ([`rotate`], as the navigation is decided, before
 //!   the web process may go on), the tokens issued since the last commit
 //!   belong to the document that commits ([`committed`]), and a request is
-//!   passed on only when its token's document is of the origin the view
-//!   shows now. The program gets that committed address, never the page's
-//!   word for it. Anything else (a frame posting to the handler itself, a
-//!   page the view has left) is refused here and reported as
-//!   `WebauthnForeign`.
+//!   passed on only when it carries a token of the document the view
+//!   committed last. The program gets that committed address, never the
+//!   page's word for it. Anything else (a frame posting to the handler
+//!   itself, a page the view has left) is refused here and reported as
+//!   `WebauthnForeign`. It fails closed: a document that got an older token
+//!   (a page brought back from the page cache by Back, or a web process
+//!   that had not seen the new script yet) is refused until it is reloaded,
+//!   and no ordering of messages can pass one page's request off as
+//!   another's.
 //! - [`ask`] / [`end`]: the security-key dialog. The PIN typed goes to the
 //!   program as a `ui::Secret` (never printed, wiped when dropped) and from
 //!   there to the key, nowhere else.
@@ -38,19 +42,18 @@ use super::view::Tag;
 use crate::ui::{Secret, TabId, UiEvent};
 use crate::webauthn;
 
-/// Tokens issued and not yet committed, at most; and documents remembered
-/// (a page restored by Back keeps the token it was made with).
-const PENDING_CAP: usize = 32;
-const KNOWN_CAP: usize = 64;
+/// Tokens issued and not yet committed, at most (a page's frames navigate
+/// without the page committing; the oldest is dropped first).
+const PENDING_CAP: usize = 64;
 
-/// One view's shim tokens: which were issued for the navigation under way,
-/// which document (by origin) each earlier one belongs to, and the page the
-/// view shows now.
+/// One view's shim tokens: those issued for the navigation under way, those
+/// of the document the view committed last, and that document's address
+/// (None: not a web page).
 #[derive(Default)]
 pub(super) struct Tokens {
     pending: VecDeque<String>,
-    known: VecDeque<(String, String)>,
-    current: Option<(String, String)>,
+    live: Vec<String>,
+    current: Option<String>,
 }
 
 impl Tokens {
@@ -63,28 +66,18 @@ impl Tokens {
     }
 
     /// A page committed at `uri`: the tokens issued since the last commit
-    /// are its document's (one of them is in it, the others in none).
+    /// are its document's (one of them is in it, the others in none), and
+    /// the document before it has none any more.
     pub(super) fn committed(&mut self, uri: &str) {
-        let origin = webauthn::web_origin(uri);
-        for token in self.pending.drain(..) {
-            if let Some(origin) = &origin {
-                if self.known.len() == KNOWN_CAP {
-                    self.known.pop_front();
-                }
-                self.known.push_back((token, origin.clone()));
-            }
-        }
-        self.current = origin.map(|o| (o, uri.to_string()));
+        self.live = self.pending.drain(..).collect();
+        self.current = webauthn::web_origin(uri).map(|_| uri.to_string());
     }
 
-    /// The committed address a request carrying `token` is from: its
-    /// document's origin must be the one the view shows now.
+    /// The committed address a request carrying `token` is from, when it is
+    /// from the document the view committed last.
     pub(super) fn admitted(&self, token: &str) -> Option<String> {
-        let (origin, uri) = self.current.as_ref()?;
-        self.known
-            .iter()
-            .any(|(t, o)| t == token && o == origin)
-            .then(|| uri.clone())
+        let uri = self.current.as_ref()?;
+        self.live.iter().any(|t| t == token).then(|| uri.clone())
     }
 }
 
@@ -127,7 +120,10 @@ fn script(token: &str) -> UserScript {
         &webauthn::shim(token),
         UserContentInjectedFrames::TopFrame,
         UserScriptInjectionTime::Start,
-        &webauthn::pages().iter().map(String::as_str).collect::<Vec<_>>(),
+        &webauthn::pages()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
         &[],
     )
 }
@@ -229,10 +225,8 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
                 }
                 _ => {
                     let refusal = webauthn::refusal_json(webauthn::DomError::NotAllowed);
-                    reply.return_value(&javascriptcore::Value::new_string(
-                        &context,
-                        Some(&refusal),
-                    ));
+                    reply
+                        .return_value(&javascriptcore::Value::new_string(&context, Some(&refusal)));
                     t.emit(&home, |tab| UiEvent::WebauthnForeign(tab));
                 }
             }
@@ -251,8 +245,10 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
 /// Once: a later answer finds nothing.
 pub(super) fn answer(shared: &Shared, nonce: u64, body: &str) {
     if let Some(held) = shared.keys.held.borrow_mut().remove(&nonce) {
-        held.reply
-            .return_value(&javascriptcore::Value::new_string(&held.context, Some(body)));
+        held.reply.return_value(&javascriptcore::Value::new_string(
+            &held.context,
+            Some(body),
+        ));
     }
 }
 
@@ -279,6 +275,7 @@ pub(super) fn ask(
     let Some(d) = dialogs.get(&nonce) else {
         return;
     };
+    d.window.set_title(Some(title));
     d.text.set_label(message);
     d.pin.set_text("");
     d.pin.set_visible(pin);
@@ -371,6 +368,18 @@ fn dialog(
     pin.connect_activate(move |_| b.emit_clicked());
     let w = window.clone();
     cancel.connect_clicked(move |_| w.close());
+    // Escape cancels, as in any dialog.
+    let escape = gtk::EventControllerKey::new();
+    let w = window.clone();
+    escape.connect_key_pressed(move |_, key, _, _| {
+        if key == gtk::gdk::Key::Escape {
+            w.close();
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+    window.add_controller(escape);
     let ending = Rc::new(Cell::new(false));
     let (s, e) = (Rc::clone(shared), Rc::clone(&ending));
     window.connect_close_request(move |_| {
@@ -457,19 +466,30 @@ mod tests {
     }
 
     #[test]
-    fn a_page_restored_from_history_keeps_its_token_on_its_own_origin_only() {
+    fn only_the_document_committed_last_is_admitted_even_on_the_same_origin() {
+        // A page that came from the site and returns to it cannot pass a late
+        // request off as the new page's: its token went with its commit.
         let mut t = tokens(&["first"], "https://site.test/login");
         t.issue("second".into());
         t.committed("https://other.test/");
         assert_eq!(t.admitted("first"), None);
-        // Back: the first document is shown again, with the token it has.
-        t.issue("back".into());
+        t.issue("third".into());
         t.committed("https://site.test/login");
+        assert_eq!(t.admitted("first"), None);
+        assert_eq!(t.admitted("second"), None);
         assert_eq!(
-            t.admitted("first").as_deref(),
+            t.admitted("third").as_deref(),
             Some("https://site.test/login")
         );
-        assert_eq!(t.admitted("second"), None);
+    }
+
+    #[test]
+    fn a_commit_with_no_token_issued_for_it_admits_nothing() {
+        // The document may hold an older token (the page cache, a script the
+        // web process had not seen): refused until a load issues a new one.
+        let mut t = tokens(&["first"], "https://site.test/a");
+        t.committed("https://site.test/b");
+        assert_eq!(t.admitted("first"), None);
     }
 
     #[test]
@@ -481,14 +501,7 @@ mod tests {
     }
 
     #[test]
-    fn old_tokens_are_forgotten_oldest_first() {
-        let mut t = Tokens::default();
-        for i in 0..(KNOWN_CAP + 1) {
-            t.issue(format!("t{i}"));
-            t.committed("https://site.test/");
-        }
-        assert_eq!(t.admitted("t0"), None);
-        assert!(t.admitted("t1").is_some());
+    fn tokens_issued_and_never_committed_are_forgotten_oldest_first() {
         let mut p = Tokens::default();
         for i in 0..(PENDING_CAP + 1) {
             p.issue(format!("p{i}"));
