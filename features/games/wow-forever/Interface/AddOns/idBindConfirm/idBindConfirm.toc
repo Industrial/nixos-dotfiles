@@ -1,0 +1,4 @@
+## Interface: 16001
+## Title: idBindConfirm
+## Notes: Confirms the bind-on-pickup loot prompt when you are not in a group.
+idBindConfirm.lua

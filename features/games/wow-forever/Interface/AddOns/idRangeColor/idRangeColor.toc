@@ -1,0 +1,4 @@
+## Interface: 16001
+## Title: idRangeColor
+## Notes: Tints action buttons red while the target is out of range (stock bars and Bartender4).
+idRangeColor.lua

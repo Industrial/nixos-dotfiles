@@ -1,0 +1,5 @@
+## Interface: 16001
+## Title: idMailRecent
+## Notes: Fills the last recipient into the send-mail frame, selected so typing replaces it.
+## SavedVariablesPerCharacter: idMailRecentDB
+idMailRecent.lua
