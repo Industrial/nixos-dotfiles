@@ -149,6 +149,7 @@
   # media
   ./media/calibre
   ./media/qbittorrent
+  ./media/scene-music
   ./media/spotify
   ./media/vlc
 

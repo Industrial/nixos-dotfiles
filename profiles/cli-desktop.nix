@@ -27,6 +27,7 @@
     features.cli.nvtop.enable = true; # GPU process monitor; here the GPU is the display adapter.
     features.cli.slumber.enable = true; # Postman-style HTTP requests driven by hand, same case as ngrok.
     features.cli.spotify-player.enable = true; # Music player — nobody listens to a server.
+    features.media.scene-music.enable = true; # scene.org's music archive, mirrored and played at the seat; same case as spotify-player.
     features.cli.usbtree.enable = true; # Tree rendering of lsusb's data, for whoever plugged the thing in.
   };
 }
