@@ -234,6 +234,7 @@
   ./security/stig/profiles/base-safe.nix
   ./security/stig/profiles/external-evidence.nix
   ./security/stig/profiles/test-host.nix
+  ./security/tailscale-guest
   ./security/vaudit
   ./security/veracrypt
   ./security/vfim

@@ -28,6 +28,18 @@ in
     installsVfetch = assay.eq (has "cli.vfetch") true;
     # The tailnet policy is applied from here (#352, #657).
     installsVtailnet = assay.eq (has "fleet.vtailnet") true;
+    # The guest tailnet's userspace tailscaled, here only; one option turns it off.
+    joinsTheGuestTailnet = assay.eq (has "security.tailscale-guest") true;
+    tailscaleGuestRollsBack = let
+      off = features.evalSelection {
+        modules = [
+          ./configuration.nix
+          {disabledModules = [./disko.nix ./filesystems.nix ./hardware.nix];}
+          {features.security.tailscale-guest.enable = nixos.lib.mkForce false;}
+        ];
+      };
+    in
+      assay.eq (builtins.elem "security.tailscale-guest" (features.enabledFeatures off)) false;
     fetchesThroughVfetch = assay.eq (has "nix.vfetch") true;
     placesDotfilesWithVfiles = assay.eq (has "nixos.vfiles") true;
     # vgen prunes generations and keeps the boot menu in step; vgc collects (GH-190).

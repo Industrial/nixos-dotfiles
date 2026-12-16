@@ -143,6 +143,12 @@
   # vtailnet (#657): the tailnet policy's lockout check and guarded apply, run by the
   # operator here (docs/runbooks/tailnet-policy.md). Rollback: remove this line.
   features.fleet.vtailnet.enable = true;
+  # A second, userspace tailscaled for a guest tailnet (an outside organisation's servers,
+  # over ssh), beside the home one: no interface, no routes, inbound closed. Inert until the
+  # operator logs it in (docs/runbooks/tailscale-guest.md).
+  # Rollback: `features.security.tailscale-guest.enable = lib.mkForce false;`; the node's
+  # state stays in /var/lib/private/tailscale-guest.
+  features.security.tailscale-guest.enable = true;
   # One microVM per agent session (ADR-0009, #353), the ticket's own host after muninn:
   # `vagent run --slot N --branch B`. drakkar is the cache and the builder, so the slots are
   # capped: 2 at once, 4 GiB and 4 vCPU each (unit caps 5 GiB, 400 %), at most 10 GiB.
