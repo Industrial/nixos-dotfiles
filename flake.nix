@@ -547,6 +547,10 @@
       # features/monitoring/vposture (#347, #351): switched in and out under STIG base-safe, probed as
       # a normal user and as the vposture user; an unlisted socket raises the gauge.
       // {vposture-vm = import ./features/monitoring/vposture/test.nix {inherit pkgs;};}
+      # features/security/tailscale-guest: a userspace tailscaled for a guest tailnet beside
+      # the home one, against headscale; inbound closed by the kernel and by shields-up
+      # (with a control that shows the forwarding), switched in and out live.
+      // {tailscale-guest-vm = import ./features/security/tailscale-guest/test.nix {inherit pkgs;};}
       # features/nix/vci (GH-242): main and open PRs built on the cache host, substituted by
       # a client with zero local builds; switched in and out live.
       // {vci-vm = import ./features/nix/vci/test.nix {inherit pkgs;};}
