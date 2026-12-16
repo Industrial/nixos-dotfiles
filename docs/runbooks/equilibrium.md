@@ -51,10 +51,14 @@ An agent does none of these.
    machine, in the repository:
 
    ```bash
-   bin/with-devenv sops set --value-stdin secrets/hosts/drakkar.json '["vbump-app-key"]' \
-     < ~/Downloads/vbump-nixos-dotfiles.*.private-key.pem
-   shred -u ~/Downloads/vbump-nixos-dotfiles.*.private-key.pem
+   bin/with-devenv bash -c 'set -o pipefail; jq -Rs . < "$1" \
+     | sops set --value-stdin secrets/hosts/drakkar.json "[\"vbump-app-key\"]"' \
+     _ ~/Downloads/vbump-nixos-dotfiles.*.private-key.pem \
+     && shred -u ~/Downloads/vbump-nixos-dotfiles.*.private-key.pem
    ```
+
+   `sops set --value-stdin` reads a JSON value, so `jq -Rs .` turns the PEM into one JSON
+   string first; a raw PEM is refused with `Value for --set is not valid JSON`.
 
    Commit `secrets/hosts/drakkar.json` in a PR (docs/runbooks/secrets.md). Only the key's
    name is plaintext; that is how the evaluation knows the key exists and turns the units on.
