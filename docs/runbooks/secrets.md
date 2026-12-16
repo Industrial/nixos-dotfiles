@@ -35,8 +35,11 @@ bin/with-devenv sops decrypt --extract '["canary"]' secrets/hosts/muninn.json   
 To add a value without it ever touching the disk, set it from a pipe:
 
 ```bash
-openssl rand -hex 32 | bin/with-devenv sops set --value-stdin secrets/hosts/muninn.json '["name"]'
+openssl rand -hex 32 | bin/with-devenv bash -c 'jq -R . | sops set --value-stdin secrets/hosts/muninn.json "[\"name\"]"'
 ```
+
+`--value-stdin` reads a JSON value, so `jq -R .` quotes the line as a JSON string (`jq -Rs .`
+for a value of several lines, such as a PEM key).
 
 ## The operator's password (#341)
 

@@ -143,7 +143,7 @@ in
     sopsSecretsArePinned = assay.eq (forAll (c: lib.attrNames c.sops.secrets)) (onAll []
       // {
         muninn = ["canary" "grafana-admin-password" "grafana-secret-key" "nix-store-signing-key" "operator-password-hash"];
-        drakkar = ["canary" "nix-store-signing-key" "operator-password-hash" "vci-attest-key"];
+        drakkar = ["canary" "nix-store-signing-key" "operator-password-hash" "vbump-app-key" "vci-attest-key"];
         mimir = ["canary" "grafana-admin-password" "grafana-secret-key" "nix-store-signing-key" "ntfy-alertmanager-password-hash" "ntfy-alertmanager-token" "ntfy-subscriber-password-hash" "operator-password-hash"];
       });
     # #342 AC: neither the operator nor @wheel is a trusted user, host by host (muninn,
