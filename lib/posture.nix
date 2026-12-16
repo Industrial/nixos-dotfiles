@@ -112,6 +112,9 @@
     )
     ++ lib.optionals (on ["rustdesk-server"]) [(listener "rustdesk-server" "tcp" [21115 21119] null) (listener "rustdesk-server" "udp" 21116 null)]
     ++ lib.optional (on ["tailscale"]) (listener "tailscaled" "udp" s.tailscale.port null)
+    # The guest tailnet's userspace tailscaled (features/security/tailscale-guest): its
+    # WireGuard port, the one socket it opens on the host.
+    ++ lib.optional (get ["features" "security" "tailscale-guest" "enable"] false config) (listener "tailscale-guest" "udp" config.features.security.tailscale-guest.port null)
     ++ lib.optional (on ["avahi"]) (listener "avahi" "udp" 5353 null);
 
   # The STIG report's summary, as bin/ci/stig reads it.

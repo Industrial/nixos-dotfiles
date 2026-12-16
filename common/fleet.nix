@@ -119,6 +119,35 @@ let
       owner = "features/security/tailscale";
       reason = "tailscaled's peer API, on a random port of the tailnet address only";
     };
+    # The second, userspace tailscaled (a guest tailnet). Its port is the feature's `port`
+    # default; no firewall port is opened for it. No `user`, as for `tailscale`: the
+    # declared half (lib/posture.nix) knows a listener's port, not its owner.
+    tailscaleGuest = {
+      proto = "udp";
+      port = 41642;
+      owner = "features/security/tailscale-guest";
+      reason = "the guest tailnet's userspace tailscaled, its WireGuard port";
+    };
+    # Even in userspace mode tailscaled opens its peer API in the kernel: 0.0.0.0, a port
+    # derived from its tailnet address (32768 and up), bound to the device lo, so only this
+    # host reaches it. /proc/net shows the address, not the device: a wildcard bind.
+    tailscaleGuestPeerApi = {
+      proto = "tcp";
+      ports = [32768 65535];
+      bind = "wildcard";
+      user = "tailscale-guest";
+      owner = "features/security/tailscale-guest";
+      reason = "the guest tailscaled's peer API, bound to the loopback device (SO_BINDTODEVICE)";
+    };
+    # Its client sockets: STUN probes and port-mapping requests go out from unconnected UDP
+    # sockets in the kernel's ephemeral range, open for a moment (seen in the VM test).
+    tailscaleGuestEphemeral = {
+      proto = "udp";
+      ports = [32768 60999];
+      user = "tailscale-guest";
+      owner = "features/security/tailscale-guest";
+      reason = "the guest tailscaled's short-lived client sockets (STUN, port mapping)";
+    };
     mdns = {
       proto = "udp";
       port = 5353;
@@ -218,6 +247,9 @@ let
         nodeExporter
         tailscale
         tailscalePeerApi
+        tailscaleGuest
+        tailscaleGuestPeerApi
+        tailscaleGuestEphemeral
         mdns
         dhcpv6
         searx
