@@ -22,7 +22,7 @@ After the deploy that enables the feature:
 
 ```sh
 systemctl is-active tailscale-guest      # active: the daemon started and its state was asserted
-tailscale-guest up                       # prints a URL; open it and sign in to THEIR tailnet
+tailscale-guest up --shields-up --accept-dns=false   # prints a URL; open it and sign in to THEIR tailnet
 tailscale-guest-enforce && echo ok       # the checks below in one command
 ```
 
@@ -30,7 +30,11 @@ There is no auth key, by design: nothing that can join their tailnet is stored i
 repo or the Nix store. If their admin has to approve the device, do that in their console
 and wait for `tailscale-guest status` to list their machines.
 
-A plain `tailscale-guest up` is safe here. On an ordinary node the first `up` replaces
+Give `up` those two flags every time. Once the daemon has spoken to Tailscale's control
+plane (an `up` that printed a URL is enough), a bare `tailscale-guest up` stops with
+"changing settings via 'tailscale up' requires mentioning all non-default flags", because
+the enforced settings are not `up`'s defaults; seen on drakkar on 2026-12-16. The command
+it suggests is the one above. A bare `up` on a fresh daemon is still safe here. On an ordinary node the first `up` replaces
 every preference with its flags' defaults (shields down, their DNS accepted); this daemon
 runs under a system policy that puts incoming connections, their DNS, their subnet routes
 and being an exit node out of reach of `up` and `set`. `tailscale-guest-enforce` then sets
@@ -87,7 +91,7 @@ account in their tailnet may still offer this node a file. Nothing here accepts 
   daemon will not stay up (ExecStartPost), and `journalctl -u tailscale-guest` has the
   line. Fix the key in the feature; do not remove the check.
 - `ssh` hangs at connect: `tailscale-guest status` (logged out? key expired? run
-  `tailscale-guest up` again), then `tailscale-guest ping <host>`.
+  `tailscale-guest up --shields-up --accept-dns=false` again), then `tailscale-guest ping <host>`.
 - "permission denied" on the socket: you are not the operator account
   (`features.security.tailscale-guest.operator`, by default the host's user).
 - `vposture_unlisted_sockets` names a socket of the `tailscale-guest` user: its WireGuard
