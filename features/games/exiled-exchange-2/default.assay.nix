@@ -12,11 +12,11 @@ let
 in
   assay.suite "exiled-exchange-2" {
     installsExiledExchange2 = assay.eq (nixos.hasPackage cfg "exiled-exchange-2") true;
-    pinsVersion = assay.eq pkg.version "0.12.2";
+    pinsVersion = assay.eq pkg.version "1.0.101";
     sourceIsTheVersionedAppImage =
       assay.eq pkg.src.url
-      "https://github.com/Kvan7/Exiled-Exchange-2/releases/download/v0.12.2/exiled-exchange-2-0.12.2.AppImage";
-    pinsAppImageHash = assay.eq pkg.src.outputHash "sha256-8SK/Fqf3t9G9hPNLnaNxgBNgMVv4Rke96xi9ufvbEHs=";
+      "https://github.com/Kvan7/Exiled-Exchange-2/releases/download/v1.0.101/Exiled-Exchange-2-1.0.101.AppImage";
+    pinsAppImageHash = assay.eq pkg.src.outputHash "sha256-E55gNhB69Vp+oIWrlt+FNuCt+fD/Nq+kW8o3s0Tv254=";
     wrapsAppImage = assay.eq (pkg ? fhsenv) true;
     metaPlatformsX86Only = assay.eq pkg.meta.platforms ["x86_64-linux"];
     notInstalledOffX86 = assay.eq (nixos.hasPackage aarch64 "exiled-exchange-2") false;
