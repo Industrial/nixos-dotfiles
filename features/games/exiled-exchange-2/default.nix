@@ -6,10 +6,10 @@
   lib,
   ...
 }: let
-  version = "0.12.2";
+  version = "1.0.101";
   appimage = pkgs.fetchurl {
-    url = "https://github.com/Kvan7/Exiled-Exchange-2/releases/download/v${version}/exiled-exchange-2-${version}.AppImage";
-    hash = "sha256-8SK/Fqf3t9G9hPNLnaNxgBNgMVv4Rke96xi9ufvbEHs=";
+    url = "https://github.com/Kvan7/Exiled-Exchange-2/releases/download/v${version}/Exiled-Exchange-2-${version}.AppImage";
+    hash = "sha256-E55gNhB69Vp+oIWrlt+FNuCt+fD/Nq+kW8o3s0Tv254=";
   };
   exiled-exchange-2 = pkgs.appimageTools.wrapType2 {
     pname = "exiled-exchange-2";
