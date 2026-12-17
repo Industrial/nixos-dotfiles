@@ -120,7 +120,19 @@
             dontCargoUseSystemLibs = true;
           });
       in {
-        rusty-path-of-building = noSystemLibs prev.rusty-path-of-building;
+        # Pinned ahead of nixpkgs (0.3.6 on master, older in our lock): the
+        # runtime has to keep up with Path of Building 2's data. Drop the
+        # version, src and cargoHash once nixpkgs carries 0.3.7 or newer.
+        rusty-path-of-building = (noSystemLibs prev.rusty-path-of-building).overrideAttrs (_: rec {
+          version = "0.3.7";
+          src = final.fetchFromGitHub {
+            owner = "meehl";
+            repo = "rusty-path-of-building";
+            tag = "v${version}";
+            hash = "sha256-lBFymtahWazHeVYte3E9UOjNvTew9zdLXc6huSPXDak=";
+          };
+          cargoHash = "sha256-+h0FYTstWDLrlWYatFo3y+owJhUObDTA14IAWwrj2s8=";
+        });
         slumber = noSystemLibs prev.slumber;
         ashell = noSystemLibs prev.ashell;
         nushellPlugins =
