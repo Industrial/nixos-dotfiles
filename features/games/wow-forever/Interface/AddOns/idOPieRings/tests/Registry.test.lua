@@ -27,7 +27,7 @@ describe("idOPieRings.toc", function()
     local env = T.load()
     local globals = {}
     for k in pairs(env) do
-      if k ~= "ns" and k ~= "printed" and k ~= "_G" and k ~= "print" and k ~= "OPie" then globals[#globals + 1] = k end
+      if k ~= "ns" and k ~= "printed" and k ~= "_G" and k ~= "print" and k ~= "OPie" and k ~= "world" then globals[#globals + 1] = k end
     end
     assert.same({ "idOR" }, globals)
   end)
@@ -212,12 +212,14 @@ end)
 
 describe("idOR.ActionBook", function()
   it("asks OPie for ActionBook 2.14", function()
-    local env = T.load()
+    local env = registry()
     local ab = env.idOR.ActionBook()
     assert.equal(env.OPie.ab, ab)
     assert.same({ { 2, 14 } }, env.OPie.ActionBook.compatibleCalls)
-    ab:RegisterActionType("idor.x", 1)
-    assert.same({ { "RegisterActionType", "idor.x", 1 } }, ab.calls)
+    local create, describe = function() end, function() end
+    ab:RegisterActionType("idor.x", create, describe, 1)
+    assert.same({ { "RegisterActionType", "idor.x", create, describe, 1 } }, ab.calls)
+    assert.has_error(function() ab:RegisterActionType("idor.y", 1) end)
   end)
 
   it("is nil without OPie", function()

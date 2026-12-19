@@ -3,12 +3,15 @@
 --   local env = idORTest.load{ opie = false }        -- no OPie at all
 --   local env = idORTest.load{ before = function(env) ... end }  -- runs just before Register.lua
 --   local env = idORTest.load{ only = { "Registry.lua" } }       -- just these TOC files
--- env.idOR is the addon global, env.OPie the stub (opie_stub.lua), env.printed the print() lines.
+--   local env = idORTest.load{ world = idORTest.Bag.world{ lib = false } }  -- a custom fake world
+-- env.idOR is the addon global, env.OPie the stub (opie_stub.lua), env.printed the print() lines,
+-- env.world the fake WoW world (bag_stub.lua: item data, bags, combat lockdown, frames).
 local here = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local addon = here .. "../"
 local Stub = dofile(here .. "opie_stub.lua")
+local Bag = dofile(here .. "bag_stub.lua")
 
-local T = { addon = addon, Stub = Stub }
+local T = { addon = addon, Stub = Stub, Bag = Bag }
 
 -- The .lua files the TOC lists, in order, with / separators.
 function T.tocFiles()
@@ -48,7 +51,14 @@ function T.load(opts)
     env.printed[#env.printed + 1] = table.concat(parts, " ")
   end
   if opts.opie ~= false then env.OPie = opts.opie or Stub.new() end
-  setmetatable(env, { __index = _G })
+  -- Globals resolve in the fake WoW world first, then in _G.
+  local world = opts.world or Bag.world()
+  env.world = world
+  setmetatable(env, { __index = function(_, k)
+    local v = world[k]
+    if v ~= nil then return v end
+    return _G[k]
+  end })
   local files = opts.only or T.tocFiles()
   for _, rel in ipairs(files) do
     if rel == "Register.lua" and opts.before then opts.before(env) end
