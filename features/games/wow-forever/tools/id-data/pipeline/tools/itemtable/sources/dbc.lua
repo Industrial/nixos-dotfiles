@@ -302,6 +302,9 @@ local EFFECT_NAME = {
   [28] = "SUMMON",
   [30] = "ENERGIZE",
   [54] = "ENCHANT_HELD_ITEM",
+  -- Forever's poisons: a temporary weapon enchant (misc = SpellItemEnchantment
+  -- id) under the modern client's second enchant effect, not 54.
+  [360] = "ENCHANT_ITEM_TEMPORARY_2",
   [56] = "SUMMON",
   [35] = "APPLY_AREA_AURA_PARTY",
   [65] = "APPLY_AREA_AURA_RAID"
