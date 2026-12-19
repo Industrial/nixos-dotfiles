@@ -6,6 +6,7 @@
 --   local env = idORTest.load{ world = idORTest.Bag.world{ lib = false } }  -- a custom fake world
 -- env.idOR is the addon global, env.OPie the stub (opie_stub.lua), env.printed the print() lines,
 -- env.world the fake WoW world (bag_stub.lua: item data, bags, combat lockdown, frames).
+--   local lib = idORTest.spellTable()                -- the real idLibSpellTable-1.0 and its data
 local here = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local addon = here .. "../"
 local Stub = dofile(here .. "opie_stub.lua")
@@ -35,6 +36,31 @@ function T.tocMeta()
   return meta
 end
 
+-- The real idLibSpellTable with its generated data (data/data.xml's files), loaded once
+-- per busted run into the LibStub bag_stub.lua gives the sandbox, next to idLibSetTable and
+-- idLibItemTable: the addon and the tests see the same library.
+local spellLib
+function T.spellTable()
+  if not spellLib then
+    local LibStub = assert(Bag.world().LibStub, "bag_stub.lua gave no LibStub")
+    local libWorld = setmetatable({ LibStub = LibStub }, { __index = _G })
+    libWorld._G = libWorld
+    local addons = addon .. "../"
+    local files = { "idLibSpellTable/idLibSpellTable.lua" }
+    for line in io.lines(addons .. "idLibSpellTable/data/data.xml") do
+      local file = line:match('<Script file="([^"]+)"/>')
+      if file then files[#files + 1] = "idLibSpellTable/data/" .. file end
+    end
+    for _, rel in ipairs(files) do
+      local chunk = assert(loadfile(addons .. rel))
+      setfenv(chunk, libWorld)
+      chunk()
+    end
+    spellLib = assert(LibStub("idLibSpellTable-1.0"), "idLibSpellTable-1.0 did not register")
+  end
+  return spellLib
+end
+
 local function runFile(env, rel)
   local chunk = assert(loadfile(addon .. rel))
   setfenv(chunk, env)
@@ -54,6 +80,7 @@ function T.load(opts)
   -- Globals resolve in the fake WoW world first, then in _G.
   local world = opts.world or Bag.world()
   env.world = world
+  if world.LibStub then T.spellTable() end
   setmetatable(env, { __index = function(_, k)
     local v = world[k]
     if v ~= nil then return v end

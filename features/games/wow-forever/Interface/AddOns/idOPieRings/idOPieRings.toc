@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: idOPieRings
 ## Notes: Editable OPie default rings: per-class utility, consumables, MicroMenu, travel, mounts, pet. Bind them in OPie.
-## Dependencies: OPie, idLibItemTable
+## Dependencies: OPie, idLibItemTable, idLibSpellTable
 
 Registry.lua
 bag\Categories.lua
