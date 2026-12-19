@@ -1,0 +1,23 @@
+slug: idopierings
+riskClass: medium
+proofSet: []
+intendedFiles:
+  # wave 0 — data model
+  - features/games/wow-forever/tools/id-data/pipeline/tools/itemtable/**
+  - features/games/wow-forever/tools/id-data/pipeline/run-tests.sh
+  # wave 0 — scaffold + fixture
+  - features/games/wow-forever/Interface/AddOns/idOPieRings/**
+  - features/games/wow-forever/tools/id-data/class-spells.lua
+  - features/games/wow-forever/bin/generate-id-data
+  # wave 1 — data sets (generated) + idUpkeep consumers if set names move
+  - features/games/wow-forever/Interface/AddOns/idLibItemTable/data/**
+  - features/games/wow-forever/Interface/AddOns/idUpkeep/upkeep/Rules.lua
+  # wave 3 — docs
+  - features/games/wow-forever/README.md
+forbiddenFiles:
+  - features/games/wow-forever/WTF/**
+  - hosts/**
+  - profiles/**
+  - features/ai/**
+  - flake.nix
+notes: "OPie (~/Games/wow-addons/OPie) is third-party and never edited. WTF SavedVariables are client-owned; the hand-made empty rings are removed in OPie UI (leaf-live-verify). Contracts exist only after claim; re-run at wave-0 claim time."
