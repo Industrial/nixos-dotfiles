@@ -4,5 +4,7 @@
 ## Dependencies: OPie, idLibItemTable
 
 Registry.lua
+bag\Categories.lua
+bag\Collection.lua
 rings\MicroMenu.lua
 Register.lua
