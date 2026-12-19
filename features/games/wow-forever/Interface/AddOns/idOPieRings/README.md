@@ -12,8 +12,8 @@ Dependencies: OPie, idLibItemTable, idLibSpellTable (and idLibSetTable through t
 ## Ring tree
 
 Internal names are `idOR<Key>`; the display name is what OPie shows. Rings marked *nested* are
-`internal` sub-rings, reached through a slice of their parent (rotation mode `jump`), and are not
-listed on their own in OPie.
+`internal` sub-rings. OPie draws each as a little sub-ring inside its parent (no rotation mode:
+"Remember last rotation"; scroll to rotate it). They are not listed on their own in OPie.
 
 | Ring (display name) | Internal name | Who sees it | Holds |
 |---|---|---|---|
@@ -23,18 +23,21 @@ listed on their own in OPie.
 | Travel | `idORTravel` | everyone | Hearthstone, Astral Recall, Teleport: Moonglade, Teleport: Dalaran, Mage Teleports (nested), Ritual of Summoning |
 | Mounts | `idORMounts` | everyone | random favourite mount, class mount and travel spells |
 | Pet | `idORPet` | everyone | attack, follow, stay, passive, defensive, aggressive, dismiss; hunter and warlock pet spells |
-| Druid | `idORDruid` | DRUID | ShapeshiftForms (nested), utility spells |
+| **Class** | `idORClass` | everyone | your own class ring below, embedded: one binding on every character |
+| Druid | `idORDruid` | DRUID (in Class) | ShapeshiftForms (nested), utility spells |
 | &nbsp;&nbsp;ShapeshiftForms | `idORDruidShapeshiftForms` | nested | forms and Prowl |
-| Hunter | `idORHunter` | HUNTER | Aspects, Pet, Tracking, Traps (all nested), utility spells |
-| Mage | `idORMage` | MAGE | Teleports, Portals, Conjures (all nested), utility spells |
-| Paladin | `idORPaladin` | PALADIN | Auras, Blessings (nested), utility spells |
-| Priest | `idORPriest` | PRIEST | Buffs (nested), utility spells |
-| Rogue | `idORRogue` | ROGUE | Poisons (nested `idORRoguePoisons`: poisons from the bags), utility spells |
-| Shaman | `idORShaman` | SHAMAN | Totems (nested: Earth, Fire, Water, Air, each nested), Imbues (nested), utility spells |
-| Warlock | `idORWarlock` | WARLOCK | Demons, Stones (nested), utility spells |
-| Warrior | `idORWarrior` | WARRIOR | Stances (nested), utility spells |
+| Hunter | `idORHunter` | HUNTER (in Class) | Aspects, Pet, Tracking, Traps (all nested), utility spells |
+| Mage | `idORMage` | MAGE (in Class) | Teleports, Portals, Conjures (all nested), utility spells |
+| Paladin | `idORPaladin` | PALADIN (in Class) | Auras, Blessings (nested), utility spells |
+| Priest | `idORPriest` | PRIEST (in Class) | Buffs (nested), utility spells |
+| Rogue | `idORRogue` | ROGUE (in Class) | Poisons (nested `idORRoguePoisons`: poisons from the bags), utility spells |
+| Shaman | `idORShaman` | SHAMAN (in Class) | Totems (nested: Earth, Fire, Water, Air, each nested), Imbues (nested), utility spells |
+| Warlock | `idORWarlock` | WARLOCK (in Class) | Demons, Stones (nested), utility spells |
+| Warrior | `idORWarrior` | WARRIOR (in Class) | Stances (nested), utility spells |
 
 The class rings and their sub-rings carry `limit=<CLASS>`, so OPie only loads them for that class.
+The nine class rings are `internal` too: the **Class** ring embeds all nine, and on any character
+only that class's ring is loaded, so Class shows exactly your class's ring.
 The exact slices live in `rings/` (one file per ring group, `rings/classes/<CLASS>.lua` per class).
 
 The Pet ring overlaps the hand-made "Pet Control" ring you may already have. idOPieRings leaves
@@ -46,7 +49,8 @@ There are **no default hotkeys, by design**: OPie applies default bindings silen
 collide with keys you already use. Bind each ring yourself:
 
 1. `/opie` (or Options → AddOns → OPie) → **Ring Bindings**.
-2. Pick the ring (for example "Druid" or "Consumables") and click its binding to set a key.
+2. Pick the ring (for example "Class" or "Consumables") and click its binding to set a key.
+   Bind **Class** once: the same key opens the druid ring on a druid, the hunter ring on a hunter.
 
 Nested rings need no binding; open them from their parent's slice.
 
@@ -136,8 +140,10 @@ run the tests.
 - **Slice tokens are permanent.** Each slice's token is `idOR<Key><mnemonic>`. OPie stores your
   edits against these tokens, so never rename a mnemonic or a ring key, and never reuse a token for a
   different slice, even after deleting the original.
-- **`v` is the ring's version** (`idOR.VERSION`, currently 1). Bump it only for rings whose slices
-  changed (added, removed, changed). When the shipped `v` is higher than the saved copy's, OPie
+- **`v` is the ring's version** (`idOR.VERSION` = 1 by default; a ring def may set `v = N`).
+  Bump it only for rings whose slices or meta changed (added, removed, changed, `internal`).
+  2026-12-19: the class rings, ShamanTotems, Consumables and Travel moved to `v = 2` (sub-rings
+  became little rings, class rings internal); `tests/Rings.test.lua` pins every ring's `v`. When the shipped `v` is higher than the saved copy's, OPie
   merges the shipped ring into a ring you edited (`BUP.UpgradeBundledRing` in OPie's
   CustomRings.lua): new tokens are inserted unless you deleted them, removed ones go unless you
   changed them. Without a bump, users who saved the ring never see the change; a reused token is

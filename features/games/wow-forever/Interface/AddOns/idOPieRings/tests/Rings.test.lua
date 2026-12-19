@@ -11,12 +11,18 @@ describe("every registered ring", function()
   end)
 
   local seen = {}
+  -- Rings whose slices or meta changed after first release ship v=2 (2026-12-19: nested family
+  -- rings became little sub-rings, class rings internal). Bump deliberately; never reuse tokens.
+  local V2 = {}
+  for _, k in ipairs({ "Consumables", "Travel", "ShamanTotems", "Druid", "Hunter", "Mage", "Paladin",
+    "Priest", "Rogue", "Shaman", "Warlock", "Warrior" }) do V2["idOR" .. k] = true end
+
   for _, r in ipairs(rings) do
     local name, d = r.name, r.desc
     describe(name, function()
-      it("is idOR-prefixed, v=1, _u = its name, no hotkey", function()
+      it("is idOR-prefixed, has its pinned v, _u = its name, no hotkey", function()
         assert.truthy(name:match("^idOR%u"), name)
-        assert.equal(1, d.v)
+        assert.equal(V2[name] and 2 or 1, d.v, name .. " v")
         assert.equal(name, d._u)
         assert.is_nil(d.hotkey)
         assert.equal("string", type(d.name))
@@ -45,7 +51,7 @@ describe("every registered ring", function()
             local target = env.OPie.rings[s[2]]
             assert.truthy(target, name .. " nests unknown ring " .. tostring(s[2]))
             assert.is_true(target.internal, s[2] .. " should be internal")
-            assert.equal("jump", s.rotationMode)
+            assert.is_nil(s.rotationMode)
           end
         end
       end)

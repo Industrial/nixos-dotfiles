@@ -25,7 +25,7 @@ for _, s in ipairs(SUB) do
   slices[#slices + 1] = ring(s[1], (s[2]:gsub(" ", "")))
 end
 
-idOR.Ring({ key = "Consumables", name = "Consumables", slices = slices })
+idOR.Ring({ key = "Consumables", name = "Consumables", v = 2, slices = slices })
 
 for _, s in ipairs(SUB) do
   idOR.Ring({

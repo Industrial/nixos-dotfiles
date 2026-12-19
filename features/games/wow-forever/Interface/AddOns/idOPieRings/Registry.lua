@@ -14,7 +14,7 @@ local idOR = {}
 _G.idOR = idOR
 
 idOR.PREFIX = "idOR"
-idOR.VERSION = 1      -- desc.v; bump only when slices change
+idOR.VERSION = 1      -- default desc.v; a ring whose slices or meta change ships its own higher v
 idOR.MAX_SLICES = 14  -- utility rings; combat rings should stay at 8 or fewer
 
 local TOKEN = "^[A-Za-z][A-Za-z0-9_=/]*$"
@@ -26,7 +26,7 @@ local MNEMONIC = "^[A-Za-z]+$"
 local RING_FIELDS = {
   name = "string", limit = "string", internal = "boolean", caption = "string", icon = "string",
   show = "string", offset = "number", skipSpecs = "string", noOpportunisticCA = "boolean",
-  noPersistentCA = "boolean",
+  noPersistentCA = "boolean", v = "number",
 }
 -- Slice fields the builders own; opts may not set them.
 local RESERVED_SLICE_FIELDS = { _u = true, sliceToken = true, hotkey = true }
@@ -90,13 +90,14 @@ function idOR.slice.item(id, mnemonic, opts)
   return makeSlice(3, "item", id, mnemonic, opts)
 end
 
--- {"ring", "idOR"..key, rotationMode="jump"}: a nested family ring (define it with internal=true).
+-- {"ring", "idOR"..key}: a nested family ring, shown by OPie as a little sub-ring ("Remember last
+-- rotation"; no rotationMode). Pass opts.embed=true to flatten its slices instead. Define the
+-- target with internal=true.
 function idOR.slice.ring(key, mnemonic, opts)
   if type(key) ~= "string" or not key:match(KEY) then
     fail(2, "ring slice %s: key must match %s", tostring(mnemonic), KEY)
   end
   local s = makeSlice(3, "ring", idOR.RingName(key), mnemonic, opts)
-  if s.rotationMode == nil then s.rotationMode = "jump" end
   return s
 end
 
@@ -203,6 +204,9 @@ function idOR.Ring(def)
     end
   end
   if fields.name == nil then fields.name = key end
+  if fields.v ~= nil and (fields.v < 1 or fields.v % 1 ~= 0) then
+    fail(2, "ring %s: v must be a whole number >= 1", key)
+  end
   checkSlices(2, key, def.slices, "ring")
   local r = { key = key, fields = fields, slices = copySlices(def.slices) }
   rings[#rings + 1], byKey[key] = r, r
@@ -223,7 +227,7 @@ end
 -- Register ----------------------------------------------------------------------------------------
 
 local function buildDesc(r)
-  local desc = { v = idOR.VERSION, _u = idOR.RingName(r.key) }
+  local desc = { v = r.fields.v or idOR.VERSION, _u = idOR.RingName(r.key) }
   for k, v in pairs(r.fields) do desc[k] = v end
   for i, s in ipairs(r.slices) do
     local c = {}

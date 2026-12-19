@@ -1,10 +1,10 @@
--- Hunter: utility, with aspects, pet, tracking and traps as jump family rings (lowest-rank spell
+-- Hunter: utility, with aspects, pet, tracking and traps as little sub-rings (lowest-rank spell
 -- IDs; OPie casts the highest known rank and hides unknown spells). Mnemonics are permanent slice
 -- tokens (D1).
 local spell, ring = idOR.slice.spell, idOR.slice.ring
 
 idOR.Ring({
-  key = "Hunter", name = "Hunter", limit = "HUNTER",
+  key = "Hunter", name = "Hunter", limit = "HUNTER", internal = true, v = 2,
   slices = {
     ring("HunterAspects", "Aspects"),
     ring("HunterPet", "Pet"),

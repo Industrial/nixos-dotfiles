@@ -17,7 +17,7 @@ describe("Consumables ring", function()
         got[i] = s[2] .. ":" .. s[3]
       else
         assert.equal("ring", s[1])
-        assert.equal("jump", s.rotationMode)
+        assert.is_nil(s.rotationMode)
         got[i] = s[2]
       end
     end

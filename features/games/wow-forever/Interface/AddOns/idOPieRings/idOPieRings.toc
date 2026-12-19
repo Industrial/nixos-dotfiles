@@ -20,5 +20,6 @@ rings\classes\ROGUE.lua
 rings\classes\SHAMAN.lua
 rings\classes\WARLOCK.lua
 rings\classes\WARRIOR.lua
+rings\Class.lua
 Audit.lua
 Register.lua
