@@ -304,6 +304,11 @@ end
 M.scope = function(item)
   return item.class == "Consumable"
 end
+-- Deprecated, test and placeholder items are in no set (classify.lua drops
+-- them before set matching).
+local junk = dofile("tools/itemtable/junk.lua")
+M.junk = junk.isJunk
+M.junkReason = junk.REASON
 M.sets = {
   ["Consumable.Buff.Agility.Flask"] = {
     predicate = statBuff("AGILITY", "flask")
