@@ -6,10 +6,10 @@ local function registry(opie)
 end
 
 describe("idOPieRings.toc", function()
-  it("targets Forever and depends on OPie and idLibItemTable", function()
+  it("targets Forever and depends on OPie, idLibItemTable and idLibSpellTable", function()
     local meta = T.tocMeta()
     assert.equal("16001", meta["Interface"])
-    assert.equal("OPie, idLibItemTable", meta["Dependencies"])
+    assert.equal("OPie, idLibItemTable, idLibSpellTable", meta["Dependencies"])
     assert.truthy(meta["Title"])
     assert.truthy(meta["Notes"])
   end)

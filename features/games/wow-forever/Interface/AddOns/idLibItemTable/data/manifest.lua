@@ -8,7 +8,7 @@ local lib = LibStub and LibStub("idLibItemTable-1.0", true)
 if not lib then return end
 lib:AddManifest({
   ["build"] = "1.60.1.71037",
-  ["classified"] = 2590,
-  ["sets"] = 171,
+  ["classified"] = 35093,
+  ["sets"] = 268,
   ["source"] = "dbc",
 })

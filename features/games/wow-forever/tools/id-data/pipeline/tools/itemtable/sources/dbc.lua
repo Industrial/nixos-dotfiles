@@ -48,6 +48,16 @@ local REQUIRED = {
     }
   },
   {
+    file = "SkillLine.csv",
+    key = "skillLine",
+    optional = true,
+    columns = {
+      "ID",
+      "DisplayName_lang",
+      "CategoryID"
+    }
+  },
+  {
     file = "SpellLevels.csv",
     key = "spellLevels",
     optional = true,
@@ -805,6 +815,65 @@ M.toModel = function(tables, opts)
     until true
     if not _continue_0 then
       break
+    end
+  end
+  -- SKILL LINES: what the client files each spell under (SkillLineAbility),
+  -- named by SkillLine (DisplayName_lang, CategoryID: 6 weapon, 7 class,
+  -- 8 armor, 9 secondary, 10 language, 11 profession, 12 generic). Every
+  -- spell lists the lines it sits on, ascending; a line SkillLine lacks is
+  -- still listed (and noted). Rows whose spell the build does not ship are
+  -- dropped like every other dangling reference.
+  if tables.skillLine then
+    doc.skillLines = { }
+    local _list_sl = tables.skillLine
+    for _index_0 = 1, #_list_sl do
+      local row = _list_sl[_index_0]
+      local id = num(row.ID)
+      if id then
+        local parent = num(row.ParentSkillLineID)
+        doc.skillLines[#doc.skillLines + 1] = {
+          id = id,
+          name = row.DisplayName_lang or "",
+          category = num(row.CategoryID) or 0,
+          parent = (parent and parent > 0) and parent or nil
+        }
+      end
+    end
+    table.sort(doc.skillLines, function(a, b)
+      return a.id < b.id
+    end)
+  end
+  if tables.skillLineAbility then
+    local spellById, linesOf, namedLine = { }, { }, { }
+    for _, sp in ipairs(doc.spells) do
+      spellById[sp.id] = sp
+    end
+    for _, line in ipairs(doc.skillLines or { }) do
+      namedLine[line.id] = true
+    end
+    local unnamed = { }
+    for _, row in ipairs(tables.skillLineAbility) do
+      local spellId, line = num(row.Spell), num(row.SkillLine)
+      if spellId and line and spellKnown[spellId] then
+        local set = linesOf[spellId]
+        if not set then
+          set = { }
+          linesOf[spellId] = set
+        end
+        set[line] = true
+        if doc.skillLines and not namedLine[line] and not unnamed[line] then
+          unnamed[line] = true
+          report("SkillLineAbility: line %d is not in SkillLine", line)
+        end
+      end
+    end
+    for spellId, set in pairs(linesOf) do
+      local list = { }
+      for line in pairs(set) do
+        list[#list + 1] = line
+      end
+      table.sort(list)
+      spellById[spellId].skillLines = list
     end
   end
   if tables.skillLineAbility then

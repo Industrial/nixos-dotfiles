@@ -19,11 +19,14 @@ local emit = dofile("tools/itemtable/emit.lua")
 local json = dofile("tools/itemtable/json.lua")
 
 -- Kept in step with tools/itemtable/cli.moon (DOMAINS, RULES_MODULE, METRICS).
-local DOMAINS = { "Consumable", "Tradeskill", "Spell", "Talent" }
+-- SpellCatalog (rules/spell_catalog.lua) is idLibSpellTable's second domain:
+-- every spell of the build by skill line, gated for completeness below.
+local DOMAINS = { "Consumable", "Tradeskill", "Spell", "SpellCatalog", "Talent" }
 local RULES_MODULE = {
   Consumable = "tools/itemtable/rules/consumable.lua",
   Tradeskill = "tools/itemtable/rules/tradeskill.lua",
   Spell = "tools/itemtable/rules/spell.lua",
+  SpellCatalog = "tools/itemtable/rules/spell_catalog.lua",
   Talent = "tools/itemtable/rules/talent.lua",
 }
 local DATA_DIRS = {
@@ -68,16 +71,41 @@ if not valid then
   os.exit(1)
 end
 
-local results, coverage = {}, {}
+local results, coverage, completeness = {}, {}, {}
 for _, domain in ipairs(DOMAINS) do
   local mod = dofile(RULES_MODULE[domain])
   local rules = mod.forDocument and mod.forDocument(doc) or mod
   results[domain] = classify.run(doc, rules)
   coverage[domain] = coverageLib.forDomain(results[domain], doc, rules)
+  if rules.all then completeness[domain] = coverageLib.completeness(results[domain], doc, rules) end
   local d = coverage[domain]
   if d.status == "active" then
-    print(("%-10s %6d in scope, %6d classified, %5d excluded, %5d unclassified, %d unsupported sets"):format(
+    print(("%-12s %6d in scope, %6d classified, %5d excluded, %5d unclassified, %d unsupported sets"):format(
       domain, d.inScope, d.classified, d.excluded, d.unclassifiedCount, #d.unsupported))
+  end
+end
+
+-- COMPLETENESS: a catalog domain holds every entity, and every non-junk member
+-- of its all-set sits in at least one other set. Fails closed like the gate.
+for _, domain in ipairs(DOMAINS) do
+  local c = completeness[domain]
+  if c then
+    local ok, problems = coverageLib.checkCompleteness(domain, c)
+    print(("%-12s completeness: %d of %d entities in %s; %d in another set, %d junk (value 0, %s only), %d uncovered"):format(
+      domain, c.all, c.entities, c.set, c.covered, c.junk, c.set, #c.uncovered))
+    local sizes = {}
+    for name, members in pairs(results[domain].sets) do
+      local n = 0
+      for _ in pairs(members) do n = n + 1 end
+      sizes[#sizes + 1] = ("%s %d"):format(name, n)
+    end
+    table.sort(sizes)
+    print(("%-12s %d sets: %s"):format(domain, #sizes, table.concat(sizes, ", ")))
+    if not ok then
+      io.stderr:write("refusing to emit: completeness gate failed\n")
+      for _, p in ipairs(problems) do io.stderr:write("  " .. p .. "\n") end
+      os.exit(1)
+    end
   end
 end
 
@@ -100,3 +128,15 @@ local written, werr = emit.writeAll(DATA_DIRS, domains,
   { build = build, source = "dbc", sets = setCount, classified = classified })
 if not written then die("%s", tostring(werr)) end
 print(("emitted %d file(s): %s"):format(#written, table.concat(written, ", ")))
+-- Data size per file (the Lua source the client loads and keeps as strings).
+for library, dir in pairs(DATA_DIRS) do
+  for _, domain in ipairs(DOMAINS) do
+    if emit.libraryFor(domain) == library then
+      local fh = io.open(dir .. "/" .. domain .. ".lua", "rb")
+      if fh then
+        print(("size: %s/%s.lua %d bytes"):format(library, domain, #fh:read("*a")))
+        fh:close()
+      end
+    end
+  end
+end

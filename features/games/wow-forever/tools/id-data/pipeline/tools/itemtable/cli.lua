@@ -45,12 +45,14 @@ local DOMAINS = {
   "Consumable",
   "Tradeskill",
   "Spell",
+  "SpellCatalog",
   "Talent"
 }
 local RULES_MODULE = {
   Consumable = "tools/itemtable/rules/consumable.lua",
   Tradeskill = "tools/itemtable/rules/tradeskill.lua",
   Spell = "tools/itemtable/rules/spell.lua",
+  SpellCatalog = "tools/itemtable/rules/spell_catalog.lua",
   Talent = "tools/itemtable/rules/talent.lua"
 }
 local loadDoc
