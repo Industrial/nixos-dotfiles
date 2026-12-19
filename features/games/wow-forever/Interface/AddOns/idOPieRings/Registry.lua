@@ -106,7 +106,7 @@ function idOR.slice.panel(key, mnemonic, opts)
   return makeSlice(3, "uipanel", key, mnemonic, opts)
 end
 
--- {"petspell", cmd}: attack, follow, stay, passive, defensive, aggressive, dismiss, ...
+-- {"petspell", cmd}: attack, follow, stay, passive, defend, aggressive (CI_4E), dismiss, ...
 function idOR.slice.petcmd(cmd, mnemonic, opts)
   if not nonEmptyString(cmd) then fail(2, "petcmd slice %s: cmd must be a string", tostring(mnemonic)) end
   return makeSlice(3, "petspell", cmd, mnemonic, opts)

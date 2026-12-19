@@ -8,6 +8,9 @@ bag\Categories.lua
 bag\Collection.lua
 rings\MicroMenu.lua
 rings\Consumables.lua
+rings\Travel.lua
+rings\Mounts.lua
+rings\Pet.lua
 rings\classes\DRUID.lua
 rings\classes\HUNTER.lua
 rings\classes\MAGE.lua
