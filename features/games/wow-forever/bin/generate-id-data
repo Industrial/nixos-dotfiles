@@ -10,6 +10,8 @@
 #                                 over from idAutomation) -> idLib*/data
 # 4. tools/id-data/upkeep-coverage.lua  every class buff in the data is kept up by
 #                                 idUpkeep or skipped for a stated reason
+# 5. tools/id-data/class-spells.lua  every spell on a class or mount skill line
+#                                 -> idOPieRings/tests/fixtures/spells.lua
 #
 # Default build: the newest wowf build on wago.tools. Lua: $ID_LUA, else the
 # idAutomation devenv's, else `lua` on PATH.
@@ -46,4 +48,6 @@ echo "== generate"
 (cd "$pipeline" && "$lua" "$here/tools/id-data/generate.lua" "$work/csv" "$build" "$addons")
 echo "== upkeep coverage"
 "$lua" "$here/tools/id-data/upkeep-coverage.lua" "$work/csv" "$addons"
+echo "== class spells"
+"$lua" "$here/tools/id-data/class-spells.lua" "$work/raw" "$addons/idOPieRings/tests/fixtures/spells.lua"
 echo "== done: $build${ID_DATA_KEEP:+ (work dir kept: $work)}"
