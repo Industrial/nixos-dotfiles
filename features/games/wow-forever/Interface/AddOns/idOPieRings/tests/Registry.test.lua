@@ -14,11 +14,12 @@ describe("idOPieRings.toc", function()
     assert.truthy(meta["Notes"])
   end)
 
-  it("loads Registry first, rings in between, Register.lua last", function()
+  it("loads Registry first, rings in between, Audit.lua then Register.lua last", function()
     local files = T.tocFiles()
     assert.equal("Registry.lua", files[1])
     assert.equal("Register.lua", files[#files])
-    for i = 2, #files - 1 do
+    assert.equal("Audit.lua", files[#files - 1])
+    for i = 2, #files - 2 do
       assert.truthy(files[i]:match("^bag/") or files[i]:match("^rings/"), files[i])
     end
   end)
