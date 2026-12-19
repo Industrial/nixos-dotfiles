@@ -10,6 +10,7 @@ rings\MicroMenu.lua
 rings\Consumables.lua
 rings\classes\DRUID.lua
 rings\classes\HUNTER.lua
+rings\classes\MAGE.lua
 rings\classes\PALADIN.lua
 rings\classes\PRIEST.lua
 rings\classes\ROGUE.lua
