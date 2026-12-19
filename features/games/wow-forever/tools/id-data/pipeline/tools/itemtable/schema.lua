@@ -1,6 +1,6 @@
 local M = { }
 M.SCHEMA_VERSION = 1
-M.SCHEMA_MINOR = 5
+M.SCHEMA_MINOR = 6
 local field
 field = function(kind, required, note)
   return {
@@ -45,7 +45,18 @@ M.records = {
       name = field("string", true),
       duration = field("number", false, "milliseconds; 0 or absent = instant/permanent, -1 = until cancelled"),
       passive = field("bool", false, "always on: talent ranks, racials, stance riders"),
-      channeled = field("bool", false, "held for its duration: Mind Control, Eagle Eye")
+      channeled = field("bool", false, "held for its duration: Mind Control, Eagle Eye"),
+      skillLines = field("intlist", false, "SkillLine ids the spell sits on (SkillLineAbility), ascending")
+    }
+  },
+  skillLines = {
+    optional = true,
+    key = "id",
+    fields = {
+      id = field("int", true, "SkillLine id"),
+      name = field("string", true, "DisplayName_lang: Arms, Mounts, Pet - Wolf, Tailoring, ..."),
+      category = field("int", true, "CategoryID: 6 weapon, 7 class, 8 armor, 9 secondary, 10 language, 11 profession, 12 generic"),
+      parent = field("int", false, "ParentSkillLineID: the line this tier belongs to; nil for a top line")
     }
   },
   spellEffects = {

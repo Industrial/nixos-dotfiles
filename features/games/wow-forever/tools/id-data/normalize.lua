@@ -128,7 +128,7 @@ do
 end
 
 -- Everything else, unchanged (optional tables only if this build has them).
-for _, name in ipairs({ "Item", "ItemSparse", "SkillLineAbility", "SpellLevels", "SpellReagents", "SpellMisc",
+for _, name in ipairs({ "Item", "ItemSparse", "SkillLine", "SkillLineAbility", "SpellLevels", "SpellReagents", "SpellMisc",
                         "SpellDuration", "SpellItemEnchantment", "ChrSpecialization", "TraitTree", "TraitTreeLoadout", "TraitSubTree",
                         "TraitNode", "TraitNodeEntry", "TraitNodeXTraitNodeEntry", "TraitDefinition" }) do
   local rows, header = read(name, true)

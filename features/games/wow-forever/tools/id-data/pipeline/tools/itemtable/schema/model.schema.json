@@ -90,6 +90,31 @@
     "schemaVersion": {
       "type": "integer"
     },
+    "skillLines": {
+      "items": {
+        "properties": {
+          "category": {
+            "description": "CategoryID: 6 weapon, 7 class, 8 armor, 9 secondary, 10 language, 11 profession, 12 generic",
+            "type": "integer"
+          },
+          "id": {
+            "description": "SkillLine id",
+            "type": "integer"
+          },
+          "name": {
+            "description": "DisplayName_lang: Arms, Mounts, Pet - Wolf, Tailoring, ...",
+            "type": "string"
+          },
+          "parent": {
+            "description": "ParentSkillLineID: the line this tier belongs to; nil for a top line",
+            "type": "integer"
+          }
+        },
+        "required": ["category", "id", "name"],
+        "type": "object"
+      },
+      "type": "array"
+    },
     "source": {
       "type": "string"
     },
@@ -276,6 +301,13 @@
           "passive": {
             "description": "always on: talent ranks, racials, stance riders",
             "type": "boolean"
+          },
+          "skillLines": {
+            "description": "SkillLine ids the spell sits on (SkillLineAbility), ascending",
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
           }
         },
         "required": ["id", "name"],
@@ -358,6 +390,7 @@
     "itemEffects",
     "items",
     "schemaVersion",
+    "skillLines",
     "source",
     "specs",
     "spellClass",

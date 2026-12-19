@@ -14,8 +14,9 @@ out="$2"
 mkdir -p "$out"
 
 # What tools/dbc/tables.conf declares, plus the two link tables Forever's
-# modern client uses instead of the old columns (see normalize.lua).
-TABLES=(Item ItemSparse ItemEffect ItemXItemEffect Spell SpellName SpellItemEnchantment SkillLineAbility SpellLevels
+# modern client uses instead of the old columns (see normalize.lua), and
+# SkillLine, which names the SkillLineAbility lines for idLibSpellTable.
+TABLES=(Item ItemSparse ItemEffect ItemXItemEffect Spell SpellName SpellItemEnchantment SkillLine SkillLineAbility SpellLevels
     SpellReagents SpellEffect SpellMisc SpellDuration ChrSpecialization TraitTree TraitTreeLoadout
 TraitSubTree TraitNode TraitNodeEntry TraitNodeXTraitNodeEntry TraitDefinition)
 

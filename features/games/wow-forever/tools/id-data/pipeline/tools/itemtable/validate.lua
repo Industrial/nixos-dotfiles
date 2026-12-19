@@ -14,6 +14,17 @@ local checkers = {
   end,
   bool = function(v)
     return type(v) == "boolean"
+  end,
+  intlist = function(v)
+    if type(v) ~= "table" then
+      return false
+    end
+    for i, x in pairs(v) do
+      if not (isInt(i) and i >= 1 and i <= #v and isInt(x)) then
+        return false
+      end
+    end
+    return true
   end
 }
 local checkFields
@@ -337,10 +348,20 @@ M.toJsonSchema = function()
     local itemProps, itemRequired = { }, { }
     for fname, fspec in pairs(record.fields) do
       local t = fspec.kind
-      itemProps[fname] = {
-        type = t == "int" and "integer" or (t == "bool" and "boolean" or t),
-        description = fspec.note
-      }
+      if t == "intlist" then
+        itemProps[fname] = {
+          type = "array",
+          items = {
+            type = "integer"
+          },
+          description = fspec.note
+        }
+      else
+        itemProps[fname] = {
+          type = t == "int" and "integer" or (t == "bool" and "boolean" or t),
+          description = fspec.note
+        }
+      end
       if fspec.required then
         itemRequired[#itemRequired + 1] = fname
       end
