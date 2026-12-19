@@ -27,7 +27,7 @@ describe("idOPieRings.toc", function()
     local env = T.load()
     local globals = {}
     for k in pairs(env) do
-      if k ~= "ns" and k ~= "printed" and k ~= "_G" and k ~= "print" and k ~= "OPie" then globals[#globals + 1] = k end
+      if k ~= "ns" and k ~= "printed" and k ~= "_G" and k ~= "print" and k ~= "OPie" and k ~= "world" then globals[#globals + 1] = k end
     end
     assert.same({ "idOR" }, globals)
   end)
@@ -142,6 +142,18 @@ describe("idOR.Ring", function()
     assert.has_error(function() idOR.slice.ring("Bad Key", "A") end)
     assert.has_error(function() idOR.slice.mount(-1, "A") end)
     assert.has_error(function() idOR.slice.custom("x", nil, "A") end)
+    assert.has_error(function() idOR.slice.bag("Food", 1, "A") end)
+    assert.has_error(function() idOR.slice.bag("food", 0, "A") end)
+    assert.has_error(function() idOR.slice.bag("food", "12", "A") end)
+  end)
+
+  it("builds idor.bag slices with category, cap and opts", function()
+    local s = registry().idOR.slice.bag("water", 12, "Items", { embed = true })
+    assert.equal("idor.bag", s[1])
+    assert.equal("water", s[2])
+    assert.equal(12, s[3])
+    assert.is_true(s.embed)
+    assert.equal("Items", s._u)
   end)
 
   it("reports the error at the caller's line (error level 2)", function()
@@ -212,12 +224,14 @@ end)
 
 describe("idOR.ActionBook", function()
   it("asks OPie for ActionBook 2.14", function()
-    local env = T.load()
+    local env = registry()
     local ab = env.idOR.ActionBook()
     assert.equal(env.OPie.ab, ab)
     assert.same({ { 2, 14 } }, env.OPie.ActionBook.compatibleCalls)
-    ab:RegisterActionType("idor.x", 1)
-    assert.same({ { "RegisterActionType", "idor.x", 1 } }, ab.calls)
+    local create, describe = function() end, function() end
+    ab:RegisterActionType("idor.x", create, describe, 1)
+    assert.same({ { "RegisterActionType", "idor.x", create, describe, 1 } }, ab.calls)
+    assert.has_error(function() ab:RegisterActionType("idor.y", 1) end)
   end)
 
   it("is nil without OPie", function()
