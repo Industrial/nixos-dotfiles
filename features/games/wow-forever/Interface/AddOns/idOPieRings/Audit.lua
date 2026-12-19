@@ -120,8 +120,9 @@ function idOR.Audit()
     tostring(who.faction or "?"), #apis > 0 and table.concat(apis, "/") or "none (skipped)"))
   if not registeredInOPie then say("OPie:GetRingInfo is missing; nested-ring check skipped") end
 
-  local total, rings = 0, 0
-  for _, r in ipairs(idOR.Rings()) do
+  local total, rings, all, byName = 0, 0, idOR.Rings(), {}
+  for _, r in ipairs(all) do byName[idOR.RingName(r.key)] = r end
+  for _, r in ipairs(all) do
     if relevant(r, who) then
       rings = rings + 1
       local unknown, missing, others = {}, {}, 0
@@ -133,7 +134,10 @@ function idOR.Audit()
             unknown[#unknown + 1] = s[2]
           end
         elseif s[1] == "ring" and registeredInOPie and not registeredInOPie(s[2]) then
-          missing[#missing + 1] = s[2]
+          -- A nested ring limited to another class (Class embeds all nine; Travel nests
+          -- MageTeleports) is expected to be absent; only a relevant one is a finding.
+          local target = byName[s[2]]
+          if not target or relevant(target, who) then missing[#missing + 1] = s[2] end
         end
       end
       total = total + #unknown
