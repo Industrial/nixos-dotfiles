@@ -61,6 +61,12 @@ Nested rings need no binding; open them from their parent's slice.
 - **Missing items hide.** Item slices (Hearthstone) show only while the item is in your bags.
 - **Consumables follow the bags.** Each consumable slice is an embedded collection (action type
   `idor.bag`) rebuilt from your bags; an empty category shows nothing.
+- **Every slice is labelled.** `Labels.lua` wraps OPie's `ActionBook:GetSlotInfo` so a slice with
+  no label of its own shows its action's name (spell, item, mount, toy, panel) on the icon, in
+  every OPie ring, not only ours. Nested-ring slices carry the target ring's name as `label`. A
+  slice's own `label` (opts, or OPie's "Override label") wins. OPie's "Show slice labels" option
+  (on by default) still switches them off, globally or per ring. OPie cuts long names to the
+  icon's width.
 
 ### Consumables ordering
 
