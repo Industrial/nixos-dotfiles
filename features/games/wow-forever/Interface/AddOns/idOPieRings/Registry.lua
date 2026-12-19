@@ -133,6 +133,17 @@ function idOR.slice.custom(actionType, arg, mnemonic, opts)
   return makeSlice(3, actionType, arg, mnemonic, opts)
 end
 
+-- {"idor.bag", category, cap}: a collection of the best `cap` bag items of a category (bag/).
+function idOR.slice.bag(category, cap, mnemonic, opts)
+  if type(category) ~= "string" or not category:match("^[a-z]+$") then
+    fail(2, "bag slice %s: category must be lowercase ASCII letters", tostring(mnemonic))
+  end
+  if not isPositiveInt(cap) then fail(2, "bag slice %s: cap must be a positive integer", tostring(mnemonic)) end
+  local s = makeSlice(3, "idor.bag", category, mnemonic, opts)
+  s[3] = cap
+  return s
+end
+
 -- Collect -----------------------------------------------------------------------------------------
 
 local function where(level)
