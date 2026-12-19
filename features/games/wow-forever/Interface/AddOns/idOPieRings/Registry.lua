@@ -259,3 +259,23 @@ function idOR.ActionBook()
   local AB = type(OPie) == "table" and OPie.ActionBook
   return type(AB) == "table" and type(AB.compatible) == "function" and AB:compatible(2, 14) or nil
 end
+
+-- A read-only view of the collected rings, in definition order (after RegisterAll it includes the
+-- extensions): { { key=, name=, limit=, internal=, slices = { {actionType, arg, ..., _u=}, ... } }, ... }.
+-- Everything is a copy, so nothing a caller does reaches the registry or OPie. Used by /idor audit.
+function idOR.Rings()
+  local out = {}
+  for i, r in ipairs(rings) do
+    local slices = {}
+    for j, s in ipairs(r.slices) do
+      local c = {}
+      for k, v in pairs(s) do c[k] = v end
+      slices[j] = c
+    end
+    out[i] = {
+      key = r.key, name = r.fields.name, limit = r.fields.limit, internal = r.fields.internal == true,
+      slices = slices,
+    }
+  end
+  return out
+end
