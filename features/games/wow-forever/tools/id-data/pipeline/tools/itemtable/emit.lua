@@ -12,6 +12,7 @@ quote = function(s)
 end
 local LIBRARY_FOR = {
   Spell = "idLibSpellTable-1.0",
+  SpellCatalog = "idLibSpellTable-1.0",
   Talent = "idLibTalentTable-1.0"
 }
 local DEFAULT_LIBRARY = "idLibItemTable-1.0"

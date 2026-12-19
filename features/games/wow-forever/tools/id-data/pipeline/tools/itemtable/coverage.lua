@@ -112,6 +112,74 @@ M.check = function(coverage, baseline)
   end
   return #problems == 0, problems
 end
+-- COMPLETENESS of a catalog domain (rules.all names its everything-set,
+-- Spell.All): every entity is in the all-set; every member with a non-zero
+-- value is in at least one other set; a zero-value member (junk) is in none.
+M.completeness = function(result, doc, rules)
+  local allName = rules.all
+  local all = result.sets[allName] or { }
+  local inOther = { }
+  for name, members in pairs(result.sets) do
+    if name ~= allName then
+      for id in pairs(members) do
+        inOther[id] = (inOther[id] or 0) + 1
+      end
+    end
+  end
+  local classifyLib = dofile("tools/itemtable/classify.lua")
+  local identify = classifyLib.identifierOf(rules)
+  local report = {
+    set = allName,
+    entities = 0,
+    all = 0,
+    junk = 0,
+    covered = 0,
+    uncovered = { },
+    missing = { },
+    junkInSets = { }
+  }
+  for _, entity in ipairs(classifyLib.entitiesOf(doc, rules)) do
+    report.entities = report.entities + 1
+    if all[identify(entity)] == nil then
+      report.missing[#report.missing + 1] = identify(entity)
+    end
+  end
+  for id, value in pairs(all) do
+    report.all = report.all + 1
+    if value == 0 then
+      report.junk = report.junk + 1
+      if inOther[id] then
+        report.junkInSets[#report.junkInSets + 1] = id
+      end
+    elseif inOther[id] then
+      report.covered = report.covered + 1
+    else
+      report.uncovered[#report.uncovered + 1] = id
+    end
+  end
+  table.sort(report.uncovered)
+  table.sort(report.missing)
+  table.sort(report.junkInSets)
+  return report
+end
+M.checkCompleteness = function(domain, report)
+  local problems = { }
+  local function list(label, ids)
+    if #ids == 0 then
+      return
+    end
+    local shown = { }
+    for i = 1, math.min(10, #ids) do
+      shown[i] = tostring(ids[i])
+    end
+    local more = #ids > 10 and (" (+%d more)"):format(#ids - 10) or ""
+    problems[#problems + 1] = ("%s: %d %s: %s%s"):format(domain, #ids, label, table.concat(shown, ", "), more)
+  end
+  list(("not in %s"):format(report.set), report.missing)
+  list(("in %s and no other set"):format(report.set), report.uncovered)
+  list("junk in a set besides " .. tostring(report.set), report.junkInSets)
+  return #problems == 0, problems
+end
 M.toMetrics = function(coverage, build)
   local domains = { }
   for domain, report in pairs(coverage) do

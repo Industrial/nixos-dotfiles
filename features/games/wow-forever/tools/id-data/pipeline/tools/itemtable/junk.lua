@@ -43,6 +43,40 @@ M.nameMatch = function(name)
   return nil
 end
 
+-- SPELLS go by the same name rule plus the markers only spell names carry:
+-- "Word of Recall (OLD)", "Visual Effect (DNT)", "Fear (NYI)",
+-- "New Magic Missile (Test)", "Wyatt Test". "(DND)" (do not display) is NOT junk: Evade
+-- and the weapon-specialisation riders are real, hidden spells.
+M.SPELL_NAME_PATTERNS = {
+  "%(OLD%)",
+  "%(Old%)",
+  "%(DNT%)",
+  "%(NYI%)",
+  "%(Test%)",
+  "%f[%w]Test%f[%W]"
+}
+
+M.SPELL_REASON = "junk: retired, test or placeholder spell"
+
+-- The pattern a spell name matches (item rule first), or nil.
+M.spellNameMatch = function(name)
+  local hit = M.nameMatch(name)
+  if hit or type(name) ~= "string" then
+    return hit
+  end
+  for _, pattern in ipairs(M.SPELL_NAME_PATTERNS) do
+    if name:find(pattern) then
+      return pattern
+    end
+  end
+  return nil
+end
+
+-- true when a spell is junk: it stays in Spell.All (value 0) and nowhere else.
+M.isJunkSpell = function(spell)
+  return spell ~= nil and M.spellNameMatch(spell.name) ~= nil
+end
+
 -- true when no set should ever hold the item.
 M.isJunk = function(item)
   if item == nil then
