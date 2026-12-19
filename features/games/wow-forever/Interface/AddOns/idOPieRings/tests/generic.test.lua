@@ -111,11 +111,11 @@ describe("generic rings", function()
     end
   end)
 
-  it("nests MageTeleports, an internal ring limited to MAGE, as a jump slice", function()
+  it("nests MageTeleports, an internal ring limited to MAGE, as a little sub-ring", function()
     local nested = rings.idORMageTeleports
     assert.equal("MAGE", nested.limit)
     assert.is_true(nested.internal)
-    assert.equal("jump", rings.idORTravel[5].rotationMode)
+    assert.is_nil(rings.idORTravel[5].rotationMode)
   end)
 
   describe("OPie visibility model", function()

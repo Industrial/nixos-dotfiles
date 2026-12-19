@@ -96,7 +96,9 @@ describe("class rings b (Shaman, Mage, Warlock, Druid)", function()
       assert.truthy(d, name .. " is not registered")
       assert.equal(want[1], d.name)
       assert.equal(want[2], d.limit)
-      if want[3] then assert.is_true(d.internal) else assert.is_nil(d.internal) end
+      -- every class ring is internal: the Class ring is the one the user binds (2026-12-19);
+      -- want[3] still marks family rings, for the slice caps.
+      assert.is_true(d.internal)
       local got = {}
       for i, s in ipairs(d) do got[i] = sliceString(s) end
       assert.same(want[4], got)
@@ -114,13 +116,13 @@ describe("class rings b (Shaman, Mage, Warlock, Druid)", function()
     assert.equal(want, n)
   end)
 
-  it("puts family ring slices first, nested as jump slices to internal rings", function()
+  it("puts family ring slices first, nested as little sub-rings (no rotationMode) of internal rings", function()
     for name in pairs(SPEC) do
       local d, seenSpell = rings[name], false
       for i, s in ipairs(d) do
         if s[1] == "ring" then
           assert.is_false(seenSpell, name .. " slice " .. i .. " is a family after a spell")
-          assert.equal("jump", s.rotationMode)
+          assert.is_nil(s.rotationMode)
           assert.is_true(rings[s[2]].internal, s[2])
         else
           assert.equal("spell", s[1])

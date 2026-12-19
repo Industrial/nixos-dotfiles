@@ -1,10 +1,10 @@
--- Paladin: utility and cooldowns, with auras and blessings as jump family rings (lowest-rank spell
+-- Paladin: utility and cooldowns, with auras and blessings as little sub-rings (lowest-rank spell
 -- IDs; OPie casts the highest known rank and hides unknown spells). Mnemonics are permanent slice
 -- tokens (D1). Salvation, Light, Sanctuary and Sanctity Aura are absent from this build.
 local spell, ring = idOR.slice.spell, idOR.slice.ring
 
 idOR.Ring({
-  key = "Paladin", name = "Paladin", limit = "PALADIN",
+  key = "Paladin", name = "Paladin", limit = "PALADIN", internal = true, v = 2,
   slices = {
     ring("PaladinAuras", "Auras"),
     ring("PaladinBlessings", "Blessings"),

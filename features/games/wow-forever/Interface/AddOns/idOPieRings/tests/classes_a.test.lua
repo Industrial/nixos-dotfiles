@@ -82,7 +82,9 @@ describe("class rings A", function()
         assert.truthy(d, "idOR" .. ringKey .. " is not registered")
         assert.equal(name, d.name)
         assert.equal(limit, d.limit)
-        assert.equal(internal, d.internal)
+        -- every class ring is internal: the Class ring is the one the user binds (2026-12-19);
+        -- the spec column still marks family rings, for the slice caps below.
+        assert.is_true(d.internal)
         assert.is_nil(d.show)
         assert.is_nil(d.hotkey)
       end)
@@ -98,13 +100,13 @@ describe("class rings A", function()
         assert.truthy(#desc(ringKey) <= (internal and FAMILY_MAX or MAIN_MAX))
       end)
 
-      it("puts family rings first, as jump slices to internal rings", function()
+      it("puts family rings first, as little sub-rings (no rotationMode) of internal rings", function()
         local d, seenSpell = desc(ringKey), false
         for i, s in ipairs(d) do
           assert.is_nil(s.show, ringKey .. "[" .. i .. "] has show=")
           if s[1] == "ring" then
             assert.is_false(seenSpell, ringKey .. "[" .. i .. "]: family ring after a spell")
-            assert.equal("jump", s.rotationMode)
+            assert.is_nil(s.rotationMode)
             assert.is_true(rings[s[2]].internal)
           else
             seenSpell = true

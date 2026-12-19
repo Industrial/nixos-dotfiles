@@ -26,7 +26,7 @@ for _, s in ipairs(spells({
   { 5225, "TrackHumanoids" },
   { 22812, "Barkskin" },
 })) do main[#main + 1] = s end
-idOR.Ring({ key = "Druid", name = "Druid", limit = LIMIT, slices = main })
+idOR.Ring({ key = "Druid", name = "Druid", limit = LIMIT, internal = true, v = 2, slices = main })
 
 idOR.Ring({
   key = "DruidShapeshiftForms", name = "ShapeshiftForms", limit = LIMIT, internal = true,

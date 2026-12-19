@@ -25,7 +25,7 @@ for _, s in ipairs(spells({
   { 408510, "WaterShield" },
   { 408514, "EarthShield" },
 })) do main[#main + 1] = s end
-idOR.Ring({ key = "Shaman", name = "Shaman", limit = LIMIT, slices = main })
+idOR.Ring({ key = "Shaman", name = "Shaman", limit = LIMIT, internal = true, v = 2, slices = main })
 
 local totems = {
   ring("ShamanEarth", "Earth"), ring("ShamanFire", "Fire"),
@@ -35,7 +35,7 @@ for _, s in ipairs(spells({
   { 66842, "CallElements" },
   { 36936, "TotemicRecall" },
 })) do totems[#totems + 1] = s end
-idOR.Ring({ key = "ShamanTotems", name = "Totems", limit = LIMIT, internal = true, slices = totems })
+idOR.Ring({ key = "ShamanTotems", name = "Totems", limit = LIMIT, internal = true, v = 2, slices = totems })
 
 -- Totem elements are game knowledge: the DBC has no element field.
 idOR.Ring({

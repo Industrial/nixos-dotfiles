@@ -24,7 +24,7 @@ for _, s in ipairs(spells({
   { 1098, "Subjugate" },
   { 403789, "Metamorphosis" },
 })) do main[#main + 1] = s end
-idOR.Ring({ key = "Warlock", name = "Warlock", limit = LIMIT, slices = main })
+idOR.Ring({ key = "Warlock", name = "Warlock", limit = LIMIT, internal = true, v = 2, slices = main })
 
 idOR.Ring({
   key = "WarlockDemons", name = "Demons", limit = LIMIT, internal = true,

@@ -14,7 +14,7 @@
 local spell, item, ring = idOR.slice.spell, idOR.slice.item, idOR.slice.ring
 
 idOR.Ring({
-  key = "Travel", name = "Travel",
+  key = "Travel", name = "Travel", v = 2,
   slices = {
     item(6948, "Hearthstone"),
     spell(556, "AstralRecall"),

@@ -1,9 +1,9 @@
--- Warrior: shouts and cooldowns, with the stances as a jump family ring (lowest-rank spell IDs; OPie
+-- Warrior: shouts and cooldowns, with the stances as a little sub-ring (lowest-rank spell IDs; OPie
 -- casts the highest known rank and hides unknown spells). Mnemonics are permanent slice tokens (D1).
 local spell, ring = idOR.slice.spell, idOR.slice.ring
 
 idOR.Ring({
-  key = "Warrior", name = "Warrior", limit = "WARRIOR",
+  key = "Warrior", name = "Warrior", limit = "WARRIOR", internal = true, v = 2,
   slices = {
     ring("WarriorStances", "Stances"),
     spell(5242, "BattleShout"),
