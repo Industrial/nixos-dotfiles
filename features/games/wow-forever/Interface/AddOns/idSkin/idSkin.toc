@@ -1,0 +1,11 @@
+## Interface: 16001
+## Title: idSkin
+## Notes: The Obsidian look (idLibTheme) on Blizzard's own panels, restyled in place. /idskin explains.
+## Dependencies: idLibTheme
+## SavedVariables: idSkinDB
+
+Engine.lua
+Pipeline.lua
+Commands.lua
+# panels\*.lua go here, one line each, before Start.lua.
+Start.lua
