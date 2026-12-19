@@ -1,0 +1,16 @@
+## Interface: 16001
+## Title: idLibTheme
+## Notes: The Obsidian look as a library: theme tokens, surfaces, fonts and flat widget helpers (LibStub: idLibTheme-1.0).
+## X-Category: Library
+## X-License: LGPL v2.1 (code); SIL OFL 1.1 (Fonts/, see the LICENSE files there)
+
+LibStub.lua
+Theme.lua
+themes\Obsidian.lua
+CombatSafe.lua
+widgets\Button.lua
+widgets\Checkbox.lua
+widgets\EditBox.lua
+widgets\Close.lua
+widgets\Tab.lua
+widgets\ScrollBar.lua
