@@ -708,6 +708,14 @@ M.toModel = function(tables, opts)
     if name:match("^Weighted") then return "WEIGHT" end
     if name:match("Wizard Oil$") then return "WIZARD_OIL" end
     if name:match("Mana Oil$") then return "MANA_OIL" end
+    -- Shadow Oil, Frost Oil: a proc on the weapon, still an oil.
+    if name:match("Oil$") then return "OIL" end
+    -- "Fishing Lure +25": the rod's enchant, strength in the name.
+    if name:match("^Fishing Lure") then return "LURE" end
+    -- Instant, Deadly, Sebacious, Occult Poison: a rogue's weapon poison,
+    -- whether the client files it under Effect 54 or 360.
+    -- Never a rune that merely mentions one ("Poisoned Blade").
+    if name:match("Poison$") or name:match("Poison [IVX]+$") then return "POISON" end
     return "OTHER"
   end
   -- One effect row, named and with its stat resolved.
@@ -729,6 +737,15 @@ M.toModel = function(tables, opts)
       -- The effect's own base points are the enchant's DURATION here; its
       -- strength is the enchantment's first effect value.
       amount = num(enchants[misc].EffectPointsMin_0) or amount
+      -- A lure's skill bonus is the enchantment's name ("Fishing Lure +75");
+      -- only the newest ones carry it as points too.
+      if kind == "LURE" and (amount or 0) == 0 then
+        amount = num((enchants[misc].Name_lang or ""):match("%+(%d+)")) or amount
+      end
+    elseif aura == "ENCHANT_ITEM_TEMPORARY_2" and misc and enchants[misc] then
+      -- Effect 360's enchant is named the same way ("Instant Poison",
+      -- "Lesser Flame"); its strength stays the effect's own.
+      kind = enchantKind(enchants[misc].Name_lang)
     end
     return {
       spellId = spellId,

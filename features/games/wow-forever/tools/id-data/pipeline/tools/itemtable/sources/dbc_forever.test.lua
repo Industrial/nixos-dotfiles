@@ -85,16 +85,38 @@ describe("itemtable dbc source on Forever's vocabulary", function()
     assert.are.equal(2, se.amount)
   end)
 
-  it("tells the four weapon-buff kinds apart", function()
+  it("tells the weapon-buff kinds apart", function()
     local kinds = {}
-    for id, name in pairs({ [19] = "Weighted +2", [2623] = "Minor Wizard Oil", [2624] = "Minor Mana Oil", [25] = "Shadow Oil" }) do
+    for id, name in pairs({ [19] = "Weighted +2", [2623] = "Minor Wizard Oil", [2624] = "Minor Mana Oil", [25] = "Shadow Oil",
+                            [263] = "Fishing Lure +25", [323] = "Instant Poison", [603] = "Crippling Poison II",
+                            [7018] = "Poisoned Blade", [6715] = "Mutilate" }) do
       local doc = model({ row(100, 0, 54, 0, 1800, id) }, {
         spellItemEnchantment = { { ID = tostring(id), Name_lang = name, EffectPointsMin_0 = "1" } },
       })
       kinds[name] = effectsOf(doc, 100)[1].enchantKind
     end
     assert.are.same({ ["Weighted +2"] = "WEIGHT", ["Minor Wizard Oil"] = "WIZARD_OIL",
-                      ["Minor Mana Oil"] = "MANA_OIL", ["Shadow Oil"] = "OTHER" }, kinds)
+                      ["Minor Mana Oil"] = "MANA_OIL", ["Shadow Oil"] = "OIL",
+                      ["Fishing Lure +25"] = "LURE", ["Instant Poison"] = "POISON",
+                      ["Crippling Poison II"] = "POISON", ["Poisoned Blade"] = "OTHER",
+                      ["Mutilate"] = "OTHER" }, kinds)
+  end)
+
+  it("reads a lure's skill bonus from its enchant's name when it has no points", function()
+    local doc = model({ row(100, 0, 54, 0, 600, 263) }, {
+      spellItemEnchantment = { { ID = "263", Name_lang = "Fishing Lure +25", EffectPointsMin_0 = "0" } },
+    })
+    assert.are.equal(25, effectsOf(doc, 100)[1].amount)
+  end)
+
+  it("names an Effect 360 enchant's kind too, keeping its own strength", function()
+    local doc = model({ row(100, 0, 360, 0, 1800, 323) }, {
+      spellItemEnchantment = { { ID = "323", Name_lang = "Instant Poison", EffectPointsMin_0 = "20" } },
+    })
+    local se = effectsOf(doc, 100)[1]
+    assert.are.equal("ENCHANT_ITEM_TEMPORARY_2", se.auraType)
+    assert.are.equal("POISON", se.enchantKind)
+    assert.are.equal(1800, se.amount)
   end)
 
   it("reads the conjured flag (Flags_0 bit 2) that healthstones and conjured water carry", function()
