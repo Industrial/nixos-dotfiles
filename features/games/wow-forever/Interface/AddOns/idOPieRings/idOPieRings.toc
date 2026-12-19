@@ -8,6 +8,7 @@ bag\Categories.lua
 bag\Collection.lua
 rings\MicroMenu.lua
 rings\Consumables.lua
+rings\classes\DRUID.lua
 rings\classes\HUNTER.lua
 rings\classes\PALADIN.lua
 rings\classes\PRIEST.lua
