@@ -15,6 +15,7 @@ features/games/wow-forever/
 └── Interface/
     └── AddOns/          # Individual addon directories
         ├── idAutomation       # git submodule (Industrial/idAutomation)
+        ├── idOPieRings        # OPie default rings: class, consumables, menus (see its README.md)
         └── idAutomation_Bench # symlink -> idAutomation/bench/idAutomation_Bench
 ```
 
