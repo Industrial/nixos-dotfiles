@@ -7,7 +7,15 @@
     "itemEffects": {
       "items": {
         "properties": {
+          "categoryCooldown": {
+            "description": "ms the shared group stays on cooldown",
+            "type": "integer"
+          },
           "charges": {
+            "type": "integer"
+          },
+          "cooldownCategory": {
+            "description": "shared cooldown group (SpellCategoryID); 0/nil = none",
             "type": "integer"
           },
           "itemId": {
@@ -37,6 +45,14 @@
             "description": "item class, e.g. Consumable",
             "type": "string"
           },
+          "conjured": {
+            "description": "client flag: created by a spell, vanishes on logout",
+            "type": "boolean"
+          },
+          "deprecated": {
+            "description": "client flag 0x10 (ItemSparse Flags_0): no longer in the game",
+            "type": "boolean"
+          },
           "id": {
             "description": "item id",
             "type": "integer"
@@ -51,11 +67,19 @@
             "description": "0=poor .. 5=legendary",
             "type": "integer"
           },
+          "requiredLevel": {
+            "description": "level needed to use it; 0 = none",
+            "type": "integer"
+          },
           "stackable": {
             "type": "integer"
           },
           "subclass": {
             "type": "string"
+          },
+          "useSpellCategory": {
+            "description": "spell category of the on-use effect (ItemEffect.SpellCategoryID); nil = none",
+            "type": "integer"
           }
         },
         "required": ["class", "id", "name"],
@@ -69,6 +93,54 @@
     "source": {
       "type": "string"
     },
+    "specs": {
+      "items": {
+        "properties": {
+          "classFile": {
+            "description": "PALADIN, MAGE, ... (token, not localized)",
+            "type": "string"
+          },
+          "name": {
+            "description": "Holy, Protection, Retribution, ...",
+            "type": "string"
+          },
+          "primaryStat": {
+            "description": "STRENGTH | AGILITY | INTELLECT",
+            "type": "string"
+          },
+          "role": {
+            "description": "TANK | HEALER | DAMAGER",
+            "type": "string"
+          },
+          "specId": {
+            "type": "integer"
+          }
+        },
+        "required": ["classFile", "name", "specId"],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "spellClass": {
+      "items": {
+        "properties": {
+          "classFile": {
+            "description": "PALADIN, MAGE, ... (token, not localized)",
+            "type": "string"
+          },
+          "specId": {
+            "description": "nil = all specs of that class",
+            "type": "integer"
+          },
+          "spellId": {
+            "type": "integer"
+          }
+        },
+        "required": ["classFile", "spellId"],
+        "type": "object"
+      },
+      "type": "array"
+    },
     "spellEffects": {
       "items": {
         "properties": {
@@ -77,6 +149,18 @@
           },
           "auraType": {
             "description": "e.g. APPLY_AURA",
+            "type": "string"
+          },
+          "createdItem": {
+            "description": "CREATE_ITEM: the item it makes",
+            "type": "integer"
+          },
+          "effect": {
+            "description": "the effect itself, e.g. APPLY_AURA, APPLY_AREA_AURA_PARTY, CREATE_ITEM",
+            "type": "string"
+          },
+          "enchantKind": {
+            "description": "ENCHANT_HELD_ITEM only: SHARPEN, WEIGHT, WIZARD_OIL, MANA_OIL, OTHER",
             "type": "string"
           },
           "index": {
@@ -92,6 +176,10 @@
           "statType": {
             "description": "e.g. AGILITY, STAMINA",
             "type": "string"
+          },
+          "target": {
+            "description": "SELF, FRIEND, GROUP, ENEMY (or the raw client number)",
+            "type": "string"
           }
         },
         "required": ["index", "spellId"],
@@ -99,11 +187,84 @@
       },
       "type": "array"
     },
+    "spellLevels": {
+      "items": {
+        "properties": {
+          "learnLevel": {
+            "type": "integer"
+          },
+          "spellId": {
+            "type": "integer"
+          }
+        },
+        "required": ["learnLevel", "spellId"],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "spellPeriodic": {
+      "items": {
+        "properties": {
+          "apCoefficient": {
+            "description": "attack power contribution per tick",
+            "type": "number"
+          },
+          "baseAmount": {
+            "description": "damage per tick before any scaling",
+            "type": "number"
+          },
+          "coefficient": {
+            "description": "spell power contribution per tick",
+            "type": "number"
+          },
+          "index": {
+            "description": "effect slot the periodic aura sits in, 1-based",
+            "type": "integer"
+          },
+          "period": {
+            "description": "milliseconds between ticks",
+            "type": "integer"
+          },
+          "school": {
+            "description": "SHADOW, FIRE, NATURE, PHYSICAL, ... (token, not localized)",
+            "type": "string"
+          },
+          "spellId": {
+            "type": "integer"
+          }
+        },
+        "required": ["baseAmount", "period", "spellId"],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "spellReagents": {
+      "items": {
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "itemId": {
+            "type": "integer"
+          },
+          "spellId": {
+            "type": "integer"
+          }
+        },
+        "required": ["itemId", "spellId"],
+        "type": "object"
+      },
+      "type": "array"
+    },
     "spells": {
       "items": {
         "properties": {
+          "channeled": {
+            "description": "held for its duration: Mind Control, Eagle Eye",
+            "type": "boolean"
+          },
           "duration": {
-            "description": "milliseconds; 0 or absent = instant/permanent",
+            "description": "milliseconds; 0 or absent = instant/permanent, -1 = until cancelled",
             "type": "number"
           },
           "id": {
@@ -111,9 +272,82 @@
           },
           "name": {
             "type": "string"
+          },
+          "passive": {
+            "description": "always on: talent ranks, racials, stance riders",
+            "type": "boolean"
           }
         },
         "required": ["id", "name"],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "talentEntries": {
+      "items": {
+        "properties": {
+          "definitionId": {
+            "type": "integer"
+          },
+          "entryId": {
+            "type": "integer"
+          },
+          "nodeId": {
+            "type": "integer"
+          },
+          "spellId": {
+            "description": "nil when an entry grants no castable spell",
+            "type": "integer"
+          }
+        },
+        "required": ["entryId", "nodeId"],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "talentNodes": {
+      "items": {
+        "properties": {
+          "maxRanks": {
+            "description": "1 for most; higher for a ranked node",
+            "type": "integer"
+          },
+          "nodeId": {
+            "type": "integer"
+          },
+          "treeId": {
+            "type": "integer"
+          },
+          "type": {
+            "description": "single | choice | tiered",
+            "type": "string"
+          }
+        },
+        "required": ["nodeId", "treeId"],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "talentTrees": {
+      "items": {
+        "properties": {
+          "classFile": {
+            "description": "set on a class tree, where specId is nil",
+            "type": "string"
+          },
+          "kind": {
+            "description": "class | spec | hero",
+            "type": "string"
+          },
+          "specId": {
+            "description": "nil for a CLASS tree, shared by every spec",
+            "type": "integer"
+          },
+          "treeId": {
+            "type": "integer"
+          }
+        },
+        "required": ["kind", "treeId"],
         "type": "object"
       },
       "type": "array"
@@ -125,8 +359,16 @@
     "items",
     "schemaVersion",
     "source",
+    "specs",
+    "spellClass",
     "spellEffects",
-    "spells"
+    "spellLevels",
+    "spellPeriodic",
+    "spellReagents",
+    "spells",
+    "talentEntries",
+    "talentNodes",
+    "talentTrees"
   ],
   "title": "idAutomation item-table normalized model",
   "type": "object"

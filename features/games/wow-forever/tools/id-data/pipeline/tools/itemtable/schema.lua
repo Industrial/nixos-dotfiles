@@ -1,6 +1,6 @@
 local M = { }
 M.SCHEMA_VERSION = 1
-M.SCHEMA_MINOR = 4
+M.SCHEMA_MINOR = 5
 local field
 field = function(kind, required, note)
   return {
@@ -21,6 +21,9 @@ M.records = {
       ilvl = field("int", false),
       stackable = field("int", false),
       conjured = field("bool", false, "client flag: created by a spell, vanishes on logout"),
+      deprecated = field("bool", false, "client flag 0x10 (ItemSparse Flags_0): no longer in the game"),
+      requiredLevel = field("int", false, "level needed to use it; 0 = none"),
+      useSpellCategory = field("int", false, "spell category of the on-use effect (ItemEffect.SpellCategoryID); nil = none"),
       bind = field("string", false, "none|pickup|equip|use|quest")
     }
   },
