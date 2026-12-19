@@ -302,6 +302,9 @@ local EFFECT_NAME = {
   [28] = "SUMMON",
   [30] = "ENERGIZE",
   [54] = "ENCHANT_HELD_ITEM",
+  -- Forever's poisons: a temporary weapon enchant (misc = SpellItemEnchantment
+  -- id) under the modern client's second enchant effect, not 54.
+  [360] = "ENCHANT_ITEM_TEMPORARY_2",
   [56] = "SUMMON",
   [35] = "APPLY_AREA_AURA_PARTY",
   [65] = "APPLY_AREA_AURA_RAID"
@@ -541,6 +544,9 @@ M.toModel = function(tables, opts)
         break
       end
       local classId = num(row.ClassID) or -1
+      -- Flags_0 is a 32-bit mask the export may print signed.
+      local flags0 = num(s.Flags_0) or 0
+      if flags0 < 0 then flags0 = flags0 + 2 ^ 32 end
       doc.items[#doc.items + 1] = {
         id = id,
         name = s.Display_lang,
@@ -549,7 +555,10 @@ M.toModel = function(tables, opts)
         quality = num(s.OverallQualityID),
         ilvl = num(s.ItemLevel),
         stackable = num(s.Stackable),
-        conjured = math.floor((num(s.Flags_0) or 0) / 2) % 2 == 1
+        conjured = math.floor(flags0 / 2) % 2 == 1,
+        -- ITEM_FLAG_DEPRECATED (0x10): the client's own "no longer in the game".
+        deprecated = math.floor(flags0 / 16) % 2 == 1,
+        requiredLevel = math.max(0, num(s.RequiredLevel) or 0)
       }
       _continue_0 = true
     until true
@@ -668,6 +677,20 @@ M.toModel = function(tables, opts)
     until true
     if not _continue_0 then
       break
+    end
+  end
+  -- The spell category of an item's on-use effect (ItemEffect.SpellCategoryID,
+  -- the first use effect that has one): the shared cooldown that tells a potion,
+  -- an elixir, food and drink apart. nil when the item has none.
+  do
+    local useCategory = { }
+    for _, fx in ipairs(doc.itemEffects) do
+      if fx.trigger == "use" and (fx.cooldownCategory or 0) > 0 and useCategory[fx.itemId] == nil then
+        useCategory[fx.itemId] = fx.cooldownCategory
+      end
+    end
+    for _, it in ipairs(doc.items) do
+      it.useSpellCategory = useCategory[it.id]
     end
   end
   local _list_6 = (tables.spellEffect or { })

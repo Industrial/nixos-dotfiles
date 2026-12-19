@@ -200,6 +200,14 @@ M.run = function(doc, rules)
     repeat
       local entity = inScope[_index_0]
       local key = identify(entity)
+      -- JUNK first: a rules module that names a junk predicate (junk.lua for
+      -- items) keeps deprecated and test entities out of every set, overrides
+      -- included. They count as excluded, never as unclassified.
+      if rules.junk and rules.junk(entity) then
+        result.excluded[key] = rules.junkReason or "junk"
+        _continue_0 = true
+        break
+      end
       local matched = false
       local override = (rules.overrides or { })[key]
       if override then

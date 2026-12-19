@@ -39,7 +39,7 @@ loadIntoLibs = function(chunks)
   local spellLib = dofile("../../../Interface/AddOns/idLibSpellTable/idLibSpellTable.lua")
   for _index_0 = 1, #chunks do
     local chunk = chunks[_index_0]
-    assert(load or loadstring)(chunk)()
+    assert((loadstring or load)(chunk))()
   end
   _G.LibStub = saved
   return itemLib, spellLib

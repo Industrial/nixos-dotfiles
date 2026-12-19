@@ -36,7 +36,7 @@ loadIntoLib = function(chunks)
   local lib = dofile("../../../Interface/AddOns/idLibItemTable/idLibItemTable.lua")
   for _index_0 = 1, #chunks do
     local chunk = chunks[_index_0]
-    assert(load or loadstring)(chunk)()
+    assert((loadstring or load)(chunk))()
   end
   _G.LibStub = saved
   return lib
@@ -96,7 +96,7 @@ return describe("itemtable emit", function()
       local saved = _G.LibStub
       _G.LibStub = nil
       assert.has_no.errors(function()
-        return assert(load or loadstring)(chunk)()
+        return assert((loadstring or load)(chunk))()
       end)
       _G.LibStub = saved
     end)

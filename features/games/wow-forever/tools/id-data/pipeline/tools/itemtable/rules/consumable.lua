@@ -242,7 +242,7 @@ M.OTHER_AURAS = {
   PERIODIC_DAMAGE = true, SCHOOL_ABSORB = true, CREATE_ITEM = true, SUMMON = true,
   MOD_SHAPESHIFT = true, MOD_STEALTH = true, TRACK_CREATURES = true, TRACK_RESOURCES = true,
   TRACK_STEALTHED = true, FEIGN_DEATH = true, MOUNTED = true,
-  ENCHANT_HELD_ITEM = true
+  ENCHANT_HELD_ITEM = true, ENCHANT_ITEM_TEMPORARY_2 = true
 }
 -- Restores in the client's own units: instant, periodic, or a percentage.
 local RESTORES = {
@@ -304,6 +304,11 @@ end
 M.scope = function(item)
   return item.class == "Consumable"
 end
+-- Deprecated, test and placeholder items are in no set (classify.lua drops
+-- them before set matching).
+local junk = dofile("tools/itemtable/junk.lua")
+M.junk = junk.isJunk
+M.junkReason = junk.REASON
 M.sets = {
   ["Consumable.Buff.Agility.Flask"] = {
     predicate = statBuff("AGILITY", "flask")
