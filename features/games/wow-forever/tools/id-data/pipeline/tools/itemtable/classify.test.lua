@@ -163,14 +163,23 @@ return describe("itemtable classifier", function()
       doc.spellEffects[#doc.spellEffects + 1] = effect
       return classify.run(doc, rules)
     end
-    it("excludes a Spirit elixir by kind", function()
+    it("keeps a Spirit elixir out of every buff set: it is only an elixir", function()
       local r = withItem("Elixir", { auraType = "MOD_STAT", statType = "SPIRIT", amount = 8 }, 3600000)
-      return assert.is_truthy((r.excluded[90200] or ""):find("Spirit", 1, true))
+      local buffSets = { }
+      for name, members in pairs(r.sets) do
+        if name:match("^Consumable%.Buff%.") and members[90200] then buffSets[#buffSets + 1] = name end
+      end
+      assert.are.same({ }, buffSets)
+      return assert.is_not_nil(r.sets["Consumable.Elixir"][90200])
     end)
-    it("excludes a 15-second combat potion: shorter than a buff", function()
+    it("keeps a 15-second combat potion out of the buff sets: a utility potion", function()
       local r = withItem("Potion", { auraType = "MOD_ATTACK_POWER", amount = 40 }, 15000)
       assert.is_nil((r.sets["Consumable.Buff.Attack Power.Self"] or { })[90200])
-      return assert.is_truthy((r.excluded[90200] or ""):find("combat potions", 1, true))
+      return assert.is_not_nil(r.sets["Consumable.Potion.Utility"][90200])
+    end)
+    it("still excludes a Spirit buff that is no elixir (Spirit scroll's kind, filed Other)", function()
+      local r = withItem("Other", { auraType = "MOD_STAT", statType = "SPIRIT", amount = 8 }, 3600000)
+      return assert.is_truthy((r.excluded[90200] or ""):find("Spirit", 1, true))
     end)
     it("excludes a percentage restore", function()
       local r = withItem("Food", { auraType = "OBS_MOD_HEALTH", amount = 2 }, 30000)
