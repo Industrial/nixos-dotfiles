@@ -226,12 +226,22 @@ end
 
 -- Register ----------------------------------------------------------------------------------------
 
+-- The label OPie draws on a nested-ring slice: the target ring's display name. OPie hints a ring
+-- slice itself (OPieCore.lua GetOpenRingSliceAction, the "jump" branch), so Labels.lua cannot name
+-- it; a label in the desc reaches the ring view through ORI:SetDisplayOptions (CustomRings.lua:303).
+local function ringSliceLabel(s)
+  if s[1] ~= "ring" or type(s[2]) ~= "string" then return nil end
+  local target = byKey[s[2]:sub(#idOR.PREFIX + 1)]
+  return target and s[2] == idOR.RingName(target.key) and target.fields.name or nil
+end
+
 local function buildDesc(r)
   local desc = { v = r.fields.v or idOR.VERSION, _u = idOR.RingName(r.key) }
   for k, v in pairs(r.fields) do desc[k] = v end
   for i, s in ipairs(r.slices) do
     local c = {}
     for k, v in pairs(s) do c[k] = v end
+    if c.label == nil then c.label = ringSliceLabel(s) end
     desc[i] = c
   end
   return desc

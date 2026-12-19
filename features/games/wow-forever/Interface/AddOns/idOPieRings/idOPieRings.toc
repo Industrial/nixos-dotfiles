@@ -4,6 +4,7 @@
 ## Dependencies: OPie, idLibItemTable, idLibSpellTable
 
 Registry.lua
+Labels.lua
 bag\Categories.lua
 bag\Collection.lua
 rings\MicroMenu.lua

@@ -115,6 +115,16 @@ local function newActionBook()
     end
   end
 
+  -- ActionBook:GetSlotInfo(id, cndLock): the slot's hint. ab.hints[id] is a list of the values to
+  -- return (with n = the count), set by the test.
+  ab.hints = {}
+  function ab:GetSlotInfo(id, cndLock)
+    assert(type(id) == "number" and (cndLock == nil or type(cndLock) == "string"),
+      'Syntax: usable, state, icon, caption, ... = ActionBook:GetSlotInfo(slot, "cndLockState"?)')
+    local h = ab.hints[id]
+    if h then return unpack(h, 1, h.n or #h) end
+  end
+
   -- Test helpers (not OPie API) ------------------------------------------------------------------
 
   -- What OPie does before it shows a collection.
