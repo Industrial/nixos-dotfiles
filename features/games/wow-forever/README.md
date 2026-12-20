@@ -16,6 +16,8 @@ features/games/wow-forever/
     └── AddOns/          # Individual addon directories
         ├── idAutomation       # git submodule (Industrial/idAutomation)
         ├── idOPieRings        # OPie default rings: class, consumables, menus (see its README.md)
+        ├── idLibTheme         # the Obsidian look as a LibStub library (idLibTheme-1.0)
+        ├── idSkin             # Blizzard's panels restyled in place with idLibTheme (/idskin)
         └── idAutomation_Bench # symlink -> idAutomation/bench/idAutomation_Bench
 ```
 
