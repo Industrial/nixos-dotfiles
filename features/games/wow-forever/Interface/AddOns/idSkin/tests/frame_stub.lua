@@ -45,6 +45,7 @@ function M.new()
       return false
     end
     function o:GetName() return self._name end
+    function o:GetParent() return self._parent end
     function o:GetID() return self._id end
     function o:IsShown() return self._shown end
     function o:IsForbidden() return self._forbidden and true or false end
@@ -85,6 +86,7 @@ function M.new()
     end
     if spec.parent then
       local p = spec.parent
+      o._parent = p
       p._children[#p._children + 1] = o
       if spec.key then p[spec.key] = o end
     end
@@ -100,9 +102,27 @@ function M.new()
     function o:GetTexture() return self._file end
     function o:GetAtlas() return self._atlas end
     if parent then
+      o._parent = parent
       parent._regions[#parent._regions + 1] = o
       if spec.key then parent[spec.key] = o end
     end
+    return o
+  end
+
+  -- A font string region. spec: name, key, global. SetTextColor is recorded and kept.
+  function S.fontString(parent, spec)
+    spec = spec or {}
+    local o = base("FontString", spec)
+    function o.SetTextColor(self, r, g, b, a)
+      record(self, "SetTextColor", r, g, b, a)
+      self._color = { r, g, b, a }
+    end
+    if parent then
+      o._parent = parent
+      parent._regions[#parent._regions + 1] = o
+      if spec.key then parent[spec.key] = o end
+    end
+    if spec.global and spec.name then S.globals[spec.name] = o end
     return o
   end
 

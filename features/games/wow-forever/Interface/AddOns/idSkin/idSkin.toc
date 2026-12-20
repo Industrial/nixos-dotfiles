@@ -8,4 +8,9 @@ Engine.lua
 Pipeline.lua
 Commands.lua
 # panels\*.lua go here, one line each, before Start.lua.
+panels\Character.lua
+panels\Spellbook.lua
+panels\Quest.lua
+panels\Merchant.lua
+panels\GameMenu.lua
 Start.lua
