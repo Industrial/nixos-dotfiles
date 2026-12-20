@@ -1,5 +1,6 @@
 -- busted helper: loads idSkin into a sandbox, in TOC order, against a recording idLibTheme stub.
---   local env = idSkinTest.load()                 -- whole addon; Start.lua wired to env.fire
+--   local env = idSkinTest.load()                 -- the engine (TOC order, panels/*.lua left out)
+--   local env = idSkinTest.load{ panels = true }  -- the whole TOC, the catalogue included
 --   local env = idSkinTest.load{ theme = false }  -- no idLibTheme registered
 --   local env = idSkinTest.load{ db = { disabled = { x = true } } }
 -- env.idSkin is the addon, env.S the frame stub (frame_stub.lua), env.T the theme stub,
@@ -132,7 +133,14 @@ function H.load(opts)
     if v ~= nil then return v end
     return _G[k]
   end })
-  for _, rel in ipairs(opts.only or H.tocFiles()) do
+  local files = opts.only
+  if not files then
+    files = {}
+    for _, rel in ipairs(H.tocFiles()) do
+      if opts.panels or not rel:find("^panels/") then files[#files + 1] = rel end
+    end
+  end
+  for _, rel in ipairs(files) do
     local chunk = assert(loadfile(addon .. rel))
     setfenv(chunk, env)
     chunk("idSkin", {})

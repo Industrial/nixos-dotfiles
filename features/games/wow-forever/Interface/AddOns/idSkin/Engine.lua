@@ -6,6 +6,8 @@
 --     addon  = nil | "Blizzard_X",                 -- load-on-demand owner (S7)
 --     covers = nil | { "OtherFrameName", ... },    -- extra names /idskin coverage counts as done
 --     extras = nil | function(frame, kit) end,     -- panel-specific work after the pipeline
+--     tabEdge = nil | "TOP" | "BOTTOM",            -- accent bar side of the panel's own tabs
+--     skip   = nil | function(frame, kit) return { frames } end, -- subtrees the walk leaves alone
 --   }
 --
 -- Rules (plan idskin, S4-S11):
@@ -63,8 +65,13 @@ function idSkin.Panel(spec)
   if spec.addon ~= nil and type(spec.addon) ~= "string" then fail("panel '" .. key .. "': addon must be a string") end
   if spec.extras ~= nil and type(spec.extras) ~= "function" then fail("panel '" .. key .. "': extras must be a function") end
   if spec.covers ~= nil and type(spec.covers) ~= "table" then fail("panel '" .. key .. "': covers must be a list of names") end
+  if spec.tabEdge ~= nil and spec.tabEdge ~= "TOP" and spec.tabEdge ~= "BOTTOM" then
+    fail("panel '" .. key .. "': tabEdge must be \"TOP\" or \"BOTTOM\"")
+  end
+  if spec.skip ~= nil and type(spec.skip) ~= "function" then fail("panel '" .. key .. "': skip must be a function") end
   local panel = {
     key = key, frame = f, addon = spec.addon, extras = spec.extras, covers = spec.covers,
+    tabEdge = spec.tabEdge, skip = spec.skip,
     state = "pending", -- pending | queued | skinned | disabled | missing | error
   }
   idSkin.panels[#idSkin.panels + 1] = panel
@@ -133,6 +140,42 @@ function idSkin.newKit(panel, T)
   kit.surface = function(frame, level) if frame then T.applySurface(frame, level or 1) end end
   kit.accentEdge = function(frame, side) if frame then T.applyAccentEdge(frame, side or "TOP") end end
   kit.walk = function(frame, depth) return P.walk(frame, T, depth or 1, panel) end
+
+  -- kit.title(frame [, role]): the panel's title text in the theme's panelTitle role (font and
+  -- colour only; the text is Blizzard's). Looks in the usual places, each guarded:
+  -- TitleContainer.TitleText, .TitleText, Header.Text, and the globals <Name>TitleText and
+  -- <Name>HeaderText. Returns how many font strings it styled.
+  function kit.title(frame, role)
+    if type(frame) ~= "table" then return 0 end
+    local found = {}
+    found[1] = P.child(frame, "TitleContainer", "TitleText")
+    found[2] = P.child(frame, "TitleText")
+    found[3] = P.child(frame, "Header", "Text")
+    local name = P.call(frame, "GetName")
+    if type(name) == "string" then
+      found[4] = P.child(_G, name .. "TitleText")
+      found[5] = P.child(_G, name .. "HeaderText")
+    end
+    local seen, n = {}, 0
+    for i = 1, 5 do
+      local fs = found[i]
+      if fs and not seen[fs] and P.objectType(fs) == "FontString" then
+        seen[fs] = true
+        T.applyText(fs, role or "panelTitle")
+        n = n + 1
+      end
+    end
+    return n
+  end
+
+  -- kit.tabs(owner): re-applies the selected state to the tabs the walk found on owner (for a
+  -- re-skin hook on a tab system that does not go through PanelTemplates_UpdateTabs).
+  function kit.tabs(owner)
+    local list = P.tabsOf(owner)
+    if not list then return 0 end
+    for _, tab in ipairs(list) do pcall(T.widgets.tab, tab, P.tabSelected(owner, tab)) end
+    return #list
+  end
 
   function kit.after(a, b, c)
     local hook = _G.hooksecurefunc

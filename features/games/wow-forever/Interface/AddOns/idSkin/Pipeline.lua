@@ -8,6 +8,10 @@
 --   4. walk GetChildren() to depth 6, giving buttons, check buttons, edit boxes, tabs, close
 --      buttons and scroll bars the T.widgets helpers. Icon and item buttons are left alone.
 --   5. panel.extras(frame, kit).
+-- Panel options the pipeline reads (wave 1): panel.tabEdge ("TOP" for Blizzard's tabs that hang
+-- below the panel) goes to the panel's own tabs, i.e. its direct children and those of its
+-- tabSystem; nested tab bars keep the helper's default. panel.skip(frame, kit) returns frames
+-- whose subtrees the walk leaves alone (list rows with +/- toggles and the like).
 --
 -- S4: nothing here moves, reparents, resizes, shows or hides the panel frame. Hide/SetAlpha go
 -- only to texture regions and to decoration children (NineSlice and the like).
@@ -50,7 +54,13 @@ local PIECE = {
   "%-left$", "%-right$", "%-middle$", "%-bg$", "%-background$", "%-border$", "%-frame$",
   "%-tile$", "%-corner$",
 }
+-- Button art that IS the button: expand/collapse toggles and page arrows. Flattening these
+-- would leave a blank square where the +/- or the arrow was, so such buttons keep their look.
+local TOGGLE = {
+  "plusbutton", "minusbutton", "nextpage", "prevpage", "arrow", "expand", "collapse",
+}
 P.CONTENT, P.CHROME_ATLAS, P.CHROME_DIRS, P.PIECE = CONTENT, CHROME_ATLAS, CHROME_DIRS, PIECE
+P.TOGGLE = TOGGLE
 
 local function any(s, patterns)
   for _, p in ipairs(patterns) do
@@ -176,18 +186,23 @@ local tabsByFrame = setmetatable({}, { __mode = "k" })
 
 function P.tabsOf(frame) return tabsByFrame[frame] end
 
--- A tab is a Button with an ID that its parent lists through PanelTemplates conventions:
--- parent.Tabs contains it, or _G[parentName .. "Tab" .. id] is it (with parent.numTabs set).
+local function listed(list, btn)
+  if type(list) ~= "table" then return false end
+  for _, t in pairs(list) do
+    if t == btn then return true end
+  end
+  return false
+end
+
+-- A tab is a Button its parent lists as one: a TabSystem's parent.tabs contains it, or it has
+-- an ID and PanelTemplates conventions name it (parent.Tabs contains it, or
+-- _G[parentName .. "Tab" .. id] is it with parent.numTabs set).
 function P.isTab(parent, btn)
   if type(parent) ~= "table" then return false end
+  if listed(parent.tabs, btn) then return true end
   local id = call(btn, "GetID")
   if type(id) ~= "number" or id < 1 then return false end
-  local tabs = parent.Tabs
-  if type(tabs) == "table" then
-    for _, t in pairs(tabs) do
-      if t == btn then return true end
-    end
-  end
+  if listed(parent.Tabs, btn) then return true end
   if type(parent.numTabs) == "number" then
     local pname = call(parent, "GetName")
     if type(pname) == "string" and _G[pname .. "Tab" .. id] == btn then return true end
@@ -196,6 +211,11 @@ function P.isTab(parent, btn)
 end
 
 function P.tabSelected(parent, btn)
+  -- TabSystem buttons say it themselves (TabSystemButtonMixin keeps isSelected).
+  if type(btn) == "table" and type(parent) == "table" and listed(parent.tabs, btn)
+    and type(btn.isSelected) == "boolean" then
+    return btn.isSelected
+  end
   local id = call(btn, "GetID")
   local sel
   if type(_G.PanelTemplates_GetSelectedTab) == "function" then
@@ -218,7 +238,8 @@ local function isContentTexture(tex)
   local file = call(tex, "GetTexture")
   local s = (type(atlas) == "string" and atlas ~= "" and atlas) or (type(file) == "string" and file) or nil
   if not s then return false end
-  return any(s:lower(), CONTENT)
+  s = s:lower()
+  return any(s, CONTENT) or any(s, TOGGLE)
 end
 
 -- Icon and item buttons keep their look: a keyed icon, or icon art on the normal texture.
@@ -243,9 +264,11 @@ end
 local CONTAINERS = { Frame = true, ScrollFrame = true }
 
 -- Walk the children of `root` (depth 1 = its direct children). Returns the tabs found.
-function P.walk(root, T, depth, panel, skip, found)
+-- `ownTabs` marks a root whose tabs are the panel's own (depth 1, or the panel's tabSystem).
+function P.walk(root, T, depth, panel, skip, found, ownTabs)
   depth = depth or 1
   found = found or {}
+  if depth == 1 then ownTabs = true end
   if depth > P.MAX_DEPTH or type(root) ~= "table" or type(root.GetChildren) ~= "function" then
     return found
   end
@@ -261,7 +284,8 @@ function P.walk(root, T, depth, panel, skip, found)
         if isClose(root, child) then
           W.close(child)
         elseif P.isTab(root, child) then
-          W.tab(child, P.tabSelected(root, child))
+          local edge = ownTabs and type(panel) == "table" and panel.tabEdge or nil
+          W.tab(child, P.tabSelected(root, child), edge and { edge = edge } or nil)
           local list = tabsByFrame[root] or {}
           tabsByFrame[root] = list
           list[#list + 1] = child
@@ -274,7 +298,7 @@ function P.walk(root, T, depth, panel, skip, found)
       elseif kind and isScrollBar(child, kind) then
         W.scrollbar(child)
       elseif kind and CONTAINERS[kind] then
-        P.walk(child, T, depth + 1, panel, skip, found)
+        P.walk(child, T, depth + 1, panel, skip, found, depth == 1 and root.tabSystem == child)
       end
     end
   end
@@ -304,6 +328,11 @@ function P.skin(frame, panel, kit, T)
   for _, path in ipairs(P.KNOWN) do
     local d = P.child(frame, unpack(path))
     if d then skip[d] = true end
+  end
+  if panel and panel.skip then
+    for _, s in ipairs(panel.skip(frame, kit) or {}) do
+      if type(s) == "table" then skip[s] = true end
+    end
   end
   P.walk(frame, T, 1, panel, skip)
   -- 5. panel-specific work

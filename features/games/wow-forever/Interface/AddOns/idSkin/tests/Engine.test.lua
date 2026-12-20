@@ -203,7 +203,7 @@ describe("kit", function()
     kitFor(env, function(frame, kit) got = { frame = frame, kit = kit } end)
     env.login()
     assert.equal(env.S.globals.AFrame, got.frame)
-    for _, k in ipairs({ "T", "child", "hide", "isChrome", "stripChrome", "surface", "accentEdge", "walk", "after", "onShow" }) do
+    for _, k in ipairs({ "T", "child", "hide", "isChrome", "stripChrome", "surface", "accentEdge", "walk", "after", "onShow", "title", "tabs" }) do
       assert.truthy(got.kit[k], k)
     end
     assert.equal(env.T, got.kit.T)
