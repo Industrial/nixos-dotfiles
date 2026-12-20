@@ -1,4 +1,4 @@
--- idSkin Commands: /idskin help | list | off <key> | on <key> | coverage.
+-- idSkin Commands: /idskin help | list | off <key> | on <key> | coverage | dump <key>.
 local idSkin = _G.idSkin
 local C = {}
 idSkin.Commands = C
@@ -8,7 +8,69 @@ local HELP = {
   "/idskin off <key> - leave that panel stock (after /reload)",
   "/idskin on <key> - skin that panel again (after /reload)",
   "/idskin coverage - Blizzard panels this client has that no catalogue entry covers",
+  "/idskin dump <key> - every texture under that panel (atlas, file, size, shown); saved to idSkinDB.dump, /reload to write it",
 }
+
+-- Diagnostics: what art is still on a panel. Base API only, every call guarded; read-only.
+local DUMP_DEPTH, DUMP_MAX = 4, 600
+
+local function call(obj, method, ...)
+  local fn = obj and obj[method]
+  if type(fn) ~= "function" then return nil end
+  local ok, a, b = pcall(fn, obj, ...)
+  if ok then return a, b end
+end
+
+local function label(obj)
+  return call(obj, "GetDebugName") or call(obj, "GetName") or call(obj, "GetParentKey") or tostring(obj)
+end
+
+local function textureLine(path, region)
+  local atlas = call(region, "GetAtlas")
+  local tex = call(region, "GetTexture") or call(region, "GetTextureFileID")
+  local w, h = call(region, "GetWidth"), call(region, "GetHeight")
+  local shown = call(region, "IsShown")
+  local alpha = call(region, "GetAlpha")
+  local layer = call(region, "GetDrawLayer")
+  return string.format("%s | atlas=%s tex=%s size=%dx%d shown=%s alpha=%.2f layer=%s",
+    path, tostring(atlas), tostring(tex), math.floor(tonumber(w) or 0), math.floor(tonumber(h) or 0),
+    tostring(shown), tonumber(alpha) or -1, tostring(layer))
+end
+
+function C.dump(key)
+  local panel = idSkin.byKey[key or ""]
+  if not panel then return { "dump: no panel '" .. tostring(key) .. "'. /idskin list shows the keys." } end
+  local frame = idSkin.resolve(panel)
+  if not frame then return { "dump: " .. key .. " has no frame yet (open it first)." } end
+  local out = { "dump " .. key .. " (" .. tostring(label(frame)) .. "), state " .. tostring(panel.state) }
+  local function visit(obj, path, depth)
+    if #out >= DUMP_MAX then return end
+    local regions = {}
+    if type(obj.GetRegions) == "function" then
+      local ok, r = pcall(function() return { obj:GetRegions() } end)
+      regions = ok and r or {}
+    end
+    for _, region in ipairs(regions) do
+      if #out >= DUMP_MAX then break end
+      if call(region, "GetObjectType") == "Texture" then
+        out[#out + 1] = textureLine(path .. "/" .. tostring(call(region, "GetParentKey") or call(region, "GetName") or "?"), region)
+      end
+    end
+    if depth >= DUMP_DEPTH or type(obj.GetChildren) ~= "function" then return end
+    local ok, kids = pcall(function() return { obj:GetChildren() } end)
+    for _, child in ipairs(ok and kids or {}) do
+      visit(child, path .. "/" .. tostring(call(child, "GetParentKey") or call(child, "GetName") or call(child, "GetObjectType") or "?"), depth + 1)
+    end
+  end
+  visit(frame, tostring(label(frame)), 0)
+  if #out >= DUMP_MAX then out[#out + 1] = "(cut at " .. DUMP_MAX .. " lines)" end
+  local db = _G.idSkinDB
+  if type(db) == "table" then
+    db.dump = db.dump or {}
+    db.dump[key] = out
+  end
+  return { "dump " .. key .. ": " .. (#out - 1) .. " textures saved to idSkinDB.dump." .. key .. " - /reload to write them to disk." }
+end
 
 local function stateText(panel)
   if idSkin.disabled[panel.key] then return "disabled" end
@@ -101,6 +163,7 @@ function C.run(msg)
   if cmd == "off" then return C.toggle(rest, true) end
   if cmd == "on" then return C.toggle(rest, false) end
   if cmd == "coverage" then return C.coverage() end
+  if cmd == "dump" then return C.dump(rest) end
   return HELP
 end
 
