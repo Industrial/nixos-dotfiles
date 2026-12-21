@@ -122,6 +122,22 @@
       # Voltaic 2.0.0 is not pursued: stay on 0.3.0.
       ignore = ["voltaic-driver" "voltaic-diag"];
     }
+    # The id_v* tools (#875). Their own dependencies (id_effect, voltaic) are bumped by
+    # pull request; releases stay the operator's (signed tags, publish.yml) until
+    # equilibrium bumps manifest versions (Industrial/equilibrium#13): an equilibrium
+    # release would be unsigned and keep Cargo.toml's old version.
+    {
+      github = "Industrial/id_voomkiller";
+      release = false;
+    }
+    # This repository, as a dependee only: its root flake.nix pins the id_v* tools to
+    # release tags (github:Industrial/<tool>/vX.Y.Z), and equilibrium moves those pins
+    # and relocks, by pull request with auto-merge; vdeploy deploys the merge. Only root
+    # manifests are read (rust/tools/* are standalone crates, not seen). Never released.
+    {
+      github = "Industrial/nixos-dotfiles";
+      release = false;
+    }
   ];
   features.storage.nfs-client.enable = true;
   # vbuild (Voltaic) replaces build-remote as the Nix build hook (GH-156). drakkar
