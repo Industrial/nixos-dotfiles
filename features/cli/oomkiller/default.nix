@@ -1,33 +1,18 @@
+# oomkiller: SIGKILL the operator's largest process once system memory use reaches 90%.
+#
+# The daemon, its package and its unit come from Industrial/id_voomkiller (#875): its
+# NixOS module defines `services.id_voomkiller` and the `oomkiller.service` unit. This
+# feature only says whose processes it guards. The input is pinned to a release tag in
+# flake.nix, and equilibrium moves that pin.
 {
-  pkgs,
   inputs,
   settings,
-  lib,
   ...
-}: let
-  oomkillerPkg = pkgs.callPackage inputs.oomkiller-src {};
-in {
-  environment = {
-    systemPackages = with pkgs; [
-      oomkillerPkg
-    ];
-  };
+}: {
+  imports = [inputs.id_voomkiller.nixosModules.default];
 
-  systemd = {
-    services = {
-      oomkiller = {
-        description = "OOM Killer Daemon - Monitors system memory and kills highest memory-consuming process when threshold exceeded";
-        wantedBy = ["multi-user.target"];
-        after = ["basic.target"];
-
-        serviceConfig = {
-          Type = "simple";
-          User = "${settings.username}";
-          ExecStart = "${oomkillerPkg}/bin/oomkiller";
-          Restart = "always";
-          RestartSec = "5s";
-        };
-      };
-    };
+  services.id_voomkiller = {
+    enable = true;
+    user = settings.username;
   };
 }

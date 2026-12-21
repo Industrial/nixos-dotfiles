@@ -96,9 +96,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    oomkiller-src = {
-      url = "path:./rust/tools/oomkiller";
-      flake = false;
+    # oomkiller's package, NixOS module and checks (#875). Pinned to a release tag: equilibrium
+    # moves refs it finds in a URL, and leaves unpinned inputs alone.
+    id_voomkiller = {
+      url = "github:Industrial/id_voomkiller/0143dd5a4a389fc3dbc46cf6af092655c5da93b6";
+      inputs.nixpkgs.follows = "nixpkgs";
     };
 
     # Deliberately does NOT follow nixpkgs, for now. Built against the root pin, the

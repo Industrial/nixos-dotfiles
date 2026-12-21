@@ -50,15 +50,10 @@ in
     };
     vwebbrowserEasylistLocked =
       assay.eq [lock.nodes.vwebbrowser-easylist.locked.owner lock.nodes.vwebbrowser-easylist.locked.repo lock.nodes.vwebbrowser-easylist.original.ref (lock.nodes.vwebbrowser-easylist.locked.narHash != "")] ["easylist" "easylist" "gh-pages" true];
-    # The fleet's own Rust tools come from the checkout, as plain sources. oomkiller is the
-    # last one still on a path: input; the rest (nixos-update-notifier since GH-207) are
-    # callPackage'd with a lib.fileset source.
-    rustToolsAreLocalSources = assay.eq [inputs.oomkiller-src] [
-      {
-        url = "path:./rust/tools/oomkiller";
-        flake = false;
-      }
-    ];
+    # The fleet's own Rust tools come from the checkout (callPackage with a lib.fileset
+    # source), or from their own repository pinned to a release tag (#875): no path: input.
+    noPathInputs = assay.eq (builtins.filter (n: builtins.isString (inputs.${n}.url or null) && lib.hasPrefix "path:" inputs.${n}.url) (builtins.attrNames inputs)) [];
+    idVoomkillerIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_voomkiller/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_voomkiller.url != null) inputs.id_voomkiller.inputs.nixpkgs.follows] [true "nixpkgs"];
     notifierIsNotAFlakeInput = assay.eq [(inputs ? nixos-update-notifier-src) (lock.nodes ? nixos-update-notifier-src)] [false false];
     # Deliberately NOT following nixpkgs: its FOD hash and interpreter pin are fixed against
     # its own nixpkgs (see the comment in flake.nix).
