@@ -972,7 +972,10 @@ own (WebKit bug 205350), so vwebbrowser is the WebAuthn client:
 - **What binds a signature to a site is the browser's, never the page's.**
   The origin is the address the page was loaded from, as the browser knows
   it. The RP ID must be that host or a registrable suffix of it (the Public
-  Suffix List, compiled in), and an AppID must be on the same site. The
+  Suffix List, compiled in), and an AppID must be on the same site. The one
+  exception is the one Chromium and Firefox make: Google's two
+  `www.gstatic.com/securitykey/…/origins.json` AppIDs, for pages on
+  google.com, which older keys registered with Google sign in with. The
   client data is built and hashed by the browser. Pages must be https, or
   on `localhost`.
 - **Only the page's own top frame can ask, and the page cannot reach the
