@@ -12,6 +12,7 @@ No age key exists anywhere. huginn holds no secrets.
 |------|--------------------|
 | `secrets/hosts/<host>.json` | the operator keys of the sops hosts, and `<host>` |
 | `secrets/shared.json` | the operator keys, and every sops host |
+| `secrets/operator.json` | the operator keys only; never deployed to a host |
 
 `sops` and `ssh-to-age` come with the devenv. Run them as `bin/with-devenv sops …`.
 
@@ -40,6 +41,44 @@ openssl rand -hex 32 | bin/with-devenv bash -c 'jq -R . | sops set --value-stdin
 
 `--value-stdin` reads a JSON value, so `jq -R .` quotes the line as a JSON string (`jq -Rs .`
 for a value of several lines, such as a PEM key).
+
+## Secrets for GitHub repositories (`secrets/operator.json`)
+
+Values the operator hands to *other systems*, such as GitHub Actions secrets, live in
+`secrets/operator.json`. No host can decrypt it (`secrets/sops-config.assay.nix` checks the rule),
+and no feature may use it as a `sopsFile`.
+
+| Key | What | Used by |
+|-----|------|---------|
+| `crates-io-token` | crates.io API token, scopes **`publish-new` only**, crate pattern **`id_v*`** | the first publish of each `id_v*` crate (#875) |
+
+Why the narrow token: agent sessions can read the operator key (see Rules), so anything here can
+leak to an agent. Each `id_v*` crate publishes its updates through crates.io **Trusted Publishing**
+(GitHub OIDC, no stored secret), so a token is only needed for a crate's very first upload. A
+`publish-new` token limited to `id_v*` can do nothing more than claim unused `id_v*` names. Never put
+a token that can update existing crates (id_effect's or voltaic's) here.
+
+Create the file with its first value, read from a hidden prompt, so it never touches the disk
+(nushell):
+
+```nu
+cd ~/.dotfiles
+{crates-io-token: (input -s "crates.io token: ")} | to json | bin/with-devenv sops encrypt --filename-override secrets/operator.json --input-type json --output-type json /dev/stdin | save secrets/operator.json
+```
+
+Add or replace a value later with `sops set --value-stdin`, as in [Read or edit a secret](#read-or-edit-a-secret).
+
+Hand a value to a repository; it goes straight from sops into `gh secret set`:
+
+```nu
+cd ~/.dotfiles
+bin/with-devenv bin/secret-to-github crates-io-token CARGO_REGISTRY_TOKEN Industrial/id_voomkiller
+```
+
+After the crate's first release, turn on Trusted Publishing for it on crates.io and delete the
+repository secret (`gh secret delete CARGO_REGISTRY_TOKEN --repo …`).
+
+Agents do not run `bin/secret-to-github`. It decrypts a credential, and the operator runs it.
 
 ## The operator's password (#341)
 

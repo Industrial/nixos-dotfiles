@@ -37,6 +37,14 @@
         "age1qazlj70esmky5ltfr98gzf0un7kzl85u8l7xkl9epy6926jrm3sqaj3f3s"
       ],
       "path_regex": "(^|/)secrets/shared\\.json$"
+    },
+    {
+      "age": [
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAtviEPSAz5PlJ8K8mFzSQz/Y6WqzqrBA5PzXkhjZ2/y tom@drakkar",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHaaBOy2a1WnlGy5B6WwEmVlf7s5VUgVIbsjdGZrsmK+ tom@mimir",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAC/xRRyQ1Om1ChkxfeqfK8HjvAgzg1d+bfgU9ALxgYx tom@muninn"
+      ],
+      "path_regex": "(^|/)secrets/operator\\.json$"
     }
   ]
 }
