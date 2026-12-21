@@ -107,6 +107,47 @@
   const tag = (object, name) =>
     define(object, Symbol.toStringTag, { value: name, configurable: true })
 
+  // The objects a ceremony gives the page are shaped as a browser's own:
+  // their state is out of reach (here, in a WeakMap), their attributes are
+  // getters and their methods are on the prototypes, and the objects are
+  // not frozen. Pages count on it: @github/webauthn-json, which GitHub's
+  // sign-in uses, does `credential.toJSON = ...` on what get() resolves
+  // with, and in a module (strict mode) that throws if `toJSON` is a
+  // read-only property of the object itself (#819 follow-up).
+  const slots = new WeakMap()
+  const call = Function.prototype.call
+  const slotGet = call.bind(WeakMap.prototype.get)
+  const slotSet = call.bind(WeakMap.prototype.set)
+  const slot = (self, key) => {
+    const state = slotGet(slots, self)
+    if (state === undefined) throw new TypeErr('Illegal invocation')
+    return state[key]
+  }
+  const made = (proto, state) => {
+    const object = Object.create(proto)
+    slotSet(slots, object, state)
+    return object
+  }
+  const getters = (proto, names) =>
+    names.forEach((name) =>
+      define(proto, name, {
+        get() {
+          return slot(this, name)
+        },
+        enumerable: true,
+        configurable: true,
+      }),
+    )
+  const methods = (proto, table) =>
+    Object.keys(table).forEach((name) =>
+      define(proto, name, {
+        value: table[name],
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      }),
+    )
+
   class AuthenticatorResponse {
     constructor() {
       throw new TypeErr('Illegal constructor')
@@ -173,8 +214,41 @@
   tag(Credential.prototype, 'Credential')
   tag(PublicKeyCredential.prototype, 'PublicKeyCredential')
 
-  const value = (object, name, v) =>
-    define(object, name, { value: v, enumerable: true, configurable: true })
+  getters(Credential.prototype, ['id', 'type'])
+  getters(PublicKeyCredential.prototype, [
+    'rawId',
+    'response',
+    'authenticatorAttachment',
+  ])
+  methods(PublicKeyCredential.prototype, {
+    getClientExtensionResults() {
+      return parse(stringify(slot(this, 'extensions')))
+    },
+    toJSON() {
+      return parse(stringify(slot(this, 'json')))
+    },
+  })
+  getters(AuthenticatorResponse.prototype, ['clientDataJSON'])
+  getters(AuthenticatorAttestationResponse.prototype, ['attestationObject'])
+  methods(AuthenticatorAttestationResponse.prototype, {
+    getTransports() {
+      return slot(this, 'transports').slice()
+    },
+    getAuthenticatorData() {
+      return slot(this, 'authenticatorData')
+    },
+    getPublicKey() {
+      return slot(this, 'publicKey')
+    },
+    getPublicKeyAlgorithm() {
+      return slot(this, 'publicKeyAlgorithm')
+    },
+  })
+  getters(AuthenticatorAssertionResponse.prototype, [
+    'authenticatorData',
+    'signature',
+    'userHandle',
+  ])
 
   // The browser's answer as the objects a page expects.
   const credentialOf = (answer) => {
@@ -185,14 +259,14 @@
     let response
     let json
     if (answer.create) {
-      response = Object.create(AuthenticatorAttestationResponse.prototype)
-      const publicKey = dec(r.publicKey)
-      value(response, 'clientDataJSON', clientDataJSON)
-      value(response, 'attestationObject', dec(r.attestationObject))
-      value(response, 'getTransports', () => r.transports.slice())
-      value(response, 'getAuthenticatorData', () => authenticatorData)
-      value(response, 'getPublicKey', () => publicKey)
-      value(response, 'getPublicKeyAlgorithm', () => r.publicKeyAlgorithm)
+      response = made(AuthenticatorAttestationResponse.prototype, {
+        clientDataJSON,
+        attestationObject: dec(r.attestationObject),
+        transports: r.transports.slice(),
+        authenticatorData,
+        publicKey: dec(r.publicKey),
+        publicKeyAlgorithm: r.publicKeyAlgorithm,
+      })
       json = {
         clientDataJSON: r.clientDataJSON,
         authenticatorData: r.authenticatorData,
@@ -202,11 +276,12 @@
       }
       if (r.publicKey) json.publicKey = r.publicKey
     } else {
-      response = Object.create(AuthenticatorAssertionResponse.prototype)
-      value(response, 'clientDataJSON', clientDataJSON)
-      value(response, 'authenticatorData', authenticatorData)
-      value(response, 'signature', dec(r.signature))
-      value(response, 'userHandle', dec(r.userHandle))
+      response = made(AuthenticatorAssertionResponse.prototype, {
+        clientDataJSON,
+        authenticatorData,
+        signature: dec(r.signature),
+        userHandle: dec(r.userHandle),
+      })
       json = {
         clientDataJSON: r.clientDataJSON,
         authenticatorData: r.authenticatorData,
@@ -215,24 +290,22 @@
       if (r.userHandle) json.userHandle = r.userHandle
     }
     const extensions = c.clientExtensionResults || {}
-    const credential = Object.create(PublicKeyCredential.prototype)
-    value(credential, 'id', c.id)
-    value(credential, 'rawId', dec(c.id))
-    value(credential, 'type', 'public-key')
-    value(credential, 'authenticatorAttachment', c.authenticatorAttachment)
-    value(credential, 'response', response)
-    value(credential, 'getClientExtensionResults', () =>
-      parse(stringify(extensions)),
-    )
-    value(credential, 'toJSON', () => ({
+    return made(PublicKeyCredential.prototype, {
       id: c.id,
-      rawId: c.id,
       type: 'public-key',
+      rawId: dec(c.id),
       authenticatorAttachment: c.authenticatorAttachment,
-      response: json,
-      clientExtensionResults: parse(stringify(extensions)),
-    }))
-    return freeze(credential)
+      response,
+      extensions,
+      json: {
+        id: c.id,
+        rawId: c.id,
+        type: 'public-key',
+        authenticatorAttachment: c.authenticatorAttachment,
+        response: json,
+        clientExtensionResults: extensions,
+      },
+    })
   }
 
   // One request to the relay: an id of this script's own, a line break,

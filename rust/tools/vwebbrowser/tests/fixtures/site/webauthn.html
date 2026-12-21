@@ -22,6 +22,28 @@ const timed = (options) => {
   if (q.get('timeout')) options.timeout = Number(q.get('timeout'))
   return options
 }
+// What @github/webauthn-json's get() (GitHub's sign-in) does to a credential,
+// in a module, so in strict mode: it puts a toJSON of its own on the object,
+// built from the attributes. A read-only or frozen credential throws here.
+const b64u = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+const ponyfilled = (credential) => {
+  'use strict'
+  const r = credential.response
+  credential.toJSON = () => ({
+    id: credential.id,
+    rawId: b64u(credential.rawId),
+    type: credential.type,
+    authenticatorAttachment: credential.authenticatorAttachment,
+    response: {
+      clientDataJSON: b64u(r.clientDataJSON),
+      authenticatorData: b64u(r.authenticatorData),
+      signature: b64u(r.signature),
+      userHandle: r.userHandle === null ? null : b64u(r.userHandle),
+    },
+    clientExtensionResults: credential.getClientExtensionResults(),
+  })
+  return credential
+}
 const run = async () => {
   if (step === 'ready') {
     const uvpa = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()
@@ -46,7 +68,7 @@ const run = async () => {
     history.pushState(null, '', location.pathname + location.search + '#pushed')
     const options = await post('authenticate/begin?' + flags())
     const publicKey = timed(PublicKeyCredential.parseRequestOptionsFromJSON(options.publicKey || options))
-    const credential = await navigator.credentials.get({ publicKey })
+    const credential = ponyfilled(await navigator.credentials.get({ publicKey }))
     if (!(credential.response.signature instanceof ArrayBuffer)) throw new Error('SHAPE')
     await post('authenticate/complete', credential.toJSON())
     return done('OK')
