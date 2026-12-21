@@ -829,17 +829,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1797835837,
-        "narHash": "sha256-PhpMhQybPrDbiBniCCVQRrTj90p2ipKBNo6sVHXNau4=",
+        "lastModified": 1797846156,
+        "narHash": "sha256-w4QrDbOx9Nx2Z4TLdPRKVMJv5Kf4919z17/zkA9+KPc=",
         "owner": "Industrial",
         "repo": "id_voomkiller",
-        "rev": "0143dd5a4a389fc3dbc46cf6af092655c5da93b6",
+        "rev": "ac114678017027e59a49c907de57413c6acaf113",
         "type": "github"
       },
       "original": {
         "owner": "Industrial",
+        "ref": "v0.1.0",
         "repo": "id_voomkiller",
-        "rev": "0143dd5a4a389fc3dbc46cf6af092655c5da93b6",
         "type": "github"
       }
     },
