@@ -10,6 +10,9 @@
 #   secrets/hosts/<host>.json — the operator keys and that host. One file per host in
 #                               fleet.sopsHosts; huginn has none.
 #   secrets/shared.json       — the operator keys and every host in fleet.sopsHosts.
+#   secrets/operator.json     — the operator keys only. No host can decrypt it and sops-nix
+#                               never deploys it: secrets the operator hands to other systems
+#                               (GitHub repository secrets, through bin/secret-to-github).
 #
 # The operator keys are the ssh-ed25519 operatorKeys of the fleet.sopsHosts, used as age
 # recipients directly: sops decrypts with ~/.ssh/id_ed25519 and no age key exists
@@ -32,6 +35,10 @@ in {
       {
         path_regex = "(^|/)secrets/shared\\.json$";
         age = operators ++ map recipient fleet.sopsHosts;
+      }
+      {
+        path_regex = "(^|/)secrets/operator\\.json$";
+        age = operators;
       }
     ];
 }

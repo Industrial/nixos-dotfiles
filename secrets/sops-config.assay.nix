@@ -11,9 +11,12 @@ let
 
   sopsYaml = builtins.fromJSON (builtins.readFile ../.sops.yaml);
   sopsConfig = import ./sops-config.nix;
+  # operator.json exists once the operator has put a first value in it (docs/runbooks/secrets.md).
   secretFiles =
     map (name: "secrets/hosts/${name}") (lib.attrNames (builtins.readDir ./hosts))
-    ++ ["secrets/shared.json"];
+    ++ ["secrets/shared.json"]
+    ++ lib.optional (builtins.pathExists ./operator.json) "secrets/operator.json";
+  operators = builtins.filter (k: k != null) (map (n: fleet.hosts.${n}.operatorKey) fleet.sopsHosts);
   readSecret = path: builtins.fromJSON (builtins.readFile (../. + "/${path}"));
   # The rule sops picks for `path`: the first whose path_regex matches.
   ruleFor = path: lib.findFirst (r: builtins.match ".*${r.path_regex}" path != null) null sopsYaml.creation_rules;
@@ -48,5 +51,11 @@ in
     # No plaintext: every value in every secrets file is a sops ENC[...] blob, and there
     # is at least one value per file (so the claim cannot pass on empty documents).
     noPlaintextSecrets = assay.eq (lib.concatMap plaintextIn secretFiles) [];
+    # operator.json is the operator's alone: its rule names the operator keys and no host,
+    # so a compromised host never holds what the operator hands to GitHub.
+    operatorFileIsOperatorsOnly =
+      assay.eq (lib.sort lib.lessThan (ruleFor "secrets/operator.json").age) (lib.sort lib.lessThan operators);
+    noHostDecryptsTheOperatorFile =
+      assay.eq (lib.filter (n: lib.elem fleet.hosts.${n}.ageRecipient (ruleFor "secrets/operator.json").age) fleet.sopsHosts) [];
     everyFileHoldsAValue = assay.eq (lib.filter (p: values p == []) secretFiles) [];
   }
