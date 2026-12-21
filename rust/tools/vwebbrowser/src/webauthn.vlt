@@ -78,6 +78,15 @@ export const EVENT : &str = "vwebbrowser-webauthn"
 -- The longest request the edge passes on (bytes); a longer one is refused.
 export const REQUEST_CAP : usize = 65536
 
+-- The longest challenge taken (bytes). The specification sets no maximum, and
+-- sites send long ones: Google's sign-in sends about 10.8 KB. Half the request
+-- cap, so its base64url text (4/3 as long) still fits in a request.
+export const CHALLENGE_CAP : usize = 32768
+
+-- The U2F AppIDs on gstatic.com that Google's sign-in names from google.com.
+-- Chromium and Firefox both allow exactly these to pages on google.com.
+export const GOOGLE_APP_IDS : [&str; 2] = ["https://www.gstatic.com/securitykey/origins.json", "https://www.gstatic.com/securitykey/a/google.com/origins.json"]
+
 -- How long a ceremony may take when the page does not say (ms), and the
 -- bounds a page's own timeout is kept within.
 export const TIMEOUT_MS : u64 = 60000
@@ -274,8 +283,12 @@ rust """
   }
 
   /// Whether a page on `host` may name the U2F AppID `app_id`: an https
-  /// address on the same registrable domain.
+  /// address on the same registrable domain, or one of Google's gstatic.com
+  /// AppIDs from a page on google.com (GOOGLE_APP_IDS).
   pub fn app_id_allowed(host: &str, app_id: &str) -> bool {
+      if GOOGLE_APP_IDS.contains(&app_id) && psl::domain_str(&host.to_ascii_lowercase()) == Some("google.com") {
+          return true;
+      }
       let Ok(url) = url::Url::parse(app_id) else {
           return false;
       };
@@ -377,7 +390,7 @@ rust """
       let rp_id = rp_id_at(rp.get("id").unwrap_or(&null), host)?;
       let user = options.get("user").unwrap_or(&null);
       let user_id = bytes_at(user, "id", 64)?;
-      let challenge = bytes_at(options, "challenge", 1024)?;
+      let challenge = bytes_at(options, "challenge", CHALLENGE_CAP)?;
       let params = options.get("pubKeyCredParams").and_then(|p| p.as_array()).cloned().unwrap_or_default();
       let asked: Vec<i64> = params
           .iter()
@@ -434,7 +447,7 @@ rust """
   fn sign(options: &serde_json::Value, origin: &str, host: &str, tab: TabId, nonce: u64) -> Result<(Job, Ceremony), Refusal> {
       let null = serde_json::Value::Null;
       let rp_id = rp_id_at(options.get("rpId").unwrap_or(&null), host)?;
-      let challenge = bytes_at(options, "challenge", 1024)?;
+      let challenge = bytes_at(options, "challenge", CHALLENGE_CAP)?;
       let app_id = options
           .get("extensions")
           .and_then(|e| e.get("appid"))
@@ -1128,6 +1141,21 @@ test "plan: a get carries its allowed credentials, and an AppID only of the same
   assert! \-> kept
   foreign = fixtures::planned "https://www.site.test/" (&(fixtures::get (serde_json::json!({ "extensions": { "appid": "https://other.test/u2f.json" } }))))
   assert_eq! \-> fixtures::refused (&foreign) \-> Some DomError::Security
+
+test "plan: Google's gstatic.com AppID is taken from google.com, and from nowhere else"
+  gstatic = serde_json::json!({ "extensions": { "appid": "https://www.gstatic.com/securitykey/origins.json" } })
+  google = fixtures::planned "https://accounts.google.com/v3/signin/challenge/sk" (&(fixtures::get (gstatic.clone ())))
+  assert! \-> matches!(&google, Plan::Start(Job::Sign { app_id: Some(_), .. }, _))
+  elsewhere = fixtures::planned "https://accounts.evil.test/" (&(fixtures::get (gstatic.clone ())))
+  assert_eq! \-> fixtures::refused (&elsewhere) \-> Some DomError::Security
+  lookalike = fixtures::planned "https://google.com.evil.test/" (&(fixtures::get gstatic))
+  assert_eq! \-> fixtures::refused (&lookalike) \-> Some DomError::Security
+
+test "plan: a long challenge, as Google's sign-in sends, is taken; one past the cap is not"
+  long = fixtures::planned "https://accounts.google.com/" (&(fixtures::get (serde_json::json!({ "challenge": b64 (&(vec![7u8; 10832])) }))))
+  assert! \-> matches!(&long, Plan::Start(Job::Sign { .. }, c) if c.client_data.len() > 14000)
+  over = fixtures::planned "https://accounts.google.com/" (&(fixtures::get (serde_json::json!({ "challenge": b64 (&(vec![7u8; CHALLENGE_CAP + 1])) }))))
+  assert_eq! \-> fixtures::refused (&over) \-> Some DomError::TypeMismatch
 
 test "plan: a timeout is kept within bounds; no known algorithm, or a built-in authenticator, cannot be served"
   long = fixtures::planned "https://site.test/" (&(fixtures::get (serde_json::json!({ "timeout": 86400000 }))))
