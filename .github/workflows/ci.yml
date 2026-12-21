@@ -146,45 +146,6 @@ jobs:
         uses: ./.github/actions/setup-nix
       - name: Posture gate
         run: bin/ci/posture
-  cargo-clippy:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Setup Nix
-        uses: ./.github/actions/setup-nix
-      - name: Clippy
-        run: nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#clippy -c bash -c "cd rust && cargo clippy --workspace --all-targets -- -D warnings"
-  cargo-test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Setup Nix
-        uses: ./.github/actions/setup-nix
-      - name: Test
-        run: nix shell nixpkgs#cargo nixpkgs#rustc -c bash -c "cd rust && cargo test --workspace"
-  cargo-nix-drift:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Setup Nix
-        uses: ./.github/actions/setup-nix
-      # The workspace members' Cargo.nix (oomkiller's, for its oomkiller-src flake input),
-      # regenerated from a copy with crate2nix and diffed, as cargo-standalone's drift step
-      # does for the standalone crates (#165). Fails when no workspace member is left.
-      - name: Check Cargo.nix drift
-        run: bin/ci/cargo-standalone workspace-drift
   # The crates under rust/tools/* with their own Cargo.lock and empty [workspace], which the
   # three jobs above never see. Found, not listed, like the hosts below: a new crate gets a
   # cargo-standalone leg without an edit here. The lister fails when it finds no crate, or a
@@ -379,9 +340,6 @@ jobs:
       - shell-budget
       - stig
       - posture
-      - cargo-clippy
-      - cargo-test
-      - cargo-nix-drift
       - standalone-crates
       - cargo-standalone
       - hosts

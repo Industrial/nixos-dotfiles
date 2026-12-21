@@ -73,10 +73,8 @@ expect "check --host runs CI's check-host for it" 0 '^  check-mimir +bin/ci/chec
 expect "check --hosts covers every nixosConfigurations host" 0 '^  check-installer ' \
     env BIN_DEV_HOSTS="drakkar huginn installer mimir muninn" "$DEV" check -n --no-rust --hosts
 for h in drakkar huginn mimir muninn; do has "check --hosts has $h" "^  check-$h "; done
-expect "check --rust adds the cargo jobs" 0 '^  cargo-clippy ' "$DEV" check -n --rust
-has "check --rust has cargo-test" '^  cargo-test '
-has "check --rust has cargo-nix-drift, crate2nix on the workspace members" '^  cargo-nix-drift +bin/ci/cargo-standalone workspace-drift$'
-has "check --rust has cargo-standalone, every standalone crate" '^  cargo-standalone +bin/ci/cargo-standalone all$'
+expect "check --rust adds cargo-standalone, every standalone crate" 0 '^  cargo-standalone +bin/ci/cargo-standalone all$' "$DEV" check -n --rust
+lacks "check --rust has no workspace jobs (no rust/ workspace since #875)" '^  cargo-(clippy|test|nix-drift) '
 expect "check --flake-checks runs bin/ci/flake-checks" 0 '^  flake-checks +bin/ci/flake-checks$' "$DEV" check -n --no-rust --flake-checks
 expect "check --scans adds clamav, lynis, stig" 0 '^  stig +bin/ci/stig$' "$DEV" check -n --no-rust --scans
 expect "check --shell-budget adds it" 0 '^  shell-budget +bin/ci/shell-budget$' "$DEV" check -n --no-rust --shell-budget
@@ -104,8 +102,7 @@ expect "check rejects an unknown option" 64 "unknown option '--bogus'" "$DEV" ch
 expect "check --only with no match is an error" 64 'left no steps' "$DEV" check -n --only nope
 
 # --- bin/ci/cargo-standalone --list (the cargo-standalone matrix) -------------
-# A fixture rust/ tree: a workspace member, two standalone crates, and later an
-# orphan that neither job would check.
+# A fixture rust/ tree: two standalone crates, and later an orphan no job would check.
 CS="$DOT/bin/ci/cargo-standalone"
 crate() { # crate <dir> <with [workspace]: 0|1>
     mkdir -p "$1"
@@ -113,32 +110,17 @@ crate() { # crate <dir> <with [workspace]: 0|1>
     if [ "$2" = 1 ]; then printf '\n[workspace]\n' >>"$1/Cargo.toml"; fi
 }
 mkdir -p "$T/rust"
-printf '[workspace]\nmembers = ["tools/member"]\n' >"$T/rust/Cargo.toml"
-crate "$T/rust/tools/member" 0
 crate "$T/rust/tools/alpha" 1
 crate "$T/rust/tools/beta" 1
 expect "cargo-standalone --list finds the standalone crates, sorted" 0 '^\["alpha", "beta"\]$' \
     env RUST_DIR="$T/rust" "$CS" --list
-lacks "cargo-standalone --list leaves out workspace members" 'member'
-# --members is what workspace-drift (ci.yml's cargo-nix-drift) regenerates (#165).
-expect "cargo-standalone --members finds the workspace members" 0 '^\["member"\]$' \
-    env RUST_DIR="$T/rust" "$CS" --members
 crate "$T/rust/tools/orphan" 0
-expect "cargo-standalone --list fails on a crate no job checks" 1 'orphan: neither a member' \
+expect "cargo-standalone --list fails on a crate no job checks" 1 'orphan: not standalone' \
     env RUST_DIR="$T/rust" "$CS" --list
-expect "cargo-standalone --members fails on a crate no job checks" 1 'orphan: neither a member' \
-    env RUST_DIR="$T/rust" "$CS" --members
 rm -rf "$T/rust/tools/orphan" "$T/rust/tools/alpha" "$T/rust/tools/beta"
 expect "cargo-standalone --list fails when it finds nothing" 1 'no standalone crate' \
     env RUST_DIR="$T/rust" "$CS" --list
-# No member left: the cargo-nix-drift job would check nothing, so it says so and fails
-# rather than passing green forever.
-rm -rf "$T/rust/tools/member"
 crate "$T/rust/tools/alpha" 1
-expect "cargo-standalone --members fails when no member is left" 1 'no workspace member.*remove it' \
-    env RUST_DIR="$T/rust" "$CS" --members
-expect "cargo-standalone workspace-drift fails when no member is left" 1 'no workspace member' \
-    env RUST_DIR="$T/rust" "$CS" workspace-drift
 # ci-inputs: the nixpkgs attributes a crate's clippy and test legs add. A malformed file
 # fails before any nix call.
 printf 'pkg-config gtk4\n' >"$T/rust/tools/alpha/ci-inputs"
@@ -153,11 +135,11 @@ expect "cargo-standalone rejects a ci-inputs that names nothing" 1 \
 rm "$T/rust/tools/alpha/ci-inputs"
 expect "cargo-standalone --list on this tree has nixos-update-notifier and vcache" 0 '"vcache"' "$CS" --list
 has "and nixos-update-notifier" '"nixos-update-notifier"'
-lacks "and not the workspace member oomkiller" 'oomkiller'
-expect "cargo-standalone --members on this tree is oomkiller" 0 '^\["oomkiller"\]$' "$CS" --members
-expect "cargo-standalone usage lists workspace-drift" 64 'workspace-drift +`drift` for every workspace member' "$CS"
+lacks "and not oomkiller, which is Industrial/id_voomkiller now" 'oomkiller'
 expect "cargo-standalone rejects a bad crate name" 1 "not a crate name" "$CS" clippy 'x;y'
 expect "cargo-standalone rejects a crate it did not find" 1 "not a standalone crate" "$CS" test oomkiller
+expect "cargo-standalone usage no longer lists workspace-drift" 64 'package <crate>' "$CS"
+lacks "and no workspace-drift" 'workspace-drift'
 expect "cargo-standalone package rejects a bad crate name" 1 "not a crate name" "$CS" package 'x;y'
 expect "cargo-standalone package rejects a bad host name" 1 "not a host name: 'x;y'" \
     env CARGO_STANDALONE_HOST='x;y' "$CS" package vcache

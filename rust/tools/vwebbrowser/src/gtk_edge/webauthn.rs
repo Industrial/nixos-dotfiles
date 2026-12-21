@@ -80,8 +80,7 @@ pub(super) fn wire(view: &WebView, tag: &Tag, shared: &Rc<Shared>) {
     let Some(manager) = view.user_content_manager() else {
         return;
     };
-    if !manager
-        .register_script_message_handler_with_reply(webauthn::HANDLER, Some(webauthn::WORLD))
+    if !manager.register_script_message_handler_with_reply(webauthn::HANDLER, Some(webauthn::WORLD))
     {
         return;
     }
