@@ -13,9 +13,11 @@ Prat3DB = {
 },
 },
 ["profileKeys"] = {
+["Styrmir Eiðvörðr"] = "Default",
 ["Banknspank Saladfingers"] = "Default",
-["Derpnschmerp Tanknspank"] = "Default",
 ["Derpnschmerp Gorkndork"] = "Default",
+["Derpnschmerp Duckbearcat"] = "Default",
+["Derpnschmerp Tanknspank"] = "Default",
 },
 ["profiles"] = {
 ["Default"] = {

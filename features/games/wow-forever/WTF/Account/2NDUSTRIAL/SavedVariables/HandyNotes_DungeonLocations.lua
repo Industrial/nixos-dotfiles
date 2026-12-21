@@ -1,9 +1,11 @@
 
 HandyNotes_DungeonLocationsDB = {
 ["profileKeys"] = {
-["Skelf Onyourshelf"] = "Default",
+["Styrmir Eiðvörðr"] = "Default",
 ["Banknspank Saladfingers"] = "Default",
 ["Völundr Industrial"] = "Default",
+["Derpnschmerp Duckbearcat"] = "Default",
+["Skelf Onyourshelf"] = "Default",
 },
 ["profiles"] = {
 ["Default"] = {

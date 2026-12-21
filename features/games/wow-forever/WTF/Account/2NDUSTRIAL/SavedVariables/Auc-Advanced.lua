@@ -22,21 +22,6 @@ AucAdvancedConfig = {
 ["minseen"] = 3,
 },
 },
-["util"] = {
-["automagic"] = {
-["SavedMailButtons"] = {
-},
-},
-["appraiser"] = {
-["columnsortcurSort"] = 6,
-["columnsortcurDir"] = -1,
-["enable"] = true,
-["round.bid"] = true,
-["bid.deposit"] = true,
-["round.buy"] = true,
-},
-},
-["scancommit.targetFPS"] = 10,
 ["stat"] = {
 ["simple"] = {
 ["tooltip"] = true,
@@ -59,6 +44,21 @@ AucAdvancedConfig = {
 ["tooltip"] = true,
 },
 },
+["util"] = {
+["automagic"] = {
+["SavedMailButtons"] = {
+},
+},
+["appraiser"] = {
+["columnsortcurSort"] = 6,
+["enable"] = true,
+["columnsortcurDir"] = -1,
+["round.buy"] = true,
+["bid.deposit"] = true,
+["round.bid"] = true,
+},
+},
+["scancommit.targetFPS"] = 10,
 ["match"] = {
 ["undermarket"] = {
 ["undercut"] = 2,
@@ -83,14 +83,14 @@ AucAdvancedData = {
 ["snatch.price.model"] = "market",
 ["resale.profit.min"] = 2000,
 ["resale.seen.min"] = 25,
-["disenchant.profit.pct"] = 60,
-["columnsortcurDir"] = -1,
 ["reserve"] = 20000,
+["resale.allow.bid"] = false,
+["disenchant.profit.pct"] = 60,
 ["maxprice"] = 50000,
 ["maxprice.enable"] = true,
-["resale.maxprice.enable"] = true,
+["columnsortcurDir"] = -1,
 ["resale.seen.check"] = true,
-["resale.allow.bid"] = false,
+["resale.maxprice.enable"] = true,
 ["disenchant.profit.min"] = 2000,
 ["ignoreitemprice.ignorelist"] = {
 ["2519"] = 0,
@@ -109,6 +109,9 @@ AucAdvancedData = {
 }
 AucAdvancedServers = {
 ["KnownRealms"] = {
+[""] = {
+["Login"] = 1797206338,
+},
 ["CAMWOWEU4Realm1PvE"] = {
 ["Login"] = 1794442011,
 ["Alliance"] = 1794441753,

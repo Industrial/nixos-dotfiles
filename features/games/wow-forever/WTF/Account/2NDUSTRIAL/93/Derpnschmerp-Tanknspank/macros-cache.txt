@@ -64,6 +64,10 @@ VER 3 0100000000000012 "SoC" "134400"
 #showtooltip
 /use Seal of the Crusader
 END
+VER 3 0100000000000013 "SoC" "134400"
+#showtooltip
+/use Seal of Command
+END
 VER 3 0100000000000009 "SoF" "134400"
 #showtooltip
 /use Seal of Fury

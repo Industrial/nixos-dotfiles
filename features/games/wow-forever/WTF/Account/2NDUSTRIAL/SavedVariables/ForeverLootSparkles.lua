@@ -1,0 +1,4 @@
+
+ForeverLootSparklesDB = {
+["enabled"] = true,
+}

@@ -1,5 +1,59 @@
 
 BeanCounterDB = {
+[""] = {
+["Styrmir"] = {
+["vendorsell"] = {
+},
+["postedBids"] = {
+},
+["postedAuctions"] = {
+},
+["completedBidsBuyoutsNeutral"] = {
+},
+["vendorbuy"] = {
+},
+["failedAuctions"] = {
+},
+["failedBidsNeutral"] = {
+},
+["failedBids"] = {
+},
+["completedAuctions"] = {
+},
+["failedAuctionsNeutral"] = {
+},
+["completedAuctionsNeutral"] = {
+},
+["completedBidsBuyouts"] = {
+},
+},
+["Derpnschmerp"] = {
+["vendorsell"] = {
+},
+["postedBids"] = {
+},
+["postedAuctions"] = {
+},
+["completedBidsBuyoutsNeutral"] = {
+},
+["vendorbuy"] = {
+},
+["failedAuctions"] = {
+},
+["failedBidsNeutral"] = {
+},
+["completedBidsBuyouts"] = {
+},
+["completedAuctions"] = {
+},
+["failedAuctionsNeutral"] = {
+},
+["completedAuctionsNeutral"] = {
+},
+["failedBids"] = {
+},
+},
+},
 ["CAMWOW EU4 Realm 1 PvE"] = {
 ["Banknspank"] = {
 ["vendorsell"] = {
@@ -105,33 +159,6 @@ BeanCounterDB = {
 },
 ["2316"] = {
 ["item:2316::::::::100::::::::::"] = {
-"1;;;;500;500;Jaqui Weaver;1794366990;;A",
-"1;;;;500;500;Jaqui Weaver;1794366989;;A",
-"1;;;;500;500;Jaqui Weaver;1794366988;;A",
-"1;;;;500;500;Bapbap Bap;1794366986;;A",
-"1;;;;500;500;Bapbap Bap;1794366985;;A",
-"1;;;;500;500;Marakame Vael;1794366984;;A",
-"1;;;;500;500;Marakame Vael;1794366981;;A",
-"1;;;;500;500;Marakame Vael;1794366980;;A",
-"1;;;;500;500;Marakame Vael;1794366979;;A",
-"1;;;;500;500;Bigbuds Isback;1794366977;;A",
-"1;;;;500;500;Bigbuds Isback;1794366975;;A",
-"1;;;;500;500;Bigbuds Isback;1794366975;;A",
-"1;;;;500;500;Bigbuds Isback;1794366973;;A",
-"1;;;;500;500;Bigbuds Isback;1794366972;;A",
-"1;;;;500;500;Bigbuds Isback;1794366970;;A",
-"1;;;;500;500;Bigbuds Isback;1794366967;;A",
-"1;;;;500;500;Bigbuds Isback;1794366966;;A",
-"1;;;;500;500;Bigbuds Isback;1794366965;;A",
-"1;;;;500;500;Bigbuds Isback;1794366964;;A",
-"1;;;;500;500;Sarina Huntress;1794366963;;A",
-"1;;;;500;500;Flammande Bergaren;1794366962;;A",
-"1;;;;500;500;Maly Wariat;1794366961;;A",
-"1;;;;500;500;Maly Wariat;1794366956;;A",
-"1;;;;500;500;Thorin Salzbart;1794366955;;A",
-"1;;;;500;500;Thorin Salzbart;1794366951;;A",
-"1;;;;500;500;Thorin Salzbart;1794366949;;A",
-"1;;;;500;500;Thorin Salzbart;1794366947;;A",
 "1;;;;500;500;Asta Khan;1794367127;;A",
 "1;;;;500;500;Asta Khan;1794367127;;A",
 "1;;;;500;500;Hans Wurs;1794367126;;A",
@@ -225,6 +252,33 @@ BeanCounterDB = {
 "1;;;;500;500;Luca Santoriuos;1794366994;;A",
 "1;;;;500;500;Luca Santoriuos;1794366992;;A",
 "1;;;;500;500;Luca Santoriuos;1794366991;;A",
+"1;;;;500;500;Jaqui Weaver;1794366990;;A",
+"1;;;;500;500;Jaqui Weaver;1794366989;;A",
+"1;;;;500;500;Jaqui Weaver;1794366988;;A",
+"1;;;;500;500;Bapbap Bap;1794366986;;A",
+"1;;;;500;500;Bapbap Bap;1794366985;;A",
+"1;;;;500;500;Marakame Vael;1794366984;;A",
+"1;;;;500;500;Marakame Vael;1794366981;;A",
+"1;;;;500;500;Marakame Vael;1794366980;;A",
+"1;;;;500;500;Marakame Vael;1794366979;;A",
+"1;;;;500;500;Bigbuds Isback;1794366977;;A",
+"1;;;;500;500;Bigbuds Isback;1794366975;;A",
+"1;;;;500;500;Bigbuds Isback;1794366975;;A",
+"1;;;;500;500;Bigbuds Isback;1794366973;;A",
+"1;;;;500;500;Bigbuds Isback;1794366972;;A",
+"1;;;;500;500;Bigbuds Isback;1794366970;;A",
+"1;;;;500;500;Bigbuds Isback;1794366967;;A",
+"1;;;;500;500;Bigbuds Isback;1794366966;;A",
+"1;;;;500;500;Bigbuds Isback;1794366965;;A",
+"1;;;;500;500;Bigbuds Isback;1794366964;;A",
+"1;;;;500;500;Sarina Huntress;1794366963;;A",
+"1;;;;500;500;Flammande Bergaren;1794366962;;A",
+"1;;;;500;500;Maly Wariat;1794366961;;A",
+"1;;;;500;500;Maly Wariat;1794366956;;A",
+"1;;;;500;500;Thorin Salzbart;1794366955;;A",
+"1;;;;500;500;Thorin Salzbart;1794366951;;A",
+"1;;;;500;500;Thorin Salzbart;1794366949;;A",
+"1;;;;500;500;Thorin Salzbart;1794366947;;A",
 "1;;;;500;500;Maly Wariat;1794366516;;A",
 "1;;;;500;500;Maly Wariat;1794366513;;A",
 "1;;;;500;500;Maly Wariat;1794366512;;A",
@@ -284,53 +338,75 @@ BeanCounterDB = {
 }
 BeanCounterDBSettings = {
 ["configator.left"] = 1765.413696289063,
+["configator.top"] = 825.0000610351562,
 ["CAMWOW EU4 Realm 1 PvE"] = {
 ["Banknspank"] = {
-["tasks.sortArray"] = 1794581130,
+["tasks.sortArray"] = 1797478949,
 ["version"] = 3.04,
 ["faction"] = "Alliance",
-["tasks.compactDB"] = 1794581130,
+["tasks.compactDB"] = 1797478949,
 ["wealth"] = 25311,
-["tasks.prunePostedDB"] = 1794581130,
+["tasks.prunePostedDB"] = 1796646684,
 ["mailbox"] = {
 {
+["time"] = 30,
+["sender"] = "Alliance Auction House",
 ["subject"] = "Auction successful: Small Glimmering Shard (4)",
 ["read"] = 1,
-["time"] = 30,
-["sender"] = "Alliance Auction House",
 },
 {
+["time"] = 30,
+["sender"] = "Alliance Auction House",
 ["subject"] = "Auction successful: Small Glimmering Shard (9)",
 ["read"] = 1,
-["time"] = 30,
-["sender"] = "Alliance Auction House",
 },
 {
+["time"] = 30,
+["sender"] = "Alliance Auction House",
 ["subject"] = "Auction successful: Lesser Astral Essence",
 ["read"] = 1,
-["time"] = 30,
-["sender"] = "Alliance Auction House",
 },
 {
-["subject"] = "Auction expired: Battle Slayer of the Wolf",
-["read"] = 1,
 ["time"] = 29.98678207397461,
 ["sender"] = "Alliance Auction House",
+["subject"] = "Auction expired: Battle Slayer of the Wolf",
+["read"] = 1,
 },
 },
 },
 ["Derpnschmerp"] = {
-["tasks.sortArray"] = 1794500551,
+["tasks.sortArray"] = 1797592391,
 ["version"] = 3.04,
 ["faction"] = "Alliance",
-["tasks.compactDB"] = 1794500551,
+["tasks.compactDB"] = 1797592391,
 ["wealth"] = 104950,
-["tasks.prunePostedDB"] = 1794500551,
+["tasks.prunePostedDB"] = 1796558495,
 ["mailbox"] = {
 },
 },
 },
-["configator.top"] = 825.0000610351562,
+[""] = {
+["Styrmir"] = {
+["tasks.sortArray"] = 1797377023,
+["version"] = 3.04,
+["faction"] = "Alliance",
+["tasks.compactDB"] = 1797377023,
+["wealth"] = 0,
+["tasks.prunePostedDB"] = 1797377023,
+["mailbox"] = {
+},
+},
+["Derpnschmerp"] = {
+["tasks.sortArray"] = 1796727378,
+["version"] = 3.04,
+["faction"] = "Alliance",
+["tasks.compactDB"] = 1796727378,
+["wealth"] = 0,
+["tasks.prunePostedDB"] = 1796727378,
+["mailbox"] = {
+},
+},
+},
 ["util.beancounter.ButtonuseDateCheck"] = false,
 }
 BeanCounterDBNames = {

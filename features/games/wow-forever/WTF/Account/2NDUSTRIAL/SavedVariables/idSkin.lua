@@ -1,0 +1,5 @@
+
+idSkinDB = {
+["disabled"] = {
+},
+}
