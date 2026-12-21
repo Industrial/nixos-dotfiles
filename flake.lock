@@ -150,6 +150,10 @@
     },
     "caelestia-cli": {
       "inputs": {
+        "caelestia-lib": [
+          "caelestia-shell",
+          "caelestia-lib"
+        ],
         "caelestia-shell": [
           "caelestia-shell"
         ],
@@ -159,11 +163,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796345152,
-        "narHash": "sha256-G82B+S4Tqrxworsyf7jsQ+u5hI2uB1PREour62bvDvE=",
+        "lastModified": 1797798149,
+        "narHash": "sha256-CCj+oauwhaqErATTdV/k12QwmFD+jPUxW0u8aKbmV/A=",
         "owner": "caelestia-dots",
         "repo": "cli",
-        "rev": "13f59548956ab4c5b725ea88601b57b77464defb",
+        "rev": "979a5e79299cbd4144f59435c1754093f85f9a8b",
         "type": "github"
       },
       "original": {
@@ -172,9 +176,32 @@
         "type": "github"
       }
     },
+    "caelestia-lib": {
+      "inputs": {
+        "m3colours": "m3colours",
+        "nixpkgs": [
+          "caelestia-shell",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797780932,
+        "narHash": "sha256-R50nEBAKjzZXkZnlZgZO4JJ9CG+/PW5ESolSUuewD1k=",
+        "owner": "caelestia-dots",
+        "repo": "lib",
+        "rev": "4b30efa6a40e8e3268d3980a992ffa9aae1a880e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "caelestia-dots",
+        "repo": "lib",
+        "type": "github"
+      }
+    },
     "caelestia-shell": {
       "inputs": {
         "caelestia-cli": "caelestia-cli",
+        "caelestia-lib": "caelestia-lib",
         "m3shapes": "m3shapes",
         "nixpkgs": [
           "nixpkgs"
@@ -184,11 +211,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797184329,
-        "narHash": "sha256-amlvxaEez7EHZROhmpLgtBnoaDf2RJuhLMECHDmZEFU=",
+        "lastModified": 1797841113,
+        "narHash": "sha256-3cd2iwW+q7MhWw23z3i9jjJgMGbFZdXlrah2OQncrfY=",
         "owner": "caelestia-dots",
         "repo": "shell",
-        "rev": "18e5e002c5504e32842fa5d7e0af997f24a8779e",
+        "rev": "392906cbcc7a6c8397f81af1140fb23020f964d7",
         "type": "github"
       },
       "original": {
@@ -868,6 +895,23 @@
       "original": {
         "owner": "numtide",
         "repo": "llm-agents.nix",
+        "type": "github"
+      }
+    },
+    "m3colours": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1792825273,
+        "narHash": "sha256-17Y5ECDDttTAk4skRxuk3T97J48yzRZ43K+zg5lEwLw=",
+        "owner": "soramanew",
+        "repo": "m3colours",
+        "rev": "f38b9185357d22bd1b63e7dd14c0c044c268c4cd",
+        "type": "github"
+      },
+      "original": {
+        "owner": "soramanew",
+        "repo": "m3colours",
+        "rev": "f38b9185357d22bd1b63e7dd14c0c044c268c4cd",
         "type": "github"
       }
     },
