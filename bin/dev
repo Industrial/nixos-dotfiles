@@ -282,9 +282,6 @@ cmd_check() {
   ((scans)) && plan+=("stig|bin/ci/stig" "posture|bin/ci/posture")
   if ((rust)); then
     plan+=(
-      'cargo-clippy|nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#clippy -c bash -c "cd rust && cargo clippy --workspace --all-targets -- -D warnings"'
-      'cargo-test|nix shell nixpkgs#cargo nixpkgs#rustc -c bash -c "cd rust && cargo test --workspace"'
-      'cargo-nix-drift|bin/ci/cargo-standalone workspace-drift'
       'cargo-standalone|bin/ci/cargo-standalone all'
     )
   fi

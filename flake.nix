@@ -96,9 +96,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    oomkiller-src = {
-      url = "path:./rust/tools/oomkiller";
-      flake = false;
+    # oomkiller's package, NixOS module and checks (#875). Pinned to a release tag: equilibrium
+    # moves refs it finds in a URL, and leaves unpinned inputs alone.
+    id_voomkiller = {
+      url = "github:Industrial/id_voomkiller/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
     };
 
     # Deliberately does NOT follow nixpkgs, for now. Built against the root pin, the
@@ -447,6 +449,9 @@
       # events counted per rule key, the privilege probed, a kernel backlog message reaching
       # ntfy through the fleet's Prometheus and Alertmanager.
       // {vaudit-vm = import ./features/security/vaudit/test.nix {inherit pkgs;};}
+      # features/cli/oomkiller (#871): id_voomkiller's module under base-safe, switched in and
+      # out; tom's hog killed past 90% only while it is in.
+      // {oomkiller-vm = import ./features/cli/oomkiller/test.nix {inherit pkgs inputs;};}
       # features/nixos/users' VM test (GH-187): accounts, locked root, operator SSH, sudo and
       # console login across a switch and a rollback, under perl, userborn, and perl -> userborn.
       // lib.listToAttrs (map (mode: lib.nameValuePair "users-vm-${mode}" (import ./features/nixos/users/test.nix {inherit pkgs mode;})) ["perl" "userborn" "migrate"])

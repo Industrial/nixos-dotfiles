@@ -161,7 +161,8 @@ fn started(shared: &Rc<Shared>, download: &Download, private: bool) {
 /// Whether a MIME type is a PDF.
 pub(super) fn is_pdf(mime: &str) -> bool {
     let essence = mime.split(';').next().unwrap_or_default().trim();
-    essence.eq_ignore_ascii_case("application/pdf") || essence.eq_ignore_ascii_case("application/x-pdf")
+    essence.eq_ignore_ascii_case("application/pdf")
+        || essence.eq_ignore_ascii_case("application/x-pdf")
 }
 
 /// `decide-policy` for a response: an attachment, a type WebKit cannot
@@ -179,7 +180,11 @@ pub(super) fn response(shared: &Shared, decision: &PolicyDecision) -> bool {
         .and_then(|resp| resp.http_headers())
         .and_then(|h| h.one("Content-Disposition"))
         .map(|v| v.to_string());
-    let pdf_out = shared.config.borrow().as_ref().is_some_and(|c| !c.pdf_inline)
+    let pdf_out = shared
+        .config
+        .borrow()
+        .as_ref()
+        .is_some_and(|c| !c.pdf_inline)
         && r.response()
             .and_then(|resp| resp.mime_type())
             .is_some_and(|m| is_pdf(&m));

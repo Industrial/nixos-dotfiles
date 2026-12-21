@@ -822,6 +822,27 @@
         "type": "github"
       }
     },
+    "id_voomkiller": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797846156,
+        "narHash": "sha256-w4QrDbOx9Nx2Z4TLdPRKVMJv5Kf4919z17/zkA9+KPc=",
+        "owner": "Industrial",
+        "repo": "id_voomkiller",
+        "rev": "ac114678017027e59a49c907de57413c6acaf113",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.1.0",
+        "repo": "id_voomkiller",
+        "type": "github"
+      }
+    },
     "lanzaboote": {
       "inputs": {
         "crane": "crane",
@@ -1114,18 +1135,6 @@
         "type": "github"
       }
     },
-    "oomkiller-src": {
-      "flake": false,
-      "locked": {
-        "path": "./rust/tools/oomkiller",
-        "type": "path"
-      },
-      "original": {
-        "path": "./rust/tools/oomkiller",
-        "type": "path"
-      },
-      "parent": []
-    },
     "pre-commit": {
       "inputs": {
         "flake-compat": [
@@ -1209,6 +1218,7 @@
         "flake-parts": "flake-parts",
         "flake-utils": "flake-utils",
         "hyprland": "hyprland",
+        "id_voomkiller": "id_voomkiller",
         "lanzaboote": "lanzaboote",
         "llm-agents": "llm-agents",
         "microvm": "microvm",
@@ -1219,7 +1229,6 @@
         "nixpkgs": "nixpkgs_3",
         "nixvim": "nixvim",
         "nu-scripts": "nu-scripts",
-        "oomkiller-src": "oomkiller-src",
         "quickshell": "quickshell",
         "sops-nix": "sops-nix",
         "stylix": "stylix",
