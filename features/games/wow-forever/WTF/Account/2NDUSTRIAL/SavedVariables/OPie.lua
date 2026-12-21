@@ -2,7 +2,7 @@
 OPie_SavedData = {
 ["CharProfiles"] = {
 },
-["_OPieVersion"] = "8.10.5a (4.149)",
+["_OPieVersion"] = "8.10.6a (4.151)",
 ["_StoreVersion"] = 148,
 ["_GameVersion"] = "1.60.1",
 ["_StoreVersion2"] = 148,
@@ -11,17 +11,23 @@ OPie_SavedData = {
 },
 ["ProfileStorage"] = {
 ["default"] = {
-["RotationTokens"] = {
-["ABueUoBZOrf"] = "ABueUoBZOro",
-["ABueUoBZOr3"] = "ABueUoBZOrt",
-["ABueUoBZOrd"] = "ABueUoBZOrw",
-},
 ["Bindings"] = {
+["idORConsumables"] = "ALT-D",
+["idORDruid"] = "ALT-E",
+["idORMicroMenu"] = "ALT-G",
 ["HunterPet"] = false,
 ["WorldMarkers"] = "ALT-W",
 ["terAspects"] = false,
 ["Hunter"] = "ALT-G",
+["OPieTracking"] = false,
 ["PetControl"] = false,
+},
+["RotationTokens"] = {
+["ABueUoBZOrd"] = "ABueUoBZOrw",
+["idORDruidShapeshiftForms"] = "idORDruidShapeshiftFormsBear",
+["ABueUoBZOrf"] = "ABueUoBZOro",
+["ABueUoBZOr3"] = "ABueUoBZOrt",
+["idORConsumablesPotions"] = "idORbpotions12_929:idORConsumablesPotionsItems",
 },
 },
 },
@@ -29,42 +35,45 @@ OPie_SavedData = {
 ["RingKeeper"] = {
 ["HunterPet"] = {
 {
-["sliceToken"] = "ABueUoBZOrt",
 [3] = 16,
 ["id"] = 3661,
+["sliceToken"] = "ABueUoBZOrt",
 },
 {
-["sliceToken"] = "ABueUoBZOrr",
 ["id"] = 883,
+["sliceToken"] = "ABueUoBZOrr",
 },
 {
-["sliceToken"] = "ABueUoBZOru",
 ["id"] = 982,
+["sliceToken"] = "ABueUoBZOru",
 },
 {
-["sliceToken"] = "ABueUoBZOry",
 ["id"] = 2641,
+["sliceToken"] = "ABueUoBZOry",
 },
 {
-["sliceToken"] = "ABueUoBZOr1",
 ["id"] = 6991,
+["sliceToken"] = "ABueUoBZOr1",
 },
-["limit"] = "Derpnschmerp-Gorkndork",
 ["save"] = true,
+["limit"] = "Derpnschmerp-Gorkndork",
 ["name"] = "Hunter Pet",
+},
+["OPieFlagStore"] = {
+["StoreVersion"] = 3,
 },
 ["terAspects"] = {
 {
-["sliceToken"] = "ABueUoBZOrg",
 ["id"] = 14320,
+["sliceToken"] = "ABueUoBZOrg",
 },
 {
-["sliceToken"] = "ABueUoBZOri",
 ["id"] = 13163,
+["sliceToken"] = "ABueUoBZOri",
 },
 {
-["sliceToken"] = "ABueUoBZOro",
 ["id"] = 5118,
+["sliceToken"] = "ABueUoBZOro",
 },
 {
 [3] = 16,
@@ -81,8 +90,8 @@ OPie_SavedData = {
 ["id"] = 20190,
 ["sliceToken"] = "ABueUoBZOrs",
 },
-["name"] = "Hunter Aspects",
 ["save"] = true,
+["name"] = "Hunter Aspects",
 ["limit"] = "Derpnschmerp-Gorkndork",
 },
 ["Hunter"] = {
@@ -101,9 +110,9 @@ OPie_SavedData = {
 "terAspects",
 ["sliceToken"] = "ABueUoBZOrf",
 },
-["limit"] = "Derpnschmerp-Gorkndork",
 ["save"] = true,
 ["name"] = "Hunter",
+["limit"] = "Derpnschmerp-Gorkndork",
 },
 ["PetControl"] = {
 {
@@ -116,12 +125,9 @@ OPie_SavedData = {
 "pet",
 ["sliceToken"] = "ABueUoBZOrw",
 },
-["limit"] = "Derpnschmerp-Gorkndork",
 ["save"] = true,
+["limit"] = "Derpnschmerp-Gorkndork",
 ["name"] = "Pet Control",
-},
-["OPieFlagStore"] = {
-["StoreVersion"] = 3,
 },
 },
 },

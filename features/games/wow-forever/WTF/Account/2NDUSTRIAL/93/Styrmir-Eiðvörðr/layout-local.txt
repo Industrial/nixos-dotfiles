@@ -1,0 +1,8 @@
+Version: 1
+Frame: BetterBagsBagBackpack
+FrameLevel: 500
+Anchor: BOTTOM
+X: -788
+Y: 152
+W: 367
+H: 274

@@ -20,8 +20,10 @@ BigWigs3DB = {
 },
 },
 ["profileKeys"] = {
+["Styrmir Eiðvörðr"] = "Default",
 ["Banknspank Saladfingers"] = "Default",
 ["Derpnschmerp Gorkndork"] = "Default",
+["Derpnschmerp Duckbearcat"] = "Default",
 ["Skelf Onyourshelf"] = "Default",
 ["Völundr Industrial"] = "Default",
 ["Derpnschmerp Tanknspank"] = "Default",

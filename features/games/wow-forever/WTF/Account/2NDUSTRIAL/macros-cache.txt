@@ -2,6 +2,9 @@ VER 3 0000000000000001 "Debug" "134400"
 /run if idDebug_RunStep then idDebug_RunStep() end
 /reload
 END
+VER 3 0000000000000008 "GRR" "132127"
+/petattack [@mouseover,harm,nodead][]
+END
 VER 3 0000000000000003 "pet" "4640499"
 /petattack [@pettarget,noexists]
 /petfollow [@pettarget,exists]
@@ -19,14 +22,14 @@ VER 3 0000000000000002 "SP" "136006"
 /click idAutomationPrepareButton
 END
 VER 3 0000000000000005 "Upkeep Buffs" "INV_MISC_QUESTIONMARK"
-#showtooltip
+#showtooltip item:2457
 /click idUpkeepBuffsButton
 END
 VER 3 0000000000000006 "Upkeep Health" "INV_MISC_QUESTIONMARK"
-#showtooltip [combat] item:3928
-/use [combat] Superior Healing Potion
+#showtooltip [combat] item:1710; item:3770
+/use [combat] Greater Healing Potion; Mutton Chop
 END
 VER 3 0000000000000007 "Upkeep Mana" "INV_MISC_QUESTIONMARK"
-#showtooltip [nocombat] item:1645
-/use [nocombat] Moonberry Juice
+#showtooltip [nocombat] item:1205
+/use [nocombat] Melon Juice
 END

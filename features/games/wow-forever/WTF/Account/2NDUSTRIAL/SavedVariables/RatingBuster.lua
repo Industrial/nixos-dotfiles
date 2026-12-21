@@ -3,17 +3,23 @@ RatingBusterDB = {
 ["namespaces"] = {
 },
 ["profileKeys"] = {
-["Derpnschmerp Tanknspank"] = "Paladin",
+["Styrmir Eiðvörðr"] = "Shaman",
 ["Banknspank Saladfingers"] = "Mage",
-["Völundr Industrial"] = "Warlock",
 ["Derpnschmerp Gorkndork"] = "Warlock",
+["Derpnschmerp Duckbearcat"] = "Druid",
+["Völundr Industrial"] = "Warlock",
+["Derpnschmerp Tanknspank"] = "Paladin",
 },
 ["profiles"] = {
 ["Paladin"] = {
 },
-["Hunter"] = {
+["Shaman"] = {
+},
+["Druid"] = {
 },
 ["Mage"] = {
+},
+["Hunter"] = {
 },
 ["Warlock"] = {
 },

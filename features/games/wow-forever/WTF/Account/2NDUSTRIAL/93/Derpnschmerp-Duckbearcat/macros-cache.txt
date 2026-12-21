@@ -1,0 +1,39 @@
+VER 3 0100000000000008 "ER" "134400"
+#showtooltip
+/use [@mouseover,harm,nodead]Entangling Roots;[@target,harm,nodead]Entangling Roots;Entangling Roots
+F
+END
+VER 3 010000000000000A "FF" "134400"
+#showtooltip
+/use [@mouseover,harm,nodead]Faerie Fire;[@target]Faerie Fire
+END
+VER 3 0100000000000003 "HT" "134400"
+#showtooltip
+/use [@mouseover,help,nodead]Healing Touch;[@target,help,nodead]Healing Touch;[@player]Healing Touch
+END
+VER 3 0100000000000002 "MF" "134400"
+#showtooltip
+/use Moonfire
+/startattack
+END
+VER 3 0100000000000005 "MW" "134400"
+#showtooltip
+/use [@mouseover,help,nodead]Mark of the Wild;[@target,help,nodead]Mark of the Wild;[@player]Mark of the Wild
+END
+VER 3 0100000000000009 "RG" "134400"
+#showtooltip
+/use [@mouseover,help,nodead]Regrowth;[@target,help,nodead]Regrowth;[@player]Regrowth
+END
+VER 3 0100000000000004 "RJ" "134400"
+#showtooltip
+/use [@mouseover,help,nodead]Rejuvenation;[@target,help,nodead]Rejuvenation;[@player]Rejuvenation
+END
+VER 3 0100000000000006 "TH" "134400"
+#showtooltip
+/use [@mouseover,help,nodead]Thorns;[@target,help,nodead]Thorns;[@player]Thorns
+END
+VER 3 0100000000000001 "WR" "134400"
+#showtooltip
+/use Wrath
+/startattack
+END

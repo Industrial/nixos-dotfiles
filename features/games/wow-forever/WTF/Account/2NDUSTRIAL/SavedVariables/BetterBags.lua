@@ -27,8 +27,10 @@ BetterBagsDB = {
 },
 },
 ["profileKeys"] = {
+["Styrmir Eiðvörðr"] = "Default",
 ["Skelf Onyourshelf"] = "Default",
 ["Völundr Industrial"] = "Default",
+["Derpnschmerp Duckbearcat"] = "Default",
 ["Banknspank Saladfingers"] = "Default",
 ["Derpnschmerp Gorkndork"] = "Default",
 ["Derpnschmerp Tanknspank"] = "Default",
@@ -106,6 +108,21 @@ true,
 ["searchRuleVersion"] = 2,
 ["showBankTabs"] = true,
 ["customCategoryFilters"] = {
+["he"] = {
+["enabled"] = {
+true,
+true,
+[0] = true,
+},
+["itemList"] = {
+},
+["name"] = "he",
+["save"] = true,
+["searchCategory"] = {
+["query"] = "card",
+},
+["priority"] = 9,
+},
 ["Low iLvl"] = {
 ["enabled"] = {
 true,
@@ -129,23 +146,24 @@ true,
 ["maxItemLevelByCharacter"] = {
 ["Banknspank-"] = 43,
 ["Derpnschmerp-CAMWOW EU4 Realm 1 PvE"] = 50,
-["Skelf-Classic Beta PvE 2"] = 10,
 ["Banknspank-CAMWOW EU4 Realm 1 PvE"] = 55,
-["Derpnschmerp-"] = 51,
+["Styrmir-"] = 19,
+["Skelf-Classic Beta PvE 2"] = 10,
+["Derpnschmerp-"] = 54,
 },
 },
 ["__bankDefaultTabsFixed"] = true,
 ["firstTimeMenu"] = false,
 ["positions"] = {
 {
-["y"] = -182.3948364257813,
-["x"] = -637.2177124023438,
-["point"] = "TOP",
+["y"] = -188.0339965820313,
+["x"] = 500.2672119140625,
+["point"] = "TOPLEFT",
 ["scale"] = 1,
 },
 [0] = {
-["y"] = 103.9889144897461,
-["x"] = -666.7523193359375,
+["y"] = 151.9548492431641,
+["x"] = -681.7376708984375,
 ["point"] = "BOTTOM",
 ["scale"] = 1,
 },

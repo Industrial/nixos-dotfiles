@@ -1,0 +1,66 @@
+
+ForeverLootSparklesColoringDB = {
+["hideIcons"] = {
+["other"] = false,
+["corpseLoot"] = false,
+["npc"] = false,
+["ore"] = false,
+["quest"] = false,
+["herb"] = false,
+},
+["tintDefault30"] = true,
+["savedCVars"] = {
+["SoftTargetInteractOnlyInRange"] = "0",
+["SoftTargetInteractArc"] = "0",
+["SoftTargetInteract"] = "1",
+["SoftTargetIconGameObject"] = "0",
+["SoftTargetNameplateInteract"] = "0",
+["SoftTargetInteractRange"] = "10.000000",
+},
+["onlyOwnProfessions"] = true,
+["sparkleOre"] = true,
+["safeSelfCast"] = true,
+["tintStrength"] = 30,
+["enabled"] = true,
+["sparkleHerbs"] = true,
+["sparkleQuest"] = false,
+["hideAllIcons"] = false,
+["safeSelfCastAuto"] = true,
+["sparkleSkinning"] = true,
+["colors"] = {
+["skinning"] = {
+0.403921568627451,
+0.2941176470588235,
+0.1764705882352941,
+},
+["herb"] = {
+0.35,
+1,
+0.35,
+},
+["ore"] = {
+1,
+0.55,
+0.2,
+},
+["corpseLoot"] = {
+0.75,
+0.5,
+1,
+},
+["quest"] = {
+1,
+0.88,
+0.52,
+},
+["footlocker"] = {
+1,
+0.96,
+0.41,
+},
+},
+["sparkleCorpseLoot"] = true,
+["hidePlate"] = true,
+["safeSelfCastMode"] = "combat",
+["sparkleFootlocker"] = true,
+}

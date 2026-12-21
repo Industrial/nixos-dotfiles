@@ -3,8 +3,10 @@ ShadowedUFDB = {
 ["namespaces"] = {
 },
 ["profileKeys"] = {
+["Styrmir Eiðvörðr"] = "Default",
 ["Skelf Onyourshelf"] = "Default",
 ["Völundr Industrial"] = "Default",
+["Derpnschmerp Duckbearcat"] = "Default",
 ["Banknspank Saladfingers"] = "Default",
 ["Derpnschmerp Gorkndork"] = "Default",
 ["Derpnschmerp Tanknspank"] = "Default",
@@ -95,6 +97,11 @@ ShadowedUFDB = {
 ["g"] = 0.51,
 ["r"] = 0.58,
 },
+["LUNAR_POWER"] = {
+["b"] = 0.9,
+["g"] = 0.52,
+["r"] = 0.3,
+},
 ["AMMOSLOT"] = {
 ["b"] = 0.55,
 ["g"] = 0.6,
@@ -104,11 +111,6 @@ ShadowedUFDB = {
 ["r"] = 0.35,
 ["g"] = 0.45,
 ["b"] = 0.6,
-},
-["LUNAR_POWER"] = {
-["b"] = 0.9,
-["g"] = 0.52,
-["r"] = 0.3,
 },
 ["FURY"] = {
 ["b"] = 0.992,
@@ -152,10 +154,10 @@ ShadowedUFDB = {
 ["g"] = 0.93,
 ["r"] = 0.93,
 },
-["healAbsorb"] = {
-["b"] = 1,
-["g"] = 0.47,
-["r"] = 0.68,
+["offline"] = {
+["b"] = 0.5,
+["g"] = 0.5,
+["r"] = 0.5,
 },
 ["aggro"] = {
 ["b"] = 0,
@@ -172,10 +174,10 @@ ShadowedUFDB = {
 ["g"] = 0.9,
 ["r"] = 0.2,
 },
-["yellow"] = {
-["b"] = 0,
-["g"] = 0.93,
-["r"] = 0.93,
+["healAbsorb"] = {
+["b"] = 1,
+["g"] = 0.47,
+["r"] = 0.68,
 },
 ["enemyUnattack"] = {
 ["b"] = 0.2,
@@ -202,10 +204,10 @@ ShadowedUFDB = {
 ["g"] = 0.75,
 ["r"] = 0.93,
 },
-["offline"] = {
-["b"] = 0.5,
-["g"] = 0.5,
-["r"] = 0.5,
+["yellow"] = {
+["b"] = 0,
+["g"] = 0.93,
+["r"] = 0.93,
 },
 ["inc"] = {
 ["b"] = 0.23,
@@ -248,9 +250,10 @@ ShadowedUFDB = {
 ["anchorPoint"] = "RT",
 ["anchorTo"] = "$parent",
 },
-["pet"] = {
-["y"] = 159.9999964237213,
-["anchorPoint"] = "BC",
+["targettarget"] = {
+["y"] = 45,
+["anchorTo"] = "#SUFUnittarget",
+["anchorPoint"] = "C",
 },
 ["arenapet"] = {
 ["anchorPoint"] = "RB",
@@ -262,11 +265,9 @@ ShadowedUFDB = {
 ["anchorTo"] = "$parent",
 },
 ["party"] = {
-["y"] = -20,
-["x"] = 20,
-["point"] = "TOPLEFT",
-["relativePoint"] = "TOPLEFT",
+["y"] = 115.1999974250794,
 ["movedAnchor"] = "TL",
+["anchorPoint"] = "BC",
 },
 ["maintanktarget"] = {
 ["anchorPoint"] = "RT",
@@ -317,9 +318,7 @@ ShadowedUFDB = {
 ["anchorPoint"] = "TL",
 ["anchorTo"] = "#SUFUnitfocus",
 },
-["targettarget"] = {
-["y"] = 45,
-["anchorTo"] = "#SUFUnittarget",
+["pettarget"] = {
 ["anchorPoint"] = "C",
 },
 ["mainassist"] = {
@@ -335,8 +334,9 @@ ShadowedUFDB = {
 ["x"] = 150,
 ["anchorTo"] = "$parent",
 },
-["pettarget"] = {
-["anchorPoint"] = "C",
+["pet"] = {
+["y"] = 259.1999942064285,
+["anchorPoint"] = "BC",
 },
 ["raidpet"] = {
 ["anchorPoint"] = "C",
@@ -955,17 +955,15 @@ nil,
 },
 },
 ["partytarget"] = {
-["portrait"] = {
-["type"] = "3D",
-["alignment"] = "LEFT",
-["fullAfter"] = 100,
-["height"] = 0.5,
-["fullBefore"] = 0,
-["order"] = 15,
-["width"] = 0.22,
-},
 ["highlight"] = {
 ["size"] = 10,
+},
+["healthBar"] = {
+["colorType"] = "class",
+["order"] = 10,
+["background"] = true,
+["reactionType"] = "npc",
+["height"] = 1.2,
 },
 ["emptyBar"] = {
 ["reactionType"] = "none",
@@ -1124,12 +1122,14 @@ nil,
 ["background"] = true,
 ["height"] = 0.6,
 },
-["healthBar"] = {
-["colorType"] = "class",
-["order"] = 10,
-["background"] = true,
-["reactionType"] = "npc",
-["height"] = 1.2,
+["portrait"] = {
+["type"] = "3D",
+["alignment"] = "LEFT",
+["fullAfter"] = 100,
+["height"] = 0.5,
+["fullBefore"] = 0,
+["order"] = 15,
+["width"] = 0.22,
 },
 },
 ["arenatargettarget"] = {
@@ -1428,11 +1428,38 @@ nil,
 ["reactionType"] = "none",
 ["height"] = 1.2,
 },
-["emptyBar"] = {
-["reactionType"] = "none",
-["background"] = true,
-["order"] = 0,
-["height"] = 1,
+["text"] = {
+{
+["text"] = "[(()afk() )][name]",
+},
+{
+["text"] = "[missinghp]",
+},
+{
+["text"] = "",
+},
+{
+["text"] = "",
+},
+{
+["text"] = "[(()afk() )][name]",
+},
+nil,
+{
+["anchorTo"] = "$totemBar",
+["width"] = 1,
+["name"] = "Timer Text",
+},
+{
+["anchorTo"] = "$runeBar",
+["width"] = 1,
+["name"] = "Timer Text",
+},
+{
+["anchorTo"] = "$staggerBar",
+["width"] = 1,
+["name"] = "Text",
+},
 },
 ["maxColumns"] = 5,
 ["altPowerBar"] = {
@@ -1446,6 +1473,20 @@ nil,
 ["size"] = 10,
 },
 ["incAbsorb"] = {
+["cap"] = 1,
+},
+["emptyBar"] = {
+["reactionType"] = "none",
+["background"] = true,
+["order"] = 0,
+["height"] = 1,
+},
+["unitsPerColumn"] = 5,
+["attribAnchorPoint"] = "LEFT",
+["width"] = 100,
+["groupsPerRow"] = 8,
+["columnSpacing"] = -5,
+["healAbsorb"] = {
 ["cap"] = 1,
 },
 ["indicators"] = {
@@ -1528,49 +1569,8 @@ nil,
 ["size"] = 24,
 },
 },
-["unitsPerColumn"] = 5,
-["attribAnchorPoint"] = "LEFT",
-["width"] = 100,
-["groupsPerRow"] = 8,
 ["incHeal"] = {
 ["cap"] = 1,
-},
-["healAbsorb"] = {
-["cap"] = 1,
-},
-["columnSpacing"] = -5,
-["text"] = {
-{
-["text"] = "[(()afk() )][name]",
-},
-{
-["text"] = "[missinghp]",
-},
-{
-["text"] = "",
-},
-{
-["text"] = "",
-},
-{
-["text"] = "[(()afk() )][name]",
-},
-nil,
-{
-["anchorTo"] = "$totemBar",
-["width"] = 1,
-["name"] = "Timer Text",
-},
-{
-["anchorTo"] = "$runeBar",
-["width"] = 1,
-["name"] = "Timer Text",
-},
-{
-["anchorTo"] = "$staggerBar",
-["width"] = 1,
-["name"] = "Text",
-},
 },
 },
 ["arenapet"] = {
@@ -2019,9 +2019,11 @@ nil,
 ["enlarge"] = {
 ["PLAYER"] = false,
 },
-["perRow"] = 20,
+["maxRows"] = 2,
 ["anchorPoint"] = "TOPRIGHT",
+["x"] = -6,
 ["growV"] = "BOTTOM",
+["size"] = 20,
 },
 {
 ["perRow"] = 5,
@@ -2063,9 +2065,12 @@ nil,
 ["height"] = 0.5,
 ["buffs"] = {
 {
-["perRow"] = 20,
-["y"] = -23,
+["x"] = 5,
+["y"] = 24,
+["maxRows"] = 2,
+["anchorPoint"] = "LEFT",
 ["growH"] = "LEFT",
+["size"] = 20,
 },
 {
 ["perRow"] = 5,
@@ -2126,7 +2131,16 @@ nil,
 ["height"] = 0.5,
 ["size"] = 10,
 },
-["offset"] = 50,
+["offset"] = -5,
+["unitsPerColumn"] = 5,
+["healthBar"] = {
+["colorType"] = "class",
+["order"] = 10,
+["background"] = true,
+["reactionType"] = "npc",
+["height"] = 1,
+},
+["columnSpacing"] = 30,
 ["text"] = {
 {
 ["text"] = "[(()afk() )][name]",
@@ -2156,16 +2170,7 @@ nil,
 ["name"] = "Text",
 },
 },
-["healthBar"] = {
-["colorType"] = "class",
-["order"] = 10,
-["background"] = true,
-["reactionType"] = "npc",
-["height"] = 1,
-},
-["columnSpacing"] = 30,
 ["attribAnchorPoint"] = "LEFT",
-["unitsPerColumn"] = 5,
 ["altPowerBar"] = {
 ["height"] = 0.4,
 ["background"] = true,
@@ -2743,9 +2748,11 @@ nil,
 ["enlarge"] = {
 ["PLAYER"] = false,
 },
-["perRow"] = 20,
+["maxRows"] = 2,
 ["anchorPoint"] = "TOPRIGHT",
+["x"] = -6,
 ["growV"] = "BOTTOM",
+["size"] = 20,
 },
 {
 ["perRow"] = 5,
@@ -2787,8 +2794,12 @@ nil,
 ["height"] = 0.5,
 ["buffs"] = {
 {
-["perRow"] = 20,
+["x"] = 5,
+["y"] = 24,
+["maxRows"] = 2,
+["anchorPoint"] = "LEFT",
 ["growH"] = "LEFT",
+["size"] = 20,
 },
 {
 ["perRow"] = 5,
@@ -4097,31 +4108,108 @@ nil,
 ["size"] = 10,
 },
 },
-["pettarget"] = {
-["healthBar"] = {
-["colorType"] = "class",
-["order"] = 10,
+["pet"] = {
+["xpBar"] = {
+["height"] = 0.25,
 ["background"] = true,
-["reactionType"] = "npc",
-["height"] = 1.2,
+["order"] = 55,
 },
-["portrait"] = {
-["type"] = "3D",
-["alignment"] = "LEFT",
-["fullAfter"] = 100,
+["indicators"] = {
+["happiness"] = {
+["anchorTo"] = "$parent",
+["anchorPoint"] = "RC",
+["size"] = 18,
+},
 ["height"] = 0.5,
-["fullBefore"] = 0,
-["order"] = 15,
-["width"] = 0.22,
+["raidTarget"] = {
+["y"] = 0,
+["x"] = 0,
+["anchorTo"] = "$parent",
+["anchorPoint"] = "C",
+["size"] = 20,
 },
-["emptyBar"] = {
-["reactionType"] = "none",
-["background"] = true,
-["order"] = 0,
-["height"] = 1,
 },
-["width"] = 190,
+["range"] = {
+["height"] = 0.5,
+},
+["auras"] = {
+["debuffs"] = {
+{
+["anchorOn"] = false,
+["enlarge"] = {
+["PLAYER"] = false,
+},
+["maxRows"] = 2,
+["anchorPoint"] = "TOPRIGHT",
+["x"] = -6,
+["growV"] = "BOTTOM",
+["size"] = 20,
+},
+{
+["perRow"] = 5,
+["enlarge"] = {
+["PLAYER"] = false,
+},
+["growV"] = "BOTTOM",
+},
+{
+["perRow"] = 5,
+["enlarge"] = {
+["PLAYER"] = false,
+},
+["growV"] = "BOTTOM",
+},
+{
+["perRow"] = 5,
+["enlarge"] = {
+["PLAYER"] = false,
+},
+["growV"] = "BOTTOM",
+},
+{
+["perRow"] = 5,
+["enlarge"] = {
+["PLAYER"] = false,
+},
+["growV"] = "BOTTOM",
+},
+{
+["perRow"] = 5,
+["enlarge"] = {
+["PLAYER"] = false,
+},
+["growV"] = "BOTTOM",
+},
+},
+["height"] = 0.5,
+["buffs"] = {
+{
+["x"] = 5,
+["anchorPoint"] = "LEFT",
+["maxRows"] = 2,
+["y"] = 24,
+["growH"] = "LEFT",
+["size"] = 20,
+},
+{
+["perRow"] = 5,
+},
+{
+["perRow"] = 5,
+},
+{
+["perRow"] = 5,
+},
+{
+["perRow"] = 5,
+},
+{
+["perRow"] = 5,
+},
+},
+},
 ["castBar"] = {
+["enabled"] = true,
 ["time"] = {
 ["enabled"] = true,
 ["x"] = -1,
@@ -4130,8 +4218,8 @@ nil,
 ["anchorPoint"] = "CRI",
 ["size"] = 0,
 },
-["height"] = 0.6,
-["order"] = 40,
+["height"] = 0.2,
+["order"] = 60,
 ["background"] = true,
 ["icon"] = "HIDE",
 ["name"] = {
@@ -4144,78 +4232,25 @@ nil,
 ["size"] = 0,
 },
 },
-["auras"] = {
-["buffs"] = {
-{
-["perRow"] = 5,
-["anchorPoint"] = "BOTTOMLEFT",
+["auraIndicators"] = {
+["height"] = 0.5,
 },
-{
-["perRow"] = 5,
-},
-{
-["perRow"] = 5,
-},
-{
-["perRow"] = 5,
-},
-{
-["perRow"] = 5,
-},
-{
-["perRow"] = 5,
-},
-},
-["debuffs"] = {
-{
-["anchorOn"] = true,
-["enlarge"] = {
-["PLAYER"] = false,
-},
-["perRow"] = 5,
-["growV"] = "BOTTOM",
-},
-{
-["perRow"] = 5,
-["enlarge"] = {
-["PLAYER"] = false,
-},
-["growV"] = "BOTTOM",
-},
-{
-["perRow"] = 5,
-["enlarge"] = {
-["PLAYER"] = false,
-},
-["growV"] = "BOTTOM",
-},
-{
-["perRow"] = 5,
-["enlarge"] = {
-["PLAYER"] = false,
-},
-["growV"] = "BOTTOM",
-},
-{
-["perRow"] = 5,
-["enlarge"] = {
-["PLAYER"] = false,
-},
-["growV"] = "BOTTOM",
-},
-{
-["perRow"] = 5,
-["enlarge"] = {
-["PLAYER"] = false,
-},
-["growV"] = "BOTTOM",
-},
-},
-},
-["altPowerBar"] = {
-["height"] = 0.4,
+["powerBar"] = {
+["colorType"] = "type",
+["order"] = 20,
 ["background"] = true,
-["order"] = 100,
+["height"] = 0.2,
+},
+["healthBar"] = {
+["colorType"] = "class",
+["order"] = 10,
+["background"] = true,
+["reactionType"] = "none",
+["height"] = 1,
+},
+["highlight"] = {
+["height"] = 0.5,
+["size"] = 10,
 },
 ["text"] = {
 nil,
@@ -4244,24 +4279,44 @@ nil,
 ["name"] = "Text",
 },
 },
-["height"] = 30,
-["indicators"] = {
-["raidTarget"] = {
-["y"] = 0,
-["x"] = 0,
-["anchorTo"] = "$parent",
-["anchorPoint"] = "C",
-["size"] = 20,
-},
-},
-["powerBar"] = {
-["colorType"] = "type",
-["order"] = 20,
+["emptyBar"] = {
+["reactionType"] = "none",
 ["background"] = true,
-["height"] = 0.7,
+["order"] = 0,
+["height"] = 1,
 },
-["highlight"] = {
-["size"] = 10,
+["width"] = 600,
+["altPowerBar"] = {
+["height"] = 0.4,
+["background"] = true,
+["order"] = 100,
+},
+["height"] = 50,
+["fader"] = {
+["height"] = 0.5,
+},
+["combatText"] = {
+["enabled"] = false,
+["height"] = 0.5,
+},
+["incHeal"] = {
+["height"] = 0.5,
+},
+["healAbsorb"] = {
+["cap"] = 1,
+["height"] = 0.5,
+},
+["incAbsorb"] = {
+["height"] = 0.5,
+},
+["portrait"] = {
+["type"] = "3D",
+["alignment"] = "LEFT",
+["fullAfter"] = 50,
+["height"] = 0.5,
+["fullBefore"] = 0,
+["order"] = 15,
+["width"] = 0.22,
 },
 },
 ["bosstarget"] = {
@@ -4613,26 +4668,15 @@ nil,
 ["height"] = 1,
 },
 },
-["pet"] = {
-["xpBar"] = {
-["height"] = 0.25,
-["background"] = true,
-["order"] = 55,
-},
-["indicators"] = {
-["happiness"] = {
-["anchorTo"] = "$parent",
-["anchorPoint"] = "RC",
-["size"] = 18,
-},
+["targettarget"] = {
+["portrait"] = {
+["type"] = "3D",
+["alignment"] = "RIGHT",
+["fullAfter"] = 100,
 ["height"] = 0.5,
-["raidTarget"] = {
-["y"] = 0,
-["x"] = 0,
-["anchorTo"] = "$parent",
-["anchorPoint"] = "C",
-["size"] = 20,
-},
+["fullBefore"] = 0,
+["order"] = 15,
+["width"] = 0.22,
 },
 ["range"] = {
 ["height"] = 0.5,
@@ -4644,9 +4688,11 @@ nil,
 ["enlarge"] = {
 ["PLAYER"] = false,
 },
-["perRow"] = 20,
+["maxRows"] = 2,
 ["anchorPoint"] = "TOPRIGHT",
+["x"] = -6,
 ["growV"] = "BOTTOM",
+["size"] = 20,
 },
 {
 ["perRow"] = 5,
@@ -4687,10 +4733,12 @@ nil,
 ["height"] = 0.5,
 ["buffs"] = {
 {
-["y"] = -23,
-["perRow"] = 20,
+["x"] = 5,
+["anchorPoint"] = "LEFT",
+["maxRows"] = 2,
+["y"] = 24,
 ["growH"] = "LEFT",
-["growV"] = "TOP",
+["size"] = 20,
 },
 {
 ["perRow"] = 5,
@@ -4710,7 +4758,6 @@ nil,
 },
 },
 ["castBar"] = {
-["enabled"] = true,
 ["time"] = {
 ["enabled"] = true,
 ["x"] = -1,
@@ -4719,8 +4766,8 @@ nil,
 ["anchorPoint"] = "CRI",
 ["size"] = 0,
 },
-["height"] = 0.2,
-["order"] = 60,
+["height"] = 0.6,
+["order"] = 40,
 ["background"] = true,
 ["icon"] = "HIDE",
 ["name"] = {
@@ -4746,23 +4793,21 @@ nil,
 ["colorType"] = "class",
 ["order"] = 10,
 ["background"] = true,
-["reactionType"] = "none",
+["reactionType"] = "npc",
 ["height"] = 1,
-},
-["highlight"] = {
-["height"] = 0.5,
-["size"] = 10,
 },
 ["text"] = {
 nil,
-nil,
+{
+["text"] = "[curhp]",
+},
 {
 ["text"] = "[perpp]",
 },
-nil,
 {
-["text"] = "[name]",
+["text"] = "[curpp]",
 },
+nil,
 nil,
 {
 ["anchorTo"] = "$totemBar",
@@ -4780,49 +4825,53 @@ nil,
 ["name"] = "Text",
 },
 },
-["emptyBar"] = {
-["reactionType"] = "none",
-["background"] = true,
-["order"] = 0,
-["height"] = 1,
-},
 ["width"] = 600,
 ["altPowerBar"] = {
 ["height"] = 0.4,
 ["background"] = true,
 ["order"] = 100,
 },
-["height"] = 50,
 ["fader"] = {
 ["height"] = 0.5,
 },
-["combatText"] = {
-["enabled"] = false,
+["height"] = 50,
+["emptyBar"] = {
+["reactionType"] = "none",
+["background"] = true,
+["order"] = 0,
+["height"] = 1,
+},
+["indicators"] = {
+["raidTarget"] = {
+["y"] = 0,
+["x"] = 0,
+["anchorTo"] = "$parent",
+["anchorPoint"] = "C",
+["size"] = 20,
+},
+["class"] = {
+["y"] = 0,
+["x"] = 0,
+["anchorTo"] = "$parent",
+["anchorPoint"] = "BL",
+["size"] = 16,
+},
 ["height"] = 0.5,
 },
-["incHeal"] = {
+["highlight"] = {
 ["height"] = 0.5,
+["size"] = 10,
 },
-["healAbsorb"] = {
-["cap"] = 1,
-["height"] = 0.5,
 },
-["incAbsorb"] = {
-["height"] = 0.5,
-},
+["partypet"] = {
 ["portrait"] = {
 ["type"] = "3D",
 ["alignment"] = "LEFT",
-["fullAfter"] = 50,
+["fullAfter"] = 100,
 ["height"] = 0.5,
 ["fullBefore"] = 0,
 ["order"] = 15,
 ["width"] = 0.22,
-},
-},
-["partypet"] = {
-["highlight"] = {
-["size"] = 10,
 },
 ["auras"] = {
 ["buffs"] = {
@@ -4928,14 +4977,8 @@ nil,
 ["reactionType"] = "npc",
 ["height"] = 1.2,
 },
-["indicators"] = {
-["raidTarget"] = {
-["y"] = 0,
-["x"] = 0,
-["anchorTo"] = "$parent",
-["anchorPoint"] = "C",
-["size"] = 20,
-},
+["highlight"] = {
+["size"] = 10,
 },
 ["emptyBar"] = {
 ["reactionType"] = "none",
@@ -4953,14 +4996,14 @@ nil,
 ["healAbsorb"] = {
 ["cap"] = 1,
 },
-["portrait"] = {
-["type"] = "3D",
-["alignment"] = "LEFT",
-["fullAfter"] = 100,
-["height"] = 0.5,
-["fullBefore"] = 0,
-["order"] = 15,
-["width"] = 0.22,
+["indicators"] = {
+["raidTarget"] = {
+["y"] = 0,
+["x"] = 0,
+["anchorTo"] = "$parent",
+["anchorPoint"] = "C",
+["size"] = 20,
+},
 },
 ["text"] = {
 nil,
@@ -5189,9 +5232,11 @@ nil,
 ["enlarge"] = {
 ["PLAYER"] = false,
 },
-["perRow"] = 20,
+["maxRows"] = 2,
 ["anchorPoint"] = "TOPRIGHT",
+["x"] = -6,
 ["growV"] = "BOTTOM",
+["size"] = 20,
 },
 {
 ["perRow"] = 5,
@@ -5234,8 +5279,12 @@ nil,
 ["height"] = 0.5,
 ["buffs"] = {
 {
-["perRow"] = 20,
+["x"] = 5,
+["y"] = 24,
+["maxRows"] = 2,
+["anchorPoint"] = "LEFT",
 ["growH"] = "LEFT",
+["size"] = 20,
 },
 {
 ["perRow"] = 5,
@@ -5363,11 +5412,7 @@ nil,
 ["y"] = 8,
 ["size"] = 14,
 },
-["altPowerBar"] = {
-["height"] = 0.4,
-["background"] = true,
-["order"] = 100,
-},
+["height"] = 50,
 ["indicators"] = {
 ["raidTarget"] = {
 ["y"] = 0,
@@ -5478,7 +5523,12 @@ nil,
 ["y"] = 6,
 ["size"] = 12,
 },
-["height"] = 50,
+["druidBar"] = {
+["enabled"] = true,
+["background"] = true,
+["height"] = 0.2,
+["order"] = 70,
+},
 ["chi"] = {
 ["anchorTo"] = "$parent",
 ["order"] = 60,
@@ -5556,19 +5606,23 @@ nil,
 ["y"] = 6,
 ["size"] = 12,
 },
-["druidBar"] = {
-["enabled"] = true,
+["altPowerBar"] = {
+["height"] = 0.4,
 ["background"] = true,
-["height"] = 0.2,
-["order"] = 70,
+["order"] = 100,
 },
 },
 ["mainassist"] = {
-["unitsPerColumn"] = 5,
+["emptyBar"] = {
+["reactionType"] = "none",
+["background"] = true,
+["order"] = 0,
+["height"] = 1,
+},
 ["highlight"] = {
 ["size"] = 10,
 },
-["attribAnchorPoint"] = "LEFT",
+["unitsPerColumn"] = 5,
 ["auras"] = {
 ["buffs"] = {
 {
@@ -5790,12 +5844,7 @@ nil,
 ["order"] = 15,
 ["width"] = 0.22,
 },
-["emptyBar"] = {
-["reactionType"] = "none",
-["background"] = true,
-["order"] = 0,
-["height"] = 1,
-},
+["attribAnchorPoint"] = "LEFT",
 ["width"] = 150,
 ["maxColumns"] = 1,
 ["altPowerBar"] = {
@@ -5811,91 +5860,30 @@ nil,
 ["cap"] = 1,
 },
 },
-["targettarget"] = {
+["pettarget"] = {
+["healthBar"] = {
+["colorType"] = "class",
+["order"] = 10,
+["background"] = true,
+["reactionType"] = "npc",
+["height"] = 1.2,
+},
 ["portrait"] = {
 ["type"] = "3D",
-["alignment"] = "RIGHT",
+["alignment"] = "LEFT",
 ["fullAfter"] = 100,
 ["height"] = 0.5,
 ["fullBefore"] = 0,
 ["order"] = 15,
 ["width"] = 0.22,
 },
-["range"] = {
-["height"] = 0.5,
+["emptyBar"] = {
+["reactionType"] = "none",
+["background"] = true,
+["order"] = 0,
+["height"] = 1,
 },
-["auras"] = {
-["debuffs"] = {
-{
-["anchorOn"] = false,
-["enlarge"] = {
-["PLAYER"] = false,
-},
-["perRow"] = 20,
-["anchorPoint"] = "TOPRIGHT",
-["growV"] = "BOTTOM",
-},
-{
-["perRow"] = 5,
-["enlarge"] = {
-["PLAYER"] = false,
-},
-["growV"] = "BOTTOM",
-},
-{
-["perRow"] = 5,
-["enlarge"] = {
-["PLAYER"] = false,
-},
-["growV"] = "BOTTOM",
-},
-{
-["perRow"] = 5,
-["enlarge"] = {
-["PLAYER"] = false,
-},
-["growV"] = "BOTTOM",
-},
-{
-["perRow"] = 5,
-["enlarge"] = {
-["PLAYER"] = false,
-},
-["growV"] = "BOTTOM",
-},
-{
-["perRow"] = 5,
-["enlarge"] = {
-["PLAYER"] = false,
-},
-["growV"] = "BOTTOM",
-},
-},
-["height"] = 0.5,
-["buffs"] = {
-{
-["y"] = -23,
-["perRow"] = 20,
-["growH"] = "LEFT",
-["growV"] = "TOP",
-},
-{
-["perRow"] = 5,
-},
-{
-["perRow"] = 5,
-},
-{
-["perRow"] = 5,
-},
-{
-["perRow"] = 5,
-},
-{
-["perRow"] = 5,
-},
-},
-},
+["width"] = 190,
 ["castBar"] = {
 ["time"] = {
 ["enabled"] = true,
@@ -5919,29 +5907,74 @@ nil,
 ["size"] = 0,
 },
 },
-["auraIndicators"] = {
-["height"] = 0.5,
+["auras"] = {
+["buffs"] = {
+{
+["perRow"] = 5,
+["anchorPoint"] = "BOTTOMLEFT",
 },
-["powerBar"] = {
-["colorType"] = "type",
-["order"] = 20,
-["background"] = true,
-["height"] = 0.2,
+{
+["perRow"] = 5,
 },
-["healthBar"] = {
-["colorType"] = "class",
-["order"] = 10,
-["background"] = true,
-["reactionType"] = "npc",
-["height"] = 1,
+{
+["perRow"] = 5,
 },
-["emptyBar"] = {
-["reactionType"] = "none",
-["background"] = true,
-["order"] = 0,
-["height"] = 1,
+{
+["perRow"] = 5,
 },
-["width"] = 600,
+{
+["perRow"] = 5,
+},
+{
+["perRow"] = 5,
+},
+},
+["debuffs"] = {
+{
+["anchorOn"] = true,
+["enlarge"] = {
+["PLAYER"] = false,
+},
+["perRow"] = 5,
+["growV"] = "BOTTOM",
+},
+{
+["perRow"] = 5,
+["enlarge"] = {
+["PLAYER"] = false,
+},
+["growV"] = "BOTTOM",
+},
+{
+["perRow"] = 5,
+["enlarge"] = {
+["PLAYER"] = false,
+},
+["growV"] = "BOTTOM",
+},
+{
+["perRow"] = 5,
+["enlarge"] = {
+["PLAYER"] = false,
+},
+["growV"] = "BOTTOM",
+},
+{
+["perRow"] = 5,
+["enlarge"] = {
+["PLAYER"] = false,
+},
+["growV"] = "BOTTOM",
+},
+{
+["perRow"] = 5,
+["enlarge"] = {
+["PLAYER"] = false,
+},
+["growV"] = "BOTTOM",
+},
+},
+},
 ["altPowerBar"] = {
 ["height"] = 0.4,
 ["background"] = true,
@@ -5949,16 +5982,14 @@ nil,
 },
 ["text"] = {
 nil,
-{
-["text"] = "[curhp]",
-},
+nil,
 {
 ["text"] = "[perpp]",
 },
-{
-["text"] = "[curpp]",
-},
 nil,
+{
+["text"] = "[name]",
+},
 nil,
 {
 ["anchorTo"] = "$totemBar",
@@ -5976,7 +6007,7 @@ nil,
 ["name"] = "Text",
 },
 },
-["height"] = 50,
+["height"] = 30,
 ["indicators"] = {
 ["raidTarget"] = {
 ["y"] = 0,
@@ -5985,21 +6016,15 @@ nil,
 ["anchorPoint"] = "C",
 ["size"] = 20,
 },
-["class"] = {
-["y"] = 0,
-["x"] = 0,
-["anchorTo"] = "$parent",
-["anchorPoint"] = "BL",
-["size"] = 16,
 },
-["height"] = 0.5,
+["powerBar"] = {
+["colorType"] = "type",
+["order"] = 20,
+["background"] = true,
+["height"] = 0.7,
 },
 ["highlight"] = {
-["height"] = 0.5,
 ["size"] = 10,
-},
-["fader"] = {
-["height"] = 0.5,
 },
 },
 ["focustarget"] = {

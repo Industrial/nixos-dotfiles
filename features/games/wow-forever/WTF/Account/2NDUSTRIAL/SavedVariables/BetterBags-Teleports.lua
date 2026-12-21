@@ -1,16 +1,22 @@
 
 BetterBags_TeleportersDB = {
 ["profileKeys"] = {
-["Skelf Onyourshelf"] = "global",
+["Styrmir Eiðvörðr"] = "global",
 ["Banknspank Saladfingers"] = "global",
 ["Völundr Industrial"] = "global",
+["Derpnschmerp Duckbearcat"] = "global",
+["Skelf Onyourshelf"] = "global",
 },
 ["profiles"] = {
-["Skelf Onyourshelf"] = {
+["Styrmir Eiðvörðr"] = {
+},
+["Banknspank Saladfingers"] = {
 },
 ["global"] = {
 },
-["Banknspank Saladfingers"] = {
+["Derpnschmerp Duckbearcat"] = {
+},
+["Skelf Onyourshelf"] = {
 },
 },
 }

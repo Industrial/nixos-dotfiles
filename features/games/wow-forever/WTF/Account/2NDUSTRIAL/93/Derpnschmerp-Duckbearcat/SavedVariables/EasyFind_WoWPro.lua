@@ -1,0 +1,3 @@
+
+EasyFind_WoWProCharDB = {
+}

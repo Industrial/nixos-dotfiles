@@ -3,6 +3,15 @@ Bartender4DB = {
 ["namespaces"] = {
 ["StatusTrackingBar"] = {
 ["profiles"] = {
+["Styrmir Eiðvörðr"] = {
+["enabled"] = true,
+["version"] = 3,
+["position"] = {
+["y"] = 82,
+["x"] = -601,
+["point"] = "BOTTOM",
+},
+},
 ["Skelf Onyourshelf"] = {
 ["enabled"] = true,
 ["version"] = 3,
@@ -22,6 +31,15 @@ Bartender4DB = {
 ["version"] = 3,
 },
 ["Derpnschmerp Gorkndork"] = {
+["enabled"] = true,
+["version"] = 3,
+["position"] = {
+["y"] = 82,
+["x"] = -601,
+["point"] = "BOTTOM",
+},
+},
+["Derpnschmerp Duckbearcat"] = {
 ["enabled"] = true,
 ["version"] = 3,
 ["position"] = {
@@ -52,6 +70,14 @@ Bartender4DB = {
 },
 ["QueueStatus"] = {
 ["profiles"] = {
+["Styrmir Eiðvörðr"] = {
+["version"] = 3,
+["position"] = {
+["y"] = 100,
+["x"] = 640,
+["point"] = "BOTTOM",
+},
+},
 ["Skelf Onyourshelf"] = {
 ["version"] = 3,
 ["position"] = {
@@ -69,6 +95,14 @@ Bartender4DB = {
 ["version"] = 3,
 },
 ["Derpnschmerp Gorkndork"] = {
+["version"] = 3,
+["position"] = {
+["y"] = 100,
+["x"] = 640,
+["point"] = "BOTTOM",
+},
+},
+["Derpnschmerp Duckbearcat"] = {
 ["version"] = 3,
 ["position"] = {
 ["y"] = 100,
@@ -96,6 +130,91 @@ Bartender4DB = {
 },
 ["ActionBars"] = {
 ["profiles"] = {
+["Styrmir Eiðvörðr"] = {
+["actionbars"] = {
+{
+["version"] = 3,
+["padding"] = 1.9,
+["WoW10Layout"] = true,
+["position"] = {
+["y"] = 51,
+["x"] = -595.5,
+["point"] = "BOTTOM",
+},
+},
+{
+["enabled"] = false,
+["version"] = 3,
+["WoW10Layout"] = true,
+["position"] = {
+["y"] = -223.9999237060547,
+["x"] = -284.5003662109375,
+["point"] = "CENTER",
+},
+},
+{
+["flyoutDirection"] = "LEFT",
+["position"] = {
+["y"] = 200,
+["x"] = -96,
+["point"] = "RIGHT",
+},
+["rows"] = 12,
+["WoW10Layout"] = true,
+["version"] = 3,
+},
+{
+["flyoutDirection"] = "LEFT",
+["position"] = {
+["y"] = 200,
+["x"] = -49,
+["point"] = "RIGHT",
+},
+["rows"] = 12,
+["WoW10Layout"] = true,
+["version"] = 3,
+},
+{
+["version"] = 3,
+["WoW10Layout"] = true,
+["position"] = {
+["y"] = 118,
+["x"] = 4,
+["point"] = "BOTTOM",
+},
+},
+{
+["version"] = 3,
+["WoW10Layout"] = true,
+["position"] = {
+["y"] = 118,
+["x"] = -570,
+["point"] = "BOTTOM",
+},
+},
+{
+["WoW10Layout"] = true,
+},
+{
+["WoW10Layout"] = true,
+},
+{
+["WoW10Layout"] = true,
+},
+{
+["WoW10Layout"] = true,
+},
+[14] = {
+["WoW10Layout"] = true,
+},
+[13] = {
+["WoW10Layout"] = true,
+},
+[15] = {
+["WoW10Layout"] = true,
+},
+},
+},
 ["Skelf Onyourshelf"] = {
 ["actionbars"] = {
 {
@@ -343,6 +462,91 @@ Bartender4DB = {
 },
 },
 ["Derpnschmerp Gorkndork"] = {
+["actionbars"] = {
+{
+["WoW10Layout"] = true,
+["padding"] = 1.9,
+["version"] = 3,
+["position"] = {
+["y"] = 51,
+["x"] = -595.5,
+["point"] = "BOTTOM",
+},
+},
+{
+["enabled"] = false,
+["WoW10Layout"] = true,
+["version"] = 3,
+["position"] = {
+["y"] = -223.9999237060547,
+["x"] = -284.5003662109375,
+["point"] = "CENTER",
+},
+},
+{
+["flyoutDirection"] = "LEFT",
+["position"] = {
+["y"] = 200,
+["x"] = -96,
+["point"] = "RIGHT",
+},
+["rows"] = 12,
+["WoW10Layout"] = true,
+["version"] = 3,
+},
+{
+["flyoutDirection"] = "LEFT",
+["position"] = {
+["y"] = 200,
+["x"] = -49,
+["point"] = "RIGHT",
+},
+["rows"] = 12,
+["WoW10Layout"] = true,
+["version"] = 3,
+},
+{
+["WoW10Layout"] = true,
+["version"] = 3,
+["position"] = {
+["y"] = 118,
+["x"] = 4,
+["point"] = "BOTTOM",
+},
+},
+{
+["WoW10Layout"] = true,
+["version"] = 3,
+["position"] = {
+["y"] = 118,
+["x"] = -570,
+["point"] = "BOTTOM",
+},
+},
+{
+["WoW10Layout"] = true,
+},
+{
+["WoW10Layout"] = true,
+},
+{
+["WoW10Layout"] = true,
+},
+{
+["WoW10Layout"] = true,
+},
+[14] = {
+["WoW10Layout"] = true,
+},
+[13] = {
+["WoW10Layout"] = true,
+},
+[15] = {
+["WoW10Layout"] = true,
+},
+},
+},
+["Derpnschmerp Duckbearcat"] = {
 ["actionbars"] = {
 {
 ["WoW10Layout"] = true,
@@ -601,6 +805,14 @@ Bartender4DB = {
 },
 ["ExtraActionBar"] = {
 ["profiles"] = {
+["Styrmir Eiðvörðr"] = {
+["version"] = 3,
+["position"] = {
+["y"] = 286.9999694824219,
+["x"] = -63.50048828125,
+["point"] = "BOTTOM",
+},
+},
 ["Skelf Onyourshelf"] = {
 ["enabled"] = false,
 ["version"] = 3,
@@ -620,6 +832,14 @@ Bartender4DB = {
 ["version"] = 3,
 },
 ["Derpnschmerp Gorkndork"] = {
+["version"] = 3,
+["position"] = {
+["y"] = 286.9999694824219,
+["x"] = -63.50048828125,
+["point"] = "BOTTOM",
+},
+},
+["Derpnschmerp Duckbearcat"] = {
 ["version"] = 3,
 ["position"] = {
 ["y"] = 286.9999694824219,
@@ -647,6 +867,15 @@ Bartender4DB = {
 },
 ["MicroMenu"] = {
 ["profiles"] = {
+["Styrmir Eiðvörðr"] = {
+["padding"] = 3,
+["version"] = 3,
+["position"] = {
+["y"] = 48,
+["x"] = -24,
+["point"] = "BOTTOM",
+},
+},
 ["Skelf Onyourshelf"] = {
 ["padding"] = 2,
 ["version"] = 3,
@@ -657,6 +886,7 @@ Bartender4DB = {
 },
 },
 ["Default"] = {
+["enabled"] = false,
 ["position"] = {
 ["y"] = 39,
 ["x"] = 272,
@@ -666,6 +896,15 @@ Bartender4DB = {
 ["padding"] = 2,
 },
 ["Derpnschmerp Gorkndork"] = {
+["padding"] = 3,
+["version"] = 3,
+["position"] = {
+["y"] = 48,
+["x"] = -24,
+["point"] = "BOTTOM",
+},
+},
+["Derpnschmerp Duckbearcat"] = {
 ["padding"] = 3,
 ["version"] = 3,
 ["position"] = {
@@ -696,6 +935,15 @@ Bartender4DB = {
 },
 ["BagBar"] = {
 ["profiles"] = {
+["Styrmir Eiðvörðr"] = {
+["padding"] = 0,
+["version"] = 3,
+["position"] = {
+["y"] = 50,
+["x"] = 285,
+["point"] = "BOTTOM",
+},
+},
 ["Skelf Onyourshelf"] = {
 ["enabled"] = false,
 ["padding"] = 0,
@@ -724,6 +972,15 @@ Bartender4DB = {
 ["point"] = "BOTTOM",
 },
 },
+["Derpnschmerp Duckbearcat"] = {
+["padding"] = 0,
+["version"] = 3,
+["position"] = {
+["y"] = 50,
+["x"] = 285,
+["point"] = "BOTTOM",
+},
+},
 ["Banknspank Saladfingers"] = {
 ["padding"] = 0,
 ["version"] = 3,
@@ -744,8 +1001,39 @@ Bartender4DB = {
 },
 },
 },
+["MultiCast"] = {
+["profiles"] = {
+["Styrmir Eiðvörðr"] = {
+["version"] = 3,
+["position"] = {
+["y"] = 152,
+["x"] = -531,
+["point"] = "BOTTOM",
+},
+},
+["Default"] = {
+["enabled"] = false,
+["version"] = 3,
+["position"] = {
+["y"] = -39.49996948242188,
+["x"] = -230.4999389648438,
+["point"] = "CENTER",
+},
+},
+},
+},
 ["BlizzardArt"] = {
 ["profiles"] = {
+["Styrmir Eiðvörðr"] = {
+["enabled"] = true,
+["artLayout"] = "MODERNARTCLASSIC",
+["version"] = 3,
+["position"] = {
+["y"] = 57,
+["x"] = -600,
+["point"] = "BOTTOM",
+},
+},
 ["Skelf Onyourshelf"] = {
 ["position"] = {
 ["y"] = 57,
@@ -773,6 +1061,16 @@ Bartender4DB = {
 ["x"] = -600,
 ["point"] = "BOTTOM",
 },
+},
+["Derpnschmerp Duckbearcat"] = {
+["enabled"] = true,
+["position"] = {
+["y"] = 57,
+["x"] = -600,
+["point"] = "BOTTOM",
+},
+["version"] = 3,
+["artLayout"] = "MODERNARTCLASSIC",
 },
 ["Banknspank Saladfingers"] = {
 ["enabled"] = true,
@@ -798,6 +1096,14 @@ Bartender4DB = {
 },
 ["StanceBar"] = {
 ["profiles"] = {
+["Styrmir Eiðvörðr"] = {
+["version"] = 3,
+["position"] = {
+["y"] = -15,
+["x"] = -82.50003051757812,
+["point"] = "CENTER",
+},
+},
 ["Skelf Onyourshelf"] = {
 ["enabled"] = false,
 ["version"] = 3,
@@ -817,6 +1123,14 @@ Bartender4DB = {
 },
 },
 ["Derpnschmerp Gorkndork"] = {
+["version"] = 3,
+["position"] = {
+["y"] = -15,
+["x"] = -82.50003051757812,
+["point"] = "CENTER",
+},
+},
+["Derpnschmerp Duckbearcat"] = {
 ["version"] = 3,
 ["position"] = {
 ["y"] = -15,
@@ -844,6 +1158,14 @@ Bartender4DB = {
 },
 ["PetBar"] = {
 ["profiles"] = {
+["Styrmir Eiðvörðr"] = {
+["version"] = 3,
+["position"] = {
+["y"] = 150,
+["x"] = -251,
+["point"] = "BOTTOM",
+},
+},
 ["Skelf Onyourshelf"] = {
 ["position"] = {
 ["y"] = 217,
@@ -859,14 +1181,22 @@ Bartender4DB = {
 ["skin"] = {
 ["Zoom"] = true,
 },
+["version"] = 3,
 ["position"] = {
 ["y"] = 217,
 ["x"] = -163,
 ["point"] = "BOTTOM",
 },
-["version"] = 3,
 },
 ["Derpnschmerp Gorkndork"] = {
+["version"] = 3,
+["position"] = {
+["y"] = 150,
+["x"] = -529,
+["point"] = "BOTTOM",
+},
+},
+["Derpnschmerp Duckbearcat"] = {
 ["version"] = 3,
 ["position"] = {
 ["y"] = 150,
@@ -894,6 +1224,14 @@ Bartender4DB = {
 },
 ["Vehicle"] = {
 ["profiles"] = {
+["Styrmir Eiðvörðr"] = {
+["version"] = 3,
+["position"] = {
+["y"] = 158,
+["x"] = -676,
+["point"] = "BOTTOM",
+},
+},
 ["Skelf Onyourshelf"] = {
 ["version"] = 3,
 ["position"] = {
@@ -911,6 +1249,14 @@ Bartender4DB = {
 ["version"] = 3,
 },
 ["Derpnschmerp Gorkndork"] = {
+["version"] = 3,
+["position"] = {
+["y"] = 158,
+["x"] = -676,
+["point"] = "BOTTOM",
+},
+},
+["Derpnschmerp Duckbearcat"] = {
 ["version"] = 3,
 ["position"] = {
 ["y"] = 158,
@@ -938,13 +1284,20 @@ Bartender4DB = {
 },
 },
 ["profileKeys"] = {
+["Styrmir Eiðvörðr"] = "Default",
 ["Skelf Onyourshelf"] = "Skelf Onyourshelf",
 ["Völundr Industrial"] = "Skelf Onyourshelf",
-["Banknspank Saladfingers"] = "Banknspank Saladfingers",
+["Derpnschmerp Duckbearcat"] = "Default",
+["Banknspank Saladfingers"] = "Default",
 ["Derpnschmerp Gorkndork"] = "Default",
 ["Derpnschmerp Tanknspank"] = "Default",
 },
 ["profiles"] = {
+["Styrmir Eiðvörðr"] = {
+["focuscastmodifier"] = false,
+["blizzardVehicle"] = true,
+["outofrange"] = "hotkey",
+},
 ["Skelf Onyourshelf"] = {
 ["focuscastmodifier"] = false,
 ["blizzardVehicle"] = true,
@@ -958,6 +1311,11 @@ Bartender4DB = {
 ["outofrange"] = "hotkey",
 },
 ["Derpnschmerp Gorkndork"] = {
+["focuscastmodifier"] = false,
+["blizzardVehicle"] = true,
+["outofrange"] = "hotkey",
+},
+["Derpnschmerp Duckbearcat"] = {
 ["focuscastmodifier"] = false,
 ["blizzardVehicle"] = true,
 ["outofrange"] = "hotkey",

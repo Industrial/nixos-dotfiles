@@ -1,6 +1,130 @@
 
 BetterBagsCompanionDB = {
 ["chars"] = {
+["Styrmir Eiðvörðr-"] = {
+["updated"] = 1797206340,
+["bags"] = {
+[159] = {
+["count"] = 2,
+["link"] = "|cnIQ1:|Hitem:159::::::::1:1489:::::::::|h[Refreshing Spring Water]|h|r",
+["name"] = "Refreshing Spring Water",
+["class"] = "Consumable",
+["icon"] = 132794,
+["quality"] = 1,
+},
+[6948] = {
+["count"] = 1,
+["link"] = "|cnIQ1:|Hitem:6948::::::::1:1489::75:::::::|h[Hearthstone]|h|r",
+["name"] = "Hearthstone",
+["class"] = "Miscellaneous",
+["icon"] = 134414,
+["quality"] = 1,
+},
+[4540] = {
+["count"] = 4,
+["link"] = "|cnIQ1:|Hitem:4540::::::::1:1489:::::::::|h[Tough Hunk of Bread]|h|r",
+["name"] = "Tough Hunk of Bread",
+["class"] = "Consumable",
+["icon"] = 133964,
+["quality"] = 1,
+},
+},
+["name"] = "Styrmir Eiðvörðr",
+["bank"] = {
+},
+["mail"] = {
+},
+["class"] = "SHAMAN",
+["equipped"] = {
+[153] = {
+["count"] = 1,
+["link"] = "|cnIQ0:|Hitem:153::::::::1:1489::75:::::::|h[Primitive Kilt]|h|r",
+["name"] = "Primitive Kilt",
+["class"] = "Armor",
+["icon"] = 134582,
+["quality"] = 0,
+},
+[36] = {
+["count"] = 1,
+["link"] = "|cnIQ1:|Hitem:36::::::::1:1489::75:::::::|h[Worn Mace]|h|r",
+["name"] = "Worn Mace",
+["class"] = "Weapon",
+["icon"] = 133478,
+["quality"] = 1,
+},
+[154] = {
+["count"] = 1,
+["link"] = "|cnIQ1:|Hitem:154::::::::1:1489::75:::::::|h[Primitive Mantle]|h|r",
+["name"] = "Primitive Mantle",
+["class"] = "Armor",
+["icon"] = 133766,
+["quality"] = 1,
+},
+},
+["realm"] = "",
+},
+["Derpnschmerp Duckbearcat-"] = {
+["updated"] = 1796424508,
+["realm"] = "",
+["name"] = "Derpnschmerp Duckbearcat",
+["class"] = "DRUID",
+["mail"] = {
+},
+["bags"] = {
+[159] = {
+["count"] = 2,
+["link"] = "|cnIQ1:|Hitem:159::::::::1:1484:::::::::|h[Refreshing Spring Water]|h|r",
+["name"] = "Refreshing Spring Water",
+["class"] = "Consumable",
+["icon"] = 132794,
+["quality"] = 1,
+},
+[4536] = {
+["count"] = 4,
+["link"] = "|cnIQ1:|Hitem:4536::::::::1:1484:::::::::|h[Shiny Red Apple]|h|r",
+["name"] = "Shiny Red Apple",
+["class"] = "Consumable",
+["icon"] = 133975,
+["quality"] = 1,
+},
+[6948] = {
+["count"] = 1,
+["link"] = "|cnIQ1:|Hitem:6948::::::::1:1484::75:::::::|h[Hearthstone]|h|r",
+["name"] = "Hearthstone",
+["class"] = "Miscellaneous",
+["icon"] = 134414,
+["quality"] = 1,
+},
+},
+["equipped"] = {
+[6124] = {
+["count"] = 1,
+["link"] = "|cnIQ0:|Hitem:6124::::::::1:1484::75:::::::|h[Novice's Pants]|h|r",
+["name"] = "Novice's Pants",
+["class"] = "Armor",
+["icon"] = 134581,
+["quality"] = 0,
+},
+[6123] = {
+["count"] = 1,
+["link"] = "|cnIQ0:|Hitem:6123::::::::1:1484::75:::::::|h[Novice's Robe]|h|r",
+["name"] = "Novice's Robe",
+["class"] = "Armor",
+["icon"] = 132675,
+["quality"] = 0,
+},
+[3661] = {
+["count"] = 1,
+["link"] = "|cnIQ1:|Hitem:3661::::::::1:1484::75:::::::|h[Handcrafted Staff]|h|r",
+["name"] = "Handcrafted Staff",
+["class"] = "Weapon",
+["icon"] = 135158,
+["quality"] = 1,
+},
+},
+["bank"] = {
+},
+},
 ["Derpnschmerp Gorkndork-"] = {
 ["bags"] = {
 [17781] = {
@@ -179,20 +303,20 @@ BetterBagsCompanionDB = {
 ["icon"] = 134184,
 ["quality"] = 1,
 },
-[17764] = {
-["count"] = 1,
-["link"] = "|cnIQ1:|Hitem:17764::::::::46:1485::1::1:28:5243:::::|h[Gem of the Fourth Khan]|h|r",
-["name"] = "Gem of the Fourth Khan",
-["class"] = "Quest",
-["icon"] = 134132,
-["quality"] = 1,
-},
 [3248] = {
 ["count"] = 1,
 ["link"] = "|cnIQ1:|Hitem:3248::::::::46:1485:::::::::|h[Translated Letter from The Embalmer]|h|r",
 ["name"] = "Translated Letter from The Embalmer",
 ["class"] = "Quest",
 ["icon"] = 134939,
+["quality"] = 1,
+},
+[9978] = {
+["count"] = 1,
+["link"] = "|cnIQ1:|Hitem:9978::::::::46:1485::11:::::::|h[Gahz'ridian Detector]|h|r",
+["name"] = "Gahz'ridian Detector",
+["class"] = "Quest",
+["icon"] = 133151,
 ["quality"] = 1,
 },
 [17757] = {
@@ -219,12 +343,12 @@ BetterBagsCompanionDB = {
 ["icon"] = 134804,
 ["quality"] = 1,
 },
-[9978] = {
-["count"] = 1,
-["link"] = "|cnIQ1:|Hitem:9978::::::::46:1485::11:::::::|h[Gahz'ridian Detector]|h|r",
-["name"] = "Gahz'ridian Detector",
-["class"] = "Quest",
-["icon"] = 133151,
+[3928] = {
+["count"] = 3,
+["link"] = "|cnIQ1:|Hitem:3928::::::::46:1485:::::::::|h[Superior Healing Potion]|h|r",
+["name"] = "Superior Healing Potion",
+["class"] = "Consumable",
+["icon"] = 134833,
 ["quality"] = 1,
 },
 [17761] = {
@@ -233,14 +357,6 @@ BetterBagsCompanionDB = {
 ["name"] = "Gem of the First Khan",
 ["class"] = "Quest",
 ["icon"] = 134129,
-["quality"] = 1,
-},
-[3928] = {
-["count"] = 3,
-["link"] = "|cnIQ1:|Hitem:3928::::::::46:1485:::::::::|h[Superior Healing Potion]|h|r",
-["name"] = "Superior Healing Potion",
-["class"] = "Consumable",
-["icon"] = 134833,
 ["quality"] = 1,
 },
 [8443] = {
@@ -259,6 +375,14 @@ BetterBagsCompanionDB = {
 ["icon"] = 133730,
 ["quality"] = 0,
 },
+[9388] = {
+["count"] = 1,
+["link"] = "|cnIQ3:|Hitem:9388::::::::46:1485::1:1:12743:1:28:5253:::::|h[Revelosh's Armguards of Nature Protection]|h|r",
+["name"] = "Revelosh's Armguards of Nature Protection",
+["class"] = "Armor",
+["icon"] = 132615,
+["quality"] = 3,
+},
 [17765] = {
 ["count"] = 1,
 ["link"] = "|cnIQ1:|Hitem:17765::::::::46:1485::1::1:28:5243:::::|h[Gem of the Fifth Khan]|h|r",
@@ -267,12 +391,12 @@ BetterBagsCompanionDB = {
 ["icon"] = 134116,
 ["quality"] = 1,
 },
-[17703] = {
+[211269] = {
 ["count"] = 1,
-["link"] = "|cnIQ1:|Hitem:17703::::::::46:1485:::::::::|h[Celebrian Diamond]|h|r",
-["name"] = "Celebrian Diamond",
+["link"] = "|cnIQ1:|Hitem:211269::::::::46:1485:::::::::|h[Primitive Drawing]|h|r",
+["name"] = "Primitive Drawing",
 ["class"] = "Quest",
-["icon"] = 133441,
+["icon"] = 237388,
 ["quality"] = 1,
 },
 [6948] = {
@@ -291,13 +415,13 @@ BetterBagsCompanionDB = {
 ["icon"] = 134832,
 ["quality"] = 1,
 },
-[4649] = {
+[14777] = {
 ["count"] = 1,
-["link"] = "|cnIQ1:|Hitem:4649::::::::46:1485:::::::::|h[Bonegrip's Note]|h|r",
-["name"] = "Bonegrip's Note",
-["class"] = "Quest",
-["icon"] = 134939,
-["quality"] = 1,
+["link"] = "|cnIQ2:|Hitem:14777::::::::46:1485::1::1:28:5243:::::|h[Ravager's Shield]|h|r",
+["name"] = "Ravager's Shield",
+["class"] = "Armor",
+["icon"] = 134948,
+["quality"] = 2,
 },
 [8070] = {
 ["count"] = 1,
@@ -315,29 +439,29 @@ BetterBagsCompanionDB = {
 ["icon"] = 132932,
 ["quality"] = 1,
 },
-[14777] = {
+[4649] = {
 ["count"] = 1,
-["link"] = "|cnIQ2:|Hitem:14777::::::::46:1485::1::1:28:5243:::::|h[Ravager's Shield]|h|r",
-["name"] = "Ravager's Shield",
-["class"] = "Armor",
-["icon"] = 134948,
-["quality"] = 2,
-},
-[211269] = {
-["count"] = 1,
-["link"] = "|cnIQ1:|Hitem:211269::::::::46:1485:::::::::|h[Primitive Drawing]|h|r",
-["name"] = "Primitive Drawing",
+["link"] = "|cnIQ1:|Hitem:4649::::::::46:1485:::::::::|h[Bonegrip's Note]|h|r",
+["name"] = "Bonegrip's Note",
 ["class"] = "Quest",
-["icon"] = 237388,
+["icon"] = 134939,
 ["quality"] = 1,
 },
-[9388] = {
+[17703] = {
 ["count"] = 1,
-["link"] = "|cnIQ3:|Hitem:9388::::::::46:1485::1:1:12743:1:28:5253:::::|h[Revelosh's Armguards of Nature Protection]|h|r",
-["name"] = "Revelosh's Armguards of Nature Protection",
-["class"] = "Armor",
-["icon"] = 132615,
-["quality"] = 3,
+["link"] = "|cnIQ1:|Hitem:17703::::::::46:1485:::::::::|h[Celebrian Diamond]|h|r",
+["name"] = "Celebrian Diamond",
+["class"] = "Quest",
+["icon"] = 133441,
+["quality"] = 1,
+},
+[17764] = {
+["count"] = 1,
+["link"] = "|cnIQ1:|Hitem:17764::::::::46:1485::1::1:28:5243:::::|h[Gem of the Fourth Khan]|h|r",
+["name"] = "Gem of the Fourth Khan",
+["class"] = "Quest",
+["icon"] = 134132,
+["quality"] = 1,
 },
 [6257] = {
 ["count"] = 3,
@@ -538,6 +662,9 @@ BetterBagsCompanionDB = {
 },
 ["Derpnschmerp Tanknspank-"] = {
 ["updated"] = 1795406961,
+["bank"] = {
+},
+["name"] = "Derpnschmerp Tanknspank",
 ["bags"] = {
 [159] = {
 ["count"] = 2,
@@ -563,9 +690,6 @@ BetterBagsCompanionDB = {
 ["icon"] = 133964,
 ["quality"] = 1,
 },
-},
-["name"] = "Derpnschmerp Tanknspank",
-["bank"] = {
 },
 ["mail"] = {
 },
@@ -642,14 +766,6 @@ BetterBagsCompanionDB = {
 ["icon"] = 132543,
 ["quality"] = 1,
 },
-[56] = {
-["count"] = 1,
-["link"] = "|cnIQ0:|Hitem:56::::::::1:1482::75:::::::|h[Apprentice's Robe]|h|r",
-["name"] = "Apprentice's Robe",
-["class"] = "Armor",
-["icon"] = 132664,
-["quality"] = 0,
-},
 [35] = {
 ["count"] = 1,
 ["link"] = "|cnIQ1:|Hitem:35::::::::1:1482::75:::::::|h[Bent Staff]|h|r",
@@ -657,6 +773,14 @@ BetterBagsCompanionDB = {
 ["class"] = "Weapon",
 ["icon"] = 135145,
 ["quality"] = 1,
+},
+[56] = {
+["count"] = 1,
+["link"] = "|cnIQ0:|Hitem:56::::::::1:1482::75:::::::|h[Apprentice's Robe]|h|r",
+["name"] = "Apprentice's Robe",
+["class"] = "Armor",
+["icon"] = 132664,
+["quality"] = 0,
 },
 },
 ["realm"] = "",

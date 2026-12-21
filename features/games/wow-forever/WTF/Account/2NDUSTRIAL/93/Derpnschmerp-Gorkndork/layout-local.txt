@@ -1,4 +1,11 @@
 Version: 1
+Frame: CreateGuide
+FrameLevel: 1
+Anchor: BOTTOMLEFT
+X: 819
+Y: 109
+W: 700
+H: 550
 Frame: SimpleAddonManager
 FrameLevel: 1
 Anchor: TOP
