@@ -1514,11 +1514,11 @@
     "vwebbrowser-easylist": {
       "flake": false,
       "locked": {
-        "lastModified": 1797278069,
-        "narHash": "sha256-Icjd6mjCXXjND8QXLeOMoKO8gTHtjkMr96Wf5dlbonk=",
+        "lastModified": 1797851719,
+        "narHash": "sha256-8YitvO/UcJFS1Ft/dKiefTHeq11+kFhfJ73xITVpPeo=",
         "owner": "easylist",
         "repo": "easylist",
-        "rev": "c40c21eb5f42bdb74e8580d934f49a7318dae850",
+        "rev": "9eee39a6fd736e44781487020b5217fb95bc2c99",
         "type": "github"
       },
       "original": {
