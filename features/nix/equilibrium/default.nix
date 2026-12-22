@@ -70,6 +70,7 @@
     {inherit (r) github;}
     // lib.optionalAttrs (r.ignore != []) {inherit (r) ignore;}
     // lib.optionalAttrs (r.manifests != []) {inherit (r) manifests;}
+    // lib.optionalAttrs (r.split != []) {inherit (r) split;}
     // lib.optionalAttrs (!r.release) {inherit (r) release;}
     // lib.optionalAttrs r.publish {inherit (r) publish;};
   # The agent's own Claude Code configuration, instead of the operator's interactive one
@@ -187,6 +188,16 @@
         type = types.listOf types.str;
         default = [];
         description = "Manifests to read besides the ones found by convention.";
+      };
+      split = mkOption {
+        type = types.listOf (types.strMatching "[^*]+/[*]");
+        default = [];
+        example = ["rust/tools/*"];
+        description = ''
+          `dir/*` patterns whose child directories are lanes: each its own branch
+          (equilibrium/lane/<dir>), pull request and agent attempts, waiting only on its
+          own dependencies (equilibrium's README, "Lanes"). Written only when set.
+        '';
       };
     };
   };

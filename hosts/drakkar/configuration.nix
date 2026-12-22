@@ -129,11 +129,14 @@
     }
     # This repository, as a dependee only: its root flake.nix pins the id_v* tools to
     # release tags (github:Industrial/<tool>/vX.Y.Z), and equilibrium moves those pins
-    # and relocks, by pull request with auto-merge; vdeploy deploys the merge. Only root
-    # manifests are read (rust/tools/* are standalone crates, not seen). Never released.
+    # and relocks, by pull request with auto-merge; vdeploy deploys the merge. Each
+    # rust/tools/<tool> (31 standalone crates) is its own lane: its own branch, pull
+    # request and agent attempts, waiting only on its own dependencies (Voltaic). Never
+    # released.
     {
       github = "Industrial/nixos-dotfiles";
       release = false;
+      split = ["rust/tools/*"];
     }
   ];
   features.storage.nfs-client.enable = true;

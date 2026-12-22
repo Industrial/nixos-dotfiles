@@ -21,6 +21,10 @@ let
       github = "Industrial/equilibrium";
       ignore = ["voltaic-driver" "voltaic-diag"];
     }
+    {
+      github = "Industrial/nixos-dotfiles";
+      split = ["rust/tools/*"];
+    }
   ];
   keyed = nixos.eval {
     inputs = stubInputs;
@@ -112,6 +116,10 @@ in
       {
         github = "Industrial/equilibrium";
         ignore = ["voltaic-driver" "voltaic-diag"];
+      }
+      {
+        github = "Industrial/nixos-dotfiles";
+        split = ["rust/tools/*"];
       }
     ];
   }
