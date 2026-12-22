@@ -84,12 +84,29 @@ in
     # The TOML equilibrium reads.
     tokenFileInToml = assay.eq toml.github {token_file = "/run/equilibrium-token/token";};
     cacheAndInterval = assay.eq [toml.cache toml.interval] ["/var/cache/equilibrium" "30m"];
-    agentInToml = assay.eq toml.agent {
-      command = ["claude" "-p" "{brief}"];
-      max_attempts = 3;
+    agentInToml = assay.eq (removeAttrs toml.agent ["command"]) {
+      max_attempts = 4;
       concurrency = 1;
-      timeout = "45m";
+      timeout = "90m";
+      max_files = 200;
+      max_lines = 40000;
     };
+    # The agent runs with a configuration of its own: no user/project/local settings (the
+    # operator's hooks and read-only permissions), no MCP servers, dontAsk over its own
+    # settings file, and the brief by file.
+    agentOwnConfig = let
+      c = toml.agent.command;
+      after = flag: builtins.elemAt c (lib.lists.findFirstIndex (a: a == flag) null c + 1);
+    in
+      assay.eq [
+        (builtins.head c)
+        (after "--setting-sources")
+        (lib.hasPrefix "/nix/store/" (after "--settings"))
+        (after "--permission-mode")
+        (builtins.elem "--strict-mcp-config" c)
+        (lib.hasInfix "{brief_file}" (lib.last c))
+        (lib.any (lib.hasInfix "{brief}") c)
+      ] ["claude" "" true "dontAsk" true true false];
     reposInToml = assay.eq toml.repo [
       {github = "Industrial/id_effect";}
       {

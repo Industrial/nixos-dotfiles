@@ -117,11 +117,8 @@
     {github = "Industrial/id_effect";}
     {github = "Industrial/voltaic";}
     {github = "Industrial/assay";}
-    {
-      github = "Industrial/equilibrium";
-      # Voltaic 2.0.0 is not pursued: stay on 0.3.0.
-      ignore = ["voltaic-driver" "voltaic-diag"];
-    }
+    # equilibrium updates itself too (Voltaic included): its own pull request, its agent.
+    {github = "Industrial/equilibrium";}
     # The id_v* tools (#875). Their own dependencies (id_effect, voltaic) are bumped by
     # pull request; releases stay the operator's (signed tags, publish.yml) until
     # equilibrium bumps manifest versions (Industrial/equilibrium#13): an equilibrium
