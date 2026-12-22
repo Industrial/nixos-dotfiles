@@ -30,7 +30,7 @@
 #                      deleting it loses nothing). SIGTERM ends a pass cleanly with 130.
 #
 # Options: enable; package (the flake input's packages.<system>.default); user; interval
-# ("30m"); repos (github, ignore, release, publish, manifests); agent (command,
+# ("30m"); repos (github, ignore, release, manifests, split); agent (command,
 # maxAttempts, concurrency, timeout); app.appId ("5886494", vbump-nixos-dotfiles),
 # app.installationRepo ("Industrial/equilibrium"), app.privateKeyFile (null; set by
 # features/security/sops where the host's file has `vbump-app-key`), app.every ("30m").
@@ -182,7 +182,7 @@
       publish = mkOption {
         type = types.bool;
         default = false;
-        description = "Publish its packages to their registries after a release (needs `release`; written only when true).";
+        description = "Must stay false: repositories publish from their own tag workflows, equilibrium only tags (Industrial/equilibrium#13; equilibrium refuses `publish = true`).";
       };
       manifests = mkOption {
         type = types.listOf types.str;
@@ -267,8 +267,8 @@ in {
       };
       concurrency = mkOption {
         type = types.ints.between 1 64;
-        default = 1;
-        description = "Agent sessions at once.";
+        default = 3;
+        description = "Agent sessions at once, across all repositories: at most this many fixes start per pass, oldest pull request first; the rest wait their turn (equilibrium notes them as queued).";
       };
       timeout = mkOption {
         type = duration;
@@ -322,8 +322,8 @@ in {
           message = "features.nix.equilibrium: list at least one repository in `repos`.";
         }
         {
-          assertion = lib.all (r: !r.publish || r.release) cfg.repos;
-          message = "features.nix.equilibrium: `publish = true` needs `release` (equilibrium publishes after its own releases).";
+          assertion = lib.all (r: !r.publish) cfg.repos;
+          message = "features.nix.equilibrium: `publish = true` is gone: each repository publishes from its own tag workflow; equilibrium only opens the release pull request and tags (Industrial/equilibrium#13).";
         }
         {
           assertion = lib.any (a: lib.hasInfix "{brief}" a || lib.hasInfix "{brief_file}" a) cfg.agent.command;

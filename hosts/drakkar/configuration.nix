@@ -120,13 +120,11 @@
     # equilibrium updates itself too (Voltaic included): its own pull request, its agent.
     {github = "Industrial/equilibrium";}
     # The id_v* tools (#875). Their own dependencies (id_effect, voltaic) are bumped by
-    # pull request; releases stay the operator's (signed tags, publish.yml) until
-    # equilibrium bumps manifest versions (Industrial/equilibrium#13): an equilibrium
-    # release would be unsigned and keep Cargo.toml's old version.
-    {
-      github = "Industrial/id_voomkiller";
-      release = false;
-    }
+    # pull request, and their releases cascade: equilibrium opens a release pull request
+    # (version, Cargo.lock, CHANGELOG.md) and tags its merge; the tool's own publish.yml
+    # makes the GitHub Release and publishes (Industrial/equilibrium#13; tags unsigned,
+    # owner 2026-12-22).
+    {github = "Industrial/id_voomkiller";}
     # This repository, as a dependee only: its root flake.nix pins the id_v* tools to
     # release tags (github:Industrial/<tool>/vX.Y.Z), and equilibrium moves those pins
     # and relocks, by pull request with auto-merge; vdeploy deploys the merge. Each
