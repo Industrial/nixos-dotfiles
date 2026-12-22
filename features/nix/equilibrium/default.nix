@@ -20,7 +20,7 @@
 #                      operator.
 #   equilibrium        `equilibrium watch --config <generated TOML>` as the operator
 #                      (`user`, default settings.username), so the LLM agent (`agent.command`,
-#                      default `claude -p {brief}`) runs with the operator's Claude Code
+#                      default: `claude -p` with a configuration of its own, see agentSettings) runs with the operator's Claude Code
 #                      login. HOME is the operator's, PATH reaches the operator's profiles
 #                      (claude, gh, git, curl, nix, cargo), with gh, git, curl, nix and
 #                      cargo appended as a fallback. The TOML's `[github] token_file` is the
@@ -72,6 +72,53 @@
     // lib.optionalAttrs (r.manifests != []) {inherit (r) manifests;}
     // lib.optionalAttrs (!r.release) {inherit (r) release;}
     // lib.optionalAttrs r.publish {inherit (r) publish;};
+  # The agent's own Claude Code configuration, instead of the operator's interactive one
+  # (equilibrium's README, "The agent"). With the operator's settings every session got
+  # read-only permissions `-p` cannot answer, plus hooks written for interactive use in
+  # particular repositories, and produced no diff. The command below loads no user,
+  # project or local settings (no hooks, plugins or permission rules from them) and no MCP
+  # servers; `dontAsk` denies whatever this file does not allow. It may edit files and run
+  # the build and test toolchain; it may not commit, push, or write through gh. Defence in
+  # depth only: equilibrium gives it no token, a throwaway work tree, and pushes itself
+  # after its diff guard. The managed (policy) settings and their credential guard still
+  # apply.
+  agentSettings = pkgs.writeText "equilibrium-agent-settings.json" (builtins.toJSON {
+    permissions = {
+      allow = ["Read" "Edit" "Write" "Glob" "Grep" "Bash" "WebFetch" "WebSearch" "TodoWrite" "Task"];
+      deny = [
+        "Bash(git push:*)"
+        "Bash(git commit:*)"
+        "Bash(git remote:*)"
+        "Bash(git config:*)"
+        "Bash(gh pr:*)"
+        "Bash(gh issue:*)"
+        "Bash(gh release:*)"
+        "Bash(gh repo:*)"
+        "Bash(gh auth:*)"
+        "Bash(gh workflow:*)"
+        "Bash(gh secret:*)"
+        "Bash(cargo publish:*)"
+        "Bash(npm publish:*)"
+        "Bash(uv publish:*)"
+      ];
+    };
+  });
+  # The brief by file: with every failing check's log it can pass Linux's 128 KiB limit on
+  # one argument. The file sits beside the work tree, never in it.
+  agentCommand = [
+    "claude"
+    "-p"
+    "--setting-sources"
+    ""
+    "--settings"
+    "${agentSettings}"
+    "--strict-mcp-config"
+    "--permission-mode"
+    "dontAsk"
+    "--no-session-persistence"
+    "Your task is in the file {brief_file}. Read it first and follow it."
+  ];
+
   configValue = {
     inherit (cfg) interval;
     cache = cacheDir;
@@ -79,6 +126,8 @@
     agent = {
       inherit (cfg.agent) command concurrency timeout;
       max_attempts = cfg.agent.maxAttempts;
+      max_files = cfg.agent.maxFiles;
+      max_lines = cfg.agent.maxLines;
     };
     repo = map repoOf cfg.repos;
   };
@@ -181,13 +230,29 @@ in {
     agent = {
       command = mkOption {
         type = types.listOf types.str;
-        default = ["claude" "-p" "{brief}"];
+        default = agentCommand;
+        defaultText = lib.literalExpression ''["claude" "-p" "--setting-sources" "" "--settings" <its own settings> "--strict-mcp-config" "--permission-mode" "dontAsk" "--no-session-persistence" "… {brief_file} …"]'';
         description = "The LLM CLI run on a red pull request; {brief} is the brief, {brief_file} a file holding it.";
       };
+      # Sized for a port to a new major version (Voltaic 0.3 → 3 of equilibrium itself:
+      # 37 .vlt files, ~12.5k lines). A session cut off by `timeout` keeps its work and the
+      # next attempt continues from it (equilibrium's executor), so attempts add up:
+      # 4 × 90 min = 6 h of agent time per update, then `equilibrium:needs-human`. Fewer,
+      # longer sessions spend less on re-reading the repository, the guide and the logs.
       maxAttempts = mkOption {
         type = types.ints.between 1 10;
-        default = 3;
+        default = 4;
         description = "Agent attempts per red pull request.";
+      };
+      maxFiles = mkOption {
+        type = types.ints.between 1 100000;
+        default = 200;
+        description = "The most files one agent session may change (equilibrium's diff guard).";
+      };
+      maxLines = mkOption {
+        type = types.ints.between 1 10000000;
+        default = 40000;
+        description = "The most lines (added + removed) one agent session may change: a rewrite counts each line twice.";
       };
       concurrency = mkOption {
         type = types.ints.between 1 64;
@@ -196,7 +261,7 @@ in {
       };
       timeout = mkOption {
         type = duration;
-        default = "45m";
+        default = "90m";
         description = "The longest one agent session runs.";
       };
     };

@@ -361,11 +361,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797883197,
-        "narHash": "sha256-YqR2isSHv6Rl/cTHq9MLaWLO7XYUV/jbRXcNHheo7cw=",
+        "lastModified": 1797949103,
+        "narHash": "sha256-ynr3aVR47E7ndn1s9WRkM5EXMX1FUhEkozaqtQylmy4=",
         "owner": "Industrial",
         "repo": "equilibrium",
-        "rev": "8d41161c6c5b80a377bdd2cdb8c8ec9600fe079e",
+        "rev": "58cdc26a6e7331a2b1f8e017cab30aa59672b3d9",
         "type": "github"
       },
       "original": {
