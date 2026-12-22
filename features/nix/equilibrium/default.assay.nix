@@ -46,6 +46,23 @@ let
     inputs = stubInputs;
     modules = [./default.nix {features.nix.equilibrium.app.privateKeyFile = "/k";}];
   };
+  publishing = nixos.eval {
+    inputs = stubInputs;
+    modules = [
+      ./default.nix
+      {
+        features.nix.equilibrium = {
+          repos = [
+            {
+              github = "o/a";
+              publish = true;
+            }
+          ];
+          app.privateKeyFile = "/k";
+        };
+      }
+    ];
+  };
   failed = c: map (a: a.message) (builtins.filter (a: !a.assertion) c.assertions);
 
   minter = keyed.systemd.services.equilibrium-token;
@@ -64,6 +81,8 @@ in
     noWarningWithKey = assay.eq (lib.any (w: lib.hasInfix "features.nix.equilibrium" w) keyed.warnings) false;
     evaluatesClean = assay.eq (failed keyed) [];
     refusesNoRepos = assay.eq (lib.any (m: lib.hasInfix "at least one repository" m) (failed noRepos)) true;
+    # Repositories publish from their own tag workflows; equilibrium only tags (#13).
+    refusesPublish = assay.eq (lib.any (m: lib.hasInfix "`publish = true` is gone" m) (failed publishing)) true;
 
     # The minter: its own account (group equilibrium), the key only as its credential,
     # the vbump app, the installation found through equilibrium's repository, and --wide.
@@ -90,7 +109,7 @@ in
     cacheAndInterval = assay.eq [toml.cache toml.interval] ["/var/cache/equilibrium" "30m"];
     agentInToml = assay.eq (removeAttrs toml.agent ["command"]) {
       max_attempts = 4;
-      concurrency = 1;
+      concurrency = 3;
       timeout = "90m";
       max_files = 200;
       max_lines = 40000;
