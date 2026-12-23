@@ -7,6 +7,7 @@
 
 import std::process::{Command, Stdio}
 import std::time::{SystemTime, UNIX_EPOCH}
+
 import id_effect::{Effect, HNil, fail, succeed}
 
 -- Why a poll, a plan or the program stopped. Split by what happens next:
@@ -16,80 +17,91 @@ import id_effect::{Effect, HNil, fail, succeed}
 -- plan, never its failure; `Usage` and `Publish` are the operator's; `Apply`
 -- is an apply transaction that did not leave the host on the toplevel asked
 -- for (rolled back, refused).
-export errors DeployError
-  Usage String       "#{0}"
-  Fetch String       "fetching main: #{0}"
-  Unverified String  "not deploying: #{0}"
-  Eval String        "#{0}"
-  Realise String     "#{0}"
-  System String      "the running system: #{0}"
-  Diff String        "closure diff: #{0}"
-  Publish String     "publishing: #{0}"
-  Apply String       "not kept: #{0}"
+pub errors DeployError
+  Usage String       "{0}"
+  Fetch String       "fetching main: {0}"
+  Unverified String  "not deploying: {0}"
+  Eval String        "{0}"
+  Realise String     "{0}"
+  System String      "the running system: {0}"
+  Diff String        "closure diff: {0}"
+  Publish String     "publishing: {0}"
+  Apply String       "not kept: {0}"
 
 -- An effect for a computed result: the planned failure stays typed.
-export lifted : given <A: Send + 'static> Result<A, DeployError> -> Effect<A, DeployError, HNil>
+pub lifted : given <A: Send + 'static> Result A DeployError -> Effect A DeployError HNil
 lifted r =
-  case r of
-    Ok a -> succeed a
-    Err e -> fail e
+  | r is Ok a  = succeed a
+  | r is Err e = fail e
 
 -- Unix seconds, from the wall clock: for metrics and the plan's timestamps
 -- only. Every wait is the executor's (a Schedule), never this.
-export now_secs : u64
-now_secs =
-  SystemTime::now () |> .duration_since UNIX_EPOCH |> .map (\d -> d.as_secs ()) |> .unwrap_or 0
+pub now_secs : u64
+now_secs = (((SystemTime::now ()).duration_since UNIX_EPOCH).map (\d -> d.as_secs ())).unwrap_or 0
 
 -- One command to run: program, arguments, working directory, extra
 -- environment.
-export data Cmd { export program String, export args Vec<String>, export cwd Option<String>, export env Vec<(String, String)> }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data Cmd
+  pub program String
+  pub args    (Vec String)
+  pub cwd     (Option String)
+  pub env     (Vec (String, String))
 
-export cmd : &str -> Vec<String> -> Cmd
-cmd program args = Cmd { program = program.to_string (), args, cwd = None, env = Vec::new () }
+pub cmd : &str -> Vec String -> Cmd
+cmd program args = Cmd {
+  program = program.to_string (),
+  args,
+  cwd = None,
+  env = Vec::new (),
+}
 
 -- Arguments from string slices.
-export strs : &[&str] -> Vec<String>
-strs xs = xs.iter () |> .map (\s -> s.to_string ()) |> .collect
+pub strs : &[&str] -> Vec String
+strs xs = (xs.iter ().map (\s -> s.to_string ())).collect ()
 
 -- What a finished command printed.
-export data Ran { export stdout String, export stderr String }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data Ran
+  pub stdout String
+  pub stderr String
 
 -- The last `n` lines of `text`, for an error message.
-export tail_lines : &str -> usize -> String
+pub tail_lines : &str -> usize -> String
 tail_lines text n =
-  lines = text.lines () |> .collect : Vec<&str>
-  skip = lines.len ().saturating_sub n
-  lines |> .iter |> .skip skip |> .cloned |> .collect : Vec<&str> |> .join "\n"
+  lines = text.lines ().collect () : Vec (&str)
+  skip  = lines.len ().saturating_sub n
+  ((lines.iter ().skip skip).cloned ().collect () : Vec (&str)).join "\n"
 
 -- The command as a shell would show it, for messages.
-export shown : &Cmd -> String
-shown c = "#{c.program} #{c.args.join " "}"
+pub shown : &Cmd -> String
+shown c = "{c.program} {c.args.join " "}"
 
 build : &Cmd -> Command
 build c =
-  mut command = Command::new (&c.program)
+  mut command = Command::new $ &c.program
   command.args (&c.args)
   command.stdin (Stdio::null ())
-  if &c.cwd is Some d
-    command.current_dir d
-  for kv in &c.env
+  | &c.cwd is Some d = command.current_dir d
+  mut it = (&c.env).into_iter ()
+  loop
+    Some kv = it.next () else break
     command.env (&kv.0) (&kv.1)
   command
 
 -- Run `c` to completion. A non-zero exit is an error carrying the last lines
 -- of its stderr.
-export run : &Cmd -> Result<Ran, String>
+pub run : &Cmd -> Result Ran String
 run c =
   mut command = build c
-  out = (command.output () |> .map_err (\e -> "running #{shown c}: #{e}"))?
-  stdout = String::from_utf8_lossy (&out.stdout) |> .to_string
-  stderr = String::from_utf8_lossy (&out.stderr) |> .to_string
-  if out.status.success ()
-    Ok (Ran { stdout, stderr })
-  else
-    Err "#{shown c} failed (#{out.status}):\n#{tail_lines (&stderr) 20}"
+  out         = (command.output ().map_err (\e -> "running {shown c}: {e}"))?
+  stdout      = (String::from_utf8_lossy $ &out.stdout).to_string ()
+  stderr      = (String::from_utf8_lossy $ &out.stderr).to_string ()
+  | out.status.success () = Ok (Ran {
+    stdout,
+    stderr,
+  })
+  | _                     = Err "{shown c} failed ({out.status}):\n{tail_lines (&stderr) 20}"
 
 rust """
   /// `c` to completion as a tokio child process, awaited on the runtime's
@@ -97,80 +109,82 @@ rust """
   /// an hour, and the poller fiber runs beside it. A non-zero exit is an error
   /// carrying the last lines of its stderr. Dropping the future (an
   /// interrupt) kills the child.
-  pub fn exec(c: Cmd) -> Effect<Ran, String, HNil> {
-      id_effect::from_async(move || async move {
+  pub fn exec(c: Cmd) -> Effect<Ran, String, HNil> {{
+      id_effect::from_async(move || async move {{
           let mut command = tokio::process::Command::new(&c.program);
           command.args(&c.args).stdin(Stdio::null()).kill_on_drop(true);
-          if let Some(d) = &c.cwd {
+          if let Some(d) = &c.cwd {{
               command.current_dir(d);
-          }
-          for (k, v) in &c.env {
+          }}
+          for (k, v) in &c.env {{
               command.env(k, v);
-          }
+          }}
           let out = command
               .output()
               .await
-              .map_err(|e| format!("running {}: {e}", shown(&c)))?;
+              .map_err(|e| format!("running {{}}: {{e}}", shown(&c)))?;
           let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
           let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-          if out.status.success() {
-              Ok(Ran { stdout, stderr })
-          } else {
-              Err(format!("{} failed ({}):\n{}", shown(&c), out.status, tail_lines(&stderr, 20)))
-          }
-      })
-  }
+          if out.status.success() {{
+              Ok(Ran {{ stdout, stderr }})
+          }} else {{
+              Err(format!("{{}} failed ({{}}):\n{{}}", shown(&c), out.status, tail_lines(&stderr, 20)))
+          }}
+      }})
+  }}
 """
 
 -- Run `c` as a yes/no question: exit 0 is yes, exit 1 is no, anything else
 -- (or not starting) is an error. `git merge-base --is-ancestor` answers so.
-export asked : &Cmd -> Result<bool, String>
+pub asked : &Cmd -> Result bool String
 asked c =
   mut command = build c
-  out = (command.output () |> .map_err (\e -> "running #{shown c}: #{e}"))?
-  case out.status.code () of
-    Some 0 -> Ok true
-    Some 1 -> Ok false
-    _ -> Err "#{shown c} failed (#{out.status}):\n#{tail_lines (&String::from_utf8_lossy (&out.stderr)) 20}"
+  out         = (command.output ().map_err (\e -> "running {shown c}: {e}"))?
+  | out.status.code () is Some 0 = Ok true
+  | out.status.code () is Some 1 = Ok false
+  | _                            = Err "{shown c} failed ({out.status}):\n{tail_lines (&String::from_utf8_lossy (&out.stderr)) 20}"
 
 -- Run `c` to completion whatever its exit: whether it exited 0, and what it
 -- printed (gpgv's status lines are on stdout either way). Not starting is the
 -- only error.
-export outcome : &Cmd -> Result<(bool, Ran), String>
+pub outcome : &Cmd -> Result (bool, Ran) String
 outcome c =
   mut command = build c
-  out = (command.output () |> .map_err (\e -> "running #{shown c}: #{e}"))?
-  stdout = String::from_utf8_lossy (&out.stdout) |> .to_string
-  stderr = String::from_utf8_lossy (&out.stderr) |> .to_string
-  Ok ((out.status.success (), Ran { stdout, stderr }))
+  out         = (command.output ().map_err (\e -> "running {shown c}: {e}"))?
+  stdout      = (String::from_utf8_lossy $ &out.stdout).to_string ()
+  stderr      = (String::from_utf8_lossy $ &out.stderr).to_string ()
+  Ok (out.status.success (), Ran {
+    stdout,
+    stderr,
+  })
 
 -- The first line of a command's output, trimmed: a sha, a branch, a time.
-export first_line : &str -> String
-first_line s = s.lines () |> .next |> .unwrap_or "" |> .trim |> .to_string
+pub first_line : &str -> String
+first_line s = (s.lines ().next ().unwrap_or "").trim ().to_string ()
 
 test "the tail of a message keeps its last lines"
   assert_eq! \-> tail_lines "a\nb\nc" 2 \-> "b\nc"
   assert_eq! \-> tail_lines "" 3 \-> ""
 
 test "a command that fails names itself and its stderr"
-  c = cmd "sh" (strs (&["-c", "echo out; echo boom >&2; exit 3"]))
-  err = run (&c) |> .err |> .unwrap_or_default
+  c   = cmd "sh" $ strs $ &["-c", "echo out; echo boom >&2; exit 3"]
+  err = (run $ &c).err ().unwrap_or_default ()
   assert! \-> err.contains "sh -c" && err.contains "boom"
 
 test "a yes/no command: 0 is yes, 1 is no, 2 is an error"
-  assert_eq! \-> asked (&cmd "sh" (strs (&["-c", "exit 0"]))) \-> Ok true
-  assert_eq! \-> asked (&cmd "sh" (strs (&["-c", "exit 1"]))) \-> Ok false
-  assert! \-> asked (&cmd "sh" (strs (&["-c", "exit 2"]))) |> .is_err
+  assert_eq! \-> asked $ &cmd "sh" (strs $ &["-c", "exit 0"]) \-> Ok true
+  assert_eq! \-> asked $ &cmd "sh" (strs $ &["-c", "exit 1"]) \-> Ok false
+  assert! \-> (asked $ &cmd "sh" (strs $ &["-c", "exit 2"])).is_err ()
 
 test "a command's environment and directory"
-  mut c = cmd "sh" (strs (&["-c", "echo $VDEPLOY_PROBE; pwd"]))
-  c.env.push ((.to_string "VDEPLOY_PROBE", .to_string "seen"))
-  c.cwd := Some (.to_string "/")
-  ran = run (&c) |> .expect "ran"
+  mut c = cmd "sh" $ strs $ &["-c", "echo $VDEPLOY_PROBE; pwd"]
+  c.env.push ("VDEPLOY_PROBE".to_string (), "seen".to_string ())
+  c.cwd := Some $ "/".to_string ()
+  ran = (run $ &c).expect "ran"
   assert_eq! \-> ran.stdout \-> "seen\n/\n"
   assert_eq! \-> first_line "  abc \nnext" \-> "abc"
 
 test "a command's outcome: its exit and its output, failing or not"
-  assert_eq! \-> outcome (&cmd "sh" (strs (&["-c", "echo seen; exit 2"]))) |> .map (\r -> (r.0, r.1.stdout)) \-> Ok ((false, .to_string "seen\n"))
-  assert_eq! \-> outcome (&cmd "sh" (strs (&["-c", "echo ok"]))) |> .map (\r -> r.0) \-> Ok true
-  assert! \-> outcome (&cmd "/nonexistent/vdeploy-program" (Vec::new ())) |> .is_err
+  assert_eq! \-> (outcome $ &cmd "sh" (strs $ &["-c", "echo seen; exit 2"])).map (\r -> (r.0, r.1.stdout)) \-> Ok (false, "seen\n".to_string ())
+  assert_eq! \-> (outcome $ &cmd "sh" (strs $ &["-c", "echo ok"])).map (\r -> r.0) \-> Ok true
+  assert! \-> (outcome $ &cmd "/nonexistent/vdeploy-program" (Vec::new ())).is_err ()

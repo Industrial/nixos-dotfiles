@@ -4,190 +4,265 @@
 -- `--once`, 101 on a bug, 130 on Ctrl-C (systemd's stop is SIGINT, and the
 -- fibers are interrupted with their finalizers).
 
-import id_effect::{Effect, HNil, effect, fail}
-import crate::agent::{Settings, daemon, once, woken_daemon}
-import crate::cli::wake_args
-import crate::common::now_secs
-import crate::wake::{delivered, followed}
-import crate::caps::{Caps, Wiring, live}
-import crate::cli::{Options, USAGE, parse_args}
-import crate::common::DeployError
-import crate::common::DeployError::Usage
-import crate::dotfiles::Dotfiles
-import crate::watch::quiet_polls_of
 import std::sync::Arc
+
+import id_effect::{Effect, HNil, effect, fail}
+
+import crate::agent::{Settings, daemon, once, woken_daemon}
 import crate::apply::{Apply, LiveSystem, SystemTool, accepted, apply}
-import crate::takeover::LiveDeployer
-import crate::evalcache::{Cache, off}
 import crate::attest::LiveAttester
+import crate::caps::{Caps, Wiring, live}
+import crate::cli::{Options, USAGE, parse_args, wake_args}
+import crate::common::DeployError::Usage
+import crate::common::{DeployError, now_secs}
+import crate::dotfiles::Dotfiles
+import crate::evalcache::{Cache, off}
+import crate::takeover::LiveDeployer
+import crate::wake::{delivered, followed}
+import crate::watch::quiet_polls_of
 
 -- The user's checkout, when vdeploy manages one.
-export checkout_of : &Options -> Option<Dotfiles>
-checkout_of o =
-  o.dotfiles |> .as_ref |> .map (\p -> Dotfiles { path = p.clone (), url = o.url.clone (), branch = o.branch.clone (), user = o.dotfiles_user.clone (), group = o.dotfiles_group.clone (), home = o.dotfiles_home.clone (), git = o.git.clone (), submodules = o.dotfiles_submodules.clone () })
+pub checkout_of : &Options -> Option Dotfiles
+checkout_of o = o.dotfiles.as_ref ().map (\p -> Dotfiles {
+  path = p.clone (),
+  url = o.url.clone (),
+  branch = o.branch.clone (),
+  user = o.dotfiles_user.clone (),
+  group = o.dotfiles_group.clone (),
+  home = o.dotfiles_home.clone (),
+  git = o.git.clone (),
+  submodules = o.dotfiles_submodules.clone (),
+})
 
 -- The ledger directory: the daemon's state directory, as the apply unit's.
-export state_dir_of : &Options -> String
-state_dir_of o = o.state_dir.clone () |> .unwrap_or_else (\-> .to_string "/var/lib/vdeploy")
+pub state_dir_of : &Options -> String
+state_dir_of o = o.state_dir.clone ().unwrap_or_else (\-> "/var/lib/vdeploy".to_string ())
 
 -- The options the daemon hands on to `vdeploy apply`.
-export apply_args_of : &Options -> Vec<String>
+pub apply_args_of : &Options -> Vec String
 apply_args_of o =
-  mut a = Vec::new () : Vec<String>
-  for kv in [("--state-dir", state_dir_of o), ("--health-window", "#{o.health_window}s"), ("--health-every", "#{o.health_every}s"), ("--profile", o.profile.clone ()), ("--gcroot", o.gcroot.clone ()), ("--nix-env", o.nix_env.clone ()), ("--nix-store", o.nix_store.clone ()), ("--systemctl", o.systemctl.clone ()), ("--comin-unit", o.comin_unit.clone ())]
+  mut a = Vec::new () : Vec String
+  mut it = [("--state-dir", state_dir_of o), ("--health-window", "{o.health_window}s"), ("--health-every", "{o.health_every}s"), ("--profile", o.profile.clone ()), ("--gcroot", o.gcroot.clone ()), ("--nix-env", o.nix_env.clone ()), ("--nix-store", o.nix_store.clone ()), ("--systemctl", o.systemctl.clone ()), ("--comin-unit", o.comin_unit.clone ())].into_iter ()
+  loop
+    Some kv = it.next () else break
     a.push (kv.0.to_string ())
-    a.push (kv.1)
-  if &o.textfile_dir is Some t
-    a.push (.to_string "--textfile-dir")
+    a.push kv.1
+  | &o.textfile_dir is Some t =
+    a.push ("--textfile-dir".to_string ())
     a.push (t.clone ())
-  if &o.vhealth is Some v
-    a.push (.to_string "--vhealth")
+
+  | &o.vhealth is Some v =
+    a.push ("--vhealth".to_string ())
     a.push (v.clone ())
-  if &o.health_as is Some u
-    a.push (.to_string "--health-as")
+
+  | &o.health_as is Some u =
+    a.push ("--health-as".to_string ())
     a.push (u.clone ())
-  if &o.health_group is Some g
-    a.push (.to_string "--health-group")
+
+  | &o.health_group is Some g =
+    a.push ("--health-group".to_string ())
     a.push (g.clone ())
-  if o.health_as.is_some ()
-    a.push (.to_string "--setpriv")
+
+  | o.health_as.is_some () =
+    a.push ("--setpriv".to_string ())
     a.push (o.setpriv.clone ())
   a
 
 -- This binary, for the apply unit (a store path, so it outlives a switch).
 self_exe : String
-self_exe = std::env::current_exe () |> .map (\p -> p.to_string_lossy () |> .to_string) |> .unwrap_or_else (\_ -> .to_string "vdeploy")
+self_exe = ((std::env::current_exe ()).map (\p -> p.to_string_lossy ().to_string ())).unwrap_or_else (\_ -> "vdeploy".to_string ())
 
-export deployer_of : &Options -> LiveDeployer
-deployer_of o = LiveDeployer { systemd_run = o.systemd_run.clone (), systemctl = o.systemctl.clone (), program = self_exe (), args = apply_args_of o, state_dir = state_dir_of o, comin_unit = o.comin_unit.clone (), unit = .to_string "vdeploy-apply" }
+pub deployer_of : &Options -> LiveDeployer
+deployer_of o = LiveDeployer {
+  systemd_run = o.systemd_run.clone (),
+  systemctl = o.systemctl.clone (),
+  program = self_exe (),
+  args = apply_args_of o,
+  state_dir = state_dir_of o,
+  comin_unit = o.comin_unit.clone (),
+  unit = "vdeploy-apply".to_string (),
+}
 
 -- The eval cache (GH-243): the caches and keys asked for, none with
 -- `--no-eval-cache` (or when none is given).
-export cache_of : &Options -> Cache
+pub cache_of : &Options -> Cache
 cache_of o =
-  if o.no_eval_cache
-    off ()
-  else
-    Cache { urls = o.eval_cache.clone (), keys = o.eval_cache_keys.clone (), curl = o.curl.clone (), git = o.git.clone (), nix = o.nix.clone () }
+  | o.no_eval_cache = off ()
+  | _               = Cache {
+    urls = o.eval_cache.clone (),
+    keys = o.eval_cache_keys.clone (),
+    curl = o.curl.clone (),
+    git = o.git.clone (),
+    nix = o.nix.clone (),
+  }
 
 -- Build provenance (#376): the caches asked for vci's records, the keys
 -- trusted to sign them, and what this host checks them against.
-export attester_of : &Options -> LiveAttester
-attester_of o = LiveAttester { curl = o.curl.clone (), git = o.git.clone (), repo = o.repo.clone (), db = o.db.clone (), urls = o.attest_caches.clone (), host = o.host.clone (), keys = o.attest_keys.clone () }
+pub attester_of : &Options -> LiveAttester
+attester_of o = LiveAttester {
+  curl = o.curl.clone (),
+  git = o.git.clone (),
+  repo = o.repo.clone (),
+  db = o.db.clone (),
+  urls = o.attest_caches.clone (),
+  host = o.host.clone (),
+  keys = o.attest_keys.clone (),
+}
 
-export caps_of : &Options -> Caps
-caps_of o = live (Wiring { git = o.git.clone (), gpgv = o.gpgv.clone (), keyring = o.trusted_keys.clone (), nix = o.nix.clone (), repo = o.repo.clone (), url = o.url.clone (), branch = o.branch.clone (), host = o.host.clone (), db = o.db.clone (), checkout = checkout_of o, deployer = deployer_of o, cache = cache_of o, attester = attester_of o })
+pub caps_of : &Options -> Caps
+caps_of o = live (Wiring {
+  git = o.git.clone (),
+  gpgv = o.gpgv.clone (),
+  keyring = o.trusted_keys.clone (),
+  nix = o.nix.clone (),
+  repo = o.repo.clone (),
+  url = o.url.clone (),
+  branch = o.branch.clone (),
+  host = o.host.clone (),
+  db = o.db.clone (),
+  checkout = checkout_of o,
+  deployer = deployer_of o,
+  cache = cache_of o,
+  attester = attester_of o,
+})
 
-export settings_of : &Options -> Settings
-settings_of o = Settings { host = o.host.clone (), interval = o.interval, quiet_polls = quiet_polls_of o.debounce o.interval, tick = o.tick, textfile_dir = o.textfile_dir.clone (), state_dir = o.state_dir.clone (), dotfiles = o.dotfiles.clone () |> .unwrap_or_default, deploy = o.deploy, require_signed = o.require_signed, attest = o.attest.clone (), attest_wait = o.attest_wait, attest_every = o.attest_every }
+pub settings_of : &Options -> Settings
+settings_of o = Settings {
+  host = o.host.clone (),
+  interval = o.interval,
+  quiet_polls = quiet_polls_of o.debounce o.interval,
+  tick = o.tick,
+  textfile_dir = o.textfile_dir.clone (),
+  state_dir = o.state_dir.clone (),
+  dotfiles = o.dotfiles.clone ().unwrap_or_default (),
+  deploy = o.deploy,
+  require_signed = o.require_signed,
+  attest = o.attest.clone (),
+  attest_wait = o.attest_wait,
+  attest_every = o.attest_every,
+}
 
 -- The live host for `vdeploy apply`.
-export system_of : &Options -> LiveSystem
-system_of o = LiveSystem { current = .to_string "/run/current-system", profile = o.profile.clone (), gcroot = o.gcroot.clone (), nix_env = o.nix_env.clone (), nix_store = o.nix_store.clone (), systemctl = o.systemctl.clone (), comin_unit = o.comin_unit.clone (), vhealth = o.vhealth.clone (), window = o.health_window, every = o.health_every, health_as = o.health_as.clone (), health_group = o.health_group.clone (), setpriv = o.setpriv.clone () }
+pub system_of : &Options -> LiveSystem
+system_of o = LiveSystem {
+  current = "/run/current-system".to_string (),
+  profile = o.profile.clone (),
+  gcroot = o.gcroot.clone (),
+  nix_env = o.nix_env.clone (),
+  nix_store = o.nix_store.clone (),
+  systemctl = o.systemctl.clone (),
+  comin_unit = o.comin_unit.clone (),
+  vhealth = o.vhealth.clone (),
+  window = o.health_window,
+  every = o.health_every,
+  health_as = o.health_as.clone (),
+  health_group = o.health_group.clone (),
+  setpriv = o.setpriv.clone (),
+}
 
-export apply_of : &Options -> Apply
-apply_of o = Apply { toplevel = o.toplevel.clone (), state_dir = state_dir_of o, textfile_dir = o.textfile_dir.clone () }
+pub apply_of : &Options -> Apply
+apply_of o = Apply {
+  toplevel = o.toplevel.clone (),
+  state_dir = state_dir_of o,
+  textfile_dir = o.textfile_dir.clone (),
+}
 
 -- `vdeploy apply`: the transaction, then its verdict as the exit code.
-applied : Options -> Effect<(), DeployError, HNil>
+applied : Options -> Effect () DeployError HNil
 applied o =
-  sys = SystemTool (Arc::new (system_of (&o)))
-  apply sys (apply_of (&o)) |> .flat_map (\outcome -> accepted outcome)
+  sys = SystemTool $ Arc::new $ system_of $ &o
+  (apply sys (apply_of $ &o)).flat_map (\outcome -> accepted outcome)
 
 -- The program for parsed options (or the usage error).
-export program : Result<Options, String> -> Effect<(), DeployError, HNil>
+pub program : Result Options String -> Effect () DeployError HNil
 program parsed =
-  case parsed of
-    Err why -> fail (Usage ("#{why}\n#{USAGE}"))
-    Ok o -> if o.apply
-      applied o
-    else if o.once
-      once (caps_of (&o)) (settings_of (&o))
-    else
-      case o.wake_fifo.clone () of
-        Some fifo -> woken_daemon (caps_of (&o)) (settings_of (&o)) fifo |> .widen
-        None -> daemon (caps_of (&o)) (settings_of (&o)) |> .widen
+  | parsed is Err why = fail $ Usage "{why}\n{USAGE}"
+  | parsed is Ok o    =
+    | o.apply = applied o
+    | o.once  = once (caps_of $ &o) (settings_of $ &o)
+    | _       =
+      | o.wake_fifo.clone () is Some fifo = (woken_daemon (caps_of $ &o) (settings_of $ &o) fifo).widen ()
+      | o.wake_fifo.clone () is None      = (daemon (caps_of $ &o) (settings_of $ &o)).widen ()
 
 -- `vdeploy wake`: one byte into the FIFO; with --wait, the outcome followed
 -- in status.json, plan.json and last.json. Exit 0 when the host is (or would
 -- be) on main; 1 when not kept or not settled in time; the writer's refusals
 -- have their own codes (69 no wake here, 75 not listening, 77 not allowed).
-export wake_code : &[String] -> std::process::ExitCode
+pub wake_code : &[String] -> std::process::ExitCode
 wake_code rest =
-  case wake_args rest of
-    Err why ->
-      eprintln! \-> "#{why}\n#{USAGE}"
-      std::process::ExitCode::from 64
-    Ok w ->
-      since = now_secs ()
-      case (delivered (w.fifo.clone ())).block_on () |> .into_result |> .map_err (\c -> c.fail_option ()) of
-        Err (Some r) ->
-          eprintln! \-> "vdeploy wake: #{r.why}"
-          std::process::ExitCode::from r.code
-        Err None -> std::process::ExitCode::from 101
-        Ok () -> if !w.wait
-          println! \-> "vdeploy wake: woken; it polls main now"
-          std::process::ExitCode::SUCCESS
-        else
-          -- The edge: one wait on the process-wide runtime, its value back for the exit code.
-          case (followed (w.state_dir.clone ()) since w.timeout).block_on () |> .into_result of
-            Ok (what, ok) ->
-              println! \-> "vdeploy wake: #{what}"
-              if ok
-                std::process::ExitCode::SUCCESS
-              else
-                std::process::ExitCode::from 1
-            Err _ -> std::process::ExitCode::from 101
+  | wake_args rest is Err why =
+    eprintln! \-> "{why}\n{USAGE}"
+    std::process::ExitCode::from 64
+  | wake_args rest is Ok w    =
+    since = now_secs ()
+    | (delivered $ w.fifo.clone ()).block_on ().into_result ().map_err (\c -> c.fail_option ()) is Err (Some r) =
+      eprintln! \-> "vdeploy wake: {r.why}"
+      std::process::ExitCode::from r.code
+    | (delivered $ w.fifo.clone ()).block_on ().into_result ().map_err (\c -> c.fail_option ()) is Err None     = std::process::ExitCode::from 101
+    | (delivered $ w.fifo.clone ()).block_on ().into_result ().map_err (\c -> c.fail_option ()) is Ok ()        =
+      | !w.wait =
+        println! \-> "vdeploy wake: woken; it polls main now"
+        std::process::ExitCode::SUCCESS
+      | _       =
+        -- The edge: one wait on the process-wide runtime, its value back for the exit code.
+        | (followed (w.state_dir.clone ()) since w.timeout).block_on ().into_result () is Ok (what, ok) =
+          println! \-> "vdeploy wake: {what}"
+          | ok = std::process::ExitCode::SUCCESS
+          | _  = std::process::ExitCode::from 1
+        | (followed (w.state_dir.clone ()) since w.timeout).block_on ().into_result () is Err _         = std::process::ExitCode::from 101
 
 -- On a fiber of the runtime's executor (as rust/tools/vverify's app.vlt):
 -- `run_main` polls its root outside the executor's context, so the program
 -- runs as the root's child; an interrupt reaches it and every fiber under it.
-supervised : Effect<(), DeployError, HNil> -> Effect<(), DeployError, HNil>
-supervised eff =
-  effect!
-    let child = ~eff.fork();
-    ~child.join::<HNil>()
+supervised : Effect () DeployError HNil -> Effect () DeployError HNil
+supervised eff = effect!
+  let child = ~eff.fork();
+  ~child.join::<HNil>()
 
 -- The process.
-export main_code : std::process::ExitCode
+pub main_code : std::process::ExitCode
 main_code =
-  args = std::env::args () |> .skip 1 |> .collect : Vec<String>
-  if args.first () |> .map (\a -> a == "wake") |> .unwrap_or false
-    rest = args.iter () |> .skip 1 |> .cloned |> .collect : Vec<String>
-    return wake_code (&rest)
-  parsed = parse_args (&args)
-  if parsed |> .as_ref |> .map (\o -> o.help) |> .unwrap_or false
-    println! \-> "#{USAGE}"
+  args = ((std::env::args ()).skip 1).collect () : Vec String
+  | (args.first ().map (\a -> a == "wake")).unwrap_or false =
+    rest = (args.iter ().skip 1).cloned ().collect () : Vec String
+    return wake_code $ &rest
+  parsed = parse_args $ &args
+  | (parsed.as_ref ().map (\o -> o.help)).unwrap_or false =
+    println! \-> "{USAGE}"
     std::process::ExitCode::SUCCESS
-  else
-    id_effect_cli::run_main (supervised (program parsed)) HNil (id_effect_cli::RunMainConfig::default ())
+  | _                                                     = id_effect_cli::run_main (supervised $ program parsed) HNil (id_effect_cli::RunMainConfig::default ())
 
 test "a usage error carries the usage line"
-  exit = id_effect::testing::run_test (program (Err (.to_string "unknown argument: -x")))
-  err = exit |> .into_result |> .err |> .and_then (\c -> c.fail_option ()) |> .map (\e -> e.to_string ())
-  assert! \-> err |> .map (\e -> e.contains USAGE && e.contains "-x") |> .unwrap_or false
+  exit = id_effect::testing::run_test $ program $ Err $ "unknown argument: -x".to_string ()
+  err  = (exit.into_result ().err ().and_then (\c -> c.fail_option ())).map (\e -> e.to_string ())
+  assert! \-> (err.map (\e -> e.contains USAGE && e.contains "-x")).unwrap_or false
 
 test "the debounce becomes whole polls, and the checkout is the user's"
-  o = parse_args (&[.to_string "--host", .to_string "mimir", .to_string "--interval", .to_string "1m", .to_string "--debounce", .to_string "10m", .to_string "--dotfiles", .to_string "/home/tom/.dotfiles", .to_string "--dotfiles-user", .to_string "tom"]) |> .expect "options"
-  assert_eq! \-> (settings_of (&o)).quiet_polls \-> 10
-  d = checkout_of (&o) |> .expect "checkout"
-  assert_eq! \-> (d.path.as_str (), d.user, d.url.as_str ()) \-> ("/home/tom/.dotfiles", Some (.to_string "tom"), crate::cli::DEFAULT_URL)
-  assert_eq! \-> checkout_of (&crate::cli::Options { host = .to_string "h", ...crate::cli::defaults () }) \-> None
+  o = (parse_args $ &["--host".to_string (), "mimir".to_string (), "--interval".to_string (), "1m".to_string (), "--debounce".to_string (), "10m".to_string (), "--dotfiles".to_string (), "/home/tom/.dotfiles".to_string (), "--dotfiles-user".to_string (), "tom".to_string ()]).expect "options"
+  assert_eq! \-> (settings_of $ &o).quiet_polls \-> 10
+  d = (checkout_of $ &o).expect "checkout"
+  assert_eq! \-> (d.path.as_str (), d.user, d.url.as_str ()) \-> ("/home/tom/.dotfiles", Some $ "tom".to_string (), crate::cli::DEFAULT_URL)
+  assert_eq! \-> checkout_of $ &crate::cli::Options {
+    host = "h".to_string (),
+    ...crate::cli::defaults ()
+  } \-> None
 
 test "the daemon hands its ledger, health and host options to the apply unit"
-  o = parse_args (&[.to_string "--host", .to_string "h", .to_string "--mode", .to_string "deploy", .to_string "--state-dir", .to_string "/s", .to_string "--textfile-dir", .to_string "/t", .to_string "--health-window", .to_string "90", .to_string "--vhealth", .to_string "/v"]) |> .expect "options"
-  a = apply_args_of (&o)
-  for pair in [["--state-dir", "/s"], ["--health-window", "90s"], ["--textfile-dir", "/t"], ["--vhealth", "/v"], ["--profile", "/nix/var/nix/profiles/system"], ["--comin-unit", "comin.service"]]
-    i = a.iter () |> .position (\x -> x == pair[0]) |> .expect "flag"
+  o = (parse_args $ &["--host".to_string (), "h".to_string (), "--mode".to_string (), "deploy".to_string (), "--state-dir".to_string (), "/s".to_string (), "--textfile-dir".to_string (), "/t".to_string (), "--health-window".to_string (), "90".to_string (), "--vhealth".to_string (), "/v".to_string ()]).expect "options"
+  a = apply_args_of $ &o
+  mut it = [["--state-dir", "/s"], ["--health-window", "90s"], ["--textfile-dir", "/t"], ["--vhealth", "/v"], ["--profile", "/nix/var/nix/profiles/system"], ["--comin-unit", "comin.service"]].into_iter ()
+  loop
+    Some pair = it.next () else break
+    i = (a.iter ().position (\x -> x == pair[0])).expect "flag"
     assert_eq! \-> a[i + 1].as_str () \-> pair[1]
   -- What the daemon passes, `vdeploy apply` reads back.
-  mut back = .to_vec ([.to_string "apply"]) : Vec<String>
-  back.extend (a.iter () |> .cloned)
-  parsed = parse_args (&back) |> .expect "apply options"
-  assert_eq! \-> (parsed.apply, parsed.health_window, (apply_of (&parsed)).state_dir) \-> (true, 90, .to_string "/s")
-  assert! \-> (settings_of (&o)).deploy
+  mut back = ["apply".to_string ()].to_vec () : Vec String
+  back.extend (a.iter ().cloned ())
+  parsed = (parse_args $ &back).expect "apply options"
+  assert_eq! \-> (parsed.apply, parsed.health_window, (apply_of $ &parsed).state_dir) \-> (true, 90, "/s".to_string ())
+  assert! \-> (settings_of $ &o).deploy
 
 test "--once against a repository that does not exist fails, with exit code 1"
-  o = parse_args (&[.to_string "--host", .to_string "h", .to_string "--once", .to_string "--url", .to_string "/nonexistent/vdeploy-origin", .to_string "--repo", .to_string "/nonexistent/vdeploy-repo"]) |> .expect "options"
-  exit = id_effect::testing::run_test (program (Ok o))
-  assert! \-> exit |> .into_result |> .is_err
+  o    = (parse_args $ &["--host".to_string (), "h".to_string (), "--once".to_string (), "--url".to_string (), "/nonexistent/vdeploy-origin".to_string (), "--repo".to_string (), "/nonexistent/vdeploy-repo".to_string ()]).expect "options"
+  exit = id_effect::testing::run_test $ program $ Ok o
+  assert! \-> exit.into_result ().is_err ()

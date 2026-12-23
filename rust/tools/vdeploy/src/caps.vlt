@@ -20,305 +20,360 @@
 -- transaction's, in its own unit, and only in deploy mode.
 
 import std::path::Path
-import std::sync::Arc
-import std::sync::Mutex
 import std::sync::atomic::{AtomicU64, Ordering}
+import std::sync::{Arc, Mutex}
 import std::time::Duration
+
 import id_effect::{Effect, HNil, Never, fail, sleep, succeed, suspend}
+import nix_store_core::veval::{Key, Record}
 import vdiff::closure::{both, resolve}
 import vdiff::report::{diff, render_json}
-import crate::common::{DeployError, cmd, exec, first_line, lifted, run, asked, strs}
+
+import crate::attest::{Attester, AttesterTool, LiveAttester, Verdict}
 import crate::common::DeployError::{Diff, Eval, Fetch, Realise, System, Unverified}
+import crate::common::{DeployError, asked, cmd, exec, first_line, lifted, run, strs}
 import crate::dotfiles::{Checkout, Dotfiles, fast_forward}
-import crate::watch::Head
+import crate::evalcache::{Cache, Lookup, lookup}
 import crate::signature::{NOT_SIGNED, Signature, checked, scratch_for, unverified}
 import crate::takeover::{DeployerTool, LiveDeployer}
-import crate::evalcache::{Cache, Lookup, lookup}
-import crate::attest::{Attester, AttesterTool, LiveAttester, Verdict}
-import nix_store_core::veval::{Key, Record}
+import crate::watch::Head
 
 -- The system this host runs: its toplevel store path, and the commit it was
 -- built from (`system.configurationRevision`), when it records one.
-export data Running { export rev Option<String>, export toplevel String }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data Running
+  pub rev      (Option String)
+  pub toplevel String
 
-export class Source
-  head : &self -> Effect<Head, DeployError, HNil>
-  verify : &self -> String -> Effect<(), DeployError, HNil>
-  signature : &self -> String -> Effect<Signature, Never, HNil>
-  commit_time : &self -> String -> Effect<Option<u64>, Never, HNil>
+pub class Source
+  head : &Self -> Effect Head DeployError HNil
+  verify : &Self -> String -> Effect () DeployError HNil
+  signature : &Self -> String -> Effect Signature Never HNil
+  commit_time : &Self -> String -> Effect (Option u64) Never HNil
 
-export class Nix
-  drv : &self -> String -> Effect<String, DeployError, HNil>
-  shared : &self -> String -> Effect<Lookup, Never, HNil>
+pub class Nix
+  drv : &Self -> String -> Effect String DeployError HNil
+  shared : &Self -> String -> Effect Lookup Never HNil
 
-export class Fetcher
-  fetch : &self -> String -> Effect<Option<String>, DeployError, HNil>
+pub class Fetcher
+  fetch : &Self -> String -> Effect (Option String) DeployError HNil
 
-export class Builder
-  build : &self -> String -> Effect<String, DeployError, HNil>
+pub class Builder
+  build : &Self -> String -> Effect String DeployError HNil
 
-export class Differ
-  json : &self -> String -> String -> Effect<String, DeployError, HNil>
+pub class Differ
+  json : &Self -> String -> String -> Effect String DeployError HNil
 
-export class Host
-  running : &self -> Effect<Running, DeployError, HNil>
-  dotfiles : &self -> String -> Effect<Checkout, Never, HNil>
+pub class Host
+  running : &Self -> Effect Running DeployError HNil
+  dotfiles : &Self -> String -> Effect Checkout Never HNil
 
-export newtype SourceTool = SourceTool (export Arc<dyn Source + Send + Sync>)
-export newtype NixTool = NixTool (export Arc<dyn Nix + Send + Sync>)
-export newtype FetcherTool = FetcherTool (export Arc<dyn Fetcher + Send + Sync>)
-export newtype BuilderTool = BuilderTool (export Arc<dyn Builder + Send + Sync>)
-export newtype DifferTool = DifferTool (export Arc<dyn Differ + Send + Sync>)
-export newtype HostTool = HostTool (export Arc<dyn Host + Send + Sync>)
+pub newtype SourceTool = SourceTool (pub Arc (dyn Source + Send + Sync))
+pub newtype NixTool = NixTool (pub Arc (dyn Nix + Send + Sync))
+pub newtype FetcherTool = FetcherTool (pub Arc (dyn Fetcher + Send + Sync))
+pub newtype BuilderTool = BuilderTool (pub Arc (dyn Builder + Send + Sync))
+pub newtype DifferTool = DifferTool (pub Arc (dyn Differ + Send + Sync))
+pub newtype HostTool = HostTool (pub Arc (dyn Host + Send + Sync))
 
 instance Clone SourceTool
-  clone : &self -> Self
-  clone self = SourceTool (Arc::clone (&self.0))
+  clone : &Self -> Self
+  clone it = SourceTool $ Arc::clone $ &it.0
 
 instance Clone NixTool
-  clone : &self -> Self
-  clone self = NixTool (Arc::clone (&self.0))
+  clone : &Self -> Self
+  clone it = NixTool $ Arc::clone $ &it.0
 
 instance Clone FetcherTool
-  clone : &self -> Self
-  clone self = FetcherTool (Arc::clone (&self.0))
+  clone : &Self -> Self
+  clone it = FetcherTool $ Arc::clone $ &it.0
 
 instance Clone BuilderTool
-  clone : &self -> Self
-  clone self = BuilderTool (Arc::clone (&self.0))
+  clone : &Self -> Self
+  clone it = BuilderTool $ Arc::clone $ &it.0
 
 instance Clone DifferTool
-  clone : &self -> Self
-  clone self = DifferTool (Arc::clone (&self.0))
+  clone : &Self -> Self
+  clone it = DifferTool $ Arc::clone $ &it.0
 
 instance Clone HostTool
-  clone : &self -> Self
-  clone self = HostTool (Arc::clone (&self.0))
+  clone : &Self -> Self
+  clone it = HostTool $ Arc::clone $ &it.0
 
 -- Everything the agent needs, wired once at the edge.
-export data Caps
-  { export source SourceTool
-  , export nix NixTool
-  , export fetcher FetcherTool
-  , export builder BuilderTool
-  , export differ DifferTool
-  , export host HostTool
-  , export deployer DeployerTool
-  , export attester AttesterTool
-  }
-  deriving (Clone)
+@derive Clone
+pub data Caps
+  pub source   SourceTool
+  pub nix      NixTool
+  pub fetcher  FetcherTool
+  pub builder  BuilderTool
+  pub differ   DifferTool
+  pub host     HostTool
+  pub deployer DeployerTool
+  pub attester AttesterTool
 
 -- Live Source: vdeploy's own clone at `repo` (created on first use; never
 -- the user's checkout), fetched from `url`. A head's signature is checked
 -- with `gpgv` against `keyring` (GH-221), when there is one.
-export data LiveSource { export git String, export repo String, export url String, export branch String, export gpgv String, export keyring Option<String> }
-  deriving (Debug, Clone)
+@derive Debug Clone
+pub data LiveSource
+  pub git     String
+  pub repo    String
+  pub url     String
+  pub branch  String
+  pub gpgv    String
+  pub keyring (Option String)
 
-git_in : &LiveSource -> &[&str] -> Result<String, String>
+git_in : &LiveSource -> &[&str] -> Result String String
 git_in s args =
-  mut all = strs (&["-C", s.repo.as_str ()])
-  for a in args
+  mut all = strs $ &["-C", s.repo.as_str ()]
+  mut it = args.into_iter ()
+  loop
+    Some a = it.next () else break
     all.push (a.to_string ())
-  run (&cmd (&s.git) all) |> .map (\r -> r.stdout)
+  (run $ &cmd (&s.git) all).map (\r -> r.stdout)
 
 remote_ref : &LiveSource -> String
-remote_ref s = "refs/remotes/origin/#{s.branch}"
+remote_ref s = "refs/remotes/origin/{s.branch}"
 
 -- Whether a raw commit object carries a signature made by GitHub (a merge
 -- through its web UI or API).
-export signed_by_github : &str -> bool
+pub signed_by_github : &str -> bool
 signed_by_github raw =
-  header = raw.split_once "\n\n" |> .map (\p -> p.0) |> .unwrap_or raw
-  has_sig = header.lines () |> .any (\l -> l.starts_with "gpgsig ")
-  by_github = header.lines () |> .any (\l -> l.starts_with "committer GitHub <noreply@github.com>")
+  header    = ((raw.split_once "\n\n").map (\p -> p.0)).unwrap_or raw
+  has_sig   = header.lines ().any (\l -> l.starts_with "gpgsig ")
+  by_github = header.lines ().any (\l -> l.starts_with "committer GitHub <noreply@github.com>")
   has_sig && by_github
 
-fetch_head : LiveSource -> Result<Head, DeployError>
+fetch_head : LiveSource -> Result Head DeployError
 fetch_head s =
-  if !(Path::new (&s.repo) |> .join ".git" |> .exists)
-    (std::fs::create_dir_all (&s.repo) |> .map_err (\e -> Fetch ("creating #{s.repo}: #{e}")))?
-    (run (&cmd (&s.git) (strs (&["init", "--quiet", "--initial-branch", s.branch.as_str (), s.repo.as_str ()]))) |> .map_err Fetch)?
-  refspec = "+refs/heads/#{s.branch}:#{remote_ref (&s)}"
-  (git_in (&s) (&["fetch", "--no-recurse-submodules", "--quiet", s.url.as_str (), refspec.as_str ()]) |> .map_err Fetch)?
-  tip = "#{remote_ref (&s)}^{commit}"
-  sha = first_line (&(git_in (&s) (&["rev-parse", "--verify", tip.as_str ()]) |> .map_err Fetch)?)
+  | !(((Path::new $ &s.repo).join ".git").exists ()) =
+    ((std::fs::create_dir_all $ &s.repo).map_err (\e -> Fetch "creating {s.repo}: {e}"))?
+    ((run $ &cmd (&s.git) (strs $ &["init", "--quiet", "--initial-branch", s.branch.as_str (), s.repo.as_str ()])).map_err Fetch)?
+  refspec = "+refs/heads/{s.branch}:{remote_ref (&s)}"
+  ((git_in (&s) $ &["fetch", "--no-recurse-submodules", "--quiet", s.url.as_str (), refspec.as_str ()]).map_err Fetch)?
+  tip = "{remote_ref (&s)}^{{commit}}"
+  sha = first_line $ &((git_in (&s) $ &["rev-parse", "--verify", tip.as_str ()]).map_err Fetch)?
   -- The local branch follows main, so the clone's HEAD resolves for Nix.
-  local = "refs/heads/#{s.branch}"
-  (git_in (&s) (&["update-ref", local.as_str (), sha.as_str ()]) |> .map_err Fetch)?
-  time_text = (git_in (&s) (&["show", "-s", "--format=%ct", sha.as_str ()]) |> .map_err Fetch)?
-  time = first_line (&time_text) |> .parse |> .unwrap_or 0
-  raw = (git_in (&s) (&["cat-file", "commit", sha.as_str ()]) |> .map_err Fetch)?
-  Ok (Head { sha, time, signed = signed_by_github (&raw) })
+  local = "refs/heads/{s.branch}"
+  ((git_in (&s) $ &["update-ref", local.as_str (), sha.as_str ()]).map_err Fetch)?
+  time_text = ((git_in (&s) $ &["show", "-s", "--format=%ct", sha.as_str ()]).map_err Fetch)?
+  time      = (first_line $ &time_text).parse ().unwrap_or 0
+  raw       = ((git_in (&s) $ &["cat-file", "commit", sha.as_str ()]).map_err Fetch)?
+  Ok (Head {
+    sha,
+    time,
+    signed = signed_by_github $ &raw,
+  })
 
 -- A commit is deployable only when it is on main as last fetched.
-verify_on_main : LiveSource -> String -> Result<(), DeployError>
+verify_on_main : LiveSource -> String -> Result () DeployError
 verify_on_main s sha =
-  mut all = strs (&["-C", s.repo.as_str (), "merge-base", "--is-ancestor", sha.as_str ()])
-  all.push (remote_ref (&s))
-  on_main = (asked (&cmd (&s.git) all) |> .map_err (\e -> Unverified ("#{sha}: #{e}")))?
-  if on_main
-    Ok ()
-  else
-    Err (Unverified ("#{sha} is not on #{remote_ref (&s)}"))
+  mut all = strs $ &["-C", s.repo.as_str (), "merge-base", "--is-ancestor", sha.as_str ()]
+  all.push (remote_ref $ &s)
+  on_main = ((asked $ &cmd (&s.git) all).map_err (\e -> Unverified "{sha}: {e}"))?
+  | on_main = Ok ()
+  | _       = Err $ Unverified "{sha} is not on {remote_ref (&s)}"
 
 -- The verdict on a commit's signature (GH-221): the commit object, checked
 -- with gpgv against the trusted keyring. No keyring: nothing is trusted.
 signature_of : LiveSource -> String -> Signature
 signature_of s sha =
-  case &s.keyring of
-    None -> unverified "no trusted signing keys are configured"
-    Some ring ->
-      case git_in (&s) (&["cat-file", "commit", sha.as_str ()]) of
-        Err e -> unverified (&"reading the commit: #{e}")
-        Ok raw -> checked (&s.gpgv) ring (&raw) (&scratch_for (&sha))
+  | &s.keyring is None      = unverified "no trusted signing keys are configured"
+  | &s.keyring is Some ring =
+    | git_in (&s) (&["cat-file", "commit", sha.as_str ()]) is Err e  = unverified $ &"reading the commit: {e}"
+    | git_in (&s) (&["cat-file", "commit", sha.as_str ()]) is Ok raw = checked (&s.gpgv) ring (&raw) (&scratch_for (&sha))
 
-time_of : LiveSource -> String -> Option<u64>
-time_of s rev =
-  git_in (&s) (&["show", "-s", "--format=%ct", rev.as_str ()]) |> .ok |> .and_then (\t -> first_line (&t) |> .parse |> .ok)
+time_of : LiveSource -> String -> Option u64
+time_of s rev = (git_in (&s) $ &["show", "-s", "--format=%ct", rev.as_str ()]).ok ().and_then (\t -> (first_line $ &t).parse ().ok ())
 
-instance Source LiveSource
-  head : &self -> Effect<Head, DeployError, HNil>
-  head self =
-    s = self.clone ()
-    suspend (move \-> lifted (fetch_head s))
-  verify : &self -> String -> Effect<(), DeployError, HNil>
-  verify self sha =
-    s = self.clone ()
-    suspend (move \-> lifted (verify_on_main s sha))
-  signature : &self -> String -> Effect<Signature, Never, HNil>
-  signature self sha =
-    s = self.clone ()
-    suspend (move \-> succeed (signature_of s sha))
-  commit_time : &self -> String -> Effect<Option<u64>, Never, HNil>
-  commit_time self rev =
-    s = self.clone ()
-    suspend (move \-> succeed (time_of s rev))
+head (it LiveSource) =
+  s = it.clone ()
+  suspend $ move \-> lifted $ fetch_head s
+
+verify (it LiveSource) sha =
+  s = it.clone ()
+  suspend $ move \-> lifted $ verify_on_main s sha
+
+signature (it LiveSource) sha =
+  s = it.clone ()
+  suspend $ move \-> succeed $ signature_of s sha
+
+commit_time (it LiveSource) rev =
+  s = it.clone ()
+  suspend $ move \-> succeed $ time_of s rev
 
 -- Every nix call gets the flake features, whatever the machine's nix.conf.
-export nix_args : &[&str] -> Vec<String>
+pub nix_args : &[&str] -> Vec String
 nix_args rest =
-  mut args = strs (&["--extra-experimental-features", "nix-command flakes"])
-  for a in rest
+  mut args = strs $ &["--extra-experimental-features", "nix-command flakes"]
+  mut it = rest.into_iter ()
+  loop
+    Some a = it.next () else break
     args.push (a.to_string ())
   args
 
 -- The attribute of a host's toplevel derivation at a commit of `repo`. The
 -- flake is the commit (`?rev=`), never a work tree.
-export toplevel_attr : &str -> &str -> &str -> String
-toplevel_attr repo sha host = "git+file://#{repo}?rev=#{sha}#nixosConfigurations.\"#{host}\".config.system.build.toplevel.drvPath"
+pub toplevel_attr : &str -> &str -> &str -> String
+toplevel_attr repo sha host = "git+file://{repo}?rev={sha}#nixosConfigurations.\"{host}\".config.system.build.toplevel.drvPath"
 
 -- `cache`: the eval cache (GH-243) the plan asks before evaluating.
-export data LiveNix { export nix String, export repo String, export host String, export cache Cache }
+pub data LiveNix
+  pub nix   String
+  pub repo  String
+  pub host  String
+  pub cache Cache
 
 -- The three long steps (evaluate, fetch, build) are tokio child processes
 -- (`exec`), awaited, so a build holds no executor thread and the poller keeps
 -- polling beside it.
-instance Nix LiveNix
-  drv : &self -> String -> Effect<String, DeployError, HNil>
-  drv self sha =
-    attr = toplevel_attr (&self.repo) (&sha) (&self.host)
-    shown = attr.clone ()
-    exec (cmd (&self.nix) (nix_args (&["eval", "--raw", attr.as_str ()]))) |> .map_err (move \e -> Eval ("evaluating #{shown}: #{e}")) |> .map (\r -> r.stdout.trim () |> .to_string)
-  shared : &self -> String -> Effect<Lookup, Never, HNil>
-  shared self sha = lookup (self.cache.clone ()) (self.repo.clone ()) sha (self.host.clone ())
+drv (it LiveNix) sha =
+  attr  = toplevel_attr (&it.repo) (&sha) $ &it.host
+  shown = attr.clone ()
+  ((exec $ cmd (&it.nix) (nix_args $ &["eval", "--raw", attr.as_str ()])).map_err (move \e -> Eval "evaluating {shown}: {e}")).map (\r -> r.stdout.trim ().to_string ())
+
+shared (it LiveNix) sha = lookup (it.cache.clone ()) (it.repo.clone ()) sha (it.host.clone ())
 
 -- The output to realise: a toplevel has one, `out`.
-export installable : &str -> String
-installable drv = "#{drv}^out"
+pub installable : &str -> String
+installable drv = "{drv}^out"
 
 -- The temporary Fetcher: C++ Nix with no local build slots, so it can only
 -- substitute (or hand a build to the build hook, which declines where there
 -- are no remote builders). Where features.nix.vfetch is on, Nix's first
 -- substituter is `vfetch serve`, so this already fetches through vfetch.
 -- Anything it cannot fetch is the Builder's.
-export data NixFetcher { export nix String }
+pub data NixFetcher
+  pub nix String
 
-declined : String -> Effect<Option<String>, DeployError, HNil>
+declined : String -> Effect (Option String) DeployError HNil
 declined why =
-  eprintln! \-> "vdeploy: fetcher: not every path is substitutable, building: #{first_line (&crate::common::tail_lines (&why) 1)}"
+  eprintln! \-> "vdeploy: fetcher: not every path is substitutable, building: {first_line (&crate::common::tail_lines (&why) 1)}"
   succeed None
 
-instance Fetcher NixFetcher
-  fetch : &self -> String -> Effect<Option<String>, DeployError, HNil>
-  fetch self drv =
-    target = installable (&drv)
-    c = cmd (&self.nix) (nix_args (&["build", "--no-link", "--print-out-paths", "--max-jobs", "0", target.as_str ()]))
-    exec c |> .map (\r -> Some (first_line (&r.stdout))) |> .catch declined
+fetch (it NixFetcher) drv =
+  target = installable $ &drv
+  c      = cmd (&it.nix) (nix_args $ &["build", "--no-link", "--print-out-paths", "--max-jobs", "0", target.as_str ()])
+  ((exec c).map (\r -> Some $ first_line $ &r.stdout)).catch declined
 
-export data NixBuilder { export nix String }
+pub data NixBuilder
+  pub nix String
 
-instance Builder NixBuilder
-  build : &self -> String -> Effect<String, DeployError, HNil>
-  build self drv =
-    target = installable (&drv)
-    c = cmd (&self.nix) (nix_args (&["build", "--no-link", "--print-out-paths", target.as_str ()]))
-    exec c |> .map_err (move \e -> Realise ("building #{drv}: #{e}")) |> .map (\r -> first_line (&r.stdout))
+build (it NixBuilder) drv =
+  target = installable $ &drv
+  c      = cmd (&it.nix) (nix_args $ &["build", "--no-link", "--print-out-paths", target.as_str ()])
+  ((exec c).map_err (move \e -> Realise "building {drv}: {e}")).map (\r -> first_line $ &r.stdout)
 
 -- The live diff, on the store database at `db`.
-export data Vdiff { export db String }
+pub data Vdiff
+  pub db String
 
-resolved : String -> String -> Result<(vdiff::closure::Root, vdiff::closure::Root), DeployError>
+resolved : String -> String -> Result (vdiff::closure::Root, vdiff::closure::Root) DeployError
 resolved old new =
-  a = (resolve (&old) |> .map_err (\e -> Diff (e.to_string ())))?
-  b = (resolve (&new) |> .map_err (\e -> Diff (e.to_string ())))?
-  Ok ((a, b))
+  a = ((resolve $ &old).map_err (\e -> Diff $ e.to_string ()))?
+  b = ((resolve $ &new).map_err (\e -> Diff $ e.to_string ()))?
+  Ok (a, b)
 
-walked : String -> (vdiff::closure::Root, vdiff::closure::Root) -> Effect<String, DeployError, HNil>
+walked : String -> (vdiff::closure::Root, vdiff::closure::Root) -> Effect String DeployError HNil
 walked db roots =
   (a, b) = roots
-  both db a b |> .map_err (\e -> Diff (e.to_string ())) |> .map (\pair -> render_json (&diff (&pair.0) (&pair.1)))
+  ((both db a b).map_err (\e -> Diff $ e.to_string ())).map (\pair -> render_json $ &diff (&pair.0) (&pair.1))
 
-instance Differ Vdiff
-  json : &self -> String -> String -> Effect<String, DeployError, HNil>
-  json self old new =
-    db = self.db.clone ()
-    suspend (move \-> lifted (resolved old new)) |> .flat_map (move \roots -> walked db roots)
+json (it Vdiff) old new =
+  db = it.db.clone ()
+  (suspend $ move \-> lifted $ resolved old new).flat_map (move \roots -> walked db roots)
 
 -- The live host: the running system's link, its nixos-version, and the
 -- user's checkout when vdeploy manages one.
-export data LiveHost { export current String, export nixos_version String, export checkout Option<Dotfiles> }
-  deriving (Debug, Clone)
+@derive Debug Clone
+pub data LiveHost
+  pub current       String
+  pub nixos_version String
+  pub checkout      (Option Dotfiles)
 
-running_now : String -> String -> Result<Running, DeployError>
+running_now : String -> String -> Result Running DeployError
 running_now current nixos_version =
-  path = (std::fs::canonicalize (&current) |> .map_err (\e -> System ("#{current}: #{e}")))?
-  toplevel = path.to_string_lossy () |> .to_string
-  rev = run (&cmd (&nixos_version) (strs (&["--configuration-revision"]))) |> .ok |> .map (\r -> first_line (&r.stdout)) |> .filter (\r -> !(r.is_empty ()) && r != "unknown")
-  Ok (Running { rev, toplevel })
+  path     = ((std::fs::canonicalize $ &current).map_err (\e -> System "{current}: {e}"))?
+  toplevel = path.to_string_lossy ().to_string ()
+  rev      = ((run $ &cmd (&nixos_version) (strs $ &["--configuration-revision"])).ok ().map (\r -> first_line $ &r.stdout)).filter (\r -> !(r.is_empty ()) && r != "unknown")
+  Ok (Running {
+    rev,
+    toplevel,
+  })
 
-checked_out : Option<Dotfiles> -> String -> Effect<Checkout, Never, HNil>
+checked_out : Option Dotfiles -> String -> Effect Checkout Never HNil
 checked_out d head =
-  case d of
-    None -> succeed Checkout::Disabled
-    Some dots -> succeed (fast_forward (&dots) (&head))
+  | d is None      = succeed Checkout::Disabled
+  | d is Some dots = succeed $ fast_forward (&dots) (&head)
 
-instance Host LiveHost
-  running : &self -> Effect<Running, DeployError, HNil>
-  running self =
-    current = self.current.clone ()
-    nv = self.nixos_version.clone ()
-    suspend (move \-> lifted (running_now current nv))
-  dotfiles : &self -> String -> Effect<Checkout, Never, HNil>
-  dotfiles self head =
-    d = self.checkout.clone ()
-    suspend (move \-> checked_out d head)
+running (it LiveHost) =
+  current = it.current.clone ()
+  nv      = it.nixos_version.clone ()
+  suspend $ move \-> lifted $ running_now current nv
+
+dotfiles (it LiveHost) head =
+  d = it.checkout.clone ()
+  suspend $ move \-> checked_out d head
 
 -- The live capabilities.
-export data Wiring { export git String, export gpgv String, export keyring Option<String>, export nix String, export repo String, export url String, export branch String, export host String, export db String, export checkout Option<Dotfiles>, export deployer LiveDeployer, export cache Cache, export attester LiveAttester }
-  deriving (Debug, Clone)
+@derive Debug Clone
+pub data Wiring
+  pub git      String
+  pub gpgv     String
+  pub keyring  (Option String)
+  pub nix      String
+  pub repo     String
+  pub url      String
+  pub branch   String
+  pub host     String
+  pub db       String
+  pub checkout (Option Dotfiles)
+  pub deployer LiveDeployer
+  pub cache    Cache
+  pub attester LiveAttester
 
-export live : Wiring -> Caps
+pub live : Wiring -> Caps
 live w =
-  source = SourceTool (Arc::new (LiveSource { git = w.git.clone (), repo = w.repo.clone (), url = w.url.clone (), branch = w.branch.clone (), gpgv = w.gpgv.clone (), keyring = w.keyring.clone () }))
-  nix = NixTool (Arc::new (LiveNix { nix = w.nix.clone (), repo = w.repo.clone (), host = w.host.clone (), cache = w.cache.clone () }))
-  fetcher = FetcherTool (Arc::new (NixFetcher { nix = w.nix.clone () }))
-  builder = BuilderTool (Arc::new (NixBuilder { nix = w.nix.clone () }))
-  differ = DifferTool (Arc::new (Vdiff { db = w.db.clone () }))
-  host = HostTool (Arc::new (LiveHost { current = .to_string "/run/current-system", nixos_version = .to_string "/run/current-system/sw/bin/nixos-version", checkout = w.checkout.clone () }))
-  deployer = DeployerTool (Arc::new (w.deployer.clone ()))
-  attester = AttesterTool (Arc::new (w.attester.clone ()))
-  Caps { source, nix, fetcher, builder, differ, host, deployer, attester }
+  source = SourceTool $ Arc::new (LiveSource {
+    git = w.git.clone (),
+    repo = w.repo.clone (),
+    url = w.url.clone (),
+    branch = w.branch.clone (),
+    gpgv = w.gpgv.clone (),
+    keyring = w.keyring.clone (),
+  })
+  nix = NixTool $ Arc::new (LiveNix {
+    nix = w.nix.clone (),
+    repo = w.repo.clone (),
+    host = w.host.clone (),
+    cache = w.cache.clone (),
+  })
+  fetcher = FetcherTool $ Arc::new (NixFetcher {
+    nix = w.nix.clone (),
+  })
+  builder = BuilderTool $ Arc::new (NixBuilder {
+    nix = w.nix.clone (),
+  })
+  differ = DifferTool $ Arc::new (Vdiff {
+    db = w.db.clone (),
+  })
+  host = HostTool $ Arc::new (LiveHost {
+    current = "/run/current-system".to_string (),
+    nixos_version = "/run/current-system/sw/bin/nixos-version".to_string (),
+    checkout = w.checkout.clone (),
+  })
+  deployer = DeployerTool $ Arc::new $ w.deployer.clone ()
+  attester = AttesterTool $ Arc::new $ w.attester.clone ()
+  Caps {
+    source,
+    nix,
+    fetcher,
+    builder,
+    differ,
+    host,
+    deployer,
+    attester,
+  }
 
 -- A scripted world, for tests. Poll n (from 1) sees `heads[n-1]`, or the
 -- last head once the list runs out: commits that arrive one per poll, then
@@ -327,144 +382,160 @@ live w =
 -- naming one of `failing` fails. A head in `unsigned` carries no signature,
 -- one in `untrusted` is signed by a key that is not trusted, and one in
 -- `off_main` is not on main; every other head is signed by a trusted key.
-export data Scripted
-  { export heads Vec<String>
-  , export polls Arc<AtomicU64>
-  , export build_secs u64
-  , export started Arc<Mutex<Vec<String>>>
-  , export finished Arc<Mutex<Vec<String>>>
-  , export failing Vec<String>
-  , export unsigned Vec<String>
-  , export untrusted Vec<String>
-  , export off_main Vec<String>
-  , export cache_on bool
-  , export cached Vec<(String, String, String)>
-  , export bad_records Vec<String>
-  , export evaluated Arc<Mutex<Vec<String>>>
-  , export attested Vec<String>
-  , export attest_invalid Vec<String>
-  , export attest_after u64
-  , export attest_asks Arc<AtomicU64>
-  , export deployer crate::takeover::Scripted
-  }
-  deriving (Clone, Default)
+@derive Clone Default
+pub data Scripted
+  pub heads          (Vec String)
+  pub polls          (Arc AtomicU64)
+  pub build_secs     u64
+  pub started        (Arc (Mutex (Vec String)))
+  pub finished       (Arc (Mutex (Vec String)))
+  pub failing        (Vec String)
+  pub unsigned       (Vec String)
+  pub untrusted      (Vec String)
+  pub off_main       (Vec String)
+  pub cache_on       bool
+  pub cached         (Vec (String, String, String))
+  pub bad_records    (Vec String)
+  pub evaluated      (Arc (Mutex (Vec String)))
+  pub attested       (Vec String)
+  pub attest_invalid (Vec String)
+  pub attest_after   u64
+  pub attest_asks    (Arc AtomicU64)
+  pub deployer       crate::takeover::Scripted
 
-pushed : Arc<Mutex<Vec<String>>> -> String -> Effect<(), DeployError, HNil>
+pushed : Arc (Mutex (Vec String)) -> String -> Effect () DeployError HNil
 pushed log item =
-  if log.lock () is Ok held
+  | log.lock () is Ok held =
     mut v = held
     v.push item
   succeed (())
 
-export sha_of_drv : &str -> String
-sha_of_drv drv = drv.trim_start_matches "/nix/store/" |> .trim_end_matches ".drv" |> .to_string
+pub sha_of_drv : &str -> String
+sha_of_drv drv = ((drv.trim_start_matches "/nix/store/").trim_end_matches ".drv").to_string ()
 
-ended : Arc<Mutex<Vec<String>>> -> String -> bool -> Effect<String, DeployError, HNil>
+ended : Arc (Mutex (Vec String)) -> String -> bool -> Effect String DeployError HNil
 ended log drv fails =
-  sha = sha_of_drv (&drv)
-  if fails
-    pushed log (sha.clone ()) |> .flat_map (move \_ -> fail (Realise ("building #{drv}: scripted failure")))
-  else
-    pushed log (sha.clone ()) |> .map (move \_ -> "/nix/store/out-#{sha}")
+  sha = sha_of_drv $ &drv
+  | fails = (pushed log $ sha.clone ()).flat_map (move \_ -> fail $ Realise "building {drv}: scripted failure")
+  | _     = (pushed log $ sha.clone ()).map (move \_ -> "/nix/store/out-{sha}")
 
-instance Source Scripted
-  head : &self -> Effect<Head, DeployError, HNil>
-  head self =
-    n = self.polls.fetch_add 1 Ordering::SeqCst
-    i = (usize::try_from n |> .unwrap_or 0).min (self.heads.len ().saturating_sub 1)
-    case self.heads.get i of
-      Some sha -> succeed (Head { sha = sha.clone (), time = n, signed = false })
-      None -> fail (Fetch (.to_string "no heads scripted"))
-  verify : &self -> String -> Effect<(), DeployError, HNil>
-  verify self sha =
-    if self.off_main.contains (&sha)
-      fail (Unverified ("#{sha} is not on refs/remotes/origin/main"))
-    else
-      succeed (())
-  signature : &self -> String -> Effect<Signature, Never, HNil>
-  signature self sha =
-    if self.unsigned.contains (&sha)
-      succeed (unverified NOT_SIGNED)
-    else if self.untrusted.contains (&sha)
-      succeed (unverified "signed by key 00000000DEADBEEF, which is not a trusted signing key")
-    else
-      succeed (Signature { verified = true, why = .to_string "signed by trusted key SCRIPTED" })
-  commit_time : &self -> String -> Effect<Option<u64>, Never, HNil>
-  commit_time self _rev = succeed (Some 0)
+head (it Scripted) =
+  n = it.polls.fetch_add 1 Ordering::SeqCst
+  i = ((usize::try_from n).unwrap_or 0).min (it.heads.len ().saturating_sub 1)
+  | it.heads.get i is Some sha = succeed (Head {
+    sha = sha.clone (),
+    time = n,
+    signed = false,
+  })
+  | it.heads.get i is None     = fail $ Fetch $ "no heads scripted".to_string ()
+
+verify (it Scripted) sha =
+  | it.off_main.contains (&sha) = fail $ Unverified "{sha} is not on refs/remotes/origin/main"
+  | _                           = succeed (())
+
+signature (it Scripted) sha =
+  | it.unsigned.contains (&sha)  = succeed $ unverified NOT_SIGNED
+  | it.untrusted.contains (&sha) = succeed $ unverified "signed by key 00000000DEADBEEF, which is not a trusted signing key"
+  | _                            = succeed (Signature {
+    verified = true,
+    why = "signed by trusted key SCRIPTED".to_string (),
+  })
+
+commit_time (it Scripted) _rev = succeed $ Some 0
 
 -- A scripted eval cache (GH-243): off unless `cache_on`; then `cached`
 -- (sha, drv, out) are hits, `bad_records` refused records, the rest misses.
 unscripted : bool -> Lookup
 unscripted on =
-  if on
-    Lookup::Miss (.to_string "scripted: no record")
-  else
-    Lookup::Off
+  | on = Lookup::Miss $ "scripted: no record".to_string ()
+  | _  = Lookup::Off
 
-export scripted_record : &str -> &str -> &str -> Record
-scripted_record sha drv out = Record { key = Key { commit = sha.to_string (), tree = "e".repeat 40, lock = "f".repeat 40, host = .to_string "scripted", nix = .to_string "nix (Nix) 2.31.2" }, drv = drv.to_string (), out = out.to_string (), eval_secs = 30, sigs = Vec::new () }
+pub scripted_record : &str -> &str -> &str -> Record
+scripted_record sha drv out = Record {
+  key = Key {
+    commit = sha.to_string (),
+    tree = "e".repeat 40,
+    lock = "f".repeat 40,
+    host = "scripted".to_string (),
+    nix = "nix (Nix) 2.31.2".to_string (),
+  },
+  drv = drv.to_string (),
+  out = out.to_string (),
+  eval_secs = 30,
+  sigs = Vec::new (),
+}
 
-instance Nix Scripted
-  drv : &self -> String -> Effect<String, DeployError, HNil>
-  drv self sha = pushed (self.evaluated.clone ()) (sha.clone ()) |> .map (move \_ -> "/nix/store/#{sha}.drv")
-  shared : &self -> String -> Effect<Lookup, Never, HNil>
-  shared self sha =
-    if self.bad_records.contains (&sha)
-      succeed (Lookup::Bad (.to_string "scripted: the narinfo names another derivation"))
-    else
-      case self.cached.iter () |> .find (\c -> c.0 == sha) of
-        Some (_, drv, out) -> succeed (Lookup::Hit (scripted_record (&sha) drv out))
-        None -> succeed (unscripted self.cache_on)
+drv (it Scripted) sha = (pushed (it.evaluated.clone ()) $ sha.clone ()).map (move \_ -> "/nix/store/{sha}.drv")
 
-instance Fetcher Scripted
-  fetch : &self -> String -> Effect<Option<String>, DeployError, HNil>
-  fetch self _drv = succeed None
+shared (it Scripted) sha =
+  | it.bad_records.contains (&sha) = succeed $ Lookup::Bad $ "scripted: the narinfo names another derivation".to_string ()
+  | _                              =
+    | it.cached.iter ().find (\c -> c.0 == sha) is Some (_, drv, out) = succeed $ Lookup::Hit $ scripted_record (&sha) drv out
+    | it.cached.iter ().find (\c -> c.0 == sha) is None               = succeed $ unscripted it.cache_on
 
-instance Builder Scripted
-  build : &self -> String -> Effect<String, DeployError, HNil>
-  build self drv =
-    started = self.started.clone ()
-    finished = self.finished.clone ()
-    wait = Duration::from_secs self.build_secs
-    fails = self.failing.iter () |> .any (\f -> drv.contains (f.as_str ()))
-    sha = sha_of_drv (&drv)
-    pushed started sha |> .then (sleep wait : Effect<(), DeployError, HNil>) |> .flat_map (move \_ -> ended finished drv fails)
+fetch (it Scripted) _drv = succeed None
 
-instance Differ Scripted
-  json : &self -> String -> String -> Effect<String, DeployError, HNil>
-  json self _old _new = succeed (crate::report::SAME.to_string ())
+build (it Scripted) drv =
+  started  = it.started.clone ()
+  finished = it.finished.clone ()
+  wait     = Duration::from_secs it.build_secs
+  fails    = it.failing.iter ().any (\f -> drv.contains (f.as_str ()))
+  sha      = sha_of_drv $ &drv
+  ((pushed started sha).then (sleep wait : Effect () DeployError HNil)).flat_map (move \_ -> ended finished drv fails)
 
-instance Host Scripted
-  running : &self -> Effect<Running, DeployError, HNil>
-  running self = succeed (Running { rev = Some (.to_string "c0"), toplevel = .to_string "/nix/store/old-system" })
-  dotfiles : &self -> String -> Effect<Checkout, Never, HNil>
-  dotfiles self head = succeed (Checkout::UpToDate head)
+json (it Scripted) _old _new = succeed $ crate::report::SAME.to_string ()
+
+running (it Scripted) = succeed (Running {
+  rev = Some $ "c0".to_string (),
+  toplevel = "/nix/store/old-system".to_string (),
+})
+
+dotfiles (it Scripted) head = succeed $ Checkout::UpToDate head
 
 -- A scripted attester (#376): a head in `attested` has a record that
 -- verifies, once `attest_after` asks have gone unanswered; one in
 -- `attest_invalid` has a record that does not; the rest have none.
-export scripted_attestation : &str -> &str -> nix_store_core::vattest::Record
-scripted_attestation sha out = nix_store_core::vattest::Record { builder = .to_string "vci@scripted", target = .to_string "main", commit = sha.to_string (), tree = "e".repeat 40, lock = "f".repeat 40, host = .to_string "machine", drv = "/nix/store/#{sha}.drv", out = out.to_string (), closure = nix_store_core::vattest::closure_digest (&[out.to_string ()]), paths = 1, cve = .to_string "pass findings=0 critical=0 kev=0 new=0", built_at = 0, sigs = Vec::new () }
+pub scripted_attestation : &str -> &str -> nix_store_core::vattest::Record
+scripted_attestation sha out = nix_store_core::vattest::Record {
+  builder = "vci@scripted".to_string (),
+  target = "main".to_string (),
+  commit = sha.to_string (),
+  tree = "e".repeat 40,
+  lock = "f".repeat 40,
+  host = "machine".to_string (),
+  drv = "/nix/store/{sha}.drv",
+  out = out.to_string (),
+  closure = nix_store_core::vattest::closure_digest $ &[out.to_string ()],
+  paths = 1,
+  cve = "pass findings=0 critical=0 kev=0 new=0".to_string (),
+  built_at = 0,
+  sigs = Vec::new (),
+}
 
 instance Attester Scripted
-  verdict : &self -> String -> String -> Effect<Verdict, String, HNil>
-  verdict self sha out =
-    asked = self.attest_asks.fetch_add 1 Ordering::SeqCst
-    if self.attest_invalid.contains (&sha)
-      succeed (Verdict::Invalid (.to_string "no trusted signature (signed by drakkar-store-1)"))
-    else if self.attested.contains (&sha) && asked >= self.attest_after
-      succeed (Verdict::Verified (Box::new (scripted_attestation (&sha) (&out))))
-    else
-      fail ("no cache has #{sha}-machine.vattest")
+  verdict : &Self -> String -> String -> Effect Verdict String HNil
+  verdict it sha out =
+    asked = it.attest_asks.fetch_add 1 Ordering::SeqCst
+    | it.attest_invalid.contains (&sha)                       = succeed $ Verdict::Invalid $ "no trusted signature (signed by drakkar-store-1)".to_string ()
+    | it.attested.contains (&sha) && asked >= it.attest_after = succeed $ Verdict::Verified $ Box::new $ scripted_attestation (&sha) $ &out
+    | _                                                       = fail "no cache has {sha}-machine.vattest"
 
-export scripted : Scripted -> Caps
-scripted s =
-  Caps { source = SourceTool (Arc::new (s.clone ())), nix = NixTool (Arc::new (s.clone ())), fetcher = FetcherTool (Arc::new (s.clone ())), builder = BuilderTool (Arc::new (s.clone ())), differ = DifferTool (Arc::new (s.clone ())), deployer = DeployerTool (Arc::new (s.deployer.clone ())), attester = AttesterTool (Arc::new (s.clone ())), host = HostTool (Arc::new s) }
+pub scripted : Scripted -> Caps
+scripted s = Caps {
+  source = SourceTool $ Arc::new $ s.clone (),
+  nix = NixTool $ Arc::new $ s.clone (),
+  fetcher = FetcherTool $ Arc::new $ s.clone (),
+  builder = BuilderTool $ Arc::new $ s.clone (),
+  differ = DifferTool $ Arc::new $ s.clone (),
+  deployer = DeployerTool $ Arc::new $ s.deployer.clone (),
+  attester = AttesterTool $ Arc::new $ s.clone (),
+  host = HostTool $ Arc::new s,
+}
 
 test "a GitHub-signed commit is told from an unsigned one"
-  signed = "tree t\nparent p\nauthor Tom <t@x> 1 +0000\ncommitter GitHub <noreply@github.com> 1 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n -----END PGP SIGNATURE-----\n\nfeat: x\n"
+  signed   = "tree t\nparent p\nauthor Tom <t@x> 1 +0000\ncommitter GitHub <noreply@github.com> 1 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n -----END PGP SIGNATURE-----\n\nfeat: x\n"
   unsigned = "tree t\nauthor Tom <t@x> 1 +0000\ncommitter Tom <t@x> 1 +0000\n\nfeat: x\n"
-  forged = "tree t\ncommitter GitHub <noreply@github.com> 1 +0000\n\ngpgsig in the message\n"
+  forged   = "tree t\ncommitter GitHub <noreply@github.com> 1 +0000\n\ngpgsig in the message\n"
   assert! \-> signed_by_github signed
   assert! \-> !(signed_by_github unsigned)
   assert! \-> !(signed_by_github forged)
@@ -472,31 +543,43 @@ test "a GitHub-signed commit is told from an unsigned one"
 test "the toplevel attribute is this host's, at a commit, never the work tree"
   assert_eq! \-> toplevel_attr "/var/lib/vdeploy/repo" "abc" "drakkar" \-> "git+file:///var/lib/vdeploy/repo?rev=abc#nixosConfigurations.\"drakkar\".config.system.build.toplevel.drvPath"
   assert_eq! \-> installable "/nix/store/x.drv" \-> "/nix/store/x.drv^out"
-  assert_eq! \-> nix_args (&["eval"]) \-> strs (&["--extra-experimental-features", "nix-command flakes", "eval"])
+  assert_eq! \-> nix_args $ &["eval"] \-> strs $ &["--extra-experimental-features", "nix-command flakes", "eval"]
 
 test "the live source fetches main into its own clone and verifies commits on it"
-  root = std::env::temp_dir () |> .join ("vdeploy-source-#{std::process::id ()}") |> .to_string_lossy |> .to_string
-  std::fs::remove_dir_all (&root) |> .ok
-  std::fs::create_dir_all (&root) |> .expect "scratch"
-  mut c = cmd "sh" (strs (&["-c", "git init -q -b main origin && cd origin && echo 1 > f && git add f && git commit -qm one && git checkout -qb side && echo 2 > f && git commit -qam side && git checkout -q main"]))
-  c.cwd := Some (root.clone ())
-  for kv in [("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")]
-    c.env.push ((kv.0.to_string (), kv.1.to_string ()))
-  run (&c) |> .expect "origin"
-  s = LiveSource { git = .to_string "git", repo = "#{root}/clone", url = "#{root}/origin", branch = .to_string "main", gpgv = .to_string "gpgv", keyring = None }
-  h = fetch_head (s.clone ()) |> .expect "fetched"
+  root = ((std::env::temp_dir ()).join "vdeploy-source-{std::process::id ()}").to_string_lossy ().to_string ()
+  (std::fs::remove_dir_all $ &root).ok ()
+  (std::fs::create_dir_all $ &root).expect "scratch"
+  mut c = cmd "sh" (strs $ &["-c", "git init -q -b main origin && cd origin && echo 1 > f && git add f && git commit -qm one && git checkout -qb side && echo 2 > f && git commit -qam side && git checkout -q main"])
+  c.cwd := Some $ root.clone ()
+  mut it = [("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")].into_iter ()
+  loop
+    Some kv = it.next () else break
+    c.env.push (kv.0.to_string (), kv.1.to_string ())
+  (run $ &c).expect "origin"
+  s = LiveSource {
+    git = "git".to_string (),
+    repo = "{root}/clone",
+    url = "{root}/origin",
+    branch = "main".to_string (),
+    gpgv = "gpgv".to_string (),
+    keyring = None,
+  }
+  h = (fetch_head $ s.clone ()).expect "fetched"
   assert_eq! \-> h.sha.len () \-> 40
   assert! \-> h.time > 0 && !h.signed
-  assert! \-> verify_on_main (s.clone ()) (h.sha.clone ()) |> .is_ok
-  origin = "#{root}/origin"
-  side_ran = run (&cmd "git" (strs (&["-C", origin.as_str (), "rev-parse", "side"]))) |> .expect "side"
-  side = side_ran.stdout
+  assert! \-> (verify_on_main (s.clone ()) $ h.sha.clone ()).is_ok ()
+  origin   = "{root}/origin"
+  side_ran = (run $ &cmd "git" (strs $ &["-C", origin.as_str (), "rev-parse", "side"])).expect "side"
+  side     = side_ran.stdout
   -- The side branch's commit is not in the clone at all, let alone on main.
-  assert! \-> verify_on_main (s.clone ()) (first_line (&side)) |> .is_err
-  assert_eq! \-> time_of (s.clone ()) (h.sha.clone ()) \-> Some (h.time)
+  assert! \-> (verify_on_main (s.clone ()) $ first_line $ &side).is_err ()
+  assert_eq! \-> time_of (s.clone ()) $ h.sha.clone () \-> Some h.time
   -- No trusted keys: nothing verifies (GH-221); with a keyring, an unsigned commit is refused.
-  assert! \-> !(signature_of (s.clone ()) (h.sha.clone ())).verified
-  ringed = LiveSource { keyring = Some ("#{root}/no-such-keyring"), ...s.clone () }
-  assert_eq! \-> signature_of ringed (h.sha.clone ()) \-> unverified NOT_SIGNED
-  assert_eq! \-> fetch_head (s) |> .ok |> .map (\again -> again.sha) \-> Some (h.sha)
-  std::fs::remove_dir_all (&root) |> .ok
+  assert! \-> !(signature_of (s.clone ()) $ h.sha.clone ()).verified
+  ringed = LiveSource {
+    keyring = Some "{root}/no-such-keyring",
+    ...s.clone ()
+  }
+  assert_eq! \-> signature_of ringed $ h.sha.clone () \-> unverified NOT_SIGNED
+  assert_eq! \-> (fetch_head s).ok ().map (\again -> again.sha) \-> Some h.sha
+  (std::fs::remove_dir_all $ &root).ok ()
