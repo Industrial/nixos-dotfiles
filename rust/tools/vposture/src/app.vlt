@@ -83,7 +83,7 @@ seconds_of s =
   (digits, unit) =
     | s.char_indices ().find (\ic -> !ic.1.is_ascii_digit ()) is Some (i, _) = s.split_at i
     | s.char_indices ().find (\ic -> !ic.1.is_ascii_digit ()) is None        = (s, "")
-  n = (u64::from_str_radix digits 10).ok ()
+  n = (digits.parse () : Result u64 _).ok ()
   scale =
     | unit is ""  = Some 1
     | unit is "s" = Some 1
@@ -93,7 +93,7 @@ seconds_of s =
   ((n.zip scale).and_then (\p -> p.0.checked_mul p.1)).filter (\n -> *n > 0)
 
 number : String -> &str -> Result u64 String
-number v flag = (u64::from_str_radix (&v) 10).map_err (\_ -> "{flag}: not a number: {v}")
+number v flag = (v.parse () : Result u64 _).map_err (\_ -> "{flag}: not a number: {v}")
 
 pub parse_args : &[String] -> Result Options String
 parse_args args =

@@ -117,7 +117,7 @@ users_of passwd =
     Some line = it.next () else break
     f = (line.split ':').collect () : Vec _
     | f.len () > 2 =
-      | u32::from_str_radix f[2] 10 is Ok uid = m.insert uid (f[0].to_string ())
+      | (f[2].parse () : Result u32 _) is Ok uid = m.insert uid (f[0].to_string ())
   m
 
 unconnected : &str -> bool
@@ -138,7 +138,7 @@ sockets_of proto table users =
         | _              = unconnected cols[2]
       | listening =
         | endpoint_of cols[1] is Some (ip, port) =
-          uid  = (u32::from_str_radix cols[7] 10).ok ()
+          uid  = (cols[7].parse () : Result u32 _).ok ()
           user = ((uid.and_then (\u -> (users.get (&u)).cloned ())).or_else (\-> uid.map (\u -> u.to_string ()))).unwrap_or_default ()
           out.push (Socket {
             proto = proto.to_string (),

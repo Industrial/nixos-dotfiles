@@ -174,7 +174,7 @@ tpm_now root =
   | !present =
     return Ok None
   v = (read root "/sys/class/tpm/tpm0/tpm_version_major")?
-  Ok $ (i64::from_str_radix (v.trim ()) 10).ok ()
+  Ok $ (v.trim ().parse () : Result i64 _).ok ()
 
 -- ssh-audit exits non-zero whenever it warns; its JSON is the answer.
 pub ssh_audit_now : &Option String -> u16 -> Result Value String
