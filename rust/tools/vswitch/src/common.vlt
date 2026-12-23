@@ -6,15 +6,14 @@ import id_effect::{Effect, HNil, fail, succeed}
 -- dry run) that failed; `Activate` is an activation that did not leave the
 -- host where it was asked to be (vdeploy's apply rolled back or refused, or a
 -- `test`/`boot` that failed); `Declined` is a "no" to `--ask`.
-export errors SwitchError
-  Usage String     "#{0}"
-  Build String     "#{0}"
-  Activate String  "#{0}"
-  Declined String  "#{0}"
+pub errors SwitchError
+  Usage String     "{0}"
+  Build String     "{0}"
+  Activate String  "{0}"
+  Declined String  "{0}"
 
 -- An effect for a computed result: the planned failure stays typed.
-export lifted : given <A: Send + 'static> Result<A, SwitchError> -> Effect<A, SwitchError, HNil>
+pub lifted : given <A: Send + 'static> Result A SwitchError -> Effect A SwitchError HNil
 lifted r =
-  case r of
-    Ok a -> succeed a
-    Err e -> fail e
+  | r is Ok a  = succeed a
+  | r is Err e = fail e
