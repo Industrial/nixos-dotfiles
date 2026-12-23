@@ -17,40 +17,39 @@ import std::any::Any
 import std::collections::BTreeMap
 import std::fmt::Debug
 import std::marker::PhantomData
+
 import crate::option::{Def, MergeError, OptionDecl, Strategy, merge}
 
 -- A typed option path. `fn() -> t` keeps the key `Send + Sync` and `Copy`
 -- whatever `t` is.
-export data Key {
-  export path &'static str,
-  export marker PhantomData<Box<t>>,
-}
+pub data Key
+  pub path   &'static str
+  pub marker (PhantomData (Box t))
 
-export errors EvalError
-  from MergeError as Merge                   "#{0}"
-  Undeclared &'static str &'static str       "module `#{0}` defines `#{1}`, which no module declares"
-  Redeclared &'static str &'static str       "module `#{0}` declares `#{1}`, which is already declared"
-  WrongType &'static str                     "option `#{0}` is used at a type other than its declaration's"
-  UndeclaredRead &'static str &'static str   "module `#{0}` reads `#{1}` without listing it in `reads`"
-  UndeclaredWrite &'static str &'static str  "module `#{0}` writes `#{1}` without listing it in `writes`"
-  Cycle String                               "evaluation cycle: #{0}"
-  Emit String                                "emitting the derivation: #{0}"
-  Invalid String                             "invalid configuration: #{0}"
+pub errors EvalError
+  from MergeError as Merge                   "{0}"
+  Undeclared &'static str &'static str       "module `{0}` defines `{1}`, which no module declares"
+  Redeclared &'static str &'static str       "module `{0}` declares `{1}`, which is already declared"
+  WrongType &'static str                     "option `{0}` is used at a type other than its declaration's"
+  UndeclaredRead &'static str &'static str   "module `{0}` reads `{1}` without listing it in `reads`"
+  UndeclaredWrite &'static str &'static str  "module `{0}` writes `{1}` without listing it in `writes`"
+  Cycle String                               "evaluation cycle: {0}"
+  Emit String                                "emitting the derivation: {0}"
+  Invalid String                             "invalid configuration: {0}"
 
 -- A declared option's merge, closed over its `T`: `evaluate` forces every
 -- one, so a conflict anywhere fails the evaluation, not only where the
 -- option is read (NixOS reports a conflict only when something forces it).
-type Check = Box<dyn Fn(&Registry) -> Result<(), EvalError>>
+type Check = Box (dyn Fn(&Registry) -> Result () EvalError)
 
 -- Declared slots, their definitions, docs and merge checks, keyed by path.
-export data Registry {
-  decls BTreeMap<&'static str, Box<dyn Any>>,
-  defs BTreeMap<&'static str, Box<dyn Any>>,
-  docs BTreeMap<&'static str, &'static str>,
-  checks BTreeMap<&'static str, Check>,
-}
+pub data Registry
+  decls  (BTreeMap (&'static str) (Box (dyn Any)))
+  defs   (BTreeMap (&'static str) (Box (dyn Any)))
+  docs   (BTreeMap (&'static str) (&'static str))
+  checks (BTreeMap (&'static str) Check)
 
-export empty : Registry
+pub empty : Registry
 empty = Registry {
   decls = BTreeMap::new (),
   defs = BTreeMap::new (),
@@ -60,42 +59,34 @@ empty = Registry {
 
 -- Every declared option and its docs, sorted by path: the source of
 -- generated option documentation and of dead-option checks.
-export documented : &Registry -> Vec<(&'static str, &'static str)>
-documented reg =
-  reg.docs
-    |> .iter
-    |> .map (\kv -> (*kv.0, *kv.1))
-    |> .collect
+pub documented : &Registry -> Vec (&'static str, &'static str)
+documented reg = (reg.docs.iter ().map (\kv -> (*kv.0, *kv.1))).collect ()
 
 -- What a module's body may see: the registry, and the reads it declared.
-export data View {
-  origin &'static str,
-  reads Vec<&'static str>,
-  registry &'a Registry,
-}
+pub data View
+  origin   &'static str
+  reads    (Vec (&'static str))
+  registry &'a Registry
 
 -- One typed write, closed over its `T`.
-type Write = Box<dyn FnOnce(&mut Registry) -> Result<(), EvalError>>
+type Write = Box (dyn FnOnce(&mut Registry) -> Result () EvalError)
 
 -- What a module's body produces: its writes, applied after it returns.
-export data Out {
-  origin &'static str,
-  writes Vec<(&'static str, Write)>,
-}
+pub data Out
+  origin &'static str
+  writes (Vec (&'static str, Write))
 
-export data Module {
-  export name &'static str,
-  export reads Vec<&'static str>,
-  export writes Vec<&'static str>,
-  export declares Box<dyn Fn(&mut Registry, &'static str) -> Result<(), EvalError>>,
-  export body Box<dyn Fn(&View, &mut Out) -> Result<(), EvalError>>,
-}
+pub data Module
+  pub name     &'static str
+  pub reads    (Vec (&'static str))
+  pub writes   (Vec (&'static str))
+  pub declares (Box (dyn Fn(&mut Registry, &'static str) -> Result () EvalError))
+  pub body     (Box (dyn Fn(&View, &mut Out) -> Result () EvalError))
 
-export declare : given <T: Clone + PartialEq + Debug + 'static> &mut Registry -> &'static str -> &Key<T> -> &'static str -> Option<T> -> Strategy<T> -> Result<(), EvalError>
+pub declare : given <T: Clone + PartialEq + Debug + 'static> &mut Registry -> &'static str -> &Key T -> &'static str -> Option T -> Strategy T -> Result () EvalError
 declare reg origin key doc default strategy =
-  if reg.decls.contains_key key.path
-    Err (Redeclared origin key.path)
-  else
+  | reg.decls.contains_key key.path = Err $ Redeclared origin key.path
+  | _                               =
     decl = OptionDecl {
       path = key.path,
       doc,
@@ -104,29 +95,27 @@ declare reg origin key doc default strategy =
     }
     reg.decls.insert key.path (Box::new decl)
     reg.docs.insert key.path doc
-    path = key.path
-    check = Box::new (move \r -> forced r (Key { path, marker = PhantomData } : Key<T>)) : Check
+    path  = key.path
+    check = Box::new (move \r -> forced r (Key { path, marker = PhantomData } : Key T)) : Check
     reg.checks.insert key.path check
-    empty_defs = Vec::new () : Vec<Def<T>>
+    empty_defs = Vec::new () : Vec (Def T)
     reg.defs.insert key.path (Box::new empty_defs)
     Ok ()
 
 -- A definition at a priority: recorded now, applied after the body returns.
-export define : given <T: 'static> &mut Out -> &Key<T> -> u32 -> T -> ()
+pub define : given <T: 'static> &mut Out -> &Key T -> u32 -> T -> ()
 define out key priority value =
   origin = out.origin
-  path = key.path
-  apply = Box::new (move \reg -> push reg origin path priority value) : Write
+  path   = key.path
+  apply  = Box::new (move \reg -> push reg origin path priority value) : Write
   out.writes.push (path, apply)
   ()
 
-push : given <T: 'static> &mut Registry -> &'static str -> &'static str -> u32 -> T -> Result<(), EvalError>
+push : given <T: 'static> &mut Registry -> &'static str -> &'static str -> u32 -> T -> Result () EvalError
 push reg origin path priority value =
-  slot = (reg.defs.get_mut path
-    |> .ok_or (Undeclared origin path))?
-  typed = slot.downcast_mut () : Option<&mut Vec<Def<T>>>
-  defs = (typed
-    |> .ok_or (WrongType path))?
+  slot  = ((reg.defs.get_mut path).ok_or (Undeclared origin path))?
+  typed = slot.downcast_mut () : Option (&mut Vec (Def T))
+  defs  = (typed.ok_or (WrongType path))?
   defs.push (Def {
     origin,
     priority,
@@ -135,51 +124,50 @@ push reg origin path priority value =
   Ok ()
 
 -- The merged value of an option, if this view may read it.
-export get : given <T: Clone + PartialEq + Debug + 'static> &View -> &Key<T> -> Result<T, EvalError>
+pub get : given <T: Clone + PartialEq + Debug + 'static> &View -> &Key T -> Result T EvalError
 get view key =
-  if !view.reads.contains (&key.path)
-    Err (UndeclaredRead view.origin key.path)
-  else
-    value view.registry key
+  | !view.reads.contains (&key.path) = Err $ UndeclaredRead view.origin key.path
+  | _                                = value view.registry key
 
 -- The merged value, unchecked against any module's reads: for the consumer
 -- of a finished evaluation.
-export value : given <T: Clone + PartialEq + Debug + 'static> &Registry -> &Key<T> -> Result<T, EvalError>
+pub value : given <T: Clone + PartialEq + Debug + 'static> &Registry -> &Key T -> Result T EvalError
 value reg key =
-  decl_any = (reg.decls.get key.path
-    |> .ok_or (Undeclared "<reader>" key.path))?
-  decl = (decl_any.downcast_ref () : Option<&OptionDecl<T>>)
-    |> .ok_or (WrongType key.path)
-  defs_any = (reg.defs.get key.path
-    |> .ok_or (Undeclared "<reader>" key.path))?
-  defs = (defs_any.downcast_ref () : Option<&Vec<Def<T>>>)
-    |> .ok_or (WrongType key.path)
-  merged = (merge decl? defs?)?
+  decl_any = ((reg.decls.get key.path).ok_or (Undeclared "<reader>" key.path))?
+  decl     = ((decl_any.downcast_ref () : Option (&OptionDecl T))).ok_or (WrongType key.path)
+  defs_any = ((reg.defs.get key.path).ok_or (Undeclared "<reader>" key.path))?
+  defs     = ((defs_any.downcast_ref () : Option (&Vec (Def T)))).ok_or (WrongType key.path)
+  merged   = (merge decl? defs?)?
   Ok merged
 
 -- An option's merge, for its `Check`: the value is dropped, the error kept.
-forced : given <T: Clone + PartialEq + Debug + 'static> &Registry -> Key<T> -> Result<(), EvalError>
-forced reg key = value reg (&key)
-  |> .map (\_ -> ())
+forced : given <T: Clone + PartialEq + Debug + 'static> &Registry -> Key T -> Result () EvalError
+forced reg key = (value reg $ &key).map (\_ -> ())
 
 -- Every module's declarations, then every body in dependency order, then
 -- every option's merge, so an evaluation that succeeds has no conflict and no
 -- missing value anywhere.
-export evaluate : &[Module] -> Result<Registry, EvalError>
+pub evaluate : &[Module] -> Result Registry EvalError
 evaluate modules =
   mut reg = empty
-  for m in modules
+  mut it = modules.into_iter ()
+  loop
+    Some m = it.next () else break
     declares = &m.declares
     (declares (&mut reg) m.name)?
   order = (schedule modules)?
-  for i in order
-    (run (&mut reg) (&modules[i]))?
-  for kv in &reg.checks
+  mut it = order.into_iter ()
+  loop
+    Some i = it.next () else break
+    (run (&mut reg) $ &modules[i])?
+  mut it = (&reg.checks).into_iter ()
+  loop
+    Some kv = it.next () else break
     check = kv.1
-    (check (&reg))?
+    (check $ &reg)?
   Ok reg
 
-run : &mut Registry -> &Module -> Result<(), EvalError>
+run : &mut Registry -> &Module -> Result () EvalError
 run reg m =
   mut out = Out {
     origin = m.name,
@@ -192,62 +180,65 @@ run reg m =
   }
   body = &m.body
   (body (&view) (&mut out))?
-  for write in out.writes
+  mut it = out.writes.into_iter ()
+  loop
+    Some write = it.next () else break
     (path, apply) = write
-    if !m.writes.contains (&path)
-      (Err (UndeclaredWrite m.name path))?
+    | !m.writes.contains (&path) = (Err $ UndeclaredWrite m.name path)?
     (apply reg)?
   Ok ()
 
 -- Edges: module `i` depends on module `w` through option `path` when `w`
 -- writes what `i` reads. A module reading its own write is a cycle too: the
 -- DAG has no partial values.
-export data Edge {
-  export from usize,
-  export path &'static str,
-}
-  deriving (Debug, Clone)
+@derive Debug Clone
+pub data Edge
+  pub from usize
+  pub path &'static str
 
-edges : &[Module] -> Vec<Vec<Edge>>
-edges modules =
-  modules
-    |> .iter
-    |> .map (\m -> deps_of modules m)
-    |> .collect
+edges : &[Module] -> Vec (Vec Edge)
+edges modules = (modules.iter ().map (\m -> deps_of modules m)).collect ()
 
-deps_of : &[Module] -> &Module -> Vec<Edge>
+deps_of : &[Module] -> &Module -> Vec Edge
 deps_of modules m =
   mut out = Vec::new ()
-  for r in &m.reads
-    for pair in modules.iter ().enumerate ()
+  mut it = (&m.reads).into_iter ()
+  loop
+    Some r = it.next () else break
+    mut it1 = modules.iter ().enumerate ().into_iter ()
+    loop
+      Some pair = it1.next () else break
       (w, writer) = pair
-      if writer.writes.contains r
-        out.push (Edge {
-          from = w,
-          path = r,
-        })
+      | writer.writes.contains r = out.push (Edge {
+        from = w,
+        path = r,
+      })
   out
 
 -- A topological order, or the first cycle found, as a path.
-export schedule : &[Module] -> Result<Vec<usize>, EvalError>
+pub schedule : &[Module] -> Result (Vec usize) EvalError
 schedule modules =
-  graph = edges modules
+  graph     = edges modules
   mut state = vec![0u8; modules.len ()]
-  mut stack = Vec::new () : Vec<(usize, &'static str)>
+  mut stack = Vec::new () : Vec (usize, &'static str)
   mut order = Vec::new ()
-  for i in 0 .. modules.len ()
-    (visit modules (&graph) i "" (&mut state) (&mut stack) (&mut order))?
+  mut it = (0..modules.len ()).into_iter ()
+  loop
+    Some i = it.next () else break
+    (visit modules (&graph) i "" (&mut state) (&mut stack) $ &mut order)?
   Ok order
 
 -- 0 unvisited, 1 on the stack, 2 done.
-visit : &[Module] -> &[Vec<Edge>] -> usize -> &'static str -> &mut Vec<u8> -> &mut Vec<(usize, &'static str)> -> &mut Vec<usize> -> Result<(), EvalError>
+visit : &[Module] -> &[Vec Edge] -> usize -> &'static str -> &mut Vec u8 -> &mut Vec (usize, &'static str) -> &mut Vec usize -> Result () EvalError
 visit modules graph i via state stack order
   | state[i] == 2 = Ok ()
-  | state[i] == 1 = Err (Cycle (render modules stack i via))
-  | _ =
+  | state[i] == 1 = Err $ Cycle $ render modules stack i via
+  | _             =
     state[i] := 1
     stack.push (i, via)
-    for e in &graph[i]
+    mut it = (&graph[i]).into_iter ()
+    loop
+      Some e = it.next () else break
       (visit modules graph e.from e.path state stack order)?
     stack.pop ()
     state[i] := 2
@@ -258,24 +249,23 @@ visit modules graph i via state stack order
 -- module it started from.
 render : &[Module] -> &[(usize, &'static str)] -> usize -> &'static str -> String
 render modules stack again via =
-  start = stack
-    |> .iter
-    |> .position (\s -> s.0 == again)
-    |> .unwrap_or 0
+  start    = (stack.iter ().position (\s -> s.0 == again)).unwrap_or 0
   mut text = String::from modules[again].name
-  for step in &stack[start + 1 .. stack.len ()]
+  mut it = (&stack[start + 1..stack.len ()]).into_iter ()
+  loop
+    Some step = it.next () else break
     (m, p) = step
-    text.push_str (&" -[#{p}]-> #{modules[*m].name}")
-  text.push_str (&" -[#{via}]-> #{modules[again].name}")
+    text.push_str (&" -[{p}]-> {modules[*m].name}")
+  text.push_str (&" -[{via}]-> {modules[again].name}")
   text
 
 -- A module from plain functions: the common shape, where neither the
 -- declarations nor the body close over anything.
-export type Declares = fn(&mut Registry, &'static str) -> Result<(), EvalError>
+pub type Declares = fn(&mut Registry, &'static str) -> Result () EvalError
 
-export type Body = fn(&View, &mut Out) -> Result<(), EvalError>
+pub type Body = fn(&View, &mut Out) -> Result () EvalError
 
-export module_of : &'static str -> Vec<&'static str> -> Vec<&'static str> -> Declares -> Body -> Module
+pub module_of : &'static str -> Vec (&'static str) -> Vec (&'static str) -> Declares -> Body -> Module
 module_of name reads writes declares body = Module {
   name,
   reads,
@@ -285,9 +275,9 @@ module_of name reads writes declares body = Module {
 }
 
 -- The declarations of a module that declares nothing.
-export no_declarations : &mut Registry -> &'static str -> Result<(), EvalError>
+pub no_declarations : &mut Registry -> &'static str -> Result () EvalError
 no_declarations _ _ = Ok ()
 
 -- The body of a module that only declares.
-export no_body : &View -> &mut Out -> Result<(), EvalError>
+pub no_body : &View -> &mut Out -> Result () EvalError
 no_body _ _ = Ok ()
