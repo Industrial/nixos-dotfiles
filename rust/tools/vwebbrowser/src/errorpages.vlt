@@ -20,224 +20,209 @@ import crate::pages::{Html, action_href, el, generated, join, link, text}
 import crate::ui::{CertificateInfo, LoadProblem, TlsProblem}
 
 -- The pseudo page error actions belong to (`vwb-action:error/<verb>`).
-export const PAGE : &str = "error"
+pub const PAGE : &str = "error"
 
-export const RETRY : &str = "retry"
-
-export const PROCEED : &str = "proceed"
+pub const RETRY : &str = "retry"
+pub const PROCEED : &str = "proceed"
 
 -- What an error action asks for: load the failed address again, or accept
 -- the certificate of the tab's TLS failure for its host.
-export data Answer
+@derive Debug Clone PartialEq Eq
+pub data Answer
   = Retry String
   | Proceed String
-  deriving (Debug, Clone, PartialEq, Eq)
-
 
 -- A load that was interrupted (LoadProblem::Interrupted, #532): retried
 -- once while the tab still loads that address, shown as a failure once it
 -- was retried, and dropped when the tab has moved on (Stop, another
 -- address). At most one retry per load: never a loop.
-export data Interruption
+@derive Debug Clone Copy PartialEq Eq
+pub data Interruption
   = RetryOnce
   | ShowFailure
   | Drop
-  deriving (Debug, Clone, Copy, PartialEq, Eq)
 
-export interrupted : &NavState -> &str -> bool -> Interruption
-interrupted state failed retried = case state of
-  NavState::Loading { uri, .. } -> once (uri.as_str () == failed) retried
-  NavState::Committed { uri, .. } -> once (uri.as_str () == failed) retried
-  _ -> Interruption::Drop
+pub interrupted : &NavState -> &str -> bool -> Interruption
+interrupted state failed retried =
+  | state is NavState::Loading { uri, .. }   = once (uri.as_str () == failed) retried
+  | state is NavState::Committed { uri, .. } = once (uri.as_str () == failed) retried
+  | _                                        = Interruption::Drop
 
 -- Whether a tab's one retry is still due (#541): it shows the interrupted
 -- page for `failed` and was marked retried. Stop clears the mark; another
 -- load (Retry, a new address) moves the tab off that page.
-export retry_pending : &NavState -> &str -> bool -> bool
-retry_pending state failed retried = case state of
-  NavState::Failed { uri, .. } -> retried && uri.as_str () == failed
-  _ -> false
+pub retry_pending : &NavState -> &str -> bool -> bool
+retry_pending state failed retried =
+  | state is NavState::Failed { uri, .. } = retried && uri.as_str () == failed
+  | _                                     = false
 
 once : bool -> bool -> Interruption
 once here retried =
-  if !here
-    Interruption::Drop
-  else if retried
-    Interruption::ShowFailure
-  else
-    Interruption::RetryOnce
+  | !here   = Interruption::Drop
+  | retried = Interruption::ShowFailure
+  | _       = Interruption::RetryOnce
 
 -- The host of `uri` ("" without one).
-export host_of : &str -> String
-host_of uri = url::Url::parse uri |> .ok |> .and_then (\u -> u.host_str () |> .map (\h -> h.to_string ())) |> .unwrap_or_default
+pub host_of : &str -> String
+host_of uri = ((url::Url::parse uri).ok ().and_then (\u -> u.host_str ().map (\h -> h.to_string ()))).unwrap_or_default ()
 
 -- The host to name on a page: the host, else the whole address.
 shown_host : &str -> String
 shown_host uri =
   host = host_of uri
-  if host.is_empty ()
-    uri.to_string ()
-  else
-    host
+  | host.is_empty () = uri.to_string ()
+  | _                = host
 
 -- What `verb` does in a tab whose machine is in `state`: Retry after any
 -- failure, Proceed only after a TLS failure; None otherwise (the page is
 -- stale, or the action is not one of ours).
-export answer : &str -> &NavState -> Option<Answer>
-answer verb state = case state of
-  NavState::Failed { uri, .. } -> if verb == RETRY
-    Some (Answer::Retry (uri.clone ()))
-  else
-    None
-  NavState::TlsFailed { uri } -> if verb == RETRY
-    Some (Answer::Retry (uri.clone ()))
-  else if verb == PROCEED
-    Some (Answer::Proceed (host_of uri))
-  else
-    None
-  _ -> None
+pub answer : &str -> &NavState -> Option Answer
+answer verb state =
+  | state is NavState::Failed { uri, .. } =
+    | verb == RETRY = Some $ Answer::Retry $ uri.clone ()
+    | _             = None
+  | state is NavState::TlsFailed { uri }  =
+    | verb == RETRY   = Some $ Answer::Retry $ uri.clone ()
+    | verb == PROCEED = Some $ Answer::Proceed $ host_of uri
+    | _               = None
+  | _                                     = None
 
 -- Load failures
 
 -- The failure page's title (the window shows it).
-export failure_title : LoadProblem -> &str -> String
-failure_title problem host = case problem of
-  LoadProblem::Unreachable -> "Can't reach #{host}"
-  LoadProblem::NotFound -> .to_string "File not found"
-  LoadProblem::Unsupported -> .to_string "Can't open this address"
-  LoadProblem::Blocked -> .to_string "Address blocked"
-  LoadProblem::Interrupted -> "Loading #{host} was interrupted"
+pub failure_title : LoadProblem -> &str -> String
+failure_title problem host =
+  | problem is LoadProblem::Unreachable = "Can't reach {host}"
+  | problem is LoadProblem::NotFound    = "File not found".to_string ()
+  | problem is LoadProblem::Unsupported = "Can't open this address".to_string ()
+  | problem is LoadProblem::Blocked     = "Address blocked".to_string ()
+  | problem is LoadProblem::Interrupted = "Loading {host} was interrupted"
 
 explanation : LoadProblem -> &'static str
-explanation problem = case problem of
-  LoadProblem::Unreachable -> "The site did not answer, or the connection broke off. Check the address and your connection, then try again."
-  LoadProblem::NotFound -> "There is no file at this address."
-  LoadProblem::Unsupported -> "The browser cannot open this kind of address."
-  LoadProblem::Blocked -> "The browser does not connect to this port: it belongs to another kind of service."
-  LoadProblem::Interrupted -> "The load was cut off before the page arrived, also when tried again. Try again later."
+explanation problem =
+  | problem is LoadProblem::Unreachable = "The site did not answer, or the connection broke off. Check the address and your connection, then try again."
+  | problem is LoadProblem::NotFound    = "There is no file at this address."
+  | problem is LoadProblem::Unsupported = "The browser cannot open this kind of address."
+  | problem is LoadProblem::Blocked     = "The browser does not connect to this port: it belongs to another kind of service."
+  | problem is LoadProblem::Interrupted = "The load was cut off before the page arrived, also when tried again. Try again later."
 
 para : &'static str -> Html -> Html
-para kind content = el "p" (.to_vec ([("class", .to_string kind)])) (.to_vec ([content]))
+para kind content = el "p" ([("class", kind.to_string ())].to_vec ()) ([content].to_vec ())
 
 heading : &str -> Html
-heading title = el "h1" (Vec::new ()) (.to_vec ([text title]))
+heading title = el "h1" (Vec::new ()) ([text title].to_vec ())
 
 address_line : &str -> Html
-address_line uri = para "meta" (el "code" (Vec::new ()) (.to_vec ([text uri])))
+address_line uri = para "meta" $ el "code" (Vec::new ()) ([text uri].to_vec ())
 
 retry_link : Html
 retry_link = link (text "Retry") (action_href PAGE RETRY (Vec::new ()))
 
 -- The page for `uri`, which did not load: `message` is WebKit's.
-export failure_page : &str -> LoadProblem -> &str -> String
+pub failure_page : &str -> LoadProblem -> &str -> String
 failure_page uri problem message =
-  title = failure_title problem (&(shown_host uri))
-  why = el "p" (Vec::new ()) (.to_vec ([text (explanation problem)]))
-  actions = para "actions" (retry_link ())
-  body = join (.to_vec ([heading (&title), why, address_line uri, para "meta" (text message), actions]))
+  title   = failure_title problem $ &(shown_host uri)
+  why     = el "p" (Vec::new ()) ([text (explanation problem)].to_vec ())
+  actions = para "actions" $ retry_link ()
+  body    = join $ [heading (&title), why, address_line uri, para "meta" $ text message, actions].to_vec ()
   generated (&title) body
 
 -- TLS failures
 
 -- The TLS page's title (the window shows it).
-export tls_title : &str -> String
-tls_title host = "Certificate problem: #{host}"
+pub tls_title : &str -> String
+tls_title host = "Certificate problem: {host}"
 
 -- One problem, as a sentence about the certificate.
-export problem_text : TlsProblem -> &str -> String
-problem_text problem host = case problem of
-  TlsProblem::UnknownIssuer -> .to_string "It is not issued by an authority this computer trusts."
-  TlsProblem::BadIdentity -> "It is not for #{host}."
-  TlsProblem::NotActivated -> .to_string "It is not valid yet."
-  TlsProblem::Expired -> .to_string "It has expired."
-  TlsProblem::Revoked -> .to_string "It has been revoked."
-  TlsProblem::Insecure -> .to_string "It uses an algorithm that is no longer secure."
-  TlsProblem::Other -> .to_string "It could not be checked."
+pub problem_text : TlsProblem -> &str -> String
+problem_text problem host =
+  | problem is TlsProblem::UnknownIssuer = "It is not issued by an authority this computer trusts.".to_string ()
+  | problem is TlsProblem::BadIdentity   = "It is not for {host}."
+  | problem is TlsProblem::NotActivated  = "It is not valid yet.".to_string ()
+  | problem is TlsProblem::Expired       = "It has expired.".to_string ()
+  | problem is TlsProblem::Revoked       = "It has been revoked.".to_string ()
+  | problem is TlsProblem::Insecure      = "It uses an algorithm that is no longer secure.".to_string ()
+  | problem is TlsProblem::Other         = "It could not be checked.".to_string ()
 
 -- The problems in a few words, for the log.
-export problem_names : &[TlsProblem] -> String
+pub problem_names : &[TlsProblem] -> String
 problem_names problems =
-  names = problems |> .iter |> .map (\p -> problem_name (*p)) |> .collect : Vec<&str>
-  if names.is_empty ()
-    .to_string "unknown problem"
-  else
-    names.join ", "
+  names = (problems.iter ().map (\p -> problem_name $ *p)).collect () : Vec (&str)
+  | names.is_empty () = "unknown problem".to_string ()
+  | _                 = names.join ", "
 
 problem_name : TlsProblem -> &'static str
-problem_name problem = case problem of
-  TlsProblem::UnknownIssuer -> "unknown issuer"
-  TlsProblem::BadIdentity -> "wrong host"
-  TlsProblem::NotActivated -> "not yet valid"
-  TlsProblem::Expired -> "expired"
-  TlsProblem::Revoked -> "revoked"
-  TlsProblem::Insecure -> "insecure algorithm"
-  TlsProblem::Other -> "unchecked"
+problem_name problem =
+  | problem is TlsProblem::UnknownIssuer = "unknown issuer"
+  | problem is TlsProblem::BadIdentity   = "wrong host"
+  | problem is TlsProblem::NotActivated  = "not yet valid"
+  | problem is TlsProblem::Expired       = "expired"
+  | problem is TlsProblem::Revoked       = "revoked"
+  | problem is TlsProblem::Insecure      = "insecure algorithm"
+  | problem is TlsProblem::Other         = "unchecked"
 
 or_unknown : &str -> String
 or_unknown value =
-  if value.is_empty ()
-    .to_string "unknown"
-  else
-    value.to_string ()
+  | value.is_empty () = "unknown".to_string ()
+  | _                 = value.to_string ()
 
 detail : &'static str -> &str -> Html
-detail label value = el "li" (Vec::new ()) (.to_vec ([text label, text ": ", text (&(or_unknown value))]))
+detail label value = el "li" (Vec::new ()) ([text label, text ": ", text $ &(or_unknown value)].to_vec ())
 
 -- The page for `uri`, whose site's certificate was not accepted.
-export tls_page : &str -> &CertificateInfo -> &[TlsProblem] -> String
+pub tls_page : &str -> &CertificateInfo -> &[TlsProblem] -> String
 tls_page uri certificate problems =
-  host = shown_host uri
-  title = tls_title (&host)
-  intro = el "p" (Vec::new ()) (.to_vec ([text "The site's certificate was not accepted, so the connection may not be private: someone may be impersonating the site."]))
-  listed = problems |> .iter |> .map (\p -> el "li" (Vec::new ()) (.to_vec ([text (&(problem_text (*p) (&host)))]))) |> .collect : Vec<Html>
-  shown = if listed.is_empty ()
-    .to_vec ([el "li" (Vec::new ()) (.to_vec ([text (&(problem_text TlsProblem::Other (&host)))]))])
-  else
-    listed
-  wrong = el "ul" (Vec::new ()) shown
-  details = el "ul" (.to_vec ([("class", .to_string "meta")])) (.to_vec ([detail "Issued to" (&certificate.subject), detail "Issued by" (&certificate.issuer), detail "Valid from" (&certificate.valid_from), detail "Valid until" (&certificate.valid_until)]))
+  host   = shown_host uri
+  title  = tls_title $ &host
+  intro  = el "p" (Vec::new ()) ([text "The site's certificate was not accepted, so the connection may not be private: someone may be impersonating the site."].to_vec ())
+  listed = (problems.iter ().map (\p -> el "li" (Vec::new ()) ([text (&(problem_text (*p) $ &host))].to_vec ()))).collect () : Vec Html
+  shown =
+    | listed.is_empty () = [el "li" (Vec::new ()) ([text (&(problem_text TlsProblem::Other $ &host))].to_vec ())].to_vec ()
+    | _                  = listed
+  wrong   = el "ul" (Vec::new ()) shown
+  details = el "ul" ([("class", "meta".to_string ())].to_vec ()) ([detail "Issued to" (&certificate.subject), detail "Issued by" $ &certificate.issuer, detail "Valid from" $ &certificate.valid_from, detail "Valid until" $ &certificate.valid_until].to_vec ())
   proceed = link (text "Proceed anyway (this session)") (action_href PAGE PROCEED (Vec::new ()))
-  actions = el "p" (.to_vec ([("class", .to_string "actions")])) (.to_vec ([retry_link (), proceed]))
-  note = para "meta" (text "Proceeding accepts this certificate for this host until the browser exits; it is never stored.")
-  body = join (.to_vec ([heading (&title), intro, wrong, details, address_line uri, actions, note]))
+  actions = el "p" ([("class", "actions".to_string ())].to_vec ()) ([retry_link (), proceed].to_vec ())
+  note    = para "meta" $ text "Proceeding accepts this certificate for this host until the browser exits; it is never stored."
+  body    = join $ [heading (&title), intro, wrong, details, address_line uri, actions, note].to_vec ()
   generated (&title) body
 
 -- Sign-in (HTTP basic or digest)
 
 -- The sign-in dialog's title (`retry`: the last answer was refused).
-export sign_in_title : &str -> bool -> String
+pub sign_in_title : &str -> bool -> String
 sign_in_title host retry =
-  if retry
-    "Sign in to #{host} again"
-  else
-    "Sign in to #{host}"
+  | retry = "Sign in to {host} again"
+  | _     = "Sign in to {host}"
 
 -- The sign-in dialog's message; the realm is the site's own text.
-export sign_in_message : &str -> &str -> bool -> bool -> String
+pub sign_in_message : &str -> &str -> bool -> bool -> String
 sign_in_message host realm retry secure =
-  ask = if realm.is_empty ()
-    "#{host} asks for a user name and password."
-  else
-    "#{host} asks for a user name and password for \u{201c}#{realm}\u{201d}."
-  again = if retry
-    " That user name or password was not accepted."
-  else
-    ""
-  plain = if secure
-    ""
-  else
-    " The connection is not encrypted: others on the network can read the password."
-  "#{ask}#{again}#{plain} Nothing is saved."
+  ask =
+    | realm.is_empty () = "{host} asks for a user name and password."
+    | _                 = "{host} asks for a user name and password for “{realm}”."
+  again =
+    | retry = " That user name or password was not accepted."
+    | _     = ""
+  plain =
+    | secure = ""
+    | _      = " The connection is not encrypted: others on the network can read the password."
+  "{ask}{again}{plain} Nothing is saved."
 
 -- Tests
 
-#[cfg(test)]
+@cfg test
 s : &str -> String
-s x = .to_string x
+s x = x.to_string ()
 
-#[cfg(test)]
+@cfg test
 cert : CertificateInfo
-cert = CertificateInfo { subject = s "CN=bad.test", issuer = s "CN=<evil> CA", valid_from = s "2026-01-01", valid_until = String::new () }
+cert = CertificateInfo {
+  subject = s "CN=bad.test",
+  issuer = s "CN=<evil> CA",
+  valid_from = s "2026-01-01",
+  valid_until = String::new (),
+}
 
 test "the failure page names the problem and the host, escapes WebKit's message and offers Retry"
   page = failure_page "https://down.test/x?<y>" LoadProblem::Unreachable "<b>refused</b>"
@@ -256,7 +241,7 @@ test "titles per problem; an address with no host is named whole"
   assert! \-> page.contains "Can&#39;t reach file:///nope"
 
 test "the TLS page lists each problem and the certificate, escaped, and offers Retry and Proceed"
-  page = tls_page "https://bad.test/" (&(cert ())) (&[TlsProblem::UnknownIssuer, TlsProblem::BadIdentity])
+  page = tls_page "https://bad.test/" (&(cert ())) $ &[TlsProblem::UnknownIssuer, TlsProblem::BadIdentity]
   assert! \-> page.contains "<title>Certificate problem: bad.test</title>"
   assert! \-> page.contains "not issued by an authority this computer trusts"
   assert! \-> page.contains "It is not for bad.test."
@@ -265,31 +250,50 @@ test "the TLS page lists each problem and the certificate, escaped, and offers R
   assert! \-> page.contains "href=\"vwb-action:error/retry\""
   assert! \-> page.contains "href=\"vwb-action:error/proceed\">Proceed anyway (this session)</a>"
   assert! \-> !page.contains "<evil>"
-  none = tls_page "https://bad.test/" (&(cert ())) (&[])
+  none = tls_page "https://bad.test/" (&(cert ())) $ &[]
   assert! \-> none.contains "It could not be checked."
 
 test "problem names for the log"
-  assert_eq! \-> problem_names (&[TlsProblem::Expired, TlsProblem::Revoked]) \-> "expired, revoked"
-  assert_eq! \-> problem_names (&[]) \-> "unknown problem"
+  assert_eq! \-> problem_names $ &[TlsProblem::Expired, TlsProblem::Revoked] \-> "expired, revoked"
+  assert_eq! \-> problem_names $ &[] \-> "unknown problem"
 
 test "answers: Retry after any failure, Proceed only after a TLS failure, nothing on a page that moved on"
-  failed = NavState::Failed { uri = s "https://down.test/", reason = s "x" }
-  tls = NavState::TlsFailed { uri = s "https://bad.test:8443/p" }
-  loaded = NavState::Loaded { uri = s "https://bad.test/" }
-  assert_eq! \-> answer RETRY (&failed) \-> Some (Answer::Retry (s "https://down.test/"))
-  assert_eq! \-> answer PROCEED (&failed) \-> None
-  assert_eq! \-> answer RETRY (&tls) \-> Some (Answer::Retry (s "https://bad.test:8443/p"))
-  assert_eq! \-> answer PROCEED (&tls) \-> Some (Answer::Proceed (s "bad.test"))
-  assert_eq! \-> answer PROCEED (&loaded) \-> None
-  assert_eq! \-> answer RETRY (&loaded) \-> None
-  assert_eq! \-> answer "delete" (&tls) \-> None
+  failed = NavState::Failed {
+    uri = s "https://down.test/",
+    reason = s "x",
+  }
+  tls = NavState::TlsFailed {
+    uri = s "https://bad.test:8443/p",
+  }
+  loaded = NavState::Loaded {
+    uri = s "https://bad.test/",
+  }
+  assert_eq! \-> answer RETRY $ &failed \-> Some $ Answer::Retry $ s "https://down.test/"
+  assert_eq! \-> answer PROCEED $ &failed \-> None
+  assert_eq! \-> answer RETRY $ &tls \-> Some $ Answer::Retry $ s "https://bad.test:8443/p"
+  assert_eq! \-> answer PROCEED $ &tls \-> Some $ Answer::Proceed $ s "bad.test"
+  assert_eq! \-> answer PROCEED $ &loaded \-> None
+  assert_eq! \-> answer RETRY $ &loaded \-> None
+  assert_eq! \-> answer "delete" $ &tls \-> None
 
 test "an interrupted load is retried once while the tab still loads it, then shown; Stop or another address drops it"
   at = s "https://untrusted.test/p"
-  loading = NavState::Loading { uri = at.clone (), progress = 0 }
-  committed = NavState::Committed { uri = at.clone (), progress = 40 }
-  elsewhere = NavState::Loading { uri = s "https://other.test/", progress = 0 }
-  stopped = NavState::Failed { uri = at.clone (), reason = s "stopped" }
+  loading = NavState::Loading {
+    uri = at.clone (),
+    progress = 0,
+  }
+  committed = NavState::Committed {
+    uri = at.clone (),
+    progress = 40,
+  }
+  elsewhere = NavState::Loading {
+    uri = s "https://other.test/",
+    progress = 0,
+  }
+  stopped = NavState::Failed {
+    uri = at.clone (),
+    reason = s "stopped",
+  }
   assert_eq! \-> interrupted (&loading) (&at) false \-> Interruption::RetryOnce
   assert_eq! \-> interrupted (&committed) (&at) false \-> Interruption::RetryOnce
   assert_eq! \-> interrupted (&loading) (&at) true \-> Interruption::ShowFailure
@@ -300,20 +304,31 @@ test "an interrupted load is retried once while the tab still loads it, then sho
 
 test "a retry is due only while the tab shows that address's interrupted page, marked retried (#541)"
   at = s "https://untrusted.test/p"
-  shown = NavState::Failed { uri = at.clone (), reason = s "cancelled" }
-  other = NavState::Failed { uri = s "https://other.test/", reason = s "cancelled" }
-  loading = NavState::Loading { uri = at.clone (), progress = 0 }
+  shown = NavState::Failed {
+    uri = at.clone (),
+    reason = s "cancelled",
+  }
+  other = NavState::Failed {
+    uri = s "https://other.test/",
+    reason = s "cancelled",
+  }
+  loading = NavState::Loading {
+    uri = at.clone (),
+    progress = 0,
+  }
   assert! \-> retry_pending (&shown) (&at) true
   assert! \-> !retry_pending (&shown) (&at) false
   assert! \-> !retry_pending (&other) (&at) true
   assert! \-> !retry_pending (&loading) (&at) true
-  assert! \-> !retry_pending (&(NavState::Loaded { uri = at.clone () })) (&at) true
+  assert! \-> !retry_pending (&(NavState::Loaded {
+    uri = at.clone (),
+  })) (&at) true
 
 test "sign-in words: the host, the realm, a refused answer and an unencrypted connection"
   assert_eq! \-> sign_in_title "site.test" false \-> "Sign in to site.test"
   assert_eq! \-> sign_in_title "site.test" true \-> "Sign in to site.test again"
   first = sign_in_message "site.test" "staff" false true
-  assert! \-> first.contains "for \u{201c}staff\u{201d}"
+  assert! \-> first.contains "for “staff”"
   assert! \-> !first.contains "not accepted"
   assert! \-> !first.contains "not encrypted"
   again = sign_in_message "site.test" "" true false

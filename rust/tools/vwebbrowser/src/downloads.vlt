@@ -23,8 +23,10 @@
 -- ("interrupted") on load.
 
 import std::collections::{BTreeMap, BTreeSet}
+
 import id_effect::{Effect, HNil, Layer, Stream, SubscriptionRef, caps, effect, fail, hlist, succeed, suspend}
 import id_effect_sql::{SqlRow, SqlValue}
+
 import crate::error::UiError
 import crate::log::Log
 import crate::pages::{Action, Html, el, join, link, text}
@@ -33,226 +35,275 @@ import crate::state::{State, StateError}
 import crate::ui::{Ui, UiCmd}
 
 -- The page's name (vwb:downloads).
-export const PAGE : &str = "downloads"
+pub const PAGE : &str = "downloads"
 
 -- The name a download gets when nothing better is known.
-export const FALLBACK_NAME : &str = "download"
+pub const FALLBACK_NAME : &str = "download"
 
 const LOAD_SQL : &str = "SELECT id, uri, name, path, received, total, status, error FROM downloads ORDER BY id"
-
 const SAVE_SQL : &str = "INSERT INTO downloads (id, uri, name, path, received, total, status, error) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT (id) DO UPDATE SET uri = excluded.uri, name = excluded.name, path = excluded.path, received = excluded.received, total = excluded.total, status = excluded.status, error = excluded.error, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
-
 const DELETE_SQL : &str = "DELETE FROM downloads WHERE id = ?1"
 
 -- Where a download is.
-export data Status
+@derive Debug Clone PartialEq Eq
+pub data Status
   = Active
   | Done
   | Failed String
   | Cancelled
-  deriving (Debug, Clone, PartialEq, Eq)
 
 -- One download. `key` is the edge's handle while it runs in this session
 -- (None for rows from an earlier run); `total` is None while unknown.
 -- `private`: started in a private window, so it is listed this session
 -- only and never written to the store.
-export data Download { export id u64, export key Option<u64>, export uri String, export name String, export path Option<String>, export received u64, export total Option<u64>, export status Status, export private bool }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data Download
+  pub id       u64
+  pub key      (Option u64)
+  pub uri      String
+  pub name     String
+  pub path     (Option String)
+  pub received u64
+  pub total    (Option u64)
+  pub status   Status
+  pub private  bool
 
 -- Every download, by id, and the id the next one gets.
-export data Book { export rows BTreeMap<u64, Download>, export next u64 }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data Book
+  pub rows (BTreeMap u64 Download)
+  pub next u64
 
-export empty_book : Book
-empty_book = Book { rows = BTreeMap::new (), next = 1 }
+pub empty_book : Book
+empty_book = Book {
+  rows = BTreeMap::new (),
+  next = 1,
+}
 
 -- The capability: the one cell the Book lives in, and the addresses to
 -- open with the desktop's handler once their download finishes (Open
 -- externally; this session only).
-#[derive(Clone)]
-export data Downloads { export cell SubscriptionRef<Book>, export opening SubscriptionRef<BTreeSet<String>> }
+@derive Clone
+pub data Downloads
+  pub cell    (SubscriptionRef Book)
+  pub opening (SubscriptionRef (BTreeSet String))
 
-export fresh : Downloads
-fresh = Downloads { cell = SubscriptionRef::new (empty_book ()), opening = SubscriptionRef::new (BTreeSet::new ()) }
+pub fresh : Downloads
+fresh = Downloads {
+  cell = SubscriptionRef::new $ empty_book (),
+  opening = SubscriptionRef::new $ BTreeSet::new (),
+}
 
-export type DownloadsCell = caps!(Downloads)
+pub type DownloadsCell = caps!(Downloads)
 
 -- `downloads` as a layer (a test keeps a clone to read the Book back).
-export layer : given <E: Send + 'static> Downloads -> Layer<DownloadsCell, E>
+pub layer : given <E: Send + 'static> Downloads -> Layer DownloadsCell E
 layer downloads = Layer::succeed (hlist![downloads])
 
 -- What the service runs in.
-export type DownloadsEnv = caps!(Ui, Settings, Log, State, Downloads)
+pub type DownloadsEnv = caps!(Ui, Settings, Log, State, Downloads)
 
 -- The pure core: names.
 
 -- A file name from what a server or a page suggested: its last path
 -- component, without control characters and leading dots or spaces (no
 -- hidden files, no `..`), else FALLBACK_NAME.
-export safe_name : &str -> String
+pub safe_name : &str -> String
 safe_name raw =
-  base = raw.rsplit (['/', '\\']) |> .next |> .unwrap_or ""
-  cleaned = base.chars () |> .filter (\c -> !c.is_control ()) |> .collect : String
-  trimmed = cleaned.trim_start_matches (\c : char -> c == '.' || c.is_whitespace ()) |> .trim_end
-  if trimmed.is_empty ()
-    .to_string FALLBACK_NAME
-  else
-    .to_string trimmed
+  base    = (raw.rsplit (['/', '\\'])).next ().unwrap_or ""
+  cleaned = (base.chars ().filter (\c -> !c.is_control ())).collect () : String
+  trimmed = (cleaned.trim_start_matches (\c : char -> c == '.' || c.is_whitespace ())).trim_end ()
+  | trimmed.is_empty () = FALLBACK_NAME.to_string ()
+  | _                   = trimmed.to_string ()
 
 -- A name from a download's address: its last path segment.
-export name_from_uri : &str -> String
+pub name_from_uri : &str -> String
 name_from_uri uri =
-  last = url::Url::parse uri |> .ok |> .and_then (\u -> u.path_segments () |> .and_then (\segs -> segs.rev () |> .find (\p -> !p.is_empty ()) |> .map (\p -> p.to_string ())))
-  safe_name (&(last |> .unwrap_or_default))
+  last = (url::Url::parse uri).ok ().and_then (\u -> u.path_segments ().and_then (\segs -> (segs.rev ().find (\p -> !p.is_empty ())).map (\p -> p.to_string ())))
+  safe_name $ &(last.unwrap_or_default ())
 
 -- A name's stem and extension (with its dot): file.bin is (file, .bin),
 -- archive.tar.gz is (archive, .tar.gz), .profile and README have none.
-export split_ext : &str -> (String, String)
-split_ext name = case name.rfind '.' of
-  Some i -> if i > 0
-    tar_aware (name.split_at i)
-  else
-    (.to_string name, String::new ())
-  None -> (.to_string name, String::new ())
+pub split_ext : &str -> (String, String)
+split_ext name =
+  | name.rfind '.' is Some i =
+    | i > 0 = tar_aware $ name.split_at i
+    | _     = (name.to_string (), String::new ())
+  | name.rfind '.' is None   = (name.to_string (), String::new ())
 
 tar_aware : (&str, &str) -> (String, String)
 tar_aware parts =
   (stem, ext) = parts
-  if stem.len () > 4 && stem.to_ascii_lowercase ().ends_with ".tar"
+  | stem.len () > 4 && stem.to_ascii_lowercase ().ends_with ".tar" =
     (head, tar) = stem.split_at (stem.len () - 4)
-    (.to_string head, "#{tar}#{ext}")
-  else
-    (.to_string stem, .to_string ext)
+    (head.to_string (), "{tar}{ext}")
+  | _                                                              = (stem.to_string (), ext.to_string ())
 
 -- `name`, or the first of `name (1)`, `name (2)`, … (before the extension)
 -- that is not `taken`. One of the first taken.len () + 1 candidates is
 -- always free.
-export unique_name : &str -> &BTreeSet<String> -> String
+pub unique_name : &str -> &BTreeSet String -> String
 unique_name name taken =
-  if !taken.contains name
-    .to_string name
-  else
+  | !taken.contains name = name.to_string ()
+  | _                    =
     (stem, ext) = split_ext name
-    (1 ..= taken.len () + 1) |> .map (\n -> "#{stem} (#{n})#{ext}") |> .find (\c -> !taken.contains c) |> .unwrap_or_else (\-> .to_string name)
+    (((1..=taken.len () + 1).map (\n -> "{stem} ({n}){ext}")).find (\c -> !taken.contains c)).unwrap_or_else (\-> name.to_string ())
 
 -- The file name of a path.
-export file_name_of : &str -> String
-file_name_of path = path.trim_end_matches '/' |> .rsplit '/' |> .next |> .unwrap_or "" |> .to_string
+pub file_name_of : &str -> String
+file_name_of path = (((path.trim_end_matches '/').rsplit '/').next ().unwrap_or "").to_string ()
 
 -- `name` in `folder`.
-export joined : &str -> &str -> String
-joined folder name = "#{folder.trim_end_matches '/'}/#{name}"
+pub joined : &str -> &str -> String
+joined folder name = "{folder.trim_end_matches '/'}/{name}"
 
 -- The pure core: the Book.
 
 -- The row the edge's `key` names, in this session.
-export by_key : &Book -> u64 -> Option<Download>
-by_key book key = book.rows.values () |> .find (\d -> d.key == Some key) |> .cloned
+pub by_key : &Book -> u64 -> Option Download
+by_key book key = (book.rows.values ().find (\d -> d.key == Some key)).cloned ()
 
 -- The row `id`.
-export by_id : &Book -> u64 -> Option<Download>
-by_id book id = book.rows.get (&id) |> .cloned
+pub by_id : &Book -> u64 -> Option Download
+by_id book id = (book.rows.get (&id)).cloned ()
 
 -- `book` with `d` in it (added or replaced).
-export with_row : &Book -> Download -> Book
+pub with_row : &Book -> Download -> Book
 with_row book d =
   mut rows = book.rows.clone ()
   rows.insert d.id d
-  Book { rows, next = book.next }
+  Book {
+    rows,
+    next = book.next,
+  }
 
 -- `book` without the row `id`.
-export without : &Book -> u64 -> Book
+pub without : &Book -> u64 -> Book
 without book id =
   mut rows = book.rows.clone ()
   rows.remove (&id)
-  Book { rows, next = book.next }
+  Book {
+    rows,
+    next = book.next,
+  }
 
 -- `book` without the rows `ids`.
-export without_all : &Book -> &[u64] -> Book
+pub without_all : &Book -> &[u64] -> Book
 without_all book ids =
   mut rows = book.rows.clone ()
-  for id in ids
+  mut it = ids.into_iter ()
+  loop
+    Some id = it.next () else break
     rows.remove id
-  Book { rows, next = book.next }
+  Book {
+    rows,
+    next = book.next,
+  }
 
 -- A download the edge started (under `key`) for `uri` (`private`: in a
 -- private window): a new active row.
-export started_in : &Book -> u64 -> String -> bool -> (Book, Download)
+pub started_in : &Book -> u64 -> String -> bool -> (Book, Download)
 started_in book key uri private =
-  d = Download { id = book.next, key = Some key, name = name_from_uri (&uri), uri, path = None, received = 0, total = None, status = Status::Active, private }
+  d = Download {
+    id = book.next,
+    key = Some key,
+    name = name_from_uri $ &uri,
+    uri,
+    path = None,
+    received = 0,
+    total = None,
+    status = Status::Active,
+    private,
+  }
   mut rows = book.rows.clone ()
   rows.insert d.id (d.clone ())
-  (Book { rows, next = book.next + 1 }, d)
+  (Book {
+    rows,
+    next = book.next + 1,
+  }, d)
 
 -- The rows a previous run left, as a Book: the ones it left active are
 -- failed (that run stopped writing them), and returned to be stored so.
-export loaded : Vec<Download> -> (Book, Vec<Download>)
+pub loaded : Vec Download -> (Book, Vec Download)
 loaded found =
-  next = found |> .iter |> .map (\d -> d.id + 1) |> .max |> .unwrap_or 1
-  mut rows = BTreeMap::new ()
+  next      = (found.iter ().map (\d -> d.id + 1)).max ().unwrap_or 1
+  mut rows  = BTreeMap::new ()
   mut stale = Vec::new ()
-  for d in found
-    if d.status == Status::Active
-      gone = Download { status = Status::Failed (.to_string "interrupted: the browser stopped"), key = None, ...d }
+  mut it = found.into_iter ()
+  loop
+    Some d = it.next () else break
+    | d.status == Status::Active =
+      gone = Download {
+        status = Status::Failed $ "interrupted: the browser stopped".to_string (),
+        key = None,
+        ...d
+      }
       stale.push (gone.clone ())
       rows.insert gone.id gone
-    else
-      rows.insert d.id (Download { key = None, ...d })
-  (Book { rows, next }, stale)
+    | _                          = rows.insert d.id (Download {
+      key = None,
+      ...d
+    })
+  (Book {
+    rows,
+    next,
+  }, stale)
 
 -- The names taken in `folder` by downloads still writing there.
-export writing_in : &Book -> &str -> BTreeSet<String>
-writing_in book folder = book.rows.values () |> .filter (\d -> d.status == Status::Active) |> .filter_map (\d -> d.path.clone ()) |> .filter (\p -> in_folder (p.as_str ()) folder) |> .map (\p -> file_name_of (&p)) |> .collect
+pub writing_in : &Book -> &str -> BTreeSet String
+writing_in book folder = ((((book.rows.values ().filter (\d -> d.status == Status::Active)).filter_map (\d -> d.path.clone ())).filter (\p -> in_folder (p.as_str ()) folder)).map (\p -> file_name_of $ &p)).collect ()
 
 -- Whether `path` is directly in `folder`.
 in_folder : &str -> &str -> bool
-in_folder path folder = case path.trim_end_matches '/' |> .rsplit_once '/' of
-  Some parts -> parts.0 == folder.trim_end_matches '/'
-  None -> false
+in_folder path folder =
+  | (path.trim_end_matches '/').rsplit_once '/' is Some parts = parts.0 == folder.trim_end_matches '/'
+  | (path.trim_end_matches '/').rsplit_once '/' is None       = false
 
 -- The toolbar indicator: how many downloads are active, and how far they
 -- are together (None when no active one knows its size).
-export indicator : &Book -> UiCmd
+pub indicator : &Book -> UiCmd
 indicator book =
-  active = book.rows.values () |> .filter (\d -> d.status == Status::Active) |> .collect : Vec<&Download>
-  sized = active |> .iter |> .filter_map (\d -> d.total |> .map (\t -> (d.received, t))) |> .collect : Vec<(u64, u64)>
-  received = sized |> .iter |> .map (\p -> p.0) |> .sum : u64
-  total = sized |> .iter |> .map (\p -> p.1) |> .sum : u64
-  progress = if total == 0
-    None
-  else
-    Some (fraction received total)
-  UiCmd::ShowDownloads { active = active.len (), progress }
+  active   = (book.rows.values ().filter (\d -> d.status == Status::Active)).collect () : Vec (&Download)
+  sized    = (active.iter ().filter_map (\d -> d.total.map (\t -> (d.received, t)))).collect () : Vec (u64, u64)
+  received = (sized.iter ().map (\p -> p.0)).sum () : u64
+  total    = (sized.iter ().map (\p -> p.1)).sum () : u64
+  progress =
+    | total == 0 = None
+    | _          = Some $ fraction received total
+  UiCmd::ShowDownloads {
+    active = active.len (),
+    progress,
+  }
 
 rust """
   /// `part` of `whole`, 0.0..=1.0.
-  pub fn fraction(part: u64, whole: u64) -> f64 {
-      if whole == 0 { 0.0 } else { (part as f64 / whole as f64).clamp(0.0, 1.0) }
-  }
+  pub fn fraction(part: u64, whole: u64) -> f64 {{
+      if whole == 0 {{ 0.0 }} else {{ (part as f64 / whole as f64).clamp(0.0, 1.0) }}
+  }}
 
   /// A size for people: 512 B, 1.5 KB, 3.4 MB, 1.2 GB (powers of 1024).
-  pub fn size_text(bytes: u64) -> String {
+  pub fn size_text(bytes: u64) -> String {{
       const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
-      if bytes < 1024 {
-          return format!("{bytes} B");
-      }
+      if bytes < 1024 {{
+          return format!("{{bytes}} B");
+      }}
       let mut value = bytes as f64 / 1024.0;
       let mut unit = 0;
-      while value >= 1024.0 && unit + 1 < UNITS.len() {
+      while value >= 1024.0 && unit + 1 < UNITS.len() {{
           value /= 1024.0;
           unit += 1;
-      }
-      format!("{value:.1} {}", UNITS[unit])
-  }
+      }}
+      format!("{{value:.1}} {{}}", UNITS[unit])
+  }}
 
   /// A stored row as a Download.
-  pub fn row_of(r: &SqlRow) -> Result<Download, StateError> {
+  pub fn row_of(r: &SqlRow) -> Result<Download, StateError> {{
       let id: i64 = r.get("id")?;
       let received: i64 = r.get("received")?;
       let total: Option<i64> = r.get("total")?;
       let status: String = r.get("status")?;
       let error: Option<String> = r.get("error")?;
-      Ok(Download {
+      Ok(Download {{
           id: u64::try_from(id).unwrap_or(0),
           key: None,
           uri: r.get("uri")?,
@@ -262,28 +313,28 @@ rust """
           total: total.and_then(|t| u64::try_from(t).ok()),
           status: status_of(&status, error),
           private: false,
-      })
-  }
+      }})
+  }}
 
   /// Every stored row.
-  pub fn rows_of(rows: &[SqlRow]) -> Result<Vec<Download>, StateError> {
+  pub fn rows_of(rows: &[SqlRow]) -> Result<Vec<Download>, StateError> {{
       rows.iter().map(row_of).collect()
-  }
+  }}
 
-  fn int(n: u64) -> SqlValue {
+  fn int(n: u64) -> SqlValue {{
       SqlValue::I64(i64::try_from(n).unwrap_or(i64::MAX))
-  }
+  }}
 
-  fn text_or_null(s: Option<String>) -> SqlValue {
+  fn text_or_null(s: Option<String>) -> SqlValue {{
       s.map_or(SqlValue::Null, SqlValue::Text)
-  }
+  }}
 
   /// A Download as SAVE_SQL's parameters.
-  pub fn params_of(d: &Download) -> Vec<SqlValue> {
-      let error = match &d.status {
+  pub fn params_of(d: &Download) -> Vec<SqlValue> {{
+      let error = match &d.status {{
           Status::Failed(why) => Some(why.clone()),
           _ => None,
-      };
+      }};
       vec![
           int(d.id),
           SqlValue::Text(d.uri.clone()),
@@ -294,463 +345,437 @@ rust """
           SqlValue::Text(status_word(&d.status).to_string()),
           text_or_null(error),
       ]
-  }
+  }}
 """
 
 -- The stored word for a status.
-export status_word : &Status -> &'static str
-status_word status = case status of
-  Status::Active -> "active"
-  Status::Done -> "done"
-  Status::Failed _ -> "failed"
-  Status::Cancelled -> "cancelled"
+pub status_word : &Status -> &'static str
+status_word status =
+  | status is Status::Active    = "active"
+  | status is Status::Done      = "done"
+  | status is Status::Failed _  = "failed"
+  | status is Status::Cancelled = "cancelled"
 
 -- A stored status (an unknown word is a failure, kept visible).
-export status_of : &str -> Option<String> -> Status
+pub status_of : &str -> Option String -> Status
 status_of word error =
-  if word == "active"
-    Status::Active
-  else if word == "done"
-    Status::Done
-  else if word == "cancelled"
-    Status::Cancelled
-  else
-    Status::Failed (error |> .unwrap_or_else (\-> "unknown status #{word}"))
+  | word == "active"    = Status::Active
+  | word == "done"      = Status::Done
+  | word == "cancelled" = Status::Cancelled
+  | _                   = Status::Failed $ error.unwrap_or_else (\-> "unknown status {word}")
 
 -- The pure core: the page.
 
 -- What the page says about a row.
-export status_line : &Download -> String
-status_line d = case &d.status of
-  Status::Active -> active_line d
-  Status::Done -> "Done, #{size_text (d.received)}"
-  Status::Failed why -> "Failed: #{why}"
-  Status::Cancelled -> .to_string "Cancelled"
+pub status_line : &Download -> String
+status_line d =
+  | &d.status is Status::Active     = active_line d
+  | &d.status is Status::Done       = "Done, {size_text (d.received)}"
+  | &d.status is Status::Failed why = "Failed: {why}"
+  | &d.status is Status::Cancelled  = "Cancelled".to_string ()
 
 active_line : &Download -> String
-active_line d = case d.total of
-  Some t -> "Downloading, #{size_text (d.received)} of #{size_text (t)}"
-  None -> "Downloading, #{size_text (d.received)}"
+active_line d =
+  | d.total is Some t = "Downloading, {size_text (d.received)} of {size_text (t)}"
+  | d.total is None   = "Downloading, {size_text (d.received)}"
 
 -- One action link of a row.
 action : &str -> &str -> u64 -> Html
-action label verb id = link (text label) (crate::pages::action_href PAGE verb (.to_vec ([("id", id.to_string ())])))
+action label verb id = link (text label) (crate::pages::action_href PAGE verb ([("id", id.to_string ())].to_vec ()))
 
 -- What can be done with a row.
-export actions_of : &Download -> Vec<Html>
-actions_of d = case &d.status of
-  Status::Active -> .to_vec ([action "Cancel" "cancel" d.id])
-  Status::Done -> .to_vec ([action "Open" "open" d.id, action "Show in folder" "show" d.id, action "Remove from list" "remove" d.id])
-  Status::Failed _ -> .to_vec ([action "Retry" "retry" d.id, action "Remove from list" "remove" d.id])
-  Status::Cancelled -> .to_vec ([action "Retry" "retry" d.id, action "Remove from list" "remove" d.id])
+pub actions_of : &Download -> Vec Html
+actions_of d =
+  | &d.status is Status::Active    = [action "Cancel" "cancel" d.id].to_vec ()
+  | &d.status is Status::Done      = [action "Open" "open" d.id, action "Show in folder" "show" d.id, action "Remove from list" "remove" d.id].to_vec ()
+  | &d.status is Status::Failed _  = [action "Retry" "retry" d.id, action "Remove from list" "remove" d.id].to_vec ()
+  | &d.status is Status::Cancelled = [action "Retry" "retry" d.id, action "Remove from list" "remove" d.id].to_vec ()
 
 progress_bar : &Download -> Html
-progress_bar d = case (&d.status, d.total) of
-  (Status::Active, Some t) -> el "progress" (.to_vec ([("max", t.to_string ()), ("value", d.received.to_string ())])) (Vec::new ())
-  _ -> crate::pages::empty ()
+progress_bar d =
+  | (&d.status, d.total) is (Status::Active, Some t) = el "progress" ([("max", t.to_string ()), ("value", d.received.to_string ())].to_vec ()) (Vec::new ())
+  | _                                                = crate::pages::empty ()
 
 where_line : &Download -> Html
-where_line d = case &d.path of
-  Some p -> el "div" (.to_vec ([("class", .to_string "meta")])) (.to_vec ([text "Saved to ", text p]))
-  None -> crate::pages::empty ()
+where_line d =
+  | &d.path is Some p = el "div" ([("class", "meta".to_string ())].to_vec ()) ([text "Saved to ", text p].to_vec ())
+  | &d.path is None   = crate::pages::empty ()
 
 row_html : &Download -> Html
-row_html d = el "li" (Vec::new ()) (.to_vec ([el "div" (.to_vec ([("class", .to_string "name")])) (.to_vec ([text (&d.name)])), el "div" (.to_vec ([("class", .to_string "meta")])) (.to_vec ([text (&(status_line d))])), progress_bar d, where_line d, el "div" (.to_vec ([("class", .to_string "source")])) (.to_vec ([text (&d.uri)])), el "div" (.to_vec ([("class", .to_string "actions")])) (actions_of d)]))
+row_html d = el "li" (Vec::new ()) ([el "div" ([("class", "name".to_string ())].to_vec ()) ([text (&d.name)].to_vec ()), el "div" ([("class", "meta".to_string ())].to_vec ()) ([text (&(status_line d))].to_vec ()), progress_bar d, where_line d, el "div" ([("class", "source".to_string ())].to_vec ()) ([text (&d.uri)].to_vec ()), el "div" ([("class", "actions".to_string ())].to_vec ()) (actions_of d)].to_vec ())
 
 -- The page's title: "Downloads", with how many rows it lists.
-export title_of : &Book -> String
+pub title_of : &Book -> String
 title_of book =
-  if book.rows.is_empty ()
-    .to_string "Downloads"
-  else
-    "Downloads (#{book.rows.len ()})"
+  | book.rows.is_empty () = "Downloads".to_string ()
+  | _                     = "Downloads ({book.rows.len ()})"
 
 -- vwb:downloads.
-export page : &Book -> String
+pub page : &Book -> String
 page book =
-  heading = el "h1" (Vec::new ()) (.to_vec ([text "Downloads"]))
-  rows = book.rows.values () |> .rev |> .map row_html |> .collect : Vec<Html>
-  body = if rows.is_empty ()
-    join (.to_vec ([heading, el "p" (.to_vec ([("class", .to_string "empty")])) (.to_vec ([text "No downloads yet."]))]))
-  else
-    join (.to_vec ([heading, el "ul" (.to_vec ([("class", .to_string "rows")])) rows]))
-  live = book.rows.values () |> .any (\d -> d.status == Status::Active)
-  refresh = if live
-    Some 1
-  else
-    None
+  heading = el "h1" (Vec::new ()) ([text "Downloads"].to_vec ())
+  rows    = (book.rows.values ().rev ().map row_html).collect () : Vec Html
+  body =
+    | rows.is_empty () = join $ [heading, el "p" ([("class", "empty".to_string ())].to_vec ()) ([text "No downloads yet."].to_vec ())].to_vec ()
+    | _                = join $ [heading, el "ul" ([("class", "rows".to_string ())].to_vec ()) rows].to_vec ()
+  live = book.rows.values ().any (\d -> d.status == Status::Active)
+  refresh =
+    | live = Some 1
+    | _    = None
   crate::pages::document (&(title_of book)) body refresh
 
 -- The Effect face.
 
-lifted : given <A: Send + 'static> Result<A, StateError> -> Effect<A, StateError, HNil>
-lifted r = case r of
-  Ok a -> succeed a
-  Err e -> fail e
+lifted : given <A: Send + 'static> Result A StateError -> Effect A StateError HNil
+lifted r =
+  | r is Ok a  = succeed a
+  | r is Err e = fail e
 
 -- The Book, now.
-export book_now : given <E: Send + 'static> Effect<Book, E, DownloadsEnv>
-book_now =
-  effect!
-    let d = ~Downloads;
-    ~d.cell.get::<E, HNil>()
+pub book_now : given <E: Send + 'static> Effect Book E DownloadsEnv
+book_now = effect!
+  let d = ~Downloads;
+  ~d.cell.get::<E, HNil>()
 
 -- Keep `book` and show the indicator for it.
-keep : given <E: From<UiError> + Send + 'static> Book -> Effect<(), E, DownloadsEnv>
-keep book =
-  effect!
-    let d = ~Downloads;
-    ~d.cell.set::<E, HNil>(book.clone());
-    let ui = ~Ui;
-    ~ui.0.send(indicator(&book))
+keep : given <E: From<UiError> + Send + 'static> Book -> Effect () E DownloadsEnv
+keep book = effect!
+  let d = ~Downloads;
+  ~d.cell.set::<E, HNil>(book.clone());
+  let ui = ~Ui;
+  ~ui.0.send(indicator(&book))
 
-cmd : given <E: From<UiError> + Send + 'static> UiCmd -> Effect<(), E, DownloadsEnv>
-cmd c =
-  effect!
-    let ui = ~Ui;
-    ~ui.0.send(c)
+cmd : given <E: From<UiError> + Send + 'static> UiCmd -> Effect () E DownloadsEnv
+cmd c = effect!
+  let ui = ~Ui;
+  ~ui.0.send(c)
 
 -- One row into the store (none for a private download).
-save : given <E: From<StateError> + Send + 'static> Download -> Effect<(), E, DownloadsEnv>
+save : given <E: From<StateError> + Send + 'static> Download -> Effect () E DownloadsEnv
 save d =
-  if d.private
-    succeed (())
-  else
-    stored_row d
+  | d.private = succeed (())
+  | _         = stored_row d
 
-stored_row : given <E: From<StateError> + Send + 'static> Download -> Effect<(), E, DownloadsEnv>
-stored_row d =
-  effect!
-    let st = ~State;
-    ~crate::state::client_of(&st).execute(SAVE_SQL, &params_of(&d)).map_err(StateError::from);
-    ()
+stored_row : given <E: From<StateError> + Send + 'static> Download -> Effect () E DownloadsEnv
+stored_row d = effect!
+  let st = ~State;
+  ~crate::state::client_of(&st).execute(SAVE_SQL, &params_of(&d)).map_err(StateError::from);
+  ()
 
 -- One row out of the store.
-forget : given <E: From<StateError> + Send + 'static> u64 -> Effect<(), E, DownloadsEnv>
-forget id =
-  effect!
-    let st = ~State;
-    ~crate::state::client_of(&st).execute(DELETE_SQL, &[SqlValue::I64(i64::try_from(id).unwrap_or(i64::MAX))]).map_err(StateError::from);
-    ()
+forget : given <E: From<StateError> + Send + 'static> u64 -> Effect () E DownloadsEnv
+forget id = effect!
+  let st = ~State;
+  ~crate::state::client_of(&st).execute(DELETE_SQL, &[SqlValue::I64(i64::try_from(id).unwrap_or(i64::MAX))]).map_err(StateError::from);
+  ()
 
 -- Startup: the rows a previous run left (no command is sent).
-export load : given <E: From<StateError> + Send + 'static> Effect<(), E, DownloadsEnv>
-load =
-  effect!
-    let st = ~State;
-    let rows = ~crate::state::client_of(&st).query(LOAD_SQL, &[]).map_err(StateError::from);
-    let found = ~suspend(move || lifted(rows_of(&rows)));
-    let (book, stale) = loaded(found);
-    let d = ~Downloads;
-    ~d.cell.set::<E, HNil>(book);
-    ~Stream::from_iterable(stale).run_for_each_effect(save::<E>)
+pub load : given <E: From<StateError> + Send + 'static> Effect () E DownloadsEnv
+load = effect!
+  let st = ~State;
+  let rows = ~crate::state::client_of(&st).query(LOAD_SQL, &[]).map_err(StateError::from);
+  let found = ~suspend(move || lifted(rows_of(&rows)));
+  let (book, stale) = loaded(found);
+  let d = ~Downloads;
+  ~d.cell.set::<E, HNil>(book);
+  ~Stream::from_iterable(stale).run_for_each_effect(save::<E>)
 
 -- A download started (DownloadStarted).
-export started : given <E: From<UiError> + From<StateError> + Send + 'static> u64 -> String -> bool -> Effect<(), E, DownloadsEnv>
-started key uri private =
-  effect!
-    let book = ~book_now::<E>();
-    let (next, d) = started_in(&book, key, uri, private);
-    ~keep::<E>(next);
-    ~crate::log::info::<E>(format!("download {} started: {}", d.id, crate::log::redact_url(&d.uri)));
-    ~save::<E>(d)
+pub started : given <E: From<UiError> + From<StateError> + Send + 'static> u64 -> String -> bool -> Effect () E DownloadsEnv
+started key uri private = effect!
+  let book = ~book_now::<E>();
+  let (next, d) = started_in(&book, key, uri, private);
+  ~keep::<E>(next);
+  ~crate::log::info::<E>(format!("download {} started: {}", d.id, crate::log::redact_url(&d.uri)));
+  ~save::<E>(d)
 
 -- The edge needs a destination (DownloadDestination): a dialog, or a
 -- unique name in the download directory.
-export destination : given <E: From<UiError> + From<StateError> + Send + 'static> u64 -> String -> Settings -> Effect<(), E, DownloadsEnv>
-destination key suggested settings =
-  effect!
-    let book = ~book_now::<E>();
-    let folder = settings.download_dir.clone().unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned());
-    ~destined::<E>(by_key(&book, key), suggested, folder, settings.download_ask)
+pub destination : given <E: From<UiError> + From<StateError> + Send + 'static> u64 -> String -> Settings -> Effect () E DownloadsEnv
+destination key suggested settings = effect!
+  let book = ~book_now::<E>();
+  let folder = settings.download_dir.clone().unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned());
+  ~destined::<E>(by_key(&book, key), suggested, folder, settings.download_ask)
 
-destined : given <E: From<UiError> + From<StateError> + Send + 'static> Option<Download> -> String -> String -> bool -> Effect<(), E, DownloadsEnv>
-destined row suggested folder ask = case row of
-  None -> succeed (())
-  Some d -> destined_for (d.clone ()) (named (&d) (&suggested)) folder ask
+destined : given <E: From<UiError> + From<StateError> + Send + 'static> Option Download -> String -> String -> bool -> Effect () E DownloadsEnv
+destined row suggested folder ask =
+  | row is None   = succeed (())
+  | row is Some d = destined_for (d.clone ()) (named (&d) $ &suggested) folder ask
 
 -- The name a download is saved under: the suggestion, else its address's.
 named : &Download -> &str -> String
 named d suggested =
-  if suggested.trim ().is_empty ()
-    d.name.clone ()
-  else
-    safe_name suggested
+  | suggested.trim ().is_empty () = d.name.clone ()
+  | _                             = safe_name suggested
 
-destined_for : given <E: From<UiError> + From<StateError> + Send + 'static> Download -> String -> String -> bool -> Effect<(), E, DownloadsEnv>
+destined_for : given <E: From<UiError> + From<StateError> + Send + 'static> Download -> String -> String -> bool -> Effect () E DownloadsEnv
 destined_for d name folder ask =
-  if ask
-    cmd (UiCmd::AskDownloadDestination { key = d.key |> .unwrap_or 0, folder, name })
-  else
-    saved_in d name folder
+  | ask = cmd (UiCmd::AskDownloadDestination {
+    key = d.key.unwrap_or 0,
+    folder,
+    name,
+  })
+  | _   = saved_in d name folder
 
-saved_in : given <E: From<UiError> + From<StateError> + Send + 'static> Download -> String -> String -> Effect<(), E, DownloadsEnv>
-saved_in d name folder =
-  effect!
-    let book = ~book_now::<E>();
-    let on_disk = ~taken_in::<E>(folder.clone());
-    let mut taken = writing_in(&book, &folder);
-    taken.extend(on_disk);
-    let path = joined(&folder, &unique_name(&name, &taken));
-    ~cmd::<E>(UiCmd::SetDownloadDestination { key: d.key.unwrap_or(0), path: path.clone() });
-    let row = Download { name: file_name_of(&path), path: Some(path), ..d };
-    ~keep::<E>(with_row(&book, row.clone()));
-    ~save::<E>(row)
+saved_in : given <E: From<UiError> + From<StateError> + Send + 'static> Download -> String -> String -> Effect () E DownloadsEnv
+saved_in d name folder = effect!
+  let book = ~book_now::<E>();
+  let on_disk = ~taken_in::<E>(folder.clone());
+  let mut taken = writing_in(&book, &folder);
+  taken.extend(on_disk);
+  let path = joined(&folder, &unique_name(&name, &taken));
+  ~cmd::<E>(UiCmd::SetDownloadDestination { key: d.key.unwrap_or(0), path: path.clone() });
+  let row = Download { name: file_name_of(&path), path: Some(path), ..d };
+  ~keep::<E>(with_row(&book, row.clone()));
+  ~save::<E>(row)
 
 -- The names in `folder`, which is created when missing (none when it
 -- cannot be read: the download then fails in WebKit, and says why).
-taken_in : given <E: Send + 'static> String -> Effect<BTreeSet<String>, E, HNil>
-taken_in folder = suspend (move \-> succeed (names_in (&folder)))
+taken_in : given <E: Send + 'static> String -> Effect (BTreeSet String) E HNil
+taken_in folder = suspend $ move \-> succeed $ names_in $ &folder
 
 rust """
   /// The names in `folder`, created when missing (none when it cannot be
   /// read).
-  fn names_in(folder: &str) -> BTreeSet<String> {
+  fn names_in(folder: &str) -> BTreeSet<String> {{
       let _ = std::fs::create_dir_all(folder);
-      match std::fs::read_dir(folder) {
+      match std::fs::read_dir(folder) {{
           Ok(entries) => entries
               .flatten()
               .map(|e| e.file_name().to_string_lossy().into_owned())
               .collect(),
           Err(_) => BTreeSet::new(),
-      }
-  }
+      }}
+  }}
 """
 
 -- `row` (a row of this session, changed) kept, and when `store`, stored.
-changed_row : given <E: From<UiError> + From<StateError> + Send + 'static> Book -> Option<Download> -> bool -> Effect<Option<Download>, E, DownloadsEnv>
-changed_row book row store = case row of
-  None -> succeed None
-  Some d -> kept_row book d store
+changed_row : given <E: From<UiError> + From<StateError> + Send + 'static> Book -> Option Download -> bool -> Effect (Option Download) E DownloadsEnv
+changed_row book row store =
+  | row is None   = succeed None
+  | row is Some d = kept_row book d store
 
-kept_row : given <E: From<UiError> + From<StateError> + Send + 'static> Book -> Download -> bool -> Effect<Option<Download>, E, DownloadsEnv>
-kept_row book d store =
-  effect!
-    ~keep::<E>(with_row(&book, d.clone()));
-    ~stored_if::<E>(store, d.clone());
-    Some(d)
+kept_row : given <E: From<UiError> + From<StateError> + Send + 'static> Book -> Download -> bool -> Effect (Option Download) E DownloadsEnv
+kept_row book d store = effect!
+  ~keep::<E>(with_row(&book, d.clone()));
+  ~stored_if::<E>(store, d.clone());
+  Some(d)
 
-stored_if : given <E: From<StateError> + Send + 'static> bool -> Download -> Effect<(), E, DownloadsEnv>
+stored_if : given <E: From<StateError> + Send + 'static> bool -> Download -> Effect () E DownloadsEnv
 stored_if store d =
-  if store
-    save d
-  else
-    succeed (())
+  | store = save d
+  | _     = succeed (())
 
 -- The file exists (DownloadCreated): its final path.
-export created : given <E: From<UiError> + From<StateError> + Send + 'static> u64 -> String -> Effect<(), E, DownloadsEnv>
-created key path =
-  effect!
-    let book = ~book_now::<E>();
-    let row = by_key(&book, key).map(|d| Download { name: file_name_of(&path), path: Some(path.clone()), ..d });
-    ~changed_row::<E>(book, row, true);
-    ()
+pub created : given <E: From<UiError> + From<StateError> + Send + 'static> u64 -> String -> Effect () E DownloadsEnv
+created key path = effect!
+  let book = ~book_now::<E>();
+  let row = by_key(&book, key).map(|d| Download { name: file_name_of(&path), path: Some(path.clone()), ..d });
+  ~changed_row::<E>(book, row, true);
+  ()
 
 -- Bytes arrived (DownloadProgress; `total` 0 while unknown). Not stored.
-export progress : given <E: From<UiError> + From<StateError> + Send + 'static> u64 -> u64 -> u64 -> Effect<(), E, DownloadsEnv>
-progress key received total =
-  effect!
-    let book = ~book_now::<E>();
-    let row = by_key(&book, key).map(|d| Download { received, total: known_total(total, d.total), ..d });
-    ~changed_row::<E>(book, row, false);
-    ()
+pub progress : given <E: From<UiError> + From<StateError> + Send + 'static> u64 -> u64 -> u64 -> Effect () E DownloadsEnv
+progress key received total = effect!
+  let book = ~book_now::<E>();
+  let row = by_key(&book, key).map(|d| Download { received, total: known_total(total, d.total), ..d });
+  ~changed_row::<E>(book, row, false);
+  ()
 
-known_total : u64 -> Option<u64> -> Option<u64>
+known_total : u64 -> Option u64 -> Option u64
 known_total total was =
-  if total > 0
-    Some total
-  else
-    was
+  | total > 0 = Some total
+  | _         = was
 
 -- The download completed (DownloadFinished); opened when it was asked
 -- for by Open externally.
-export finished : given <E: From<UiError> + From<StateError> + Send + 'static> u64 -> u64 -> Effect<(), E, DownloadsEnv>
-finished key received =
-  effect!
-    let book = ~book_now::<E>();
-    let row = by_key(&book, key).map(|d| Download { received, total: Some(received), status: Status::Done, ..d });
-    let kept = ~changed_row::<E>(book, row, true);
-    ~noted::<E>(kept.clone().map(|d| format!("download {} finished: {} bytes", d.id, d.received)));
-    let wanted = ~opening_now::<E>();
-    ~opened::<E>(wanted, kept)
+pub finished : given <E: From<UiError> + From<StateError> + Send + 'static> u64 -> u64 -> Effect () E DownloadsEnv
+finished key received = effect!
+  let book = ~book_now::<E>();
+  let row = by_key(&book, key).map(|d| Download { received, total: Some(received), status: Status::Done, ..d });
+  let kept = ~changed_row::<E>(book, row, true);
+  ~noted::<E>(kept.clone().map(|d| format!("download {} finished: {} bytes", d.id, d.received)));
+  let wanted = ~opening_now::<E>();
+  ~opened::<E>(wanted, kept)
 
 -- Whether the tab's address can be downloaded (Ctrl+S, Open externally):
 -- an http(s) page outside a private tab (StartDownload runs in the shared
 -- session, which would keep the address); else why not.
-export savable : &str -> bool -> Result<(), String>
+pub savable : &str -> bool -> Result () String
 savable uri private =
-  scheme = crate::pages::scheme_of uri |> .unwrap_or_default
-  if private
-    Err (.to_string "not downloaded: a private tab's page stays out of the shared session")
-  else if scheme == "http" || scheme == "https"
-    Ok (())
-  else
-    Err ("nothing to download at #{crate::log::redact_url uri}")
+  scheme = (crate::pages::scheme_of uri).unwrap_or_default ()
+  | private                               = Err $ "not downloaded: a private tab's page stays out of the shared session".to_string ()
+  | scheme == "http" || scheme == "https" = Ok (())
+  | _                                     = Err "nothing to download at {crate::log::redact_url uri}"
 
 -- The finished row's path to open, and the addresses still waiting, when
 -- its address was waiting to be opened.
-export to_open : &BTreeSet<String> -> &Download -> Option<(String, BTreeSet<String>)>
+pub to_open : &BTreeSet String -> &Download -> Option (String, BTreeSet String)
 to_open wanted d =
-  if wanted.contains (&d.uri)
+  | wanted.contains (&d.uri) =
     mut rest = wanted.clone ()
     rest.remove (&d.uri)
-    d.path.clone () |> .map (\p -> (p, rest))
-  else
-    None
+    d.path.clone ().map (\p -> (p, rest))
+  | _                        = None
 
 -- Download `uri` (Ctrl+S), and when `open`, open it once it finished.
-export fetch : given <E: From<UiError> + Send + 'static> String -> bool -> Effect<(), E, DownloadsEnv>
-fetch uri open =
-  effect!
-    let d = ~Downloads;
-    let mut wanted = ~d.opening.get::<E, HNil>();
-    if open { wanted.insert(uri.clone()); }
-    ~d.opening.set::<E, HNil>(wanted);
-    ~crate::log::info::<E>(format!("{} {}", if open { "opening externally:" } else { "downloading the page:" }, crate::log::redact_url(&uri)));
-    ~cmd::<E>(UiCmd::StartDownload(uri))
+pub fetch : given <E: From<UiError> + Send + 'static> String -> bool -> Effect () E DownloadsEnv
+fetch uri open = effect!
+  let d = ~Downloads;
+  let mut wanted = ~d.opening.get::<E, HNil>();
+  if open { wanted.insert(uri.clone()); }
+  ~d.opening.set::<E, HNil>(wanted);
+  ~crate::log::info::<E>(format!("{} {}", match open { true => "opening externally:", false => "downloading the page:" }, crate::log::redact_url(&uri)));
+  ~cmd::<E>(UiCmd::StartDownload(uri))
 
-opening_now : given <E: Send + 'static> Effect<BTreeSet<String>, E, DownloadsEnv>
-opening_now =
-  effect!
-    let d = ~Downloads;
-    ~d.opening.get::<E, HNil>()
+opening_now : given <E: Send + 'static> Effect (BTreeSet String) E DownloadsEnv
+opening_now = effect!
+  let d = ~Downloads;
+  ~d.opening.get::<E, HNil>()
 
-opened : given <E: From<UiError> + Send + 'static> BTreeSet<String> -> Option<Download> -> Effect<(), E, DownloadsEnv>
-opened wanted row = case row |> .and_then (\d -> to_open (&wanted) (&d)) of
-  None -> succeed (())
-  Some found -> opened_now found.0 found.1
+opened : given <E: From<UiError> + Send + 'static> BTreeSet String -> Option Download -> Effect () E DownloadsEnv
+opened wanted row =
+  | row.and_then (\d -> to_open (&wanted) $ &d) is None       = succeed (())
+  | row.and_then (\d -> to_open (&wanted) $ &d) is Some found = opened_now found.0 found.1
 
-opened_now : given <E: From<UiError> + Send + 'static> String -> BTreeSet<String> -> Effect<(), E, DownloadsEnv>
-opened_now path rest =
-  effect!
-    let d = ~Downloads;
-    ~d.opening.set::<E, HNil>(rest);
-    ~cmd::<E>(UiCmd::OpenFile(path))
+opened_now : given <E: From<UiError> + Send + 'static> String -> BTreeSet String -> Effect () E DownloadsEnv
+opened_now path rest = effect!
+  let d = ~Downloads;
+  ~d.opening.set::<E, HNil>(rest);
+  ~cmd::<E>(UiCmd::OpenFile(path))
 
 -- The download failed, or was cancelled (DownloadFailed).
-export failed : given <E: From<UiError> + From<StateError> + Send + 'static> u64 -> String -> bool -> Effect<(), E, DownloadsEnv>
-failed key why cancelled =
-  effect!
-    let book = ~book_now::<E>();
-    let status = if cancelled { Status::Cancelled } else { Status::Failed(why) };
-    let row = by_key(&book, key).map(|d| Download { status, ..d });
-    let kept = ~changed_row::<E>(book, row, true);
-    ~noted::<E>(kept.map(|d| format!("download {} {}", d.id, status_line(&d).to_lowercase())))
+pub failed : given <E: From<UiError> + From<StateError> + Send + 'static> u64 -> String -> bool -> Effect () E DownloadsEnv
+failed key why cancelled = effect!
+  let book = ~book_now::<E>();
+  let status = if cancelled { Status::Cancelled } else { Status::Failed(why) };
+  let row = by_key(&book, key).map(|d| Download { status, ..d });
+  let kept = ~changed_row::<E>(book, row, true);
+  ~noted::<E>(kept.map(|d| format!("download {} {}", d.id, status_line(&d).to_lowercase())))
 
-noted : given <E: Send + 'static> Option<String> -> Effect<(), E, DownloadsEnv>
-noted note = case note of
-  Some m -> logged m
-  None -> succeed (())
+noted : given <E: Send + 'static> Option String -> Effect () E DownloadsEnv
+noted note =
+  | note is Some m = logged m
+  | note is None   = succeed (())
 
-logged : given <E: Send + 'static> String -> Effect<(), E, DownloadsEnv>
-logged message =
-  effect!
-    ~crate::log::info::<E>(message)
+logged : given <E: Send + 'static> String -> Effect () E DownloadsEnv
+logged message = effect!
+  ~crate::log::info::<E>(message)
 
-warned : given <E: Send + 'static> String -> Effect<(), E, DownloadsEnv>
-warned message =
-  effect!
-    ~crate::log::warn::<E>(message)
+warned : given <E: Send + 'static> String -> Effect () E DownloadsEnv
+warned message = effect!
+  ~crate::log::warn::<E>(message)
 
 -- Actions from the page.
 
 -- vwb-action:downloads/<verb>?id=N.
-export act : given <E: From<UiError> + From<StateError> + Send + 'static> Action -> Effect<(), E, DownloadsEnv>
-act action =
-  effect!
-    let book = ~book_now::<E>();
-    let row = crate::pages::arg_u64(&action, "id").and_then(|id| by_id(&book, id));
-    ~acted::<E>(book, action.verb.clone(), row)
+pub act : given <E: From<UiError> + From<StateError> + Send + 'static> Action -> Effect () E DownloadsEnv
+act action = effect!
+  let book = ~book_now::<E>();
+  let row = crate::pages::arg_u64(&action, "id").and_then(|id| by_id(&book, id));
+  ~acted::<E>(book, action.verb.clone(), row)
 
-acted : given <E: From<UiError> + From<StateError> + Send + 'static> Book -> String -> Option<Download> -> Effect<(), E, DownloadsEnv>
-acted book verb row = case row of
-  None -> warned ("downloads: no such download for #{verb}")
-  Some d -> acted_on book (&verb) d
+acted : given <E: From<UiError> + From<StateError> + Send + 'static> Book -> String -> Option Download -> Effect () E DownloadsEnv
+acted book verb row =
+  | row is None   = warned "downloads: no such download for {verb}"
+  | row is Some d = acted_on book (&verb) d
 
-acted_on : given <E: From<UiError> + From<StateError> + Send + 'static> Book -> &str -> Download -> Effect<(), E, DownloadsEnv>
-acted_on book verb d = case (verb, &d.status, d.key, d.path.clone ()) of
-  ("cancel", Status::Active, Some key, _) -> cmd (UiCmd::CancelDownload key)
-  ("retry", Status::Failed _, _, _) -> retried book d
-  ("retry", Status::Cancelled, _, _) -> retried book d
-  ("open", Status::Done, _, Some path) -> cmd (UiCmd::OpenFile path)
-  ("show", Status::Done, _, Some path) -> cmd (UiCmd::ShowInFolder path)
-  ("remove", Status::Done, _, _) -> removed book d.id
-  ("remove", Status::Failed _, _, _) -> removed book d.id
-  ("remove", Status::Cancelled, _, _) -> removed book d.id
-  _ -> warned ("downloads: cannot #{verb} download #{d.id} (#{status_word (&d.status)})")
+acted_on : given <E: From<UiError> + From<StateError> + Send + 'static> Book -> &str -> Download -> Effect () E DownloadsEnv
+acted_on book verb d =
+  | (verb, &d.status, d.key, d.path.clone ()) is ("cancel", Status::Active, Some key, _) = cmd $ UiCmd::CancelDownload key
+  | (verb, &d.status, d.key, d.path.clone ()) is ("retry", Status::Failed _, _, _)       = retried book d
+  | (verb, &d.status, d.key, d.path.clone ()) is ("retry", Status::Cancelled, _, _)      = retried book d
+  | (verb, &d.status, d.key, d.path.clone ()) is ("open", Status::Done, _, Some path)    = cmd $ UiCmd::OpenFile path
+  | (verb, &d.status, d.key, d.path.clone ()) is ("show", Status::Done, _, Some path)    = cmd $ UiCmd::ShowInFolder path
+  | (verb, &d.status, d.key, d.path.clone ()) is ("remove", Status::Done, _, _)          = removed book d.id
+  | (verb, &d.status, d.key, d.path.clone ()) is ("remove", Status::Failed _, _, _)      = removed book d.id
+  | (verb, &d.status, d.key, d.path.clone ()) is ("remove", Status::Cancelled, _, _)     = removed book d.id
+  | _                                                                                    = warned "downloads: cannot {verb} download {d.id} ({status_word (&d.status)})"
 
 -- Retry: the old row goes, the address downloads again (a new row).
-retried : given <E: From<UiError> + From<StateError> + Send + 'static> Book -> Download -> Effect<(), E, DownloadsEnv>
-retried book d =
-  effect!
-    ~removed::<E>(book, d.id);
-    ~cmd::<E>(UiCmd::StartDownload(d.uri.clone()))
+retried : given <E: From<UiError> + From<StateError> + Send + 'static> Book -> Download -> Effect () E DownloadsEnv
+retried book d = effect!
+  ~removed::<E>(book, d.id);
+  ~cmd::<E>(UiCmd::StartDownload(d.uri.clone()))
 
-removed : given <E: From<UiError> + From<StateError> + Send + 'static> Book -> u64 -> Effect<(), E, DownloadsEnv>
-removed book id =
-  effect!
-    ~keep::<E>(without(&book, id));
-    ~forget::<E>(id)
+removed : given <E: From<UiError> + From<StateError> + Send + 'static> Book -> u64 -> Effect () E DownloadsEnv
+removed book id = effect!
+  ~keep::<E>(without(&book, id));
+  ~forget::<E>(id)
 
 -- Clear browsing data (#636): the rows `ids`, already out of the store, out
 -- of the Book too; the indicator follows.
-export dropped : given <E: From<UiError> + Send + 'static> Vec<u64> -> Effect<(), E, DownloadsEnv>
-dropped ids =
-  effect!
-    let book = ~book_now::<E>();
-    ~keep::<E>(without_all(&book, &ids))
+pub dropped : given <E: From<UiError> + Send + 'static> Vec u64 -> Effect () E DownloadsEnv
+dropped ids = effect!
+  let book = ~book_now::<E>();
+  ~keep::<E>(without_all(&book, &ids))
 
 -- The page, now.
-export page_now : given <E: Send + 'static> Effect<String, E, DownloadsEnv>
-page_now = (book_now ()).map (\b -> page (&b))
+pub page_now : given <E: Send + 'static> Effect String E DownloadsEnv
+page_now = (book_now ()).map (\b -> page $ &b)
 
 -- Tests (pure core; the service is tested through the app, app.vlt).
 
-#[cfg(test)]
+@cfg test
 s : &str -> String
-s x = .to_string x
+s x = x.to_string ()
 
-#[cfg(test)]
-set_of : Vec<&str> -> BTreeSet<String>
-set_of xs = xs |> .into_iter |> .map (\x -> x.to_string ()) |> .collect
+@cfg test
+set_of : Vec (&str) -> BTreeSet String
+set_of xs = (xs.into_iter ().map (\x -> x.to_string ())).collect ()
 
-#[cfg(test)]
+@cfg test
 row : u64 -> Status -> Download
-row id status = Download { id, key = Some (id + 100), uri = "https://site.test/f#{id}.bin", name = "f#{id}.bin", path = None, received = 0, total = None, status, private = false }
+row id status = Download {
+  id,
+  key = Some $ id + 100,
+  uri = "https://site.test/f{id}.bin",
+  name = "f{id}.bin",
+  path = None,
+  received = 0,
+  total = None,
+  status,
+  private = false,
+}
 
 test "only a web page outside a private tab can be downloaded as the page"
   assert_eq! \-> savable "https://site.test/doc.pdf" false \-> Ok (())
   assert_eq! \-> savable "HTTP://site.test/a" false \-> Ok (())
-  assert! \-> savable "https://site.test/doc.pdf" true |> .is_err
-  assert! \-> savable "vwb:downloads" false |> .is_err
-  assert! \-> savable "about:blank" false |> .is_err
-  assert! \-> savable "file:///etc/passwd" false |> .is_err
+  assert! \-> (savable "https://site.test/doc.pdf" true).is_err ()
+  assert! \-> (savable "vwb:downloads" false).is_err ()
+  assert! \-> (savable "about:blank" false).is_err ()
+  assert! \-> (savable "file:///etc/passwd" false).is_err ()
 
 test "a finished download opens only when its address waits to be opened, and stops waiting"
-  wanted = set_of (.to_vec (["https://site.test/f1.bin", "https://x.test/y"]))
-  done = Download { path = Some (s "/dl/f1.bin"), ...row 1 Status::Done }
-  assert_eq! \-> to_open (&wanted) (&done) \-> Some ((s "/dl/f1.bin", set_of (.to_vec (["https://x.test/y"]))))
-  assert_eq! \-> to_open (&wanted) (&(row 2 Status::Done)) \-> None
-  assert_eq! \-> to_open (&wanted) (&(row 1 Status::Done)) \-> None
+  wanted = set_of $ ["https://site.test/f1.bin", "https://x.test/y"].to_vec ()
+  done = Download {
+    path = Some $ s "/dl/f1.bin",
+    ...row 1 Status::Done
+  }
+  assert_eq! \-> to_open (&wanted) $ &done \-> Some (s "/dl/f1.bin", set_of $ ["https://x.test/y"].to_vec ())
+  assert_eq! \-> to_open (&wanted) $ &(row 2 Status::Done) \-> None
+  assert_eq! \-> to_open (&wanted) $ &(row 1 Status::Done) \-> None
 
 test "collisions get a numeric suffix before the extension"
-  none = set_of (Vec::new ())
-  assert_eq! \-> unique_name "file.bin" (&none) \-> "file.bin"
-  one = set_of (.to_vec (["file.bin"]))
-  assert_eq! \-> unique_name "file.bin" (&one) \-> "file (1).bin"
-  two = set_of (.to_vec (["file.bin", "file (1).bin", "file (3).bin"]))
-  assert_eq! \-> unique_name "file.bin" (&two) \-> "file (2).bin"
-  tar = set_of (.to_vec (["archive.tar.gz"]))
-  assert_eq! \-> unique_name "archive.tar.gz" (&tar) \-> "archive (1).tar.gz"
-  bare = set_of (.to_vec (["README", ".profile"]))
-  assert_eq! \-> unique_name "README" (&bare) \-> "README (1)"
-  assert_eq! \-> unique_name ".profile" (&bare) \-> ".profile (1)"
+  none = set_of $ Vec::new ()
+  assert_eq! \-> unique_name "file.bin" $ &none \-> "file.bin"
+  one = set_of $ ["file.bin"].to_vec ()
+  assert_eq! \-> unique_name "file.bin" $ &one \-> "file (1).bin"
+  two = set_of $ ["file.bin", "file (1).bin", "file (3).bin"].to_vec ()
+  assert_eq! \-> unique_name "file.bin" $ &two \-> "file (2).bin"
+  tar = set_of $ ["archive.tar.gz"].to_vec ()
+  assert_eq! \-> unique_name "archive.tar.gz" $ &tar \-> "archive (1).tar.gz"
+  bare = set_of $ ["README", ".profile"].to_vec ()
+  assert_eq! \-> unique_name "README" $ &bare \-> "README (1)"
+  assert_eq! \-> unique_name ".profile" $ &bare \-> ".profile (1)"
 
 test "the suffix always finds a free name"
-  mut taken = set_of (.to_vec (["x.txt"]))
-  for n in 1 .. 50
-    taken.insert ("x (#{n}).txt")
-  assert_eq! \-> unique_name "x.txt" (&taken) \-> "x (50).txt"
+  mut taken = set_of $ ["x.txt"].to_vec ()
+  mut it = (1..50).into_iter ()
+  loop
+    Some n = it.next () else break
+    taken.insert "x ({n}).txt"
+  assert_eq! \-> unique_name "x.txt" $ &taken \-> "x (50).txt"
 
 test "safe names: the last component only, no hidden files, no control characters"
   assert_eq! \-> safe_name "../../etc/passwd" \-> "passwd"
@@ -768,11 +793,14 @@ test "a started download is a new active row with the next id; rows left active 
   assert_eq! \-> d.id \-> 1
   assert_eq! \-> d.name \-> "file.bin"
   assert_eq! \-> book.next \-> 2
-  assert_eq! \-> by_key (&book) 7 \-> Some (d.clone ())
-  (again, stale) = loaded (.to_vec ([row 3 Status::Done, row 5 Status::Active]))
+  assert_eq! \-> by_key (&book) 7 \-> Some $ d.clone ()
+  (again, stale) = loaded $ [row 3 Status::Done, row 5 Status::Active].to_vec ()
   assert_eq! \-> again.next \-> 6
   assert_eq! \-> stale.len () \-> 1
-  assert! \-> matches!(&stale[0].status, Status::Failed(why) if why.starts_with("interrupted"))
+  interrupted =
+    | &stale[0].status is Status::Failed why = why.starts_with "interrupted"
+    | _                                      = false
+  assert! \-> interrupted
   assert_eq! \-> by_key (&again) 103 \-> None
 
 test "the indicator counts active downloads and their joint progress"
@@ -782,37 +810,43 @@ test "the indicator counts active downloads and their joint progress"
   mut b = row 2 Status::Active
   b.received := 25
   b.total := Some 100
-  c = row 3 Status::Done
+  c    = row 3 Status::Done
   book = with_row (&(with_row (&(with_row (&(empty_book ())) a)) b)) c
-  assert_eq! \-> indicator (&book) \-> UiCmd::ShowDownloads { active = 2, progress = Some 0.25 }
-  assert_eq! \-> indicator (&(empty_book ())) \-> UiCmd::ShowDownloads { active = 0, progress = None }
+  assert_eq! \-> indicator $ &book \-> UiCmd::ShowDownloads {
+    active = 2,
+    progress = Some 0.25,
+  }
+  assert_eq! \-> indicator $ &(empty_book ()) \-> UiCmd::ShowDownloads {
+    active = 0,
+    progress = None,
+  }
 
 test "names still being written in a folder count as taken"
   mut a = row 1 Status::Active
-  a.path := Some (s "/home/u/Downloads/file.bin")
+  a.path := Some $ s "/home/u/Downloads/file.bin"
   mut b = row 2 Status::Done
-  b.path := Some (s "/home/u/Downloads/old.bin")
+  b.path := Some $ s "/home/u/Downloads/old.bin"
   book = with_row (&(with_row (&(empty_book ())) a)) b
-  assert_eq! \-> writing_in (&book) "/home/u/Downloads/" \-> set_of (.to_vec (["file.bin"]))
-  assert! \-> writing_in (&book) "/tmp" |> .is_empty
+  assert_eq! \-> writing_in (&book) "/home/u/Downloads/" \-> set_of $ ["file.bin"].to_vec ()
+  assert! \-> (writing_in (&book) "/tmp").is_empty ()
 
 test "the page: escaped names, actions by status, a refresh only while active"
   mut hostile = row 1 Status::Done
   hostile.name := s "<script>alert(1)</script>.bin"
-  hostile.path := Some (s "/home/u/Downloads/<x>.bin")
-  done = page (&(with_row (&(empty_book ())) hostile))
+  hostile.path := Some $ s "/home/u/Downloads/<x>.bin"
+  done = page $ &(with_row (&(empty_book ())) hostile)
   assert! \-> !done.contains "<script>"
   assert! \-> done.contains "&lt;script&gt;alert(1)&lt;/script&gt;.bin"
   assert! \-> done.contains "vwb-action:downloads/open?id=1"
   assert! \-> done.contains "vwb-action:downloads/show?id=1"
   assert! \-> !done.contains "refresh"
   assert! \-> done.contains "<title>Downloads (1)</title>"
-  live = page (&(with_row (&(empty_book ())) (row 2 Status::Active)))
+  live = page $ &(with_row (&(empty_book ())) $ row 2 Status::Active)
   assert! \-> live.contains "vwb-action:downloads/cancel?id=2"
   assert! \-> live.contains "http-equiv=\"refresh\""
-  gone = page (&(with_row (&(empty_book ())) (row 3 Status::Cancelled)))
+  gone = page $ &(with_row (&(empty_book ())) $ row 3 Status::Cancelled)
   assert! \-> gone.contains "vwb-action:downloads/retry?id=3"
-  assert! \-> (page (&(empty_book ()))).contains "No downloads yet."
+  assert! \-> (page $ &(empty_book ())).contains "No downloads yet."
 
 test "sizes read like a file manager's"
   assert_eq! \-> size_text 512 \-> "512 B"
@@ -820,13 +854,16 @@ test "sizes read like a file manager's"
   assert_eq! \-> size_text 3565158 \-> "3.4 MB"
 
 test "a row survives the store's encoding"
-  mut d = row 4 (Status::Failed (s "network gone"))
-  d.path := Some (s "/tmp/f4.bin")
+  mut d = row 4 $ Status::Failed $ s "network gone"
+  d.path := Some $ s "/tmp/f4.bin"
   d.total := Some 10
-  p = params_of (&d)
+  p = params_of $ &d
   assert_eq! \-> p.len () \-> 8
-  assert_eq! \-> p[6] \-> SqlValue::Text (s "failed")
-  assert_eq! \-> p[7] \-> SqlValue::Text (s "network gone")
-  stored = SqlRow::from_pairs (.to_vec ([("id", SqlValue::I64 4), ("uri", SqlValue::Text (d.uri.clone ())), ("name", SqlValue::Text (d.name.clone ())), ("path", SqlValue::Text (s "/tmp/f4.bin")), ("received", SqlValue::I64 0), ("total", SqlValue::I64 10), ("status", SqlValue::Text (s "failed")), ("error", SqlValue::Text (s "network gone"))]))
-  back = row_of (&stored) |> .expect "decodes"
-  assert_eq! \-> back \-> Download { key = None, ...d }
+  assert_eq! \-> p[6] \-> SqlValue::Text $ s "failed"
+  assert_eq! \-> p[7] \-> SqlValue::Text $ s "network gone"
+  stored = SqlRow::from_pairs $ [("id", SqlValue::I64 4), ("uri", SqlValue::Text $ d.uri.clone ()), ("name", SqlValue::Text $ d.name.clone ()), ("path", SqlValue::Text $ s "/tmp/f4.bin"), ("received", SqlValue::I64 0), ("total", SqlValue::I64 10), ("status", SqlValue::Text $ s "failed"), ("error", SqlValue::Text $ s "network gone")].to_vec ()
+  back   = (row_of $ &stored).expect "decodes"
+  assert_eq! \-> back \-> Download {
+    key = None,
+    ...d
+  }

@@ -12,35 +12,36 @@ import crate::settings::SettingsError
 import crate::tabs::TabsError
 
 -- What the UI edge can refuse: a command it could not hand to the GTK thread.
-export data UiError
+@derive Debug Clone PartialEq Eq
+pub data UiError
   = Unavailable String
-  deriving (Debug, Clone, PartialEq, Eq)
 
 instance std::fmt::Display UiError
-  fmt : &self -> &mut std::fmt::Formatter<'_> -> std::fmt::Result
-  fmt self f = case self of
-    UiError::Unavailable why -> write! \-> f \-> "the window is unavailable: #{why}"
+  fmt : &Self -> &mut std::fmt::Formatter<'_> -> std::fmt::Result
+  fmt it f =
+    (UiError::Unavailable why) = it
+    write! \-> f \-> "the window is unavailable: {why}"
 
 -- The program's one failure boundary. `Usage` is answered before the root
 -- starts (exit 2); everything else the root can fail with exits 1.
-export data AppError
+@derive Debug Clone PartialEq Eq
+pub data AppError
   = Usage String
   | Ui UiError
   | Nav NavError
   | Settings SettingsError
   | Log LogError
   | Tabs TabsError
-  deriving (Debug, Clone, PartialEq, Eq)
 
 instance std::fmt::Display AppError
-  fmt : &self -> &mut std::fmt::Formatter<'_> -> std::fmt::Result
-  fmt self f = case self of
-    AppError::Usage why -> write! \-> f \-> "#{why}"
-    AppError::Ui e -> write! \-> f \-> "#{e}"
-    AppError::Nav e -> write! \-> f \-> "#{e}"
-    AppError::Settings e -> write! \-> f \-> "#{e}"
-    AppError::Log e -> write! \-> f \-> "#{e}"
-    AppError::Tabs e -> write! \-> f \-> "#{e}"
+  fmt : &Self -> &mut std::fmt::Formatter<'_> -> std::fmt::Result
+  fmt it f =
+    | it is AppError::Usage why  = write! \-> f \-> "{why}"
+    | it is AppError::Ui e       = write! \-> f \-> "{e}"
+    | it is AppError::Nav e      = write! \-> f \-> "{e}"
+    | it is AppError::Settings e = write! \-> f \-> "{e}"
+    | it is AppError::Log e      = write! \-> f \-> "{e}"
+    | it is AppError::Tabs e     = write! \-> f \-> "{e}"
 
 instance From UiError AppError
   from : UiError -> Self

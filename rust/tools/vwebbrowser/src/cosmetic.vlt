@@ -27,22 +27,24 @@
 -- The group is GROUP on the #499 injection path (UiCmd::SetUserContent).
 
 import std::collections::BTreeMap
+
 import id_effect::{Effect, HNil, Ref, effect, succeed, suspend}
+
 import crate::log::LogEnv
 import crate::ui::{Frames, Injected, RunAt, UserContent, World}
 
-export const GROUP : &str = "blocker-cosmetic"
+pub const GROUP : &str = "blocker-cosmetic"
 
 -- The isolated script world the procedural filters run in.
-export const WORLD : &str = "vwebbrowser-cosmetic"
+pub const WORLD : &str = "vwebbrowser-cosmetic"
 
 -- Under the filter directory: the raw lists (*.txt) and the scriptlets.
-export const SUBDIR : &str = "cosmetic"
+pub const SUBDIR : &str = "cosmetic"
 
-export const SCRIPTLETS : &str = "scriptlets.json"
+pub const SCRIPTLETS : &str = "scriptlets.json"
 
 -- Under SUBDIR: the trusted lists (uBlock Origin's own, uAssets).
-export const TRUSTED : &str = "trusted"
+pub const TRUSTED : &str = "trusted"
 
 rust """
   /// The engine, shared by the program's fibres (adblock without its
@@ -53,13 +55,13 @@ rust """
   pub const RUNTIME: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/cosmetic.js"));
 
   /// A built engine and what went into it.
-  pub struct Built {
+  pub struct Built {{
       pub engine: Engine,
       pub lists: usize,
       pub trusted: usize,
       pub scriptlets: usize,
       pub millis: u64,
-  }
+  }}
 
   /// What a trusted list may use: the scriptlets uBlock Origin only lets
   /// its own lists call (`requiresTrust`; scriptlets.mjs marks them with
@@ -69,222 +71,232 @@ rust """
 
   /// How a list is parsed: trusted (uBlock Origin's own lists, uAssets) or
   /// not (EasyList, EasyPrivacy, anything else).
-  pub fn options_for(trusted: bool) -> adblock::lists::ParseOptions {
-      adblock::lists::ParseOptions {
-          permissions: if trusted { TRUSTED_PERMISSIONS } else { Default::default() },
+  pub fn options_for(trusted: bool) -> adblock::lists::ParseOptions {{
+      adblock::lists::ParseOptions {{
+          permissions: if trusted {{ TRUSTED_PERMISSIONS }} else {{ Default::default() }},
           ..Default::default()
-      }
-  }
+      }}
+  }}
 
   /// `dir`'s lists (*.txt), in name order.
-  fn txt_files(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
+  fn txt_files(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {{
       let mut lists: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
-          .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
+          .map_err(|e| format!("cannot read {{}}: {{e}}", dir.display()))?
           .filter_map(|e| e.ok().map(|e| e.path()))
           .filter(|p| p.extension() == Some(std::ffi::OsStr::new("txt")))
           .collect();
       lists.sort();
       Ok(lists)
-  }
+  }}
 
   /// The engine from `dir`'s lists (*.txt, untrusted), `dir`/TRUSTED's
   /// lists (trusted; the directory may be missing) and the scriptlets.
   /// Every list goes through blocker's `!#if` preprocessor first.
-  pub fn built(dir: &str) -> Result<Built, String> {
+  pub fn built(dir: &str) -> Result<Built, String> {{
       let started = std::time::Instant::now();
       let root = std::path::Path::new(dir);
       let plain = txt_files(root)?;
       let trusted_dir = root.join(TRUSTED);
-      let trusted = if trusted_dir.is_dir() { txt_files(&trusted_dir)? } else { Vec::new() };
-      if plain.is_empty() && trusted.is_empty() {
-          return Err(format!("{dir} has no lists"));
-      }
+      let trusted = if trusted_dir.is_dir() {{ txt_files(&trusted_dir)? }} else {{ Vec::new() }};
+      if plain.is_empty() && trusted.is_empty() {{
+          return Err(format!("{{dir}} has no lists"));
+      }}
       let mut set = adblock::lists::FilterSet::new(false);
       let all = plain.iter().map(|p| (p, false)).chain(trusted.iter().map(|p| (p, true)));
-      for (list, is_trusted) in all {
+      for (list, is_trusted) in all {{
           let text = std::fs::read_to_string(list)
-              .map_err(|e| format!("cannot read {}: {e}", list.display()))?;
+              .map_err(|e| format!("cannot read {{}}: {{e}}", list.display()))?;
           set.add_filter_list(crate::blocker::preprocessed(&text), options_for(is_trusted));
-      }
+      }}
       let mut engine = adblock::Engine::new_with_filter_set(set);
       let path = root.join(SCRIPTLETS);
       let text = std::fs::read_to_string(&path)
-          .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+          .map_err(|e| format!("cannot read {{}}: {{e}}", path.display()))?;
       let resources: Vec<adblock::resources::Resource> = id_effect_sql::serde_json::from_str(&text)
-          .map_err(|e| format!("cannot parse {}: {e}", path.display()))?;
+          .map_err(|e| format!("cannot parse {{}}: {{e}}", path.display()))?;
       let scriptlets = resources.len();
       engine.use_resources(resources);
-      Ok(Built {
+      Ok(Built {{
           engine: std::sync::Arc::new(engine),
           lists: plain.len() + trusted.len(),
           trusted: trusted.len(),
           scriptlets,
           millis: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-      })
-  }
+      }})
+  }}
 
   /// What the engine has for `host`'s pages (the cosmetic filters follow
   /// the host, not the path): its procedural filters, sorted, and the
   /// scriptlets as one script. The hide selectors are left out: the content
   /// filters already hide them (blocker.vlt).
-  pub fn found_for(engine: &adblock::Engine, host: &str) -> Found {
-      let r = engine.url_cosmetic_resources(&format!("https://{host}/"));
+  pub fn found_for(engine: &adblock::Engine, host: &str) -> Found {{
+      let r = engine.url_cosmetic_resources(&format!("https://{{host}}/"));
       let mut procedural: Vec<String> = r.procedural_actions.into_iter().collect();
       procedural.sort();
-      Found { procedural, script: r.injected_script }
-  }
+      Found {{ procedural, script: r.injected_script }}
+  }}
 """
 
 -- One site's part: procedural filters (adblock's JSON) and a script.
-export data Found { export procedural Vec<String>, export script String }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data Found
+  pub procedural (Vec String)
+  pub script     String
 
 -- The service's state (a Tabs field): the engine, once loaded, and every
 -- site's part asked for this session (sites with nothing are not kept).
-#[derive(Clone)]
-export data Cosmetic { export engine Ref<Option<Engine>>, export hosts Ref<BTreeMap<String, Found>> }
+@derive Clone
+pub data Cosmetic
+  pub engine (Ref (Option Engine))
+  pub hosts  (Ref (BTreeMap String Found))
 
-export fresh : Cosmetic
-fresh = Cosmetic { engine = Ref::new None, hosts = Ref::new (BTreeMap::new ()) }
+pub fresh : Cosmetic
+fresh = Cosmetic {
+  engine = Ref::new None,
+  hosts = Ref::new $ BTreeMap::new (),
+}
 
 -- Pure core
 
-export nothing : &Found -> bool
+pub nothing : &Found -> bool
 nothing f = f.procedural.is_empty () && f.script.is_empty ()
 
 -- The WebKit URL pattern for a site's pages: http and https, any path.
-export pattern : &str -> String
-pattern host = "*://#{host}/*"
+pub pattern : &str -> String
+pattern host = "*://{host}/*"
 
 -- The scriptlets in their own scope, so their helpers are no page globals,
 -- with the `scriptletGlobals` uBlock Origin's helpers read (its own injector
 -- declares it; adblock's script does not).
-export scriptlet_source : &str -> String
-scriptlet_source script = "(function () {\nconst scriptletGlobals = {};\n#{script}\n})();\n"
+pub scriptlet_source : &str -> String
+scriptlet_source script = "(function () {{\nconst scriptletGlobals = {{}};\n{script}\n}})();\n"
 
 -- The runtime applied to the site's procedural filters.
-export procedural_source : &[String] -> String
+pub procedural_source : &[String] -> String
 procedural_source filters =
   list = filters.join ","
-  "#{RUNTIME}\nvwbProcedural([#{list}]);\n"
+  "{RUNTIME}\nvwbProcedural([{list}]);\n"
 
 -- A site's injected items: its scriptlets, then its procedural filters.
-export items_of : &str -> &Found -> Vec<UserContent>
-items_of host found = script_item host found |> .into_iter |> .chain (procedural_item host found) |> .collect
+pub items_of : &str -> &Found -> Vec UserContent
+items_of host found = ((script_item host found).into_iter ().chain (procedural_item host found)).collect ()
 
-script_item : &str -> &Found -> Option<UserContent>
+script_item : &str -> &Found -> Option UserContent
 script_item host found =
-  if found.script.is_empty ()
-    None
-  else
-    Some (UserContent { id = "scriptlets #{host}", source = scriptlet_source (&found.script), injected = Injected::Script RunAt::DocumentStart World::Page, frames = Frames::TopFrame, allow = .to_vec ([pattern host]), block = Vec::new () })
+  | found.script.is_empty () = None
+  | _                        = Some (UserContent {
+    id = "scriptlets {host}",
+    source = scriptlet_source $ &found.script,
+    injected = Injected::Script RunAt::DocumentStart World::Page,
+    frames = Frames::TopFrame,
+    allow = [pattern host].to_vec (),
+    block = Vec::new (),
+  })
 
-procedural_item : &str -> &Found -> Option<UserContent>
+procedural_item : &str -> &Found -> Option UserContent
 procedural_item host found =
-  if found.procedural.is_empty ()
-    None
-  else
-    Some (UserContent { id = "procedural #{host}", source = procedural_source (&found.procedural), injected = Injected::Script RunAt::DocumentEnd (World::Isolated (.to_string WORLD)), frames = Frames::TopFrame, allow = .to_vec ([pattern host]), block = Vec::new () })
+  | found.procedural.is_empty () = None
+  | _                            = Some (UserContent {
+    id = "procedural {host}",
+    source = procedural_source $ &found.procedural,
+    injected = Injected::Script RunAt::DocumentEnd (World::Isolated $ WORLD.to_string ()),
+    frames = Frames::TopFrame,
+    allow = [pattern host].to_vec (),
+    block = Vec::new (),
+  })
 
 -- The whole group, site by site in name order.
-export content : &BTreeMap<String, Found> -> Vec<UserContent>
-content hosts = hosts |> .iter |> .flat_map (\p -> items_of p.0 p.1) |> .collect
+pub content : &BTreeMap String Found -> Vec UserContent
+content hosts = (hosts.iter ().flat_map (\p -> items_of p.0 p.1)).collect ()
 
 -- `host`'s part becomes `found` (None: nothing). Some(group) when that
 -- changed the group, which is then sent; None when it did not.
-export regrouped : BTreeMap<String, Found> -> String -> Option<Found> -> (Option<Vec<UserContent>>, BTreeMap<String, Found>)
+pub regrouped : BTreeMap String Found -> String -> Option Found -> (Option (Vec UserContent), BTreeMap String Found)
 regrouped hosts host found =
-  if hosts.get (&host) == found.as_ref ()
-    (None, hosts)
-  else
+  | hosts.get (&host) == found.as_ref () = (None, hosts)
+  | _                                    =
     mut next = hosts
-    case found of
-      Some f -> next.insert host f
-      None -> next.remove (&host)
-    (Some (content (&next)), next)
+    | found is Some f = next.insert host f
+    | found is None   = next.remove (&host)
+    (Some $ content $ &next, next)
 
-export built_note : &Built -> String
-built_note b = "cosmetic filters: #{b.lists} lists (#{b.trusted} trusted) and #{b.scriptlets} scriptlets, engine built in #{b.millis} ms"
+pub built_note : &Built -> String
+built_note b = "cosmetic filters: {b.lists} lists ({b.trusted} trusted) and {b.scriptlets} scriptlets, engine built in {b.millis} ms"
 
 -- Edge: start
 
 -- Load the engine from `dir`/cosmetic, once. No directory: nothing (the
 -- content filters already warned); a broken one: one warning.
-export load : given <E: Send + 'static> Cosmetic -> Option<String> -> Effect<(), E, LogEnv>
-load cosmetic dir = case dir of
-  Some d -> loaded_from cosmetic d
-  None -> succeed (())
+pub load : given <E: Send + 'static> Cosmetic -> Option String -> Effect () E LogEnv
+load cosmetic dir =
+  | dir is Some d = loaded_from cosmetic d
+  | dir is None   = succeed (())
 
-loaded_from : given <E: Send + 'static> Cosmetic -> String -> Effect<(), E, LogEnv>
-loaded_from cosmetic dir =
-  effect!
-    let path = format!("{}/{}", dir, SUBDIR);
-    let outcome = ~suspend(move || succeed::<Result<Built, String>, E, HNil>(built(&path)));
-    ~installed::<E>(cosmetic, outcome)
+loaded_from : given <E: Send + 'static> Cosmetic -> String -> Effect () E LogEnv
+loaded_from cosmetic dir = effect!
+  let path = format!("{}/{}", dir, SUBDIR);
+  let outcome = ~suspend(move || succeed::<Result<Built, String>, E, HNil>(built(&path)));
+  ~installed::<E>(cosmetic, outcome)
 
-installed : given <E: Send + 'static> Cosmetic -> Result<Built, String> -> Effect<(), E, LogEnv>
-installed cosmetic outcome = case outcome of
-  Ok b -> kept cosmetic b
-  Err why -> crate::log::warn ("#{why}: scriptlets and procedural cosmetic filters are off")
+installed : given <E: Send + 'static> Cosmetic -> Result Built String -> Effect () E LogEnv
+installed cosmetic outcome =
+  | outcome is Ok b    = kept cosmetic b
+  | outcome is Err why = crate::log::warn "{why}: scriptlets and procedural cosmetic filters are off"
 
-kept : given <E: Send + 'static> Cosmetic -> Built -> Effect<(), E, LogEnv>
-kept cosmetic b =
-  effect!
-    let note = built_note(&b);
-    ~cosmetic.engine.set::<E, HNil>(Some(b.engine));
-    ~crate::log::info::<E>(note)
+kept : given <E: Send + 'static> Cosmetic -> Built -> Effect () E LogEnv
+kept cosmetic b = effect!
+  let note = built_note(&b);
+  ~cosmetic.engine.set::<E, HNil>(Some(b.engine));
+  ~crate::log::info::<E>(note)
 
 -- Edge: per site
 
 -- `host`'s part with its site switch `on` (off: none). Some(group): the
 -- group changed and is to be sent.
-export for_host : given <E: Send + 'static> Cosmetic -> String -> bool -> Effect<Option<Vec<UserContent>>, E, HNil>
-for_host cosmetic host on =
-  effect!
-    let engine = ~cosmetic.engine.get::<E, HNil>();
-    let found = if on { engine.as_ref().map(|e| found_for(e, &host)).filter(|f| !nothing(f)) } else { None };
-    ~cosmetic.hosts.modify::<Option<Vec<UserContent>>, E, HNil>(move |hosts| regrouped(hosts, host, found))
+pub for_host : given <E: Send + 'static> Cosmetic -> String -> bool -> Effect (Option (Vec UserContent)) E HNil
+for_host cosmetic host on = effect!
+  let engine = ~cosmetic.engine.get::<E, HNil>();
+  let found = if on { engine.as_ref().map(|e| found_for(e, &host)).filter(|f| !nothing(f)) } else { None };
+  ~cosmetic.hosts.modify::<Option<Vec<UserContent>>, E, HNil>(move |hosts| regrouped(hosts, host, found))
 
 -- Tests
 
-#[cfg(test)]
+@cfg test
 import id_effect::{Exit, run_test}
 
-#[cfg(test)]
-export const TEST_LIST : &str = "site.test##+js(set, vwbAd, false)\nsite.test##+js(trusted-set-constant, vwbAd, 1)\nsite.test#?#p.sponsor:has-text(Sponsored)\n||tracker.test^\n"
+@cfg test
+pub const TEST_LIST : &str = "site.test##+js(set, vwbAd, false)\nsite.test##+js(trusted-set-constant, vwbAd, 1)\nsite.test#?#p.sponsor:has-text(Sponsored)\n||tracker.test^\n"
 
 -- set-constant (alias set), and a trusted-only scriptlet no list may use.
-#[cfg(test)]
-export const TEST_SCRIPTLETS : &str = "[{\"name\":\"set-constant.js\",\"aliases\":[\"set.js\"],\"kind\":{\"mime\":\"application/javascript\"},\"content\":\"ZnVuY3Rpb24gc2V0Q29uc3RhbnQoY2hhaW4sIHZhbHVlKSB7IHdpbmRvdy52d2JTZXQgPSBbY2hhaW4sIHZhbHVlXTsgfQ==\"},{\"name\":\"trusted-set-constant.js\",\"kind\":{\"mime\":\"application/javascript\"},\"content\":\"ZnVuY3Rpb24gdHJ1c3RlZFNldENvbnN0YW50KGNoYWluLCB2YWx1ZSkge30=\",\"permission\":1}]"
+@cfg test
+pub const TEST_SCRIPTLETS : &str = "[{{\"name\":\"set-constant.js\",\"aliases\":[\"set.js\"],\"kind\":{{\"mime\":\"application/javascript\"}},\"content\":\"ZnVuY3Rpb24gc2V0Q29uc3RhbnQoY2hhaW4sIHZhbHVlKSB7IHdpbmRvdy52d2JTZXQgPSBbY2hhaW4sIHZhbHVlXTsgfQ==\"}},{{\"name\":\"trusted-set-constant.js\",\"kind\":{{\"mime\":\"application/javascript\"}},\"content\":\"ZnVuY3Rpb24gdHJ1c3RlZFNldENvbnN0YW50KGNoYWluLCB2YWx1ZSkge30=\",\"permission\":1}}]"
 
-#[cfg(test)]
+@cfg test
 test_dir : &str -> bool -> String
 test_dir name with_scriptlets =
-  dir = std::env::temp_dir () |> .join (format! \-> "vwebbrowser-cosmetic-#{name}-#{std::process::id ()}")
-  std::fs::remove_dir_all (&dir) |> .ok
-  std::fs::create_dir_all (&dir) |> .expect "a temp dir"
-  std::fs::write (dir.join "test.txt") TEST_LIST |> .expect "writes"
-  if with_scriptlets
-    std::fs::write (dir.join SCRIPTLETS) TEST_SCRIPTLETS |> .expect "writes"
-  dir.to_string_lossy () |> .into_owned
+  dir = (std::env::temp_dir ()).join (format! \-> "vwebbrowser-cosmetic-{name}-{std::process::id ()}")
+  (std::fs::remove_dir_all $ &dir).ok ()
+  (std::fs::create_dir_all $ &dir).expect "a temp dir"
+  (std::fs::write (dir.join "test.txt") TEST_LIST).expect "writes"
+  | with_scriptlets = (std::fs::write (dir.join SCRIPTLETS) TEST_SCRIPTLETS).expect "writes"
+  dir.to_string_lossy ().into_owned ()
 
-#[cfg(test)]
-type Answer = Option<Vec<UserContent>>
+@cfg test
+type Answer = Option (Vec UserContent)
 
-#[cfg(test)]
-asked : Cosmetic -> Engine -> Effect<(Answer, Answer, Answer, Answer), (), HNil>
-asked c engine =
-  effect!
-    ~c.engine.set::<(), HNil>(Some(engine));
-    let first = ~for_host::<()>(c.clone(), "site.test".to_string(), true);
-    let again = ~for_host::<()>(c.clone(), "site.test".to_string(), true);
-    let other = ~for_host::<()>(c.clone(), "other.test".to_string(), true);
-    let off = ~for_host::<()>(c.clone(), "site.test".to_string(), false);
-    (first, again, other, off)
+@cfg test
+asked : Cosmetic -> Engine -> Effect (Answer, Answer, Answer, Answer) () HNil
+asked c engine = effect!
+  ~c.engine.set::<(), HNil>(Some(engine));
+  let first = ~for_host::<()>(c.clone(), "site.test".to_string(), true);
+  let again = ~for_host::<()>(c.clone(), "site.test".to_string(), true);
+  let other = ~for_host::<()>(c.clone(), "other.test".to_string(), true);
+  let off = ~for_host::<()>(c.clone(), "site.test".to_string(), false);
+  (first, again, other, off)
 
 test "the engine: a site's scriptlets (untrusted lists get no trusted one) and procedural filters"
   dir = test_dir "engine" true
-  b = built (&dir) |> .expect "builds"
+  b   = (built $ &dir).expect "builds"
   assert_eq! \-> (b.lists, b.scriptlets) \-> (1, 2)
   f = found_for (&b.engine) "site.test"
   assert! \-> f.script.contains "setConstant"
@@ -293,15 +305,15 @@ test "the engine: a site's scriptlets (untrusted lists get no trusted one) and p
   assert_eq! \-> f.procedural.len () \-> 1
   assert! \-> f.procedural[0].contains "has-text"
   assert! \-> f.procedural[0].contains "Sponsored"
-  assert! \-> nothing (&(found_for (&b.engine) "other.test"))
-  std::fs::remove_dir_all (&dir) |> .ok
+  assert! \-> nothing $ &(found_for (&b.engine) "other.test")
+  (std::fs::remove_dir_all $ &dir).ok ()
 
 test "trusted scriptlets: only for the lists under trusted/ (uAssets), never the others"
-  dir = test_dir "trusted" true
-  trusted = std::path::Path::new (&dir) |> .join TRUSTED
-  std::fs::create_dir_all (&trusted) |> .expect "a dir"
-  std::fs::write (trusted.join "ublock-quick-fixes.txt") "trusted.test##+js(trusted-set-constant, vwbTrusted, 1)\n!#if env_firefox\ntrusted.test##+js(set, vwbFirefoxOnly, 1)\n!#endif\n" |> .expect "writes"
-  b = built (&dir) |> .expect "builds"
+  dir     = test_dir "trusted" true
+  trusted = (std::path::Path::new $ &dir).join TRUSTED
+  (std::fs::create_dir_all $ &trusted).expect "a dir"
+  (std::fs::write (trusted.join "ublock-quick-fixes.txt") "trusted.test##+js(trusted-set-constant, vwbTrusted, 1)\n!#if env_firefox\ntrusted.test##+js(set, vwbFirefoxOnly, 1)\n!#endif\n").expect "writes"
+  b = (built $ &dir).expect "builds"
   assert_eq! \-> (b.lists, b.trusted) \-> (2, 1)
   t = found_for (&b.engine) "trusted.test"
   assert! \-> t.script.contains "trustedSetConstant"
@@ -310,9 +322,9 @@ test "trusted scriptlets: only for the lists under trusted/ (uAssets), never the
   u = found_for (&b.engine) "site.test"
   assert! \-> u.script.contains "setConstant"
   assert! \-> !(u.script.contains "trustedSetConstant")
-  note = built_note (&b)
+  note = built_note $ &b
   assert! \-> note.starts_with "cosmetic filters: 2 lists (1 trusted) and 2 scriptlets, engine built in "
-  std::fs::remove_dir_all (&dir) |> .ok
+  (std::fs::remove_dir_all $ &dir).ok ()
 
 test "trust: only a trusted list gets the trusted permission"
   assert_eq! \-> (options_for true).permissions.to_bits () \-> TRUSTED_PERMISSIONS.to_bits ()
@@ -320,38 +332,46 @@ test "trust: only a trusted list gets the trusted permission"
 
 test "no lists, or no scriptlets: the engine is not built, with the reason"
   dir = test_dir "broken" false
-  why = built (&dir) |> .err |> .expect "fails"
+  why = (built $ &dir).err ().expect "fails"
   assert! \-> why.contains SCRIPTLETS
   assert! \-> (built "/nonexistent/vwb").is_err ()
-  std::fs::remove_dir_all (&dir) |> .ok
+  (std::fs::remove_dir_all $ &dir).ok ()
 
 test "items: scriptlets in the page world at start, procedural filters isolated at end, only on the site"
-  f = Found { procedural = .to_vec ([.to_string "{\"selector\":[]}"]), script = .to_string "try { x(); } catch (e) {}" }
-  items = items_of "site.test" (&f)
+  f = Found {
+    procedural = ["{{\"selector\":[]}}".to_string ()].to_vec (),
+    script = "try {{ x(); }} catch (e) {{}}".to_string (),
+  }
+  items = items_of "site.test" $ &f
   assert_eq! \-> items.len () \-> 2
   assert_eq! \-> items[0].injected \-> Injected::Script RunAt::DocumentStart World::Page
-  assert_eq! \-> items[1].injected \-> Injected::Script RunAt::DocumentEnd (World::Isolated (.to_string WORLD))
-  for item in items.iter ()
-    assert_eq! \-> item.allow \-> .to_vec ([.to_string "*://site.test/*"])
+  assert_eq! \-> items[1].injected \-> Injected::Script RunAt::DocumentEnd (World::Isolated $ WORLD.to_string ())
+  mut it = items.iter ().into_iter ()
+  loop
+    Some item = it.next () else break
+    assert_eq! \-> item.allow \-> ["*://site.test/*".to_string ()].to_vec ()
     assert_eq! \-> item.frames \-> Frames::TopFrame
-  assert! \-> items[0].source.starts_with "(function () {\nconst scriptletGlobals = {};\ntry { x(); }"
-  assert! \-> items[1].source.ends_with "\nvwbProcedural([{\"selector\":[]}]);\n"
-  assert! \-> items_of "site.test" (&(Found { procedural = Vec::new (), script = String::new () })) |> .is_empty
+  assert! \-> items[0].source.starts_with "(function () {{\nconst scriptletGlobals = {{}};\ntry {{ x(); }}"
+  assert! \-> items[1].source.ends_with "\nvwbProcedural([{{\"selector\":[]}}]);\n"
+  assert! \-> (items_of "site.test" $ &(Found {
+    procedural = Vec::new (),
+    script = String::new (),
+  })).is_empty ()
 
 test "for_host: a change is sent, the same answer is not, nothing is not kept, off removes"
   dir = test_dir "for-host" true
-  c = fresh ()
-  b = built (&dir) |> .expect "builds"
-  got = case run_test (asked (c.clone ()) b.engine) of
-    Exit::Success v -> v
-    Exit::Failure cause -> panic! \-> "expected success, got #{cause:?}"
-  first = got.0 |> .expect "the first answer changes the group"
+  c   = fresh ()
+  b   = (built $ &dir).expect "builds"
+  got =
+    | run_test (asked (c.clone ()) b.engine) is Exit::Success v     = v
+    | run_test (asked (c.clone ()) b.engine) is Exit::Failure cause = panic! \-> "expected success, got {cause | ?}"
+  first = got.0.expect "the first answer changes the group"
   assert_eq! \-> first.len () \-> 2
   assert_eq! \-> got.1 \-> None
   assert_eq! \-> got.2 \-> None
-  assert_eq! \-> got.3 \-> Some (Vec::new ())
-  std::fs::remove_dir_all (&dir) |> .ok
+  assert_eq! \-> got.3 \-> Some $ Vec::new ()
+  (std::fs::remove_dir_all $ &dir).ok ()
 
 test "no engine: every site has nothing"
-  got = run_test ((for_host (fresh ()) (.to_string "site.test") true) : Effect<Option<Vec<UserContent>>, (), HNil>)
+  got = run_test (for_host (fresh ()) ("site.test".to_string ()) true : Effect (Option (Vec UserContent)) () HNil)
   assert! \-> matches!(got, Exit::Success(None))

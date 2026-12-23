@@ -28,186 +28,186 @@
 import std::collections::BTreeMap
 
 -- The internal pages' scheme.
-export const SCHEME : &str = "vwb"
+pub const SCHEME : &str = "vwb"
 
 -- The scheme of action links on internal pages.
-export const ACTION_SCHEME : &str = "vwb-action"
+pub const ACTION_SCHEME : &str = "vwb-action"
 
 -- Every internal page is sent with this policy: no script, no subresource
 -- but inline styles and data: images, forms only to actions.
-export const CSP : &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action vwb-action:; base-uri 'none'; frame-ancestors 'none'"
+pub const CSP : &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action vwb-action:; base-uri 'none'; frame-ancestors 'none'"
 
 rust """
   /// The style every internal page shares (braces stay out of Voltaic
   /// strings, where they would be read as interpolation).
   pub const STYLE: &str = concat!(
-      "body { font: 15px/1.5 sans-serif; margin: 2em auto; max-width: 56em; padding: 0 1em; color: #1d1d1f; background: #fafafa; } ",
-      "h1 { font-size: 1.6em; font-weight: 600; } ",
-      "ul.rows { list-style: none; padding: 0; } ",
-      "ul.rows li { background: #fff; border: 1px solid #ddd; border-radius: 6px; margin: 0 0 .6em; padding: .6em .9em; } ",
-      ".name { font-weight: 600; word-break: break-all; } ",
-      ".meta, .source { color: #555; font-size: .9em; word-break: break-all; } ",
-      ".actions a { margin-right: 1em; } ",
-      "progress { width: 100%; } ",
-      ".empty { color: #555; } ",
-      "form.settings .field { margin: 0 0 1.2em; } form.settings label { display: block; font-weight: 600; } form.settings input[type=text] { width: 100%; box-sizing: border-box; } ",
-      ".error { color: #b00020; } .notice { color: #1b5e20; } .locked { color: #555; font-style: italic; } ",
-      "ol.src { font: 13px/1.4 monospace; white-space: pre-wrap; word-break: break-all; padding-left: 4.5em; } ol.src li::marker { color: #888; } ",
-      "article.reader { font: 19px/1.65 Georgia, 'DejaVu Serif', serif; max-width: 38em; margin: 0 auto; } article.reader h1 { font-size: 1.8em; line-height: 1.25; } ",
-      "article.reader img, article.reader pre, article.reader table { max-width: 100%; } article.reader pre { font-size: .8em; overflow-x: auto; } article.reader blockquote { border-left: 3px solid #bbb; margin-left: 0; padding-left: 1em; color: #444; } .alt { color: #555; font-style: italic; } ",
-      "table.shortcuts { border-collapse: collapse; width: 100%; } table.shortcuts td { padding: .3em .6em; border-bottom: 1px solid #ddd; vertical-align: top; } table.shortcuts td.keys { white-space: nowrap; width: 12em; } table.shortcuts td.name { color: #555; } ",
-      "@media (prefers-color-scheme: dark) { table.shortcuts td { border-color: #444; } table.shortcuts td.name { color: #aaa; } article.reader blockquote, .alt { color: #bbb; } body { color: #eee; background: #1e1e1e; } ul.rows li { background: #2a2a2a; border-color: #444; } .meta, .source, .empty, .locked { color: #aaa; } .error { color: #ff8a80; } .notice { color: #a5d6a7; } a { color: #8ab4f8; } }",
+      "body {{ font: 15px/1.5 sans-serif; margin: 2em auto; max-width: 56em; padding: 0 1em; color: #1d1d1f; background: #fafafa; }} ",
+      "h1 {{ font-size: 1.6em; font-weight: 600; }} ",
+      "ul.rows {{ list-style: none; padding: 0; }} ",
+      "ul.rows li {{ background: #fff; border: 1px solid #ddd; border-radius: 6px; margin: 0 0 .6em; padding: .6em .9em; }} ",
+      ".name {{ font-weight: 600; word-break: break-all; }} ",
+      ".meta, .source {{ color: #555; font-size: .9em; word-break: break-all; }} ",
+      ".actions a {{ margin-right: 1em; }} ",
+      "progress {{ width: 100%; }} ",
+      ".empty {{ color: #555; }} ",
+      "form.settings .field {{ margin: 0 0 1.2em; }} form.settings label {{ display: block; font-weight: 600; }} form.settings input[type=text] {{ width: 100%; box-sizing: border-box; }} ",
+      ".error {{ color: #b00020; }} .notice {{ color: #1b5e20; }} .locked {{ color: #555; font-style: italic; }} ",
+      "ol.src {{ font: 13px/1.4 monospace; white-space: pre-wrap; word-break: break-all; padding-left: 4.5em; }} ol.src li::marker {{ color: #888; }} ",
+      "article.reader {{ font: 19px/1.65 Georgia, 'DejaVu Serif', serif; max-width: 38em; margin: 0 auto; }} article.reader h1 {{ font-size: 1.8em; line-height: 1.25; }} ",
+      "article.reader img, article.reader pre, article.reader table {{ max-width: 100%; }} article.reader pre {{ font-size: .8em; overflow-x: auto; }} article.reader blockquote {{ border-left: 3px solid #bbb; margin-left: 0; padding-left: 1em; color: #444; }} .alt {{ color: #555; font-style: italic; }} ",
+      "table.shortcuts {{ border-collapse: collapse; width: 100%; }} table.shortcuts td {{ padding: .3em .6em; border-bottom: 1px solid #ddd; vertical-align: top; }} table.shortcuts td.keys {{ white-space: nowrap; width: 12em; }} table.shortcuts td.name {{ color: #555; }} ",
+      "@media (prefers-color-scheme: dark) {{ table.shortcuts td {{ border-color: #444; }} table.shortcuts td.name {{ color: #aaa; }} article.reader blockquote, .alt {{ color: #bbb; }} body {{ color: #eee; background: #1e1e1e; }} ul.rows li {{ background: #2a2a2a; border-color: #444; }} .meta, .source, .empty, .locked {{ color: #aaa; }} .error {{ color: #ff8a80; }} .notice {{ color: #a5d6a7; }} a {{ color: #8ab4f8; }} }}",
   );
 """
 
 -- Escaping
 
 -- `s` safe as HTML text and as a quoted attribute value.
-export escape : &str -> String
-escape s = s.replace "&" "&amp;" |> .replace "<" "&lt;" |> .replace ">" "&gt;" |> .replace "\"" "&quot;" |> .replace "'" "&#39;"
+pub escape : &str -> String
+escape s = ((((s.replace "&" "&amp;").replace "<" "&lt;").replace ">" "&gt;").replace "\"" "&quot;").replace "'" "&#39;"
 
 -- Markup. Its text is private: see the module comment.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-export newtype Html = Html (String)
+@derive Debug Clone Default PartialEq Eq
+pub newtype Html = Html (String)
 
 -- An internal page or action address, for a link's href.
-#[derive(Debug, Clone, PartialEq, Eq)]
-export newtype Href = Href (String)
+@derive Debug Clone PartialEq Eq
+pub newtype Href = Href (String)
 
 -- The markup as text.
-export markup : &Html -> &str
+pub markup : &Html -> &str
 markup h = &h.0
 
 -- The address as text.
-export href_text : &Href -> &str
+pub href_text : &Href -> &str
 href_text h = &h.0
 
 -- Text, escaped.
-export text : &str -> Html
-text s = Html (escape s)
+pub text : &str -> Html
+text s = Html $ escape s
 
 -- Nothing.
-export empty : Html
-empty = Html (String::new ())
+pub empty : Html
+empty = Html $ String::new ()
 
 -- `parts`, one after another.
-export join : Vec<Html> -> Html
-join parts = Html (parts |> .into_iter |> .map (\h -> h.0) |> .collect)
+pub join : Vec Html -> Html
+join parts = Html $ (parts.into_iter ().map (\h -> h.0)).collect ()
 
 -- One attribute: ` name="value"`, the value escaped.
 attribute : &(&'static str, String) -> String
-attribute pair = " #{pair.0}=\"#{escape (&pair.1)}\""
+attribute pair = " {pair.0}=\"{escape (&pair.1)}\""
 
 -- An element. The tag and attribute names are the caller's constants (a
 -- `&'static str`, never data); attribute values are escaped.
-export el : &'static str -> Vec<(&'static str, String)> -> Vec<Html> -> Html
+pub el : &'static str -> Vec (&'static str, String) -> Vec Html -> Html
 el tag attrs children =
-  attrs_text = attrs |> .iter |> .map attribute |> .collect : String
-  inner = (join children).0
-  Html ("<#{tag}#{attrs_text}>#{inner}</#{tag}>")
+  attrs_text = (attrs.iter ().map attribute).collect () : String
+  inner      = (join children).0
+  Html "<{tag}{attrs_text}>{inner}</{tag}>"
 
 -- An element with no content and no end tag (meta, br, input).
-export void : &'static str -> Vec<(&'static str, String)> -> Html
+pub void : &'static str -> Vec (&'static str, String) -> Html
 void tag attrs =
-  attrs_text = attrs |> .iter |> .map attribute |> .collect : String
-  Html ("<#{tag}#{attrs_text}>")
+  attrs_text = (attrs.iter ().map attribute).collect () : String
+  Html "<{tag}{attrs_text}>"
 
 -- A link to an internal page or action.
-export link : Html -> Href -> Html
-link label href = el "a" (.to_vec ([("href", href.0)])) (.to_vec ([label]))
+pub link : Html -> Href -> Html
+link label href = el "a" ([("href", href.0)].to_vec ()) $ [label].to_vec ()
 
 -- Addresses
 
 -- The address of the internal page `name` (vwb:downloads).
-export page_href : &str -> Href
-page_href name = Href ("#{SCHEME}:#{name}")
+pub page_href : &str -> Href
+page_href name = Href "{SCHEME}:{name}"
 
 -- The address of `verb` on page `page`, with its arguments
 -- (vwb-action:downloads/cancel?id=3); names and values percent-encoded.
-export action_href : &str -> &str -> Vec<(&str, String)> -> Href
+pub action_href : &str -> &str -> Vec (&str, String) -> Href
 action_href page verb args =
-  pairs = args |> .iter |> .map (\kv -> "#{crate::omnibox::percent_encode (kv.0)}=#{crate::omnibox::percent_encode (&kv.1)}") |> .collect : Vec<String>
-  query = if pairs.is_empty ()
-    String::new ()
-  else
-    joined = pairs.join "&"
-    "?#{joined}"
-  Href ("#{ACTION_SCHEME}:#{crate::omnibox::percent_encode (page)}/#{crate::omnibox::percent_encode (verb)}#{query}")
+  pairs = (args.iter ().map (\kv -> "{crate::omnibox::percent_encode (kv.0)}={crate::omnibox::percent_encode (&kv.1)}")).collect () : Vec String
+  query =
+    | pairs.is_empty () = String::new ()
+    | _                 =
+      joined = pairs.join "&"
+      "?{joined}"
+  Href "{ACTION_SCHEME}:{crate::omnibox::percent_encode (page)}/{crate::omnibox::percent_encode (verb)}{query}"
 
 -- A web address (http or https only) for a link's href: the reader view's
 -- links (reader.vlt). Anything else, or one with a control character, is
 -- None: never javascript:, data:, vwb: or vwb-action: (a link on a trusted
 -- page would pass the gate).
-export web_href : &str -> Option<Href>
+pub web_href : &str -> Option Href
 web_href uri =
-  web = scheme_of uri == Some (.to_string "http") || scheme_of uri == Some (.to_string "https")
-  if web && !(uri.chars () |> .any (\c -> c.is_control ()))
-    Some (Href (uri.trim () |> .to_string))
-  else
-    None
+  web = scheme_of uri == Some ("http".to_string ()) || scheme_of uri == Some ("https".to_string ())
+  | web && !(uri.chars ().any (\c -> c.is_control ())) = Some $ Href $ uri.trim ().to_string ()
+  | _                                                  = None
 
 -- The scheme of `uri`, lower-cased, read as WebKit and the URL standard do
 -- (leading spaces and control characters ignored). None without one.
-export scheme_of : &str -> Option<String>
+pub scheme_of : &str -> Option String
 scheme_of uri =
-  trimmed = uri.trim_start_matches (\c : char -> c <= ' ')
+  trimmed   = uri.trim_start_matches (\c : char -> c <= ' ')
   (name, _) = (trimmed.split_once ':')?
-  if !name.is_empty () && (name.chars () |> .all (\c -> c.is_ascii_alphanumeric () || c == '+' || c == '-' || c == '.'))
-    Some (name.to_ascii_lowercase ())
-  else
-    None
+  | !name.is_empty () && name.chars ().all (\c -> c.is_ascii_alphanumeric () || c == '+' || c == '-' || c == '.') = Some $ name.to_ascii_lowercase ()
+  | _                                                                                                             = None
 
 -- Whether `uri` is an internal page.
-export is_internal : &str -> bool
-is_internal uri = scheme_of uri == Some (.to_string SCHEME)
+pub is_internal : &str -> bool
+is_internal uri = scheme_of uri == Some (SCHEME.to_string ())
 
 -- The page an internal address names, lower-cased, without a query, a
 -- fragment or slashes around it: vwb:downloads, vwb://Downloads/ and
 -- vwb:downloads?x#y all name "downloads". None for any other address.
-export page_of : &str -> Option<String>
+pub page_of : &str -> Option String
 page_of uri =
-  if !(is_internal uri)
-    None
-  else
+  | !(is_internal uri) = None
+  | _                  =
     (_, rest) = (uri.split_once ':')?
-    path = rest.split (['?', '#']) |> .next |> .unwrap_or ""
-    Some (path.trim_matches '/' |> .to_ascii_lowercase)
+    path      = (rest.split (['?', '#'])).next ().unwrap_or ""
+    Some $ (path.trim_matches '/').to_ascii_lowercase ()
 
 -- The query argument `name` of an internal page's address, percent-decoded
 -- (vwb:history?q=rust%20book gives "rust book" for "q"). None without it.
-export query_arg : &str -> &str -> Option<String>
+pub query_arg : &str -> &str -> Option String
 query_arg uri name =
   (_, rest) = (uri.split_once '?')?
-  query = rest.split '#' |> .next |> .unwrap_or ""
-  url::form_urlencoded::parse (query.as_bytes ()) |> .find (\kv -> kv.0 == name) |> .map (\kv -> kv.1.into_owned ())
+  query     = (rest.split '#').next ().unwrap_or ""
+  ((url::form_urlencoded::parse $ query.as_bytes ()).find (\kv -> kv.0 == name)).map (\kv -> kv.1.into_owned ())
 
 -- An action from an internal page.
-export data Action { export page String, export verb String, export args BTreeMap<String, String> }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data Action
+  pub page String
+  pub verb String
+  pub args (BTreeMap String String)
 
 -- The action a `vwb-action:` address names; None for any other address or
 -- one without both a page and a verb.
-export action_of : &str -> Option<Action>
+pub action_of : &str -> Option Action
 action_of uri =
-  if scheme_of uri != Some (.to_string ACTION_SCHEME)
-    None
-  else
-    parsed = (url::Url::parse (uri.trim_start_matches (\c : char -> c <= ' ')) |> .ok)?
-    (page, verb) = (parsed.path () |> .trim_matches '/' |> .split_once '/')?
-    page_name = decoded page
-    verb_name = decoded verb
-    if page_name.is_empty () || verb_name.is_empty ()
-      None
-    else
-      args = parsed.query_pairs () |> .map (\kv -> (kv.0.into_owned (), kv.1.into_owned ())) |> .collect : BTreeMap<String, String>
-      Some (Action { page = page_name.to_ascii_lowercase (), verb = verb_name.to_ascii_lowercase (), args })
+  | scheme_of uri != Some (ACTION_SCHEME.to_string ()) = None
+  | _                                                  =
+    parsed       = (url::Url::parse $ uri.trim_start_matches (\c : char -> c <= ' ')).ok ()?
+    (page, verb) = ((parsed.path ().trim_matches '/').split_once '/')?
+    page_name    = decoded page
+    verb_name    = decoded verb
+    | page_name.is_empty () || verb_name.is_empty () = None
+    | _                                              =
+      args = (parsed.query_pairs ().map (\kv -> (kv.0.into_owned (), kv.1.into_owned ()))).collect () : BTreeMap String String
+      Some (Action {
+        page = page_name.to_ascii_lowercase (),
+        verb = verb_name.to_ascii_lowercase (),
+        args,
+      })
 
 decoded : &str -> String
-decoded s = url::form_urlencoded::parse (s.as_bytes ()) |> .next |> .map (\kv -> kv.0.into_owned ()) |> .unwrap_or_default
+decoded s = ((url::form_urlencoded::parse $ s.as_bytes ()).next ().map (\kv -> kv.0.into_owned ())).unwrap_or_default ()
 
 -- An action's argument as a number.
-export arg_u64 : &Action -> &str -> Option<u64>
-arg_u64 action name = action.args.get name |> .and_then (\v -> v.parse () |> .ok)
+pub arg_u64 : &Action -> &str -> Option u64
+arg_u64 action name = (action.args.get name).and_then (\v -> v.parse ().ok ())
 
 -- The gate
 
@@ -217,76 +217,71 @@ arg_u64 action name = action.args.get name |> .and_then (\v -> v.parse () |> .ok
 --   Act     do not navigate; the program runs the action
 --   Refuse  do not navigate; the program logs it
 --   Pass    not an internal address: WebKit decides as usual
-export data Gate
+@derive Debug Clone Copy PartialEq Eq
+pub data Gate
   = Load
   | Act
   | Refuse
   | Pass
-  deriving (Debug, Clone, Copy, PartialEq, Eq)
 
 -- The gate for a navigation to `target`, in a view whose current page is
 -- `trusted` (an internal page, or one the browser generated), when the
 -- browser itself `asked` for it (the program loaded exactly this address,
 -- or the user went back or forward in the tab's history).
-export gate : &str -> bool -> bool -> Gate
-gate target trusted asked = case scheme_of target of
-  Some s -> gate_for (&s) trusted asked
-  None -> Gate::Pass
+pub gate : &str -> bool -> bool -> Gate
+gate target trusted asked =
+  | scheme_of target is Some s = gate_for (&s) trusted asked
+  | scheme_of target is None   = Gate::Pass
 
 gate_for : &str -> bool -> bool -> Gate
 gate_for scheme trusted asked =
-  if scheme == SCHEME
-    allowed_if (trusted || asked) Gate::Load
-  else if scheme == ACTION_SCHEME
-    allowed_if trusted Gate::Act
-  else
-    Gate::Pass
+  | scheme == SCHEME        = allowed_if (trusted || asked) Gate::Load
+  | scheme == ACTION_SCHEME = allowed_if trusted Gate::Act
+  | _                       = Gate::Pass
 
 allowed_if : bool -> Gate -> Gate
 allowed_if ok verdict =
-  if ok
-    verdict
-  else
-    Gate::Refuse
+  | ok = verdict
+  | _  = Gate::Refuse
 
 -- Pages
 
 -- A whole internal page: its title, its body, and, while something on it
 -- changes (a download in progress), a refresh every `refresh` seconds.
-export document : &str -> Html -> Option<u32> -> String
+pub document : &str -> Html -> Option u32 -> String
 document title body refresh =
-  again = case refresh of
-    Some secs -> (void "meta" (.to_vec ([("http-equiv", .to_string "refresh"), ("content", secs.to_string ())]))).0
-    None -> String::new ()
-  page_with title body (&again)
+  again =
+    | refresh is Some secs = (void "meta" $ [("http-equiv", "refresh".to_string ()), ("content", secs.to_string ())].to_vec ()).0
+    | refresh is None      = String::new ()
+  page_with title body $ &again
 
 -- The policy a browser-generated page (an error page, shown in place of an
 -- address that failed, so with no response to carry a header) sets in a
 -- <meta>: CSP without frame-ancestors, which a <meta> cannot set.
-export const GENERATED_CSP : &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action vwb-action:; base-uri 'none'"
+pub const GENERATED_CSP : &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action vwb-action:; base-uri 'none'"
 
 -- A whole browser-generated page: like `document`, with its policy inside.
-export generated : &str -> Html -> String
+pub generated : &str -> Html -> String
 generated title body =
-  policy = (void "meta" (.to_vec ([("http-equiv", .to_string "Content-Security-Policy"), ("content", .to_string GENERATED_CSP)]))).0
-  page_with title body (&policy)
+  policy = (void "meta" $ [("http-equiv", "Content-Security-Policy".to_string ()), ("content", GENERATED_CSP.to_string ())].to_vec ()).0
+  page_with title body $ &policy
 
 page_with : &str -> Html -> &str -> String
 page_with title body extra =
-  head = "<meta charset=\"utf-8\"><meta name=\"color-scheme\" content=\"light dark\">#{extra}<title>#{escape title}</title><style>#{STYLE}</style>"
-  "<!DOCTYPE html><html><head>#{head}</head><body>#{body.0}</body></html>"
+  head = "<meta charset=\"utf-8\"><meta name=\"color-scheme\" content=\"light dark\">{extra}<title>{escape title}</title><style>{STYLE}</style>"
+  "<!DOCTYPE html><html><head>{head}</head><body>{body.0}</body></html>"
 
 -- The page for an internal address nothing answers to.
-export not_found : &str -> String
+pub not_found : &str -> String
 not_found uri =
-  body = join (.to_vec ([el "h1" (Vec::new ()) (.to_vec ([text "Page not found"])), el "p" (Vec::new ()) (.to_vec ([text "There is no internal page at ", el "code" (Vec::new ()) (.to_vec ([text uri])), text "."]))]))
+  body = join $ [el "h1" (Vec::new ()) ([text "Page not found"].to_vec ()), el "p" (Vec::new ()) $ [text "There is no internal page at ", el "code" (Vec::new ()) $ [text uri].to_vec (), text "."].to_vec ()].to_vec ()
   document "Page not found" body None
 
 -- Tests
 
-#[cfg(test)]
+@cfg test
 s : &str -> String
-s x = .to_string x
+s x = x.to_string ()
 
 test "escape: every character that can end text or an attribute"
   want = "&lt;script&gt;alert(&quot;x&quot; &amp; &#39;y&#39;)&lt;/script&gt;"
@@ -296,16 +291,16 @@ test "escape: every character that can end text or an attribute"
 
 test "text and attributes are escaped; a hostile file name stays text"
   hostile = "\"><img src=x onerror=alert(1)>.bin"
-  h = el "p" (.to_vec ([("title", s hostile)])) (.to_vec ([text hostile]))
-  want = "<p title=\"&quot;&gt;&lt;img src=x onerror=alert(1)&gt;.bin\">&quot;&gt;&lt;img src=x onerror=alert(1)&gt;.bin</p>"
-  assert_eq! \-> markup (&h) \-> want
-  assert! \-> !(markup (&h)).contains "<img"
+  h       = el "p" ([("title", s hostile)].to_vec ()) $ [text hostile].to_vec ()
+  want    = "<p title=\"&quot;&gt;&lt;img src=x onerror=alert(1)&gt;.bin\">&quot;&gt;&lt;img src=x onerror=alert(1)&gt;.bin</p>"
+  assert_eq! \-> markup $ &h \-> want
+  assert! \-> !(markup $ &h).contains "<img"
 
 test "a document escapes its title and carries the refresh only when asked"
   page = document "<b>" (text "x") None
   assert! \-> page.contains "<title>&lt;b&gt;</title>"
   assert! \-> !page.contains "refresh"
-  live = document "t" empty (Some 1)
+  live = document "t" empty $ Some 1
   want = "<meta http-equiv=\"refresh\" content=\"1\">"
   assert! \-> live.contains want
 
@@ -315,30 +310,30 @@ test "not_found escapes the address"
   assert! \-> !page.contains "<script>"
 
 test "page addresses: the scheme read like WebKit reads it, the page normalised"
-  assert_eq! \-> scheme_of "  VWB:downloads" \-> Some (s "vwb")
+  assert_eq! \-> scheme_of "  VWB:downloads" \-> Some $ s "vwb"
   ctl = "\x01vwb-action:x/y"
-  assert_eq! \-> scheme_of ctl \-> Some (s "vwb-action")
+  assert_eq! \-> scheme_of ctl \-> Some $ s "vwb-action"
   assert_eq! \-> scheme_of "no scheme here" \-> None
-  assert_eq! \-> scheme_of "https://example.org" \-> Some (s "https")
-  assert_eq! \-> page_of "vwb:downloads" \-> Some (s "downloads")
-  assert_eq! \-> page_of "vwb://Downloads/?x=1#top" \-> Some (s "downloads")
+  assert_eq! \-> scheme_of "https://example.org" \-> Some $ s "https"
+  assert_eq! \-> page_of "vwb:downloads" \-> Some $ s "downloads"
+  assert_eq! \-> page_of "vwb://Downloads/?x=1#top" \-> Some $ s "downloads"
   assert_eq! \-> page_of "https://vwb/downloads" \-> None
-  assert_eq! \-> href_text (&(page_href "downloads")) \-> "vwb:downloads"
+  assert_eq! \-> href_text $ &(page_href "downloads") \-> "vwb:downloads"
 
 test "actions: built percent-encoded, parsed back, anything else is not an action"
-  href = action_href "downloads" "cancel" (.to_vec ([("id", s "3"), ("name", s "a b&c=d")]))
-  assert_eq! \-> href_text (&href) \-> "vwb-action:downloads/cancel?id=3&name=a%20b%26c%3Dd"
-  a = action_of (href_text (&href)) |> .expect "an action"
+  href = action_href "downloads" "cancel" $ [("id", s "3"), ("name", s "a b&c=d")].to_vec ()
+  assert_eq! \-> href_text $ &href \-> "vwb-action:downloads/cancel?id=3&name=a%20b%26c%3Dd"
+  a = (action_of $ href_text $ &href).expect "an action"
   assert_eq! \-> a.page \-> "downloads"
   assert_eq! \-> a.verb \-> "cancel"
   assert_eq! \-> arg_u64 (&a) "id" \-> Some 3
-  assert_eq! \-> a.args.get ("name") \-> Some (&(s "a b&c=d"))
+  assert_eq! \-> a.args.get "name" \-> Some $ &(s "a b&c=d")
   assert_eq! \-> arg_u64 (&a) "name" \-> None
   assert_eq! \-> action_of "vwb-action:downloads" \-> None
   assert_eq! \-> action_of "vwb-action:/cancel" \-> None
   assert_eq! \-> action_of "vwb:downloads/cancel" \-> None
   assert_eq! \-> action_of "https://example.org/downloads/cancel" \-> None
-  assert_eq! \-> (action_of "VWB-ACTION:Downloads/Open") |> .map (\x -> x.verb) \-> Some (s "open")
+  assert_eq! \-> (action_of "VWB-ACTION:Downloads/Open").map (\x -> x.verb) \-> Some $ s "open"
 
 test "the gate: a web page can neither load an internal page nor trigger an action"
   assert_eq! \-> gate "vwb:downloads" false false \-> Gate::Refuse

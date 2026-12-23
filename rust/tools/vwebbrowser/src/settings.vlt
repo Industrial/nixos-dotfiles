@@ -85,293 +85,447 @@
 
 import std::collections::BTreeMap
 import std::sync::{Arc, Mutex}
+
 import figment::Figment
 import figment::providers::{Format, Toml}
 import id_effect::{Effect, HCons, HNil, Layer, caps, effect, fail, hlist, succeed, suspend}
 import id_effect_config::{Config, ConfigError, ConfigProviderService, EnvConfigProviderLive, MapConfigProvider, extract}
 
-export const DEFAULT_HOMEPAGE : &str = "about:blank"
-
-export const DEFAULT_SEARCH_TEMPLATE : &str = "https://duckduckgo.com/?q={query}"
+pub const DEFAULT_HOMEPAGE : &str = "about:blank"
+pub const DEFAULT_SEARCH_TEMPLATE : &str = "https://duckduckgo.com/?q={{query}}"
 
 -- Where a search template puts the query.
-export const QUERY_PLACEHOLDER : &str = "{query}"
+pub const QUERY_PLACEHOLDER : &str = "{{query}}"
 
 -- How long a background tab waits before it is unloaded, by default.
-export const DEFAULT_UNLOAD_AFTER_MINUTES : u64 = 30
+pub const DEFAULT_UNLOAD_AFTER_MINUTES : u64 = 30
 
 -- The spell-checking language, by default (the package ships its dictionary).
-export const DEFAULT_SPELL_LANGUAGE : &str = "en_US"
+pub const DEFAULT_SPELL_LANGUAGE : &str = "en_US"
 
 -- The file name under each config directory.
-export const CONFIG_FILE : &str = "vwebbrowser/config.toml"
+pub const CONFIG_FILE : &str = "vwebbrowser/config.toml"
 
 -- Whether WebKit composites on the GPU.
-export data HwAccel
+@derive Debug Clone Copy PartialEq Eq
+pub data HwAccel
   = Always
   | Never
-  deriving (Debug, Clone, Copy, PartialEq, Eq)
 
 -- The resolved settings: a capability (`need::<Settings>()`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-export data Settings { export homepage String, export search_template String, export hardware_acceleration HwAccel, export developer_extras bool, export filter_dir Option<String>, export download_dir Option<String>, export download_ask bool, export pdf_inline bool, export block_third_party_cookies bool, export https_only bool, export clear_on_exit bool, export unload_after_minutes u64, export spell_check bool, export spell_languages Vec<String>, export keys BTreeMap<String, Vec<String>>, export containers Vec<ContainerDef>, export search_engines Vec<SearchEngine>, export default_search Option<String> }
+@derive Debug Clone PartialEq Eq
+pub data Settings
+  pub homepage String
+  pub search_template String
+  pub hardware_acceleration HwAccel
+  pub developer_extras bool
+  pub filter_dir (Option String)
+  pub download_dir (Option String)
+  pub download_ask bool
+  pub pdf_inline bool
+  pub block_third_party_cookies bool
+  pub https_only bool
+  pub clear_on_exit bool
+  pub unload_after_minutes u64
+  pub spell_check bool
+  pub spell_languages (Vec String)
+  pub keys (BTreeMap String (Vec String))
+  pub containers (Vec ContainerDef)
+  pub search_engines (Vec SearchEngine)
+  pub default_search (Option String)
 
-export defaults : Settings
-defaults = Settings { homepage = .to_string DEFAULT_HOMEPAGE, search_template = .to_string DEFAULT_SEARCH_TEMPLATE, hardware_acceleration = HwAccel::Always, developer_extras = false, filter_dir = None, download_dir = None, download_ask = false, pdf_inline = true, block_third_party_cookies = true, https_only = true, clear_on_exit = true, unload_after_minutes = DEFAULT_UNLOAD_AFTER_MINUTES, spell_check = true, spell_languages = .to_vec ([.to_string DEFAULT_SPELL_LANGUAGE]), keys = BTreeMap::new (), containers = Vec::new (), search_engines = Vec::new (), default_search = None }
+pub defaults : Settings
+defaults = Settings {
+  homepage = DEFAULT_HOMEPAGE.to_string (),
+  search_template = DEFAULT_SEARCH_TEMPLATE.to_string (),
+  hardware_acceleration = HwAccel::Always,
+  developer_extras = false,
+  filter_dir = None,
+  download_dir = None,
+  download_ask = false,
+  pdf_inline = true,
+  block_third_party_cookies = true,
+  https_only = true,
+  clear_on_exit = true,
+  unload_after_minutes = DEFAULT_UNLOAD_AFTER_MINUTES,
+  spell_check = true,
+  spell_languages = [DEFAULT_SPELL_LANGUAGE.to_string ()].to_vec (),
+  keys = BTreeMap::new (),
+  containers = Vec::new (),
+  search_engines = Vec::new (),
+  default_search = None,
+}
 
 -- The search URL for `query` (already percent-encoded by the caller).
-export search_url : &Settings -> &str -> String
+pub search_url : &Settings -> &str -> String
 search_url settings query = settings.search_template.replace QUERY_PLACEHOLDER query
 
 -- Why the settings could not be resolved (Malformed, Invalid) or saved
 -- (Unwritable). Each names what to fix.
-export data SettingsError
-  = Malformed { path String, detail String }
-  | Invalid { field String, detail String }
-  | Unwritable { path String, detail String }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data SettingsError
+  = Malformed
+    path   String
+    detail String
+  | Invalid
+    field  String
+    detail String
+  | Unwritable
+    path   String
+    detail String
 
 instance std::fmt::Display SettingsError
-  fmt : &self -> &mut std::fmt::Formatter<'_> -> std::fmt::Result
-  fmt self f = case self of
-    SettingsError::Malformed { path, detail } -> write! \-> f \-> "settings file #{path} is not valid: #{detail} (fix or remove the file)"
-    SettingsError::Invalid { field, detail } -> write! \-> f \-> "setting #{field} is invalid: #{detail}"
-    SettingsError::Unwritable { path, detail } -> write! \-> f \-> "settings file #{path} was not written: #{detail}"
+  fmt : &Self -> &mut std::fmt::Formatter<'_> -> std::fmt::Result
+  fmt it f =
+    | it is SettingsError::Malformed { path, detail }  = write! \-> f \-> "settings file {path} is not valid: {detail} (fix or remove the file)"
+    | it is SettingsError::Invalid { field, detail }   = write! \-> f \-> "setting {field} is invalid: {detail}"
+    | it is SettingsError::Unwritable { path, detail } = write! \-> f \-> "settings file {path} was not written: {detail}"
 
 -- An environment variable that is not UTF-8 (the only failure an optional
 -- string read has) names the variable.
 instance From ConfigError SettingsError
   from : ConfigError -> Self
-  from e = SettingsError::Invalid { field = .to_string "environment", detail = e.to_string () }
+  from e = SettingsError::Invalid {
+    field = "environment".to_string (),
+    detail = e.to_string (),
+  }
 
 -- One source's view: only the fields it sets. `origin` (a path or
 -- "environment") is for messages; it is never read from the document.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-export data Partial { #[serde(skip)] export origin String, export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<bool>, #[serde(skip)] export filter_dir Option<String>, export download_dir Option<String>, export download_ask Option<bool>, export pdf_inline Option<bool>, export block_third_party_cookies Option<bool>, export https_only Option<bool>, export clear_on_exit Option<bool>, export unload_after_minutes Option<u64>, export spell_check Option<bool>, export spell_languages Option<Vec<String>>, #[serde(default)] export keys Option<BTreeMap<String, Vec<String>>>, #[serde(default)] export containers Option<Vec<ContainerDef>>, #[serde(default)] export search_engines Option<Vec<SearchEngine>>, export default_search Option<String> }
+@derive Debug Clone Default PartialEq Eq serde::Deserialize
+@serde(deny_unknown_fields)
+pub data Partial
+  @serde(skip)
+  pub origin String
+  pub homepage (Option String)
+  pub search_template (Option String)
+  pub hardware_acceleration (Option String)
+  pub developer_extras (Option bool)
+  @serde(skip)
+  pub filter_dir (Option String)
+  pub download_dir (Option String)
+  pub download_ask (Option bool)
+  pub pdf_inline (Option bool)
+  pub block_third_party_cookies (Option bool)
+  pub https_only (Option bool)
+  pub clear_on_exit (Option bool)
+  pub unload_after_minutes (Option u64)
+  pub spell_check (Option bool)
+  pub spell_languages (Option (Vec String))
+  @serde(default)
+  pub keys (Option (BTreeMap String (Vec String)))
+  @serde(default)
+  pub containers (Option (Vec ContainerDef))
+  @serde(default)
+  pub search_engines (Option (Vec SearchEngine))
+  pub default_search (Option String)
 
 -- A tab container (`[[containers]]`): its name, its sidebar colour and
 -- its proxy (`proxy_of`; none written = the system's, #508).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-export data ContainerDef { export name String, export colour String, #[serde(default)] export proxy Option<String> }
+@derive Debug Clone PartialEq Eq serde::Deserialize
+@serde(deny_unknown_fields)
+pub data ContainerDef
+  pub name   String
+  pub colour String
+  @serde(default)
+  pub proxy (Option String)
 
 -- A search engine (`[[search_engines]]`): its name (the suggestion row
 -- says "Search <name> for …"), the keyword that picks it in the address
 -- bar, and its URL with {query} where the words go.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-export data SearchEngine { export name String, export keyword String, export template String }
+@derive Debug Clone PartialEq Eq serde::Deserialize
+@serde deny_unknown_fields
+pub data SearchEngine
+  pub name     String
+  pub keyword  String
+  pub template String
 
 -- The environment variables settings read.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-export data EnvVars { export homepage Option<String>, export search_template Option<String>, export hardware_acceleration Option<String>, export developer_extras Option<String>, export filter_dir Option<String>, export download_dir Option<String>, export download_ask Option<String>, export pdf_inline Option<String>, export block_third_party_cookies Option<String>, export https_only Option<String>, export clear_on_exit Option<String>, export unload_after_minutes Option<String>, export spell_check Option<String>, export spell_languages Option<String>, export default_search Option<String>, export config_dirs Option<String>, export config_home Option<String>, export home Option<String> }
+@derive Debug Clone Default PartialEq Eq
+pub data EnvVars
+  pub homepage (Option String)
+  pub search_template (Option String)
+  pub hardware_acceleration (Option String)
+  pub developer_extras (Option String)
+  pub filter_dir (Option String)
+  pub download_dir (Option String)
+  pub download_ask (Option String)
+  pub pdf_inline (Option String)
+  pub block_third_party_cookies (Option String)
+  pub https_only (Option String)
+  pub clear_on_exit (Option String)
+  pub unload_after_minutes (Option String)
+  pub spell_check (Option String)
+  pub spell_languages (Option String)
+  pub default_search (Option String)
+  pub config_dirs (Option String)
+  pub config_home (Option String)
+  pub home (Option String)
 
 -- Pure core
 
 -- A set, non-empty, absolute value of a path variable.
-absolute : &Option<String> -> Option<String>
-absolute value = case value of
-  Some v -> if v.starts_with "/"
-    Some (v.clone ())
-  else
-    None
-  None -> None
+absolute : &Option String -> Option String
+absolute value =
+  | value is Some v =
+    | v.starts_with "/" = Some $ v.clone ()
+    | _                 = None
+  | value is None   = None
 
 -- The files to read, lowest priority first. Relative XDG entries are
 -- ignored (the XDG spec calls them invalid); no home at all means no user file.
-export config_paths : &EnvVars -> Vec<String>
+pub config_paths : &EnvVars -> Vec String
 config_paths vars =
-  dirs_var = vars.config_dirs.clone () |> .filter (\v -> !v.is_empty ()) |> .unwrap_or (.to_string "/etc/xdg")
-  mut dirs = dirs_var.split ':' |> .filter (\d -> d.starts_with "/") |> .map (\d -> d.trim_end_matches '/' |> .to_string) |> .collect : Vec<String>
+  dirs_var = (vars.config_dirs.clone ().filter (\v -> !v.is_empty ())).unwrap_or ("/etc/xdg".to_string ())
+  mut dirs = (((dirs_var.split ':').filter (\d -> d.starts_with "/")).map (\d -> (d.trim_end_matches '/').to_string ())).collect () : Vec String
   dirs.reverse ()
-  mut paths = dirs |> .into_iter |> .map (\d -> "#{d}/#{CONFIG_FILE}") |> .collect : Vec<String>
+  mut paths = (dirs.into_iter ().map (\d -> "{d}/{CONFIG_FILE}")).collect () : Vec String
   paths.extend (user_file vars)
   paths
 
 -- The user's file ($XDG_CONFIG_HOME, else ~/.config), the one vwb:settings
 -- writes; None with no home at all.
-export user_file : &EnvVars -> Option<String>
-user_file vars = absolute (&vars.config_home) |> .or_else (\-> absolute (&vars.home) |> .map (\h -> "#{h.trim_end_matches '/'}/.config")) |> .map (\dir -> "#{dir.trim_end_matches '/'}/#{CONFIG_FILE}")
+pub user_file : &EnvVars -> Option String
+user_file vars = ((absolute $ &vars.config_home).or_else (\-> (absolute $ &vars.home).map (\h -> "{h.trim_end_matches '/'}/.config"))).map (\dir -> "{dir.trim_end_matches '/'}/{CONFIG_FILE}")
 
 -- One TOML document. Unknown keys are an error: a typo must not be silently
 -- ignored.
-export parse_file : &str -> &str -> Result<Partial, SettingsError>
+pub parse_file : &str -> &str -> Result Partial SettingsError
 parse_file path text =
-  parsed = extract (&(Figment::from (Toml::string text))) : Result<Partial, ConfigError>
-  case parsed of
-    Ok p -> Ok (Partial { origin = .to_string path, ...p })
-    Err e -> Err (SettingsError::Malformed { path = .to_string path, detail = e.to_string () })
+  parsed = extract $ &(Figment::from $ Toml::string text) : Result Partial ConfigError
+  | parsed is Ok p  = Ok (Partial {
+    origin = path.to_string (),
+    ...p
+  })
+  | parsed is Err e = Err (SettingsError::Malformed {
+    path = path.to_string (),
+    detail = e.to_string (),
+  })
 
 -- A boolean variable: true/false/1/0/yes/no/on/off, any case.
-parse_bool : &str -> &str -> Result<bool, SettingsError>
+parse_bool : &str -> &str -> Result bool SettingsError
 parse_bool var raw =
-  v = raw.trim () |> .to_ascii_lowercase
-  if v == "true" || v == "1" || v == "yes" || v == "on"
-    Ok true
-  else if v == "false" || v == "0" || v == "no" || v == "off"
-    Ok false
-  else
-    Err (SettingsError::Invalid { field = .to_string var, detail = "#{raw:?} is not a boolean (use true or false)" })
+  v = raw.trim ().to_ascii_lowercase ()
+  | v == "true" || v == "1" || v == "yes" || v == "on"  = Ok true
+  | v == "false" || v == "0" || v == "no" || v == "off" = Ok false
+  | _                                                   = Err (SettingsError::Invalid {
+    field = var.to_string (),
+    detail = "{raw | ?} is not a boolean (use true or false)",
+  })
 
 -- A whole number of minutes.
-parse_minutes : &str -> &str -> Result<u64, SettingsError>
-parse_minutes var raw = raw.trim () |> .parse |> .map_err (\_ -> SettingsError::Invalid { field = .to_string var, detail = "#{raw:?} is not a whole number of minutes (0: never)" })
+parse_minutes : &str -> &str -> Result u64 SettingsError
+parse_minutes var raw = raw.trim ().parse ().map_err (\_ -> SettingsError::Invalid {
+  field = var.to_string (),
+  detail = "{raw | ?} is not a whole number of minutes (0: never)",
+})
 
 -- The environment as the highest-priority source.
-export env_partial : &EnvVars -> Result<Partial, SettingsError>
+pub env_partial : &EnvVars -> Result Partial SettingsError
 env_partial vars =
-  extras = case &vars.developer_extras of
-    Some raw -> Some ((parse_bool "VWEBBROWSER_DEVELOPER_EXTRAS" raw)?)
-    None -> None
-  ask = case &vars.download_ask of
-    Some raw -> Some ((parse_bool "VWEBBROWSER_DOWNLOAD_ASK" raw)?)
-    None -> None
-  pdf = case &vars.pdf_inline of
-    Some raw -> Some ((parse_bool "VWEBBROWSER_PDF_INLINE" raw)?)
-    None -> None
-  cookies = case &vars.block_third_party_cookies of
-    Some raw -> Some ((parse_bool "VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES" raw)?)
-    None -> None
-  https = case &vars.https_only of
-    Some raw -> Some ((parse_bool "VWEBBROWSER_HTTPS_ONLY" raw)?)
-    None -> None
-  clear = case &vars.clear_on_exit of
-    Some raw -> Some ((parse_bool "VWEBBROWSER_CLEAR_ON_EXIT" raw)?)
-    None -> None
-  unload = case &vars.unload_after_minutes of
-    Some raw -> Some ((parse_minutes "VWEBBROWSER_UNLOAD_AFTER_MINUTES" raw)?)
-    None -> None
-  spell = case &vars.spell_check of
-    Some raw -> Some ((parse_bool "VWEBBROWSER_SPELL_CHECK" raw)?)
-    None -> None
-  languages = vars.spell_languages.as_deref () |> .map languages_of |> .filter (\l -> !l.is_empty ())
-  Ok (Partial { origin = .to_string "environment", homepage = vars.homepage.clone (), search_template = vars.search_template.clone (), hardware_acceleration = vars.hardware_acceleration.clone (), developer_extras = extras, filter_dir = vars.filter_dir.clone () |> .filter (\d -> !d.is_empty ()), download_dir = vars.download_dir.clone () |> .filter (\d -> !d.is_empty ()), download_ask = ask, pdf_inline = pdf, block_third_party_cookies = cookies, https_only = https, clear_on_exit = clear, unload_after_minutes = unload, spell_check = spell, spell_languages = languages, keys = None, containers = None, search_engines = None, default_search = vars.default_search.clone () |> .filter (\d -> !d.trim ().is_empty ()) })
+  extras =
+    | &vars.developer_extras is Some raw = Some (parse_bool "VWEBBROWSER_DEVELOPER_EXTRAS" raw)?
+    | &vars.developer_extras is None     = None
+  ask =
+    | &vars.download_ask is Some raw = Some (parse_bool "VWEBBROWSER_DOWNLOAD_ASK" raw)?
+    | &vars.download_ask is None     = None
+  pdf =
+    | &vars.pdf_inline is Some raw = Some (parse_bool "VWEBBROWSER_PDF_INLINE" raw)?
+    | &vars.pdf_inline is None     = None
+  cookies =
+    | &vars.block_third_party_cookies is Some raw = Some (parse_bool "VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES" raw)?
+    | &vars.block_third_party_cookies is None     = None
+  https =
+    | &vars.https_only is Some raw = Some (parse_bool "VWEBBROWSER_HTTPS_ONLY" raw)?
+    | &vars.https_only is None     = None
+  clear =
+    | &vars.clear_on_exit is Some raw = Some (parse_bool "VWEBBROWSER_CLEAR_ON_EXIT" raw)?
+    | &vars.clear_on_exit is None     = None
+  unload =
+    | &vars.unload_after_minutes is Some raw = Some (parse_minutes "VWEBBROWSER_UNLOAD_AFTER_MINUTES" raw)?
+    | &vars.unload_after_minutes is None     = None
+  spell =
+    | &vars.spell_check is Some raw = Some (parse_bool "VWEBBROWSER_SPELL_CHECK" raw)?
+    | &vars.spell_check is None     = None
+  languages = (vars.spell_languages.as_deref ().map languages_of).filter (\l -> !l.is_empty ())
+  Ok (Partial {
+    origin = "environment".to_string (),
+    homepage = vars.homepage.clone (),
+    search_template = vars.search_template.clone (),
+    hardware_acceleration = vars.hardware_acceleration.clone (),
+    developer_extras = extras,
+    filter_dir = vars.filter_dir.clone ().filter (\d -> !d.is_empty ()),
+    download_dir = vars.download_dir.clone ().filter (\d -> !d.is_empty ()),
+    download_ask = ask,
+    pdf_inline = pdf,
+    block_third_party_cookies = cookies,
+    https_only = https,
+    clear_on_exit = clear,
+    unload_after_minutes = unload,
+    spell_check = spell,
+    spell_languages = languages,
+    keys = None,
+    containers = None,
+    search_engines = None,
+    default_search = vars.default_search.clone ().filter (\d -> !d.trim ().is_empty ()),
+  })
 
 -- Each source's fields over the previous, then validation against the
 -- source that set the value.
-export resolve : &[Partial] -> Result<Settings, SettingsError>
+pub resolve : &[Partial] -> Result Settings SettingsError
 resolve layers =
   mut s = defaults ()
-  for p in layers
+  mut it = layers.into_iter ()
+  loop
+    Some p = it.next () else break
     (check p)?
-    s := Settings { homepage = p.homepage.clone () |> .unwrap_or (s.homepage.clone ()), search_template = p.search_template.clone () |> .unwrap_or (s.search_template.clone ()), hardware_acceleration = (hw_over p s.hardware_acceleration)?, developer_extras = p.developer_extras |> .unwrap_or s.developer_extras, filter_dir = p.filter_dir.clone () |> .or (s.filter_dir.clone ()), download_dir = p.download_dir.clone () |> .or (s.download_dir.clone ()), download_ask = p.download_ask |> .unwrap_or s.download_ask, pdf_inline = p.pdf_inline |> .unwrap_or s.pdf_inline, block_third_party_cookies = p.block_third_party_cookies |> .unwrap_or s.block_third_party_cookies, https_only = p.https_only |> .unwrap_or s.https_only, clear_on_exit = p.clear_on_exit |> .unwrap_or s.clear_on_exit, unload_after_minutes = p.unload_after_minutes |> .unwrap_or s.unload_after_minutes, spell_check = p.spell_check |> .unwrap_or s.spell_check, spell_languages = p.spell_languages.clone () |> .unwrap_or (s.spell_languages.clone ()), keys = merged_keys (&s.keys) (&p.keys), containers = p.containers.clone () |> .unwrap_or (s.containers.clone ()), search_engines = merged_engines (&s.search_engines) (&p.search_engines), default_search = p.default_search.clone () |> .or (s.default_search.clone ()) }
-  (check_default (&s))?
+    s := Settings {
+      homepage = p.homepage.clone ().unwrap_or (s.homepage.clone ()),
+      search_template = p.search_template.clone ().unwrap_or (s.search_template.clone ()),
+      hardware_acceleration = (hw_over p s.hardware_acceleration)?,
+      developer_extras = p.developer_extras.unwrap_or s.developer_extras,
+      filter_dir = p.filter_dir.clone ().or (s.filter_dir.clone ()),
+      download_dir = p.download_dir.clone ().or (s.download_dir.clone ()),
+      download_ask = p.download_ask.unwrap_or s.download_ask,
+      pdf_inline = p.pdf_inline.unwrap_or s.pdf_inline,
+      block_third_party_cookies = p.block_third_party_cookies.unwrap_or s.block_third_party_cookies,
+      https_only = p.https_only.unwrap_or s.https_only,
+      clear_on_exit = p.clear_on_exit.unwrap_or s.clear_on_exit,
+      unload_after_minutes = p.unload_after_minutes.unwrap_or s.unload_after_minutes,
+      spell_check = p.spell_check.unwrap_or s.spell_check,
+      spell_languages = p.spell_languages.clone ().unwrap_or (s.spell_languages.clone ()),
+      keys = merged_keys (&s.keys) $ &p.keys,
+      containers = p.containers.clone ().unwrap_or (s.containers.clone ()),
+      search_engines = merged_engines (&s.search_engines) (&p.search_engines),
+      default_search = p.default_search.clone ().or (s.default_search.clone ()),
+    }
+  (check_default $ &s)?
   Ok s
 
 -- The default search names an engine in effect.
-check_default : &Settings -> Result<(), SettingsError>
-check_default s = case &s.default_search of
-  Some d -> if (engine_named (&s.search_engines) d).is_some ()
-    Ok (())
-  else
-    Err (SettingsError::Invalid { field = .to_string "default_search", detail = "#{d:?} is not the keyword or the name of a search engine" })
-  None -> Ok (())
+check_default : &Settings -> Result () SettingsError
+check_default s =
+  | &s.default_search is Some d =
+    | (engine_named (&s.search_engines) d).is_some () = Ok (())
+    | _                                               = Err (SettingsError::Invalid {
+      field = "default_search".to_string (),
+      detail = "{d | ?} is not the keyword or the name of a search engine",
+    })
+  | &s.default_search is None   = Ok (())
 
 -- A source's [keys] over the current ones, per action. Not checked here:
 -- the keymap checks the whole table (keymap.vlt `remap`), and a bad one
 -- leaves the default keys, never the settings unreadable.
-merged_keys : &BTreeMap<String, Vec<String>> -> &Option<BTreeMap<String, Vec<String>>> -> BTreeMap<String, Vec<String>>
+merged_keys : &BTreeMap String (Vec String) -> &Option (BTreeMap String (Vec String)) -> BTreeMap String (Vec String)
 merged_keys was over =
   mut out = was.clone ()
-  if over is Some m
-    out.extend (m.clone ())
+  | over is Some m = out.extend (m.clone ())
   out
 
 -- A source's hardware_acceleration over the current one.
-hw_over : &Partial -> HwAccel -> Result<HwAccel, SettingsError>
-hw_over p was = case &p.hardware_acceleration of
-  Some v -> hw_of (&p.origin) v
-  None -> Ok was
+hw_over : &Partial -> HwAccel -> Result HwAccel SettingsError
+hw_over p was =
+  | &p.hardware_acceleration is Some v = hw_of (&p.origin) v
+  | &p.hardware_acceleration is None   = Ok was
 
 -- A source's values that need more than their type.
-check : &Partial -> Result<(), SettingsError>
+check : &Partial -> Result () SettingsError
 check p =
   (check_download_dir p)?
   (check_languages p)?
   (check_containers p)?
   (check_engines p)?
-  case &p.search_template of
-    Some t -> if t.contains QUERY_PLACEHOLDER
-      Ok (())
-    else
-      Err (SettingsError::Invalid { field = .to_string "search_template", detail = "#{t:?} from #{p.origin} has no {query} placeholder (e.g. https://duckduckgo.com/?q={query})" })
-    None -> Ok (())
+  | &p.search_template is Some t =
+    | t.contains QUERY_PLACEHOLDER = Ok (())
+    | _                            = Err (SettingsError::Invalid {
+      field = "search_template".to_string (),
+      detail = "{t | ?} from {p.origin} has no {{query}} placeholder (e.g. https://duckduckgo.com/?q={{query}})",
+    })
+  | &p.search_template is None   = Ok (())
 
-check_languages : &Partial -> Result<(), SettingsError>
-check_languages p = case &p.spell_languages of
-  Some ls -> case language_problem ls of
-    Some why -> Err (SettingsError::Invalid { field = .to_string "spell_languages", detail = "#{why} (from #{p.origin})" })
-    None -> Ok (())
-  None -> Ok (())
+check_languages : &Partial -> Result () SettingsError
+check_languages p =
+  | &p.spell_languages is Some ls =
+    | language_problem ls is Some why = Err (SettingsError::Invalid {
+      field = "spell_languages".to_string (),
+      detail = "{why} (from {p.origin})",
+    })
+    | language_problem ls is None     = Ok (())
+  | &p.spell_languages is None    = Ok (())
 
-check_containers : &Partial -> Result<(), SettingsError>
-check_containers p = case &p.containers of
-  Some cs -> case container_problem cs of
-    Some why -> Err (SettingsError::Invalid { field = .to_string "containers", detail = "#{why} (from #{p.origin})" })
-    None -> Ok (())
-  None -> Ok (())
+check_containers : &Partial -> Result () SettingsError
+check_containers p =
+  | &p.containers is Some cs =
+    | container_problem cs is Some why = Err (SettingsError::Invalid {
+      field = "containers".to_string (),
+      detail = "{why} (from {p.origin})",
+    })
+    | container_problem cs is None     = Ok (())
+  | &p.containers is None    = Ok (())
 
-check_engines : &Partial -> Result<(), SettingsError>
-check_engines p = case &p.search_engines of
-  Some es -> case engine_problem es of
-    Some why -> Err (SettingsError::Invalid { field = .to_string "search_engines", detail = "#{why} (from #{p.origin})" })
-    None -> Ok (())
-  None -> Ok (())
+check_engines : &Partial -> Result () SettingsError
+check_engines p =
+  | &p.search_engines is Some es =
+    | engine_problem es is Some why = Err (SettingsError::Invalid {
+      field = "search_engines".to_string (),
+      detail = "{why} (from {p.origin})",
+    })
+    | engine_problem es is None     = Ok (())
+  | &p.search_engines is None    = Ok (())
 
-check_download_dir : &Partial -> Result<(), SettingsError>
-check_download_dir p = case &p.download_dir of
-  Some d -> if d.starts_with "/"
-    Ok (())
-  else
-    Err (SettingsError::Invalid { field = .to_string "download_dir", detail = "#{d:?} from #{p.origin} is not an absolute path" })
-  None -> Ok (())
+check_download_dir : &Partial -> Result () SettingsError
+check_download_dir p =
+  | &p.download_dir is Some d =
+    | d.starts_with "/" = Ok (())
+    | _                 = Err (SettingsError::Invalid {
+      field = "download_dir".to_string (),
+      detail = "{d | ?} from {p.origin} is not an absolute path",
+    })
+  | &p.download_dir is None   = Ok (())
 
 -- The XDG download directory a user-dirs.dirs document names
 -- (XDG_DOWNLOAD_DIR="$HOME/Downloads", $HOME expanded), when it names an
 -- absolute one; the last such line wins, as in the shell.
-export user_download_dir : &str -> &str -> Option<String>
-user_download_dir text home = text.lines () |> .filter_map (\l -> download_line l home) |> .next_back
+pub user_download_dir : &str -> &str -> Option String
+user_download_dir text home = (text.lines ().filter_map (\l -> download_line l home)).next_back ()
 
-download_line : &str -> &str -> Option<String>
+download_line : &str -> &str -> Option String
 download_line line home =
   value = (line.trim ().strip_prefix "XDG_DOWNLOAD_DIR=")?
-  dir = value.trim () |> .trim_matches '"' |> .replace "$HOME" (home.trim_end_matches '/')
-  if dir.starts_with "/" && dir.trim_end_matches '/' != home.trim_end_matches '/'
-    Some (dir.trim_end_matches '/' |> .to_string)
-  else
-    None
+  dir   = (value.trim ().trim_matches '"').replace "$HOME" (home.trim_end_matches '/')
+  | dir.starts_with "/" && dir.trim_end_matches '/' != home.trim_end_matches '/' = Some $ (dir.trim_end_matches '/').to_string ()
+  | _                                                                            = None
 
 -- The user-dirs.dirs file: $XDG_CONFIG_HOME, else ~/.config.
-export user_dirs_path : &EnvVars -> Option<String>
-user_dirs_path vars = absolute (&vars.config_home) |> .or_else (\-> absolute (&vars.home) |> .map (\h -> "#{h.trim_end_matches '/'}/.config")) |> .map (\d -> "#{d.trim_end_matches '/'}/user-dirs.dirs")
+pub user_dirs_path : &EnvVars -> Option String
+user_dirs_path vars = ((absolute $ &vars.config_home).or_else (\-> (absolute $ &vars.home).map (\h -> "{h.trim_end_matches '/'}/.config"))).map (\d -> "{d.trim_end_matches '/'}/user-dirs.dirs")
 
 -- Where downloads go when no source set download_dir: the XDG download
 -- directory (from `user_dirs`, the user-dirs.dirs text), else ~/Downloads;
 -- None with no home at all.
-export default_download_dir : &EnvVars -> Option<String> -> Option<String>
+pub default_download_dir : &EnvVars -> Option String -> Option String
 default_download_dir vars user_dirs =
-  home = absolute (&vars.home)
-  from_file = case (&user_dirs, &home) of
-    (Some text, Some h) -> user_download_dir text h
-    _ -> None
-  from_file |> .or_else (\-> home |> .map (\h -> "#{h.trim_end_matches '/'}/Downloads"))
+  home = absolute $ &vars.home
+  from_file =
+    | (&user_dirs, &home) is (Some text, Some h) = user_download_dir text h
+    | _                                          = None
+  from_file.or_else (\-> home.map (\h -> "{h.trim_end_matches '/'}/Downloads"))
 
-hw_of : &str -> &str -> Result<HwAccel, SettingsError>
+hw_of : &str -> &str -> Result HwAccel SettingsError
 hw_of origin raw =
-  v = raw.trim () |> .to_ascii_lowercase
-  if v == "always"
-    Ok HwAccel::Always
-  else if v == "never"
-    Ok HwAccel::Never
-  else
-    Err (SettingsError::Invalid { field = .to_string "hardware_acceleration", detail = "#{raw:?} from #{origin} is not always or never" })
+  v = raw.trim ().to_ascii_lowercase ()
+  | v == "always" = Ok HwAccel::Always
+  | v == "never"  = Ok HwAccel::Never
+  | _             = Err (SettingsError::Invalid {
+    field = "hardware_acceleration".to_string (),
+    detail = "{raw | ?} from {origin} is not always or never",
+  })
 
 -- Every source, in order: the files that exist, then the environment.
-export sources_of : &EnvVars -> Vec<(String, Option<String>)> -> Result<Vec<Partial>, SettingsError>
+pub sources_of : &EnvVars -> Vec (String, Option String) -> Result (Vec Partial) SettingsError
 sources_of vars files =
-  mut layers = (files |> .into_iter |> .filter_map (\e -> e.1.map (\t -> parse_file (&e.0) (&t))) |> .collect : Result<Vec<Partial>, SettingsError>)?
-  layers.push ((env_partial vars)?)
+  mut layers = ((files.into_iter ().filter_map (\e -> e.1.map (\t -> parse_file (&e.0) $ &t))).collect () : Result (Vec Partial) SettingsError)?
+  layers.push (env_partial vars)?
   Ok layers
 
 -- Edge: files
@@ -379,120 +533,122 @@ sources_of vars files =
 -- Text of a file, None when it does not exist; and a file's whole text
 -- replaced at once (a reader sees the old text or the new, never a part).
 -- Blocking: called inside one `suspend` (`load`, vwb:settings).
-export class FileSource
-  read_text : &self -> &str -> Result<Option<String>, SettingsError>
-  replace_text : &self -> &str -> &str -> Result<(), SettingsError>
+pub class FileSource
+  read_text : &Self -> &str -> Result (Option String) SettingsError
+  replace_text : &Self -> &str -> &str -> Result () SettingsError
 
-export newtype Files = Files (export Arc<dyn FileSource + Send + Sync>)
+pub newtype Files = Files (pub Arc (dyn FileSource + Send + Sync))
 
 instance Clone Files
-  clone : &self -> Self
-  clone self = Files (Arc::clone (&self.0))
+  clone : &Self -> Self
+  clone it = Files $ Arc::clone $ &it.0
 
 -- The disk. A file that exists but cannot be read is Malformed (the path and
 -- the OS error say what to fix).
-export data DiskFiles
+pub data DiskFiles
+
 
 -- Files held in memory (tests, and callers that already have the text).
-export data MemoryFiles { export files Mutex<BTreeMap<String, String>> }
+pub data MemoryFiles
+  pub files (Mutex (BTreeMap String String))
 
 rust """
-  impl FileSource for DiskFiles {
-      fn read_text(&self, path: &str) -> Result<Option<String>, SettingsError> {
-          match std::fs::read_to_string(path) {
+  impl FileSource for DiskFiles {{
+      fn read_text(&self, path: &str) -> Result<Option<String>, SettingsError> {{
+          match std::fs::read_to_string(path) {{
               Ok(t) => Ok(Some(t)),
               Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-              Err(e) => Err(SettingsError::Malformed { path: path.to_string(), detail: format!("cannot read it: {e}") }),
-          }
-      }
+              Err(e) => Err(SettingsError::Malformed {{ path: path.to_string(), detail: format!("cannot read it: {{e}}") }}),
+          }}
+      }}
 
       /// The new text goes to a temporary file beside `path`, is flushed to
       /// the disk, and is renamed over `path` (atomic on one file system);
       /// on any failure the temporary file goes and `path` is untouched.
-      fn replace_text(&self, path: &str, text: &str) -> Result<(), SettingsError> {
-          let unwritable = |what: &str, e: std::io::Error| SettingsError::Unwritable { path: path.to_string(), detail: format!("cannot {what}: {e}") };
+      fn replace_text(&self, path: &str, text: &str) -> Result<(), SettingsError> {{
+          let unwritable = |what: &str, e: std::io::Error| SettingsError::Unwritable {{ path: path.to_string(), detail: format!("cannot {{what}}: {{e}}") }};
           let target = std::path::Path::new(path);
-          let dir = target.parent().ok_or_else(|| SettingsError::Unwritable { path: path.to_string(), detail: "it has no directory".to_string() })?;
+          let dir = target.parent().ok_or_else(|| SettingsError::Unwritable {{ path: path.to_string(), detail: "it has no directory".to_string() }})?;
           std::fs::create_dir_all(dir).map_err(|e| unwritable("create its directory", e))?;
-          let temp = dir.join(format!(".config.toml.{}.tmp", std::process::id()));
+          let temp = dir.join(format!(".config.toml.{{}}.tmp", std::process::id()));
           let written = write_synced(&temp, text).and_then(|()| std::fs::rename(&temp, target));
-          if let Err(e) = written {
+          if let Err(e) = written {{
               let _ = std::fs::remove_file(&temp);
               return Err(unwritable("write it", e));
-          }
+          }}
           // The rename is durable once the directory is.
-          if let Ok(d) = std::fs::File::open(dir) {
+          if let Ok(d) = std::fs::File::open(dir) {{
               let _ = d.sync_all();
-          }
+          }}
           Ok(())
-      }
-  }
+      }}
+  }}
 
-  fn write_synced(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+  fn write_synced(path: &std::path::Path, text: &str) -> std::io::Result<()> {{
       use std::io::Write;
       let mut f = std::fs::File::create(path)?;
       f.write_all(text.as_bytes())?;
       f.sync_all()
-  }
+  }}
 
-  impl FileSource for MemoryFiles {
-      fn read_text(&self, path: &str) -> Result<Option<String>, SettingsError> {
+  impl FileSource for MemoryFiles {{
+      fn read_text(&self, path: &str) -> Result<Option<String>, SettingsError> {{
           Ok(self.files.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(path).cloned())
-      }
+      }}
 
-      fn replace_text(&self, path: &str, text: &str) -> Result<(), SettingsError> {
+      fn replace_text(&self, path: &str, text: &str) -> Result<(), SettingsError> {{
           self.files.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.to_string(), text.to_string());
           Ok(())
-      }
-  }
+      }}
+  }}
 
   /// A container's key: its name lower-cased, letters and digits kept and
   /// every other run of characters one '-' ("My Work" -> "my-work"). The
   /// key names its data and cache directories and the saved session's
   /// column; "" is the default container. Renaming a container gives it a
   /// new key, so a new (empty) cookie jar.
-  pub fn container_key(name: &str) -> String {
+  pub fn container_key(name: &str) -> String {{
       let mut key = String::new();
-      for c in name.trim().chars() {
-          if c.is_ascii_alphanumeric() {
+      for c in name.trim().chars() {{
+          if c.is_ascii_alphanumeric() {{
               key.push(c.to_ascii_lowercase());
-          } else if !key.is_empty() && !key.ends_with('-') {
+          }} else if !key.is_empty() && !key.ends_with('-') {{
               key.push('-');
-          }
-      }
+          }}
+      }}
       key.trim_end_matches('-').to_string()
-  }
+  }}
 
   /// Whether `colour` is a CSS hex colour (#rgb or #rrggbb).
-  pub fn is_hex_colour(colour: &str) -> bool {
+  pub fn is_hex_colour(colour: &str) -> bool {{
       colour.strip_prefix('#').is_some_and(|h| (h.len() == 3 || h.len() == 6) && h.chars().all(|c| c.is_ascii_hexdigit()))
-  }
+  }}
 
   /// What is wrong with a container list, if anything: a name with no
   /// letter or digit, one named Default (that one is implicit), two names
   /// with the same key, or a colour that is not #rgb / #rrggbb.
-  pub fn container_problem(containers: &[ContainerDef]) -> Option<String> {
+  pub fn container_problem(containers: &[ContainerDef]) -> Option<String> {{
       let mut seen = std::collections::BTreeSet::new();
-      for c in containers {
+      for c in containers {{
           let key = container_key(&c.name);
-          if key.is_empty() {
-              return Some(format!("container {:?} needs a letter or digit in its name", c.name));
-          }
-          if key == "default" {
+          if key.is_empty() {{
+              return Some(format!("container {{:?}} needs a letter or digit in its name", c.name));
+          }}
+          if key == "default" {{
               return Some("the Default container is implicit; give the others another name".to_string());
-          }
-          if !seen.insert(key) {
-              return Some(format!("container {:?} is named twice", c.name));
-          }
-          if !is_hex_colour(&c.colour) {
-              return Some(format!("container {:?} has colour {:?}; use #rgb or #rrggbb", c.name, c.colour));
-          }
-          if let Some(Err(why)) = c.proxy.as_deref().map(proxy_of) {
-              return Some(format!("container {:?} has proxy {:?}: {why}", c.name, c.proxy.as_deref().unwrap_or_default()));
-          }
-      }
+          }}
+          if !seen.insert(key) {{
+              return Some(format!("container {{:?}} is named twice", c.name));
+          }}
+          if !is_hex_colour(&c.colour) {{
+              return Some(format!("container {{:?}} has colour {{:?}}; use #rgb or #rrggbb", c.name, c.colour));
+          }}
+          if let Some(Err(why)) = c.proxy.as_deref().map(proxy_of) {{
+              return Some(format!("container {{:?}} has proxy {{:?}}: {{why}}", c.name, c.proxy.as_deref().unwrap_or_default()));
+          }}
+      }}
       None
-  }
+  }}
 
   /// The proxy schemes GLib's proxy resolver connects through.
   pub const PROXY_SCHEMES: [&str; 6] = ["http", "https", "socks", "socks4", "socks4a", "socks5"];
@@ -504,181 +660,181 @@ rust """
   /// whose proxy is wrong never loads at all rather than going direct.
   /// (A SOCKS5 proxy is given the host name, so it resolves it: no DNS
   /// lookup leaves the machine outside the proxy.)
-  pub fn proxy_of(raw: &str) -> Result<crate::ui::Proxy, String> {
+  pub fn proxy_of(raw: &str) -> Result<crate::ui::Proxy, String> {{
       use crate::ui::Proxy;
       let raw = raw.trim();
-      match raw {
+      match raw {{
           "system" => return Ok(Proxy::System),
           "none" => return Ok(Proxy::NoProxy),
-          _ => {}
-      }
-      let url = url::Url::parse(raw).map_err(|e| format!("{e}; write system, none or a URL like socks5://host:1080"))?;
-      if !PROXY_SCHEMES.contains(&url.scheme()) {
-          return Err(format!("scheme {:?} is not one of {}", url.scheme(), PROXY_SCHEMES.join(", ")));
-      }
+          _ => {{}}
+      }}
+      let url = url::Url::parse(raw).map_err(|e| format!("{{e}}; write system, none or a URL like socks5://host:1080"))?;
+      if !PROXY_SCHEMES.contains(&url.scheme()) {{
+          return Err(format!("scheme {{:?}} is not one of {{}}", url.scheme(), PROXY_SCHEMES.join(", ")));
+      }}
       let host = url.host_str().filter(|h| !h.is_empty()).ok_or("it names no host")?;
       let port = url.port_or_known_default().ok_or("it names no port")?;
-      if !url.username().is_empty() || url.password().is_some() {
+      if !url.username().is_empty() || url.password().is_some() {{
           return Err("credentials in the address are not supported".to_string());
-      }
-      if !matches!(url.path(), "" | "/") || url.query().is_some() || url.fragment().is_some() {
+      }}
+      if !matches!(url.path(), "" | "/") || url.query().is_some() || url.fragment().is_some() {{
           return Err("a proxy address ends after host:port".to_string());
-      }
-      Ok(Proxy::Custom(format!("{}://{}:{port}", url.scheme(), host.to_ascii_lowercase())))
-  }
+      }}
+      Ok(Proxy::Custom(format!("{{}}://{{}}:{{port}}", url.scheme(), host.to_ascii_lowercase())))
+  }}
 
   /// A container list as a form field writes it: `name=colour` entries,
   /// each with an optional proxy after a space, separated by commas
   /// ("Work=#e5484d socks5://127.0.0.1:1080, Shopping=#30a46c").
-  pub fn containers_of(raw: &str) -> Result<Vec<ContainerDef>, String> {
+  pub fn containers_of(raw: &str) -> Result<Vec<ContainerDef>, String> {{
       raw.split(',')
           .map(str::trim)
           .filter(|e| !e.is_empty())
-          .map(|e| match e.split_once('=') {
-              Some((name, rest)) => {
+          .map(|e| match e.split_once('=') {{
+              Some((name, rest)) => {{
                   let mut words = rest.split_whitespace();
                   let colour = words.next().unwrap_or_default().to_string();
                   let proxy = words.next().map(str::to_string);
-                  match words.next() {
-                      Some(_) => Err(format!("{e:?} has more than a colour and a proxy")),
-                      None => Ok(ContainerDef { name: name.trim().to_string(), colour, proxy }),
-                  }
-              }
-              None => Err(format!("{e:?} has no colour; write name=#rrggbb")),
-          })
+                  match words.next() {{
+                      Some(_) => Err(format!("{{e:?}} has more than a colour and a proxy")),
+                      None => Ok(ContainerDef {{ name: name.trim().to_string(), colour, proxy }}),
+                  }}
+              }}
+              None => Err(format!("{{e:?}} has no colour; write name=#rrggbb")),
+          }})
           .collect()
-  }
+  }}
 
   /// `containers` as the form field shows them (containers_of's input).
-  pub fn containers_text(containers: &[ContainerDef]) -> String {
+  pub fn containers_text(containers: &[ContainerDef]) -> String {{
       containers
           .iter()
-          .map(|c| match &c.proxy {
-              Some(p) => format!("{}={} {p}", c.name, c.colour),
-              None => format!("{}={}", c.name, c.colour),
-          })
+          .map(|c| match &c.proxy {{
+              Some(p) => format!("{{}}={{}} {{p}}", c.name, c.colour),
+              None => format!("{{}}={{}}", c.name, c.colour),
+          }})
           .collect::<Vec<_>>()
           .join(", ")
-  }
+  }}
 
   /// Whether `keyword` can pick a search engine: one word with no dot,
   /// colon or slash, so no address or scheme is ever read as a keyword.
-  pub fn is_keyword(keyword: &str) -> bool {
+  pub fn is_keyword(keyword: &str) -> bool {{
       !keyword.is_empty() && !keyword.chars().any(|c| c.is_whitespace() || c == '.' || c == ':' || c == '/')
-  }
+  }}
 
   /// What is wrong with a search engine list, if anything: an empty name,
   /// a keyword that is not one word or is listed twice (any case), or a
   /// template that is not an http(s) URL with the query placeholder.
-  pub fn engine_problem(engines: &[SearchEngine]) -> Option<String> {
+  pub fn engine_problem(engines: &[SearchEngine]) -> Option<String> {{
       let mut seen = std::collections::BTreeSet::new();
-      for e in engines {
-          if e.name.trim().is_empty() {
-              return Some(format!("search engine {:?} needs a name", e.keyword));
-          }
-          if !is_keyword(&e.keyword) {
-              return Some(format!("search engine {:?} has keyword {:?}; use one word without a dot, colon or slash", e.name, e.keyword));
-          }
-          if !seen.insert(e.keyword.to_ascii_lowercase()) {
-              return Some(format!("keyword {:?} is used twice", e.keyword));
-          }
+      for e in engines {{
+          if e.name.trim().is_empty() {{
+              return Some(format!("search engine {{:?}} needs a name", e.keyword));
+          }}
+          if !is_keyword(&e.keyword) {{
+              return Some(format!("search engine {{:?}} has keyword {{:?}}; use one word without a dot, colon or slash", e.name, e.keyword));
+          }}
+          if !seen.insert(e.keyword.to_ascii_lowercase()) {{
+              return Some(format!("keyword {{:?}} is used twice", e.keyword));
+          }}
           let lower = e.template.trim().to_ascii_lowercase();
-          if !(lower.starts_with("https://") || lower.starts_with("http://")) {
-              return Some(format!("search engine {:?} has template {:?}; it must be an http or https address", e.name, e.template));
-          }
-          if !e.template.contains(QUERY_PLACEHOLDER) {
-              return Some(format!("search engine {:?} has template {:?} with no {} placeholder", e.name, e.template, QUERY_PLACEHOLDER));
-          }
-      }
+          if !(lower.starts_with("https://") || lower.starts_with("http://")) {{
+              return Some(format!("search engine {{:?}} has template {{:?}}; it must be an http or https address", e.name, e.template));
+          }}
+          if !e.template.contains(QUERY_PLACEHOLDER) {{
+              return Some(format!("search engine {{:?}} has template {{:?}} with no {{}} placeholder", e.name, e.template, QUERY_PLACEHOLDER));
+          }}
+      }}
       None
-  }
+  }}
 
   /// A source's engines over the ones in effect: one with a keyword in
   /// effect (any case) replaces it in place, a new one is added at the end.
-  pub fn merged_engines(was: &[SearchEngine], over: &Option<Vec<SearchEngine>>) -> Vec<SearchEngine> {
+  pub fn merged_engines(was: &[SearchEngine], over: &Option<Vec<SearchEngine>>) -> Vec<SearchEngine> {{
       let mut out = was.to_vec();
-      for e in over.iter().flatten() {
-          match out.iter_mut().find(|o| o.keyword.eq_ignore_ascii_case(&e.keyword)) {
+      for e in over.iter().flatten() {{
+          match out.iter_mut().find(|o| o.keyword.eq_ignore_ascii_case(&e.keyword)) {{
               Some(o) => *o = e.clone(),
               None => out.push(e.clone()),
-          }
-      }
+          }}
+      }}
       out
-  }
+  }}
 
   /// The engine `wanted` names: by keyword first, then by name (any case).
-  pub fn engine_named<'a>(engines: &'a [SearchEngine], wanted: &str) -> Option<&'a SearchEngine> {
+  pub fn engine_named<'a>(engines: &'a [SearchEngine], wanted: &str) -> Option<&'a SearchEngine> {{
       let w = wanted.trim();
       engines.iter().find(|e| e.keyword.eq_ignore_ascii_case(w)).or_else(|| engines.iter().find(|e| e.name.trim().eq_ignore_ascii_case(w)))
-  }
+  }}
 
   /// The template plain words are searched with: the `default_search`
   /// engine's, else `search_template`.
-  pub fn default_template(s: &Settings) -> String {
+  pub fn default_template(s: &Settings) -> String {{
       default_engine(s).map_or_else(|| s.search_template.clone(), |e| e.template.clone())
-  }
+  }}
 
   /// The default search's engine: the one `default_search` names, else the
   /// one whose template is `search_template` (e.g. SearXNG, seeded by the
   /// NixOS feature with the same template); None for an unnamed template.
-  pub fn default_engine(s: &Settings) -> Option<&SearchEngine> {
-      match s.default_search.as_deref() {
+  pub fn default_engine(s: &Settings) -> Option<&SearchEngine> {{
+      match s.default_search.as_deref() {{
           Some(d) => engine_named(&s.search_engines, d),
           None => s.search_engines.iter().find(|e| e.template == s.search_template),
-      }
-  }
+      }}
+  }}
 
   /// An engine list as a form field writes it: `keyword Name=template`
-  /// entries separated by commas ("wp Wikipedia=https://en.wikipedia.org/w/index.php?search={query}").
-  pub fn engines_of(raw: &str) -> Result<Vec<SearchEngine>, String> {
+  /// entries separated by commas ("wp Wikipedia=https://en.wikipedia.org/w/index.php?search={{query}}").
+  pub fn engines_of(raw: &str) -> Result<Vec<SearchEngine>, String> {{
       raw.split(',')
           .map(str::trim)
           .filter(|e| !e.is_empty())
-          .map(|e| {
-              let (head, template) = e.split_once('=').ok_or_else(|| format!("{e:?} has no template; write keyword Name=https://…"))?;
+          .map(|e| {{
+              let (head, template) = e.split_once('=').ok_or_else(|| format!("{{e:?}} has no template; write keyword Name=https://…"))?;
               let mut words = head.split_whitespace();
               let keyword = words.next().unwrap_or_default().to_string();
               let name = words.collect::<Vec<_>>().join(" ");
-              if name.is_empty() {
-                  return Err(format!("{e:?} has no name; write keyword Name=https://…"));
-              }
-              Ok(SearchEngine { name, keyword, template: template.trim().to_string() })
-          })
+              if name.is_empty() {{
+                  return Err(format!("{{e:?}} has no name; write keyword Name=https://…"));
+              }}
+              Ok(SearchEngine {{ name, keyword, template: template.trim().to_string() }})
+          }})
           .collect()
-  }
+  }}
 
   /// `engines` as the form field shows them (engines_of's input).
-  pub fn engines_text(engines: &[SearchEngine]) -> String {
-      engines.iter().map(|e| format!("{} {}={}", e.keyword, e.name, e.template)).collect::<Vec<_>>().join(", ")
-  }
+  pub fn engines_text(engines: &[SearchEngine]) -> String {{
+      engines.iter().map(|e| format!("{{}} {{}}={{}}", e.keyword, e.name, e.template)).collect::<Vec<_>>().join(", ")
+  }}
 
   /// A language list as written in a variable or a form field: names split
   /// on commas and white space.
-  pub fn languages_of(raw: &str) -> Vec<String> {
+  pub fn languages_of(raw: &str) -> Vec<String> {{
       raw.split(|c: char| c == ',' || c.is_whitespace()).filter(|l| !l.is_empty()).map(str::to_string).collect()
-  }
+  }}
 
   /// What is wrong with a spell-checking language list, if anything: it
   /// is empty, or a name is not a dictionary name (en_US, de, pt_BR, ...).
-  pub fn language_problem(languages: &[String]) -> Option<String> {
-      if languages.is_empty() {
+  pub fn language_problem(languages: &[String]) -> Option<String> {{
+      if languages.is_empty() {{
           return Some("no language listed (set spell_check = false to turn spell checking off)".to_string());
-      }
-      let named = |l: &str| {
+      }}
+      let named = |l: &str| {{
           let mut parts = l.split(['_', '-']);
           let lang = parts.next().unwrap_or_default();
           (2..=3).contains(&lang.len())
               && lang.chars().all(|c| c.is_ascii_alphabetic())
               && parts.all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric()))
-      };
-      languages.iter().find(|l| !named(l)).map(|l| format!("{l:?} is not a dictionary name (e.g. en_US)"))
-  }
+      }};
+      languages.iter().find(|l| !named(l)).map(|l| format!("{{l:?}} is not a dictionary name (e.g. en_US)"))
+  }}
 
   /// The settings' variables from the process environment, for the live
   /// store (the Settings layer reads the same names through its provider).
-  pub fn process_vars() -> EnvVars {
+  pub fn process_vars() -> EnvVars {{
       let var = |name: &str| std::env::var(name).ok();
-      EnvVars {
+      EnvVars {{
           homepage: var("VWEBBROWSER_HOMEPAGE"),
           search_template: var("VWEBBROWSER_SEARCH_TEMPLATE"),
           hardware_acceleration: var("VWEBBROWSER_HARDWARE_ACCELERATION"),
@@ -697,230 +853,288 @@ rust """
           config_dirs: var("XDG_CONFIG_DIRS"),
           config_home: var("XDG_CONFIG_HOME"),
           home: var("HOME"),
-      }
-  }
+      }}
+  }}
 """
 
 -- Files in memory, as the port.
-export memory_files : BTreeMap<String, String> -> Files
-memory_files files = Files (Arc::new (MemoryFiles { files = Mutex::new files }))
+pub memory_files : BTreeMap String String -> Files
+memory_files files = Files $ Arc::new (MemoryFiles {
+  files = Mutex::new files,
+})
 
 -- What vwb:settings reads and writes through: the variables (which files,
 -- and which values the environment overrides) and the files.
-#[derive(Clone)]
-export data SettingsStore { export vars EnvVars, export files Files }
+@derive Clone
+pub data SettingsStore
+  pub vars  EnvVars
+  pub files Files
 
 -- Live: the process environment and the disk.
-export live_store : SettingsStore
-live_store = SettingsStore { vars = process_vars (), files = Files (Arc::new DiskFiles) }
+pub live_store : SettingsStore
+live_store = SettingsStore {
+  vars = process_vars (),
+  files = Files $ Arc::new DiskFiles,
+}
 
 -- Tests: variables and files given, nothing real read or written.
-export memory_store : EnvVars -> BTreeMap<String, String> -> SettingsStore
-memory_store vars files = SettingsStore { vars, files = memory_files files }
+pub memory_store : EnvVars -> BTreeMap String String -> SettingsStore
+memory_store vars files = SettingsStore {
+  vars,
+  files = memory_files files,
+}
 
 -- Edge: the effect and the layers
 
-export type SettingsSources = caps!(ConfigProviderService, Files)
-
-export type SettingsEnv = caps!(Settings)
+pub type SettingsSources = caps!(ConfigProviderService, Files)
+pub type SettingsEnv = caps!(Settings)
 
 -- The variables, in env_config's order.
-type EnvTuple = (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)
+type EnvTuple = (Option String, Option String, Option String, Option String, Option String, Option String, Option String, Option String)
 
-env_config : Config<EnvVars>
+env_config : Config EnvVars
 env_config =
-  base = Config::all ((Config::optional_string "VWEBBROWSER_HOMEPAGE", Config::optional_string "VWEBBROWSER_SEARCH_TEMPLATE", Config::optional_string "VWEBBROWSER_HARDWARE_ACCELERATION", Config::optional_string "VWEBBROWSER_DEVELOPER_EXTRAS", Config::optional_string "VWEBBROWSER_FILTER_DIR", Config::optional_string "XDG_CONFIG_DIRS", Config::optional_string "XDG_CONFIG_HOME", Config::optional_string "HOME"))
-  downloads = Config::all ((Config::optional_string "VWEBBROWSER_DOWNLOAD_DIR", Config::optional_string "VWEBBROWSER_DOWNLOAD_ASK", Config::optional_string "VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES", Config::optional_string "VWEBBROWSER_HTTPS_ONLY", Config::optional_string "VWEBBROWSER_CLEAR_ON_EXIT", Config::optional_string "VWEBBROWSER_UNLOAD_AFTER_MINUTES", Config::optional_string "VWEBBROWSER_SPELL_CHECK", Config::optional_string "VWEBBROWSER_SPELL_LANGUAGES", Config::optional_string "VWEBBROWSER_PDF_INLINE"))
-  Config::all ((base, downloads, Config::optional_string "VWEBBROWSER_DEFAULT_SEARCH")) |> .map env_vars_of
+  base      = Config::all (Config::optional_string "VWEBBROWSER_HOMEPAGE", Config::optional_string "VWEBBROWSER_SEARCH_TEMPLATE", Config::optional_string "VWEBBROWSER_HARDWARE_ACCELERATION", Config::optional_string "VWEBBROWSER_DEVELOPER_EXTRAS", Config::optional_string "VWEBBROWSER_FILTER_DIR", Config::optional_string "XDG_CONFIG_DIRS", Config::optional_string "XDG_CONFIG_HOME", Config::optional_string "HOME")
+  downloads = Config::all (Config::optional_string "VWEBBROWSER_DOWNLOAD_DIR", Config::optional_string "VWEBBROWSER_DOWNLOAD_ASK", Config::optional_string "VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES", Config::optional_string "VWEBBROWSER_HTTPS_ONLY", Config::optional_string "VWEBBROWSER_CLEAR_ON_EXIT", Config::optional_string "VWEBBROWSER_UNLOAD_AFTER_MINUTES", Config::optional_string "VWEBBROWSER_SPELL_CHECK", Config::optional_string "VWEBBROWSER_SPELL_LANGUAGES", Config::optional_string "VWEBBROWSER_PDF_INLINE")
+  (Config::all (base, downloads, Config::optional_string "VWEBBROWSER_DEFAULT_SEARCH")).map env_vars_of
 
 -- The download, cookie, privacy, memory, spelling and PDF variables, in env_config's order.
-type MoreTuple = (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)
+type MoreTuple = (Option String, Option String, Option String, Option String, Option String, Option String, Option String, Option String, Option String)
 
 -- The last one is VWEBBROWSER_DEFAULT_SEARCH (both tuples are full).
-env_vars_of : (EnvTuple, MoreTuple, Option<String>) -> EnvVars
+env_vars_of : (EnvTuple, MoreTuple, Option String) -> EnvVars
 env_vars_of fields =
   ((homepage, search_template, hardware_acceleration, developer_extras, filter_dir, config_dirs, config_home, home), (download_dir, download_ask, block_third_party_cookies, https_only, clear_on_exit, unload_after_minutes, spell_check, spell_languages, pdf_inline), default_search) = fields
-  EnvVars { homepage, search_template, hardware_acceleration, developer_extras, filter_dir, download_dir, download_ask, block_third_party_cookies, https_only, clear_on_exit, unload_after_minutes, spell_check, spell_languages, default_search, pdf_inline, config_dirs, config_home, home }
+  EnvVars {
+    homepage,
+    search_template,
+    hardware_acceleration,
+    developer_extras,
+    filter_dir,
+    download_dir,
+    download_ask,
+    block_third_party_cookies,
+    https_only,
+    clear_on_exit,
+    unload_after_minutes,
+    spell_check,
+    spell_languages,
+    default_search,
+    pdf_inline,
+    config_dirs,
+    config_home,
+    home,
+  }
 
 -- Every file, read in path order, then the merge. Blocking reads: the one
 -- effect that touches files.
-read_all : Files -> EnvVars -> Effect<Settings, SettingsError, HNil>
-read_all files vars = suspend (move \-> lifted (resolved (&files) (&vars)))
+read_all : Files -> EnvVars -> Effect Settings SettingsError HNil
+read_all files vars = suspend $ move \-> lifted $ resolved (&files) $ &vars
 
-export resolved : &Files -> &EnvVars -> Result<Settings, SettingsError>
+pub resolved : &Files -> &EnvVars -> Result Settings SettingsError
 resolved files vars =
-  mut texts = Vec::new () : Vec<(String, Option<String>)>
-  for path in config_paths vars
+  mut texts = Vec::new () : Vec (String, Option String)
+  mut it = (config_paths vars).into_iter ()
+  loop
+    Some path = it.next () else break
     text = (files.0.read_text (&path))?
-    texts.push ((path, text))
-  s = (resolve (&((sources_of vars texts)?)))?
-  case s.download_dir of
-    Some _ -> Ok s
-    None -> with_default_download_dir files vars s
+    texts.push (path, text)
+  s = (resolve $ &((sources_of vars texts)?))?
+  | s.download_dir is Some _ = Ok s
+  | s.download_dir is None   = with_default_download_dir files vars s
 
-with_default_download_dir : &Files -> &EnvVars -> Settings -> Result<Settings, SettingsError>
+with_default_download_dir : &Files -> &EnvVars -> Settings -> Result Settings SettingsError
 with_default_download_dir files vars s =
-  user_dirs = case user_dirs_path vars of
-    Some path -> (files.0.read_text (&path))?
-    None -> None
-  Ok (Settings { download_dir = default_download_dir vars user_dirs, ...s })
+  user_dirs =
+    | user_dirs_path vars is Some path = (files.0.read_text (&path))?
+    | user_dirs_path vars is None      = None
+  Ok (Settings {
+    download_dir = default_download_dir vars user_dirs,
+    ...s
+  })
 
-lifted : Result<Settings, SettingsError> -> Effect<Settings, SettingsError, HNil>
-lifted r = case r of
-  Ok s -> succeed s
-  Err e -> fail e
+lifted : Result Settings SettingsError -> Effect Settings SettingsError HNil
+lifted r =
+  | r is Ok s  = succeed s
+  | r is Err e = fail e
 
 -- The settings, from the environment and files in the context.
-export load : Effect<Settings, SettingsError, SettingsSources>
-load =
-  effect!
-    let vars = ~env_config().run::<EnvVars, SettingsError, SettingsSources, _>();
-    let files = ~Files;
-    ~read_all(Files::clone(&files), vars)
+pub load : Effect Settings SettingsError SettingsSources
+load = effect!
+  let vars = ~env_config().run::<EnvVars, SettingsError, SettingsSources, _>();
+  let files = ~Files;
+  ~read_all(Files::clone(&files), vars)
 
 -- The layers are generic in their error: id_effect's Layer has no map_err,
 -- so every layer of one graph must share E. The program's error only needs
 -- `From<SettingsError>`; tests use SettingsError itself.
 
 -- `Settings` built from the sources in the context.
-export layer : given <E: From<SettingsError> + Send + 'static> Layer<SettingsEnv, E, SettingsSources>
-layer = Layer::effect (\-> ((load ()).map_err E::from).map (\s -> hlist![s]))
+pub layer : given <E: From<SettingsError> + Send + 'static> Layer SettingsEnv E SettingsSources
+layer = Layer::effect $ \-> ((load ()).map_err E::from).map (\s -> hlist![s])
 
 -- The sources from ready values: an env provider and a file port.
-export sources_layer : given <E: Send + 'static> ConfigProviderService -> Files -> Layer<SettingsSources, E>
-sources_layer provider files = Layer::succeed (HCons (Arc::new provider) (HCons (Arc::new files) HNil))
+pub sources_layer : given <E: Send + 'static> ConfigProviderService -> Files -> Layer SettingsSources E
+sources_layer provider files = Layer::succeed $ HCons (Arc::new provider) (HCons (Arc::new files) HNil)
 
 -- Live: the process environment and the disk.
-export live_layer : given <E: From<SettingsError> + Send + 'static> Layer<SettingsEnv, E>
+pub live_layer : given <E: From<SettingsError> + Send + 'static> Layer SettingsEnv E
 live_layer =
-  disk = Files (Arc::new DiskFiles)
+  disk    = Files $ Arc::new DiskFiles
   sources = (EnvConfigProviderLive::layer ()).merge (Layer::succeed (hlist![disk]))
   sources.provide_to (layer ())
 
 -- Tests and fakes: env variables and files as maps, nothing real read.
-export layer_from : given <E: From<SettingsError> + Send + 'static> Vec<(String, String)> -> BTreeMap<String, String> -> Layer<SettingsEnv, E>
+pub layer_from : given <E: From<SettingsError> + Send + 'static> Vec (String, String) -> BTreeMap String String -> Layer SettingsEnv E
 layer_from vars files =
-  provider = ConfigProviderService::new (MapConfigProvider::from_pairs vars)
-  (sources_layer provider (memory_files files)).provide_to (layer ())
+  provider = ConfigProviderService::new $ MapConfigProvider::from_pairs vars
+  (sources_layer provider $ memory_files files).provide_to (layer ())
 
 -- The settings in the context, as a value.
-export current : given <E: Send + 'static> Effect<Settings, E, SettingsEnv>
-current =
-  effect!
-    let s = ~Settings;
-    Settings::clone(&s)
+pub current : given <E: Send + 'static> Effect Settings E SettingsEnv
+current = effect!
+  let s = ~Settings;
+  Settings::clone(&s)
 
 -- Tests
 
-#[cfg(test)]
+@cfg test
 import id_effect::{Exit, assert_exit_success, expect_exit_failure, run_test}
 
-#[cfg(test)]
+rust """
+  /// Whether `r` failed as Invalid on `f`.
+  #[cfg(test)]
+  fn is_invalid<T>(r: &Result<T, SettingsError>, f: &str) -> bool {{
+      matches!(r, Err(SettingsError::Invalid {{ field, .. }}) if field == f)
+  }}
+
+  /// Whether `r` failed as Invalid on `f`, with `part` in the detail.
+  #[cfg(test)]
+  fn is_invalid_with<T>(r: &Result<T, SettingsError>, f: &str, part: &str) -> bool {{
+      matches!(r, Err(SettingsError::Invalid {{ field, detail }}) if field == f && detail.contains(part))
+  }}
+
+  /// Whether `r` failed as Malformed at `p`.
+  #[cfg(test)]
+  fn is_malformed<T>(r: &Result<T, SettingsError>, p: &str) -> bool {{
+      matches!(r, Err(SettingsError::Malformed {{ path, .. }}) if path == p)
+  }}
+
+  /// Whether `e` is Malformed at `p`.
+  #[cfg(test)]
+  fn malformed_at(e: &SettingsError, p: &str) -> bool {{
+      matches!(e, SettingsError::Malformed {{ path, .. }} if path == p)
+  }}
+"""
+
+@cfg test
 no_env : EnvVars
 no_env = EnvVars::default ()
 
-#[cfg(test)]
-env_with : Vec<(&str, &str)> -> EnvVars
+@cfg test
+env_with : Vec (&str, &str) -> EnvVars
 env_with pairs =
   mut v = EnvVars::default ()
-  for pair in pairs
+  mut it = pairs.into_iter ()
+  loop
+    Some pair = it.next () else break
     (k, x) = pair
-    val = Some (.to_string x)
-    if k == "XDG_CONFIG_DIRS"
+    val    = Some $ x.to_string ()
+    | k == "XDG_CONFIG_DIRS"                       =
       v.config_dirs := val
-    else if k == "XDG_CONFIG_HOME"
+    | k == "XDG_CONFIG_HOME"                       =
       v.config_home := val
-    else if k == "HOME"
+    | k == "HOME"                                  =
       v.home := val
-    else if k == "VWEBBROWSER_HOMEPAGE"
+    | k == "VWEBBROWSER_HOMEPAGE"                  =
       v.homepage := val
-    else if k == "VWEBBROWSER_SEARCH_TEMPLATE"
+    | k == "VWEBBROWSER_SEARCH_TEMPLATE"           =
       v.search_template := val
-    else if k == "VWEBBROWSER_HARDWARE_ACCELERATION"
+    | k == "VWEBBROWSER_HARDWARE_ACCELERATION"     =
       v.hardware_acceleration := val
-    else if k == "VWEBBROWSER_FILTER_DIR"
+    | k == "VWEBBROWSER_FILTER_DIR"                =
       v.filter_dir := val
-    else if k == "VWEBBROWSER_DOWNLOAD_DIR"
+    | k == "VWEBBROWSER_DOWNLOAD_DIR"              =
       v.download_dir := val
-    else if k == "VWEBBROWSER_DOWNLOAD_ASK"
+    | k == "VWEBBROWSER_DOWNLOAD_ASK"              =
       v.download_ask := val
-    else if k == "VWEBBROWSER_PDF_INLINE"
+    | k == "VWEBBROWSER_PDF_INLINE"                =
       v.pdf_inline := val
-    else if k == "VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES"
+    | k == "VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES" =
       v.block_third_party_cookies := val
-    else if k == "VWEBBROWSER_HTTPS_ONLY"
+    | k == "VWEBBROWSER_HTTPS_ONLY"                =
       v.https_only := val
-    else if k == "VWEBBROWSER_CLEAR_ON_EXIT"
+    | k == "VWEBBROWSER_CLEAR_ON_EXIT"             =
       v.clear_on_exit := val
-    else if k == "VWEBBROWSER_UNLOAD_AFTER_MINUTES"
+    | k == "VWEBBROWSER_UNLOAD_AFTER_MINUTES"      =
       v.unload_after_minutes := val
-    else if k == "VWEBBROWSER_SPELL_CHECK"
+    | k == "VWEBBROWSER_SPELL_CHECK"               =
       v.spell_check := val
-    else if k == "VWEBBROWSER_SPELL_LANGUAGES"
+    | k == "VWEBBROWSER_SPELL_LANGUAGES"           =
       v.spell_languages := val
-    else if k == "VWEBBROWSER_DEFAULT_SEARCH"
+    | k == "VWEBBROWSER_DEFAULT_SEARCH"            =
       v.default_search := val
-    else
+    | _                                            =
       v.developer_extras := val
   v
 
-#[cfg(test)]
-files_of : Vec<(&str, &str)> -> BTreeMap<String, String>
-files_of pairs = pairs |> .into_iter |> .map (\kv -> (kv.0.to_string (), kv.1.to_string ())) |> .collect
+@cfg test
+files_of : Vec (&str, &str) -> BTreeMap String String
+files_of pairs = (pairs.into_iter ().map (\kv -> (kv.0.to_string (), kv.1.to_string ()))).collect ()
 
-#[cfg(test)]
-resolve_with : EnvVars -> Vec<(&str, &str)> -> Result<Settings, SettingsError>
-resolve_with vars files = resolved (&(memory_files (files_of files))) (&vars)
+@cfg test
+resolve_with : EnvVars -> Vec (&str, &str) -> Result Settings SettingsError
+resolve_with vars files = resolved (&(memory_files $ files_of files)) $ &vars
 
 test "no files and no variables are the compiled defaults"
-  assert_eq! \-> resolve_with (no_env ()) (Vec::new ()) \-> Ok (defaults ())
+  assert_eq! \-> resolve_with (no_env ()) $ Vec::new () \-> Ok $ defaults ()
   d = defaults ()
   assert_eq! \-> d.homepage \-> "about:blank"
-  ddg = "https://duckduckgo.com/?q={query}"
+  ddg = "https://duckduckgo.com/?q={{query}}"
   assert_eq! \-> d.search_template \-> ddg
   assert_eq! \-> d.hardware_acceleration \-> HwAccel::Always
   assert! \-> !d.developer_extras
 
 test "paths: XDG_CONFIG_DIRS reversed (least important first), then the user file"
-  v = env_with (.to_vec ([("XDG_CONFIG_DIRS", "/a:/b/:relative"), ("XDG_CONFIG_HOME", "/home/u/.cfg")]))
-  assert_eq! \-> config_paths (&v) \-> .to_vec ([.to_string "/b/vwebbrowser/config.toml", .to_string "/a/vwebbrowser/config.toml", .to_string "/home/u/.cfg/vwebbrowser/config.toml"])
+  v = env_with $ [("XDG_CONFIG_DIRS", "/a:/b/:relative"), ("XDG_CONFIG_HOME", "/home/u/.cfg")].to_vec ()
+  assert_eq! \-> config_paths $ &v \-> ["/b/vwebbrowser/config.toml".to_string (), "/a/vwebbrowser/config.toml".to_string (), "/home/u/.cfg/vwebbrowser/config.toml".to_string ()].to_vec ()
 
 test "paths: defaults are /etc/xdg and ~/.config; no home means no user file"
-  h = env_with (.to_vec ([("HOME", "/home/u")]))
-  assert_eq! \-> config_paths (&h) \-> .to_vec ([.to_string "/etc/xdg/vwebbrowser/config.toml", .to_string "/home/u/.config/vwebbrowser/config.toml"])
-  assert_eq! \-> config_paths (&(no_env ())) \-> .to_vec ([.to_string "/etc/xdg/vwebbrowser/config.toml"])
+  h = env_with $ [("HOME", "/home/u")].to_vec ()
+  assert_eq! \-> config_paths $ &h \-> ["/etc/xdg/vwebbrowser/config.toml".to_string (), "/home/u/.config/vwebbrowser/config.toml".to_string ()].to_vec ()
+  assert_eq! \-> config_paths $ &(no_env ()) \-> ["/etc/xdg/vwebbrowser/config.toml".to_string ()].to_vec ()
 
 test "the /etc/xdg file overrides the defaults"
-  s = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/etc/xdg/vwebbrowser/config.toml", "search_template = \"http://localhost:4001/search?q={query}\"\n")]))
-  r = s.unwrap ()
-  searx = "http://localhost:4001/search?q={query}"
+  s     = resolve_with (env_with $ [("HOME", "/h")].to_vec ()) $ [("/etc/xdg/vwebbrowser/config.toml", "search_template = \"http://localhost:4001/search?q={{query}}\"\n")].to_vec ()
+  r     = s.unwrap ()
+  searx = "http://localhost:4001/search?q={{query}}"
   assert_eq! \-> r.search_template \-> searx
   assert_eq! \-> r.homepage \-> "about:blank"
 
 test "the user file overrides /etc/xdg"
-  s = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/etc/xdg/vwebbrowser/config.toml", "homepage = \"https://system.example\"\nhardware_acceleration = \"never\"\n"), ("/h/.config/vwebbrowser/config.toml", "homepage = \"https://user.example\"\n")]))
+  s = resolve_with (env_with $ [("HOME", "/h")].to_vec ()) $ [("/etc/xdg/vwebbrowser/config.toml", "homepage = \"https://system.example\"\nhardware_acceleration = \"never\"\n"), ("/h/.config/vwebbrowser/config.toml", "homepage = \"https://user.example\"\n")].to_vec ()
   r = s.unwrap ()
   assert_eq! \-> r.homepage \-> "https://user.example"
   assert_eq! \-> r.hardware_acceleration \-> HwAccel::Never
 
 test "the environment overrides every file"
-  v = env_with (.to_vec ([("HOME", "/h"), ("VWEBBROWSER_HOMEPAGE", "https://env.example"), ("VWEBBROWSER_DEVELOPER_EXTRAS", "TRUE"), ("VWEBBROWSER_HARDWARE_ACCELERATION", "always")]))
-  s = resolve_with v (.to_vec ([("/h/.config/vwebbrowser/config.toml", "homepage = \"https://user.example\"\ndeveloper_extras = false\nhardware_acceleration = \"never\"\n")]))
+  v = env_with $ [("HOME", "/h"), ("VWEBBROWSER_HOMEPAGE", "https://env.example"), ("VWEBBROWSER_DEVELOPER_EXTRAS", "TRUE"), ("VWEBBROWSER_HARDWARE_ACCELERATION", "always")].to_vec ()
+  s = resolve_with v $ [("/h/.config/vwebbrowser/config.toml", "homepage = \"https://user.example\"\ndeveloper_extras = false\nhardware_acceleration = \"never\"\n")].to_vec ()
   r = s.unwrap ()
   assert_eq! \-> r.homepage \-> "https://env.example"
   assert! \-> r.developer_extras
   assert_eq! \-> r.hardware_acceleration \-> HwAccel::Always
 
 test "the filter directory comes from the environment only; empty is none"
-  set = resolve_with (env_with (.to_vec ([("VWEBBROWSER_FILTER_DIR", "/pkg/share/vwebbrowser/filters")]))) (Vec::new ())
-  assert_eq! \-> set.unwrap ().filter_dir \-> Some (.to_string "/pkg/share/vwebbrowser/filters")
-  empty = resolve_with (env_with (.to_vec ([("VWEBBROWSER_FILTER_DIR", "")]))) (Vec::new ())
+  set = resolve_with (env_with $ [("VWEBBROWSER_FILTER_DIR", "/pkg/share/vwebbrowser/filters")].to_vec ()) $ Vec::new ()
+  assert_eq! \-> set.unwrap ().filter_dir \-> Some $ "/pkg/share/vwebbrowser/filters".to_string ()
+  empty = resolve_with (env_with $ [("VWEBBROWSER_FILTER_DIR", "")].to_vec ()) $ Vec::new ()
   assert_eq! \-> empty.unwrap ().filter_dir \-> None
   assert! \-> matches!(parse_file("/x", "filter_dir = \"/tmp\"\n"), Err(SettingsError::Malformed { .. }))
 
 test "malformed TOML is Malformed, naming the path"
-  e = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", "homepage = \n")]))
-  assert! \-> matches!(&e, Err(SettingsError::Malformed { path, .. }) if path == "/h/.config/vwebbrowser/config.toml")
+  e = resolve_with (env_with $ [("HOME", "/h")].to_vec ()) $ [("/h/.config/vwebbrowser/config.toml", "homepage = \n")].to_vec ()
+  assert! \-> is_malformed (&e) "/h/.config/vwebbrowser/config.toml"
   msg = e.unwrap_err ().to_string ()
   assert! \-> msg.contains "/h/.config/vwebbrowser/config.toml"
 
@@ -929,224 +1143,265 @@ test "an unknown key or a wrong type is Malformed too"
   assert! \-> matches!(parse_file("/x", "developer_extras = \"yes\"\n"), Err(SettingsError::Malformed { .. }))
 
 test "a search template without {query} is Invalid"
-  e = resolve_with (env_with (.to_vec ([("VWEBBROWSER_SEARCH_TEMPLATE", "https://example.org/search")]))) (Vec::new ())
-  assert! \-> matches!(&e, Err(SettingsError::Invalid { field, .. }) if field == "search_template")
-  assert! \-> (e.unwrap_err ()).to_string ().contains "environment"
+  e = resolve_with (env_with $ [("VWEBBROWSER_SEARCH_TEMPLATE", "https://example.org/search")].to_vec ()) $ Vec::new ()
+  assert! \-> is_invalid (&e) "search_template"
+  assert! \-> e.unwrap_err ().to_string ().contains "environment"
 
 test "hardware_acceleration = sometimes is Invalid, from a file or the environment"
-  f = resolve_with (no_env ()) (.to_vec ([("/etc/xdg/vwebbrowser/config.toml", "hardware_acceleration = \"sometimes\"\n")]))
-  assert! \-> matches!(&f, Err(SettingsError::Invalid { field, .. }) if field == "hardware_acceleration")
-  assert! \-> (f.unwrap_err ()).to_string ().contains "/etc/xdg/vwebbrowser/config.toml"
-  v = resolve_with (env_with (.to_vec ([("VWEBBROWSER_HARDWARE_ACCELERATION", "sometimes")]))) (Vec::new ())
+  f = resolve_with (no_env ()) $ [("/etc/xdg/vwebbrowser/config.toml", "hardware_acceleration = \"sometimes\"\n")].to_vec ()
+  assert! \-> is_invalid (&f) "hardware_acceleration"
+  assert! \-> f.unwrap_err ().to_string ().contains "/etc/xdg/vwebbrowser/config.toml"
+  v = resolve_with (env_with $ [("VWEBBROWSER_HARDWARE_ACCELERATION", "sometimes")].to_vec ()) $ Vec::new ()
   assert! \-> matches!(v, Err(SettingsError::Invalid { .. }))
 
 test "a non-boolean VWEBBROWSER_DEVELOPER_EXTRAS is Invalid, naming the variable"
-  e = resolve_with (env_with (.to_vec ([("VWEBBROWSER_DEVELOPER_EXTRAS", "maybe")]))) (Vec::new ())
-  assert! \-> matches!(&e, Err(SettingsError::Invalid { field, .. }) if field == "VWEBBROWSER_DEVELOPER_EXTRAS")
+  e = resolve_with (env_with $ [("VWEBBROWSER_DEVELOPER_EXTRAS", "maybe")].to_vec ()) $ Vec::new ()
+  assert! \-> is_invalid (&e) "VWEBBROWSER_DEVELOPER_EXTRAS"
 
 test "search_url fills the template"
   d = defaults ()
   assert_eq! \-> search_url (&d) "rust" \-> "https://duckduckgo.com/?q=rust"
 
 test "the Settings layer, built from injected env and files, provides the merged settings"
-  vars = .to_vec ([(.to_string "XDG_CONFIG_DIRS", .to_string "/etc/xdg"), (.to_string "XDG_CONFIG_HOME", .to_string "/cfg"), (.to_string "VWEBBROWSER_DEVELOPER_EXTRAS", .to_string "1")])
-  files = files_of (.to_vec ([("/etc/xdg/vwebbrowser/config.toml", "search_template = \"http://localhost:4001/search?q={query}\"\n"), ("/cfg/vwebbrowser/config.toml", "homepage = \"https://start.example\"\n")]))
-  program = current () : Effect<Settings, SettingsError, SettingsEnv>
-  exit = run_test (program.provide_layer (layer_from vars files))
-  expected = Settings { homepage = .to_string "https://start.example", search_template = .to_string "http://localhost:4001/search?q={query}", hardware_acceleration = HwAccel::Always, developer_extras = true, filter_dir = None, download_dir = None, download_ask = false, pdf_inline = true, block_third_party_cookies = true, https_only = true, clear_on_exit = true, unload_after_minutes = 30, spell_check = true, spell_languages = .to_vec ([.to_string "en_US"]), keys = BTreeMap::new (), containers = Vec::new (), search_engines = Vec::new (), default_search = None }
+  vars    = [("XDG_CONFIG_DIRS".to_string (), "/etc/xdg".to_string ()), ("XDG_CONFIG_HOME".to_string (), "/cfg".to_string ()), ("VWEBBROWSER_DEVELOPER_EXTRAS".to_string (), "1".to_string ())].to_vec ()
+  files   = files_of $ [("/etc/xdg/vwebbrowser/config.toml", "search_template = \"http://localhost:4001/search?q={{query}}\"\n"), ("/cfg/vwebbrowser/config.toml", "homepage = \"https://start.example\"\n")].to_vec ()
+  program = current () : Effect Settings SettingsError SettingsEnv
+  exit    = run_test $ program.provide_layer (layer_from vars files)
+  expected = Settings {
+    homepage = "https://start.example".to_string (),
+    search_template = "http://localhost:4001/search?q={{query}}".to_string (),
+    hardware_acceleration = HwAccel::Always,
+    developer_extras = true,
+    filter_dir = None,
+    download_dir = None,
+    download_ask = false,
+    pdf_inline = true,
+    block_third_party_cookies = true,
+    https_only = true,
+    clear_on_exit = true,
+    unload_after_minutes = 30,
+    spell_check = true,
+    spell_languages = ["en_US".to_string ()].to_vec (),
+    keys = BTreeMap::new (),
+    containers = Vec::new (),
+    search_engines = Vec::new (),
+    default_search = None,
+  }
   assert_exit_success (&exit) (&expected)
 
 test "the Settings layer fails with the typed error when a file is malformed"
-  files = files_of (.to_vec ([("/etc/xdg/vwebbrowser/config.toml", "[[[")]))
-  program = current () : Effect<Settings, SettingsError, SettingsEnv>
-  exit = run_test (program.provide_layer (layer_from (Vec::new ()) files)) : Exit<Settings, SettingsError>
-  e = expect_exit_failure exit
-  assert! \-> matches!(e, SettingsError::Malformed { path, .. } if path == "/etc/xdg/vwebbrowser/config.toml")
+  files   = files_of $ [("/etc/xdg/vwebbrowser/config.toml", "[[[")].to_vec ()
+  program = current () : Effect Settings SettingsError SettingsEnv
+  exit    = run_test $ program.provide_layer (layer_from (Vec::new ()) files) : Exit Settings SettingsError
+  e       = expect_exit_failure exit
+  assert! \-> malformed_at (&e) "/etc/xdg/vwebbrowser/config.toml"
 
 test "downloads: ~/Downloads by default; the XDG download directory when user-dirs names one"
-  plain = resolve_with (env_with (.to_vec ([("HOME", "/home/u")]))) (Vec::new ())
-  assert_eq! \-> plain.unwrap ().download_dir \-> Some (.to_string "/home/u/Downloads")
+  plain = resolve_with (env_with $ [("HOME", "/home/u")].to_vec ()) $ Vec::new ()
+  assert_eq! \-> plain.unwrap ().download_dir \-> Some $ "/home/u/Downloads".to_string ()
   dirs = "# written by xdg-user-dirs-update\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_DOWNLOAD_DIR=\"$HOME/Fetched\"\n"
-  xdg = resolve_with (env_with (.to_vec ([("HOME", "/home/u")]))) (.to_vec ([("/home/u/.config/user-dirs.dirs", dirs)]))
-  r = xdg.unwrap ()
-  assert_eq! \-> r.download_dir \-> Some (.to_string "/home/u/Fetched")
+  xdg  = resolve_with (env_with $ [("HOME", "/home/u")].to_vec ()) $ [("/home/u/.config/user-dirs.dirs", dirs)].to_vec ()
+  r    = xdg.unwrap ()
+  assert_eq! \-> r.download_dir \-> Some $ "/home/u/Fetched".to_string ()
   assert! \-> !r.download_ask
-  homeless = resolve_with (no_env ()) (Vec::new ()) |> .unwrap
+  homeless = (resolve_with (no_env ()) $ Vec::new ()).unwrap ()
   assert_eq! \-> homeless.download_dir \-> None
 
 test "downloads: user-dirs lines that name no directory are ignored"
   assert_eq! \-> user_download_dir "XDG_DOWNLOAD_DIR=\"$HOME/\"\n" "/home/u" \-> None
   assert_eq! \-> user_download_dir "XDG_DOWNLOAD_DIR=\"relative\"\n" "/home/u" \-> None
-  assert_eq! \-> user_download_dir "XDG_DOWNLOAD_DIR=\"/srv/dl/\"\n" "/home/u" \-> Some (.to_string "/srv/dl")
+  assert_eq! \-> user_download_dir "XDG_DOWNLOAD_DIR=\"/srv/dl/\"\n" "/home/u" \-> Some $ "/srv/dl".to_string ()
 
 test "downloads: the file, then the environment, set the directory and the ask mode"
   file = "download_dir = \"/data/dl\"\ndownload_ask = true\n"
-  f = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", file)]))
-  r = f.unwrap ()
-  assert_eq! \-> r.download_dir \-> Some (.to_string "/data/dl")
+  f    = resolve_with (env_with $ [("HOME", "/h")].to_vec ()) $ [("/h/.config/vwebbrowser/config.toml", file)].to_vec ()
+  r    = f.unwrap ()
+  assert_eq! \-> r.download_dir \-> Some $ "/data/dl".to_string ()
   assert! \-> r.download_ask
-  e = resolve_with (env_with (.to_vec ([("HOME", "/h"), ("VWEBBROWSER_DOWNLOAD_DIR", "/env/dl"), ("VWEBBROWSER_DOWNLOAD_ASK", "no")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", file)]))
+  e    = resolve_with (env_with $ [("HOME", "/h"), ("VWEBBROWSER_DOWNLOAD_DIR", "/env/dl"), ("VWEBBROWSER_DOWNLOAD_ASK", "no")].to_vec ()) $ [("/h/.config/vwebbrowser/config.toml", file)].to_vec ()
   over = e.unwrap ()
-  assert_eq! \-> over.download_dir \-> Some (.to_string "/env/dl")
+  assert_eq! \-> over.download_dir \-> Some $ "/env/dl".to_string ()
   assert! \-> !over.download_ask
 
 test "third-party cookies are blocked by default; the file, then the environment, may allow them"
-  plain = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (Vec::new ()) |> .unwrap
+  plain = (resolve_with (env_with $ [("HOME", "/h")].to_vec ()) $ Vec::new ()).unwrap ()
   assert! \-> plain.block_third_party_cookies
   file = "block_third_party_cookies = false\n"
-  f = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", file)])) |> .unwrap
+  f    = (resolve_with (env_with $ [("HOME", "/h")].to_vec ()) $ [("/h/.config/vwebbrowser/config.toml", file)].to_vec ()).unwrap ()
   assert! \-> !f.block_third_party_cookies
-  e = resolve_with (env_with (.to_vec ([("HOME", "/h"), ("VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES", "on")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", file)])) |> .unwrap
+  e = (resolve_with (env_with $ [("HOME", "/h"), ("VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES", "on")].to_vec ()) $ [("/h/.config/vwebbrowser/config.toml", file)].to_vec ()).unwrap ()
   assert! \-> e.block_third_party_cookies
-  bad = resolve_with (env_with (.to_vec ([("VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES", "some")]))) (Vec::new ())
-  assert! \-> matches!(&bad, Err(SettingsError::Invalid { field, .. }) if field == "VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES")
+  bad = resolve_with (env_with $ [("VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES", "some")].to_vec ()) $ Vec::new ()
+  assert! \-> is_invalid (&bad) "VWEBBROWSER_BLOCK_THIRD_PARTY_COOKIES"
 
 test "HTTPS-only and clear-on-exit are on by default; the file, then the environment, may switch them"
-  plain = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (Vec::new ()) |> .unwrap
+  plain = (resolve_with (env_with $ [("HOME", "/h")].to_vec ()) $ Vec::new ()).unwrap ()
   assert! \-> plain.https_only && plain.clear_on_exit
   file = "https_only = false\nclear_on_exit = false\n"
-  f = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", file)])) |> .unwrap
+  f    = (resolve_with (env_with $ [("HOME", "/h")].to_vec ()) $ [("/h/.config/vwebbrowser/config.toml", file)].to_vec ()).unwrap ()
   assert! \-> !f.https_only && !f.clear_on_exit
-  e = resolve_with (env_with (.to_vec ([("HOME", "/h"), ("VWEBBROWSER_HTTPS_ONLY", "1"), ("VWEBBROWSER_CLEAR_ON_EXIT", "yes")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", file)])) |> .unwrap
+  e = (resolve_with (env_with $ [("HOME", "/h"), ("VWEBBROWSER_HTTPS_ONLY", "1"), ("VWEBBROWSER_CLEAR_ON_EXIT", "yes")].to_vec ()) $ [("/h/.config/vwebbrowser/config.toml", file)].to_vec ()).unwrap ()
   assert! \-> e.https_only && e.clear_on_exit
-  bad = resolve_with (env_with (.to_vec ([("VWEBBROWSER_CLEAR_ON_EXIT", "later")]))) (Vec::new ())
-  assert! \-> matches!(&bad, Err(SettingsError::Invalid { field, .. }) if field == "VWEBBROWSER_CLEAR_ON_EXIT")
+  bad = resolve_with (env_with $ [("VWEBBROWSER_CLEAR_ON_EXIT", "later")].to_vec ()) $ Vec::new ()
+  assert! \-> is_invalid (&bad) "VWEBBROWSER_CLEAR_ON_EXIT"
 
 test "unloading: 30 minutes by default; the file, then the environment, may change it; 0 is never"
-  plain = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (Vec::new ()) |> .unwrap
+  plain = (resolve_with (env_with $ [("HOME", "/h")].to_vec ()) $ Vec::new ()).unwrap ()
   assert_eq! \-> plain.unload_after_minutes \-> 30
   file = "unload_after_minutes = 5\n"
-  f = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", file)])) |> .unwrap
+  f    = (resolve_with (env_with $ [("HOME", "/h")].to_vec ()) $ [("/h/.config/vwebbrowser/config.toml", file)].to_vec ()).unwrap ()
   assert_eq! \-> f.unload_after_minutes \-> 5
-  e = resolve_with (env_with (.to_vec ([("HOME", "/h"), ("VWEBBROWSER_UNLOAD_AFTER_MINUTES", " 0 ")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", file)])) |> .unwrap
+  e = (resolve_with (env_with $ [("HOME", "/h"), ("VWEBBROWSER_UNLOAD_AFTER_MINUTES", " 0 ")].to_vec ()) $ [("/h/.config/vwebbrowser/config.toml", file)].to_vec ()).unwrap ()
   assert_eq! \-> e.unload_after_minutes \-> 0
-  bad = resolve_with (env_with (.to_vec ([("VWEBBROWSER_UNLOAD_AFTER_MINUTES", "soon")]))) (Vec::new ())
-  assert! \-> matches!(&bad, Err(SettingsError::Invalid { field, .. }) if field == "VWEBBROWSER_UNLOAD_AFTER_MINUTES")
-  neg = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", "unload_after_minutes = -1\n")]))
+  bad = resolve_with (env_with $ [("VWEBBROWSER_UNLOAD_AFTER_MINUTES", "soon")].to_vec ()) $ Vec::new ()
+  assert! \-> is_invalid (&bad) "VWEBBROWSER_UNLOAD_AFTER_MINUTES"
+  neg = resolve_with (env_with $ [("HOME", "/h")].to_vec ()) $ [("/h/.config/vwebbrowser/config.toml", "unload_after_minutes = -1\n")].to_vec ()
   assert! \-> matches!(&neg, Err(SettingsError::Malformed { .. }))
 
 test "spelling: on in en_US by default; the file, then the environment, may change both; bad lists are Invalid"
-  plain = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (Vec::new ()) |> .unwrap
+  plain = (resolve_with (env_with $ [("HOME", "/h")].to_vec ()) $ Vec::new ()).unwrap ()
   assert! \-> plain.spell_check
-  assert_eq! \-> plain.spell_languages \-> .to_vec ([.to_string "en_US"])
+  assert_eq! \-> plain.spell_languages \-> ["en_US".to_string ()].to_vec ()
   file = "spell_check = false\nspell_languages = [\"de_DE\", \"en_GB\"]\n"
-  f = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", file)])) |> .unwrap
+  f    = (resolve_with (env_with $ [("HOME", "/h")].to_vec ()) $ [("/h/.config/vwebbrowser/config.toml", file)].to_vec ()).unwrap ()
   assert! \-> !f.spell_check
-  assert_eq! \-> f.spell_languages \-> .to_vec ([.to_string "de_DE", .to_string "en_GB"])
-  e = resolve_with (env_with (.to_vec ([("HOME", "/h"), ("VWEBBROWSER_SPELL_CHECK", "on"), ("VWEBBROWSER_SPELL_LANGUAGES", "nl, fr_FR")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", file)])) |> .unwrap
+  assert_eq! \-> f.spell_languages \-> ["de_DE".to_string (), "en_GB".to_string ()].to_vec ()
+  e = (resolve_with (env_with $ [("HOME", "/h"), ("VWEBBROWSER_SPELL_CHECK", "on"), ("VWEBBROWSER_SPELL_LANGUAGES", "nl, fr_FR")].to_vec ()) $ [("/h/.config/vwebbrowser/config.toml", file)].to_vec ()).unwrap ()
   assert! \-> e.spell_check
-  assert_eq! \-> e.spell_languages \-> .to_vec ([.to_string "nl", .to_string "fr_FR"])
-  blank = resolve_with (env_with (.to_vec ([("HOME", "/h"), ("VWEBBROWSER_SPELL_LANGUAGES", " ")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", file)])) |> .unwrap
-  assert_eq! \-> blank.spell_languages \-> .to_vec ([.to_string "de_DE", .to_string "en_GB"])
-  empty = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", "spell_languages = []\n")]))
-  assert! \-> matches!(&empty, Err(SettingsError::Invalid { field, .. }) if field == "spell_languages")
-  odd = resolve_with (env_with (.to_vec ([("VWEBBROWSER_SPELL_LANGUAGES", "../etc")]))) (Vec::new ())
-  assert! \-> matches!(&odd, Err(SettingsError::Invalid { field, .. }) if field == "spell_languages")
-  bad = resolve_with (env_with (.to_vec ([("VWEBBROWSER_SPELL_CHECK", "maybe")]))) (Vec::new ())
-  assert! \-> matches!(&bad, Err(SettingsError::Invalid { field, .. }) if field == "VWEBBROWSER_SPELL_CHECK")
+  assert_eq! \-> e.spell_languages \-> ["nl".to_string (), "fr_FR".to_string ()].to_vec ()
+  blank = (resolve_with (env_with $ [("HOME", "/h"), ("VWEBBROWSER_SPELL_LANGUAGES", " ")].to_vec ()) $ [("/h/.config/vwebbrowser/config.toml", file)].to_vec ()).unwrap ()
+  assert_eq! \-> blank.spell_languages \-> ["de_DE".to_string (), "en_GB".to_string ()].to_vec ()
+  empty = resolve_with (env_with $ [("HOME", "/h")].to_vec ()) $ [("/h/.config/vwebbrowser/config.toml", "spell_languages = []\n")].to_vec ()
+  assert! \-> is_invalid (&empty) "spell_languages"
+  odd = resolve_with (env_with $ [("VWEBBROWSER_SPELL_LANGUAGES", "../etc")].to_vec ()) $ Vec::new ()
+  assert! \-> is_invalid (&odd) "spell_languages"
+  bad = resolve_with (env_with $ [("VWEBBROWSER_SPELL_CHECK", "maybe")].to_vec ()) $ Vec::new ()
+  assert! \-> is_invalid (&bad) "VWEBBROWSER_SPELL_CHECK"
 
 test "containers: none by default; [[containers]] tables in a file, a later file's list whole; bad lists are Invalid"
-  plain = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (Vec::new ()) |> .unwrap
+  plain = (resolve_with (env_with $ [("HOME", "/h")].to_vec ()) $ Vec::new ()).unwrap ()
   assert! \-> plain.containers.is_empty ()
   system = "[[containers]]\nname = \"Work\"\ncolour = \"#e5484d\"\n\n[[containers]]\nname = \"Shopping\"\ncolour = \"#30a46c\"\n"
-  user = "homepage = \"https://h.example/\"\n\n[[containers]]\nname = \"Bank\"\ncolour = \"#00f\"\n"
-  s = resolve_with (env_with (.to_vec ([("HOME", "/h"), ("XDG_CONFIG_DIRS", "/etc/xdg")]))) (.to_vec ([("/etc/xdg/vwebbrowser/config.toml", system)])) |> .unwrap
-  assert_eq! \-> s.containers \-> .to_vec ([ContainerDef { name = .to_string "Work", colour = .to_string "#e5484d", proxy = None }, ContainerDef { name = .to_string "Shopping", colour = .to_string "#30a46c", proxy = None }])
-  both = resolve_with (env_with (.to_vec ([("HOME", "/h"), ("XDG_CONFIG_DIRS", "/etc/xdg")]))) (.to_vec ([("/etc/xdg/vwebbrowser/config.toml", system), ("/h/.config/vwebbrowser/config.toml", user)])) |> .unwrap
-  assert_eq! \-> both.containers \-> .to_vec ([ContainerDef { name = .to_string "Bank", colour = .to_string "#00f", proxy = None }])
+  user   = "homepage = \"https://h.example/\"\n\n[[containers]]\nname = \"Bank\"\ncolour = \"#00f\"\n"
+  s      = (resolve_with (env_with $ [("HOME", "/h"), ("XDG_CONFIG_DIRS", "/etc/xdg")].to_vec ()) $ [("/etc/xdg/vwebbrowser/config.toml", system)].to_vec ()).unwrap ()
+  assert_eq! \-> s.containers \-> [ContainerDef {
+    name = "Work".to_string (),
+    colour = "#e5484d".to_string (),
+    proxy = None,
+  }, ContainerDef {
+    name = "Shopping".to_string (),
+    colour = "#30a46c".to_string (),
+    proxy = None,
+  }].to_vec ()
+  both = (resolve_with (env_with $ [("HOME", "/h"), ("XDG_CONFIG_DIRS", "/etc/xdg")].to_vec ()) $ [("/etc/xdg/vwebbrowser/config.toml", system), ("/h/.config/vwebbrowser/config.toml", user)].to_vec ()).unwrap ()
+  assert_eq! \-> both.containers \-> [ContainerDef {
+    name = "Bank".to_string (),
+    colour = "#00f".to_string (),
+    proxy = None,
+  }].to_vec ()
   assert_eq! \-> container_key "  My  Work! " \-> "my-work"
-  for bad in ["[[containers]]\nname = \"Default\"\ncolour = \"#fff\"\n", "[[containers]]\nname = \"W\"\ncolour = \"blue\"\n", "[[containers]]\nname = \"W\"\ncolour = \"#fff\"\n\n[[containers]]\nname = \"w\"\ncolour = \"#000\"\n"]
-    r = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", bad)]))
-    assert! \-> matches!(&r, Err(SettingsError::Invalid { field, .. }) if field == "containers") \-> "#{bad} resolved"
+  mut it = ["[[containers]]\nname = \"Default\"\ncolour = \"#fff\"\n", "[[containers]]\nname = \"W\"\ncolour = \"blue\"\n", "[[containers]]\nname = \"W\"\ncolour = \"#fff\"\n\n[[containers]]\nname = \"w\"\ncolour = \"#000\"\n"].into_iter ()
+  loop
+    Some bad = it.next () else break
+    r = resolve_with (env_with $ [("HOME", "/h")].to_vec ()) $ [("/h/.config/vwebbrowser/config.toml", bad)].to_vec ()
+    assert! \-> is_invalid (&r) "containers" \-> "{bad} resolved"
 
 test "proxies: a container's proxy is system, none or a proxy URL with host and port (#508)"
-  assert_eq! \-> proxy_of "system" \-> Ok (crate::ui::Proxy::System)
-  assert_eq! \-> proxy_of " none " \-> Ok (crate::ui::Proxy::NoProxy)
-  assert_eq! \-> proxy_of "socks5://10.0.0.2:1080" \-> Ok (crate::ui::Proxy::Custom (.to_string "socks5://10.0.0.2:1080"))
-  assert_eq! \-> proxy_of "SOCKS5://Proxy.Example:1080/" \-> Ok (crate::ui::Proxy::Custom (.to_string "socks5://proxy.example:1080"))
-  assert_eq! \-> proxy_of "http://proxy.example" \-> Ok (crate::ui::Proxy::Custom (.to_string "http://proxy.example:80"))
-  assert_eq! \-> proxy_of "https://[::1]:3128" \-> Ok (crate::ui::Proxy::Custom (.to_string "https://[::1]:3128"))
-  for bad in ["", "direct", "proxy.example:1080", "ftp://proxy.example:21", "socks5://proxy.example", "socks5://:1080", "socks5://u:p@proxy.example:1080", "http://proxy.example:3128/path", "http://proxy.example:3128?x=1", "socks5h://proxy.example:1080"]
-    assert! \-> proxy_of bad |> .is_err \-> "#{bad} accepted"
+  assert_eq! \-> proxy_of "system" \-> Ok crate::ui::Proxy::System
+  assert_eq! \-> proxy_of " none " \-> Ok crate::ui::Proxy::NoProxy
+  assert_eq! \-> proxy_of "socks5://10.0.0.2:1080" \-> Ok $ crate::ui::Proxy::Custom $ "socks5://10.0.0.2:1080".to_string ()
+  assert_eq! \-> proxy_of "SOCKS5://Proxy.Example:1080/" \-> Ok $ crate::ui::Proxy::Custom $ "socks5://proxy.example:1080".to_string ()
+  assert_eq! \-> proxy_of "http://proxy.example" \-> Ok $ crate::ui::Proxy::Custom $ "http://proxy.example:80".to_string ()
+  assert_eq! \-> proxy_of "https://[::1]:3128" \-> Ok $ crate::ui::Proxy::Custom $ "https://[::1]:3128".to_string ()
+  mut it = ["", "direct", "proxy.example:1080", "ftp://proxy.example:21", "socks5://proxy.example", "socks5://:1080", "socks5://u:p@proxy.example:1080", "http://proxy.example:3128/path", "http://proxy.example:3128?x=1", "socks5h://proxy.example:1080"].into_iter ()
+  loop
+    Some bad = it.next () else break
+    assert! \-> (proxy_of bad).is_err () \-> "{bad} accepted"
 
 test "proxies: `proxy` in a [[containers]] table is read; a bad one makes the settings Invalid, never a direct connection"
   file = "[[containers]]\nname = \"Tunnel\"\ncolour = \"#0a0\"\nproxy = \"socks5://127.0.0.1:1080\"\n\n[[containers]]\nname = \"Work\"\ncolour = \"#e5484d\"\n"
-  s = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", file)])) |> .unwrap
-  assert_eq! \-> s.containers[0].proxy \-> Some (.to_string "socks5://127.0.0.1:1080")
+  s    = (resolve_with (env_with $ [("HOME", "/h")].to_vec ()) $ [("/h/.config/vwebbrowser/config.toml", file)].to_vec ()).unwrap ()
+  assert_eq! \-> s.containers[0].proxy \-> Some $ "socks5://127.0.0.1:1080".to_string ()
   assert_eq! \-> s.containers[1].proxy \-> None
   bad = "[[containers]]\nname = \"Tunnel\"\ncolour = \"#0a0\"\nproxy = \"socks5://127.0.0.1\"\n"
-  r = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", bad)]))
-  assert! \-> matches!(&r, Err(SettingsError::Invalid { field, detail }) if field == "containers" && detail.contains("no port")) \-> "#{r:?}"
-  assert_eq! \-> containers_of "Tunnel=#0a0 socks5://127.0.0.1:1080, Work=#e5484d" |> .map (\cs -> containers_text (&cs)) \-> Ok (.to_string "Tunnel=#0a0 socks5://127.0.0.1:1080, Work=#e5484d")
-  assert! \-> containers_of "Tunnel=#0a0 socks5://a:1 extra" |> .is_err
+  r   = resolve_with (env_with $ [("HOME", "/h")].to_vec ()) $ [("/h/.config/vwebbrowser/config.toml", bad)].to_vec ()
+  assert! \-> is_invalid_with (&r) "containers" "no port" \-> "{r | ?}"
+  assert_eq! \-> (containers_of "Tunnel=#0a0 socks5://127.0.0.1:1080, Work=#e5484d").map (\cs -> containers_text $ &cs) \-> Ok $ "Tunnel=#0a0 socks5://127.0.0.1:1080, Work=#e5484d".to_string ()
+  assert! \-> (containers_of "Tunnel=#0a0 socks5://a:1 extra").is_err ()
 
 test "downloads: a relative directory or a non-boolean ask is Invalid"
-  rel = resolve_with (env_with (.to_vec ([("VWEBBROWSER_DOWNLOAD_DIR", "Downloads")]))) (Vec::new ())
-  assert! \-> matches!(&rel, Err(SettingsError::Invalid { field, .. }) if field == "download_dir")
-  ask = resolve_with (env_with (.to_vec ([("VWEBBROWSER_DOWNLOAD_ASK", "sometimes")]))) (Vec::new ())
-  assert! \-> matches!(&ask, Err(SettingsError::Invalid { field, .. }) if field == "VWEBBROWSER_DOWNLOAD_ASK")
+  rel = resolve_with (env_with $ [("VWEBBROWSER_DOWNLOAD_DIR", "Downloads")].to_vec ()) $ Vec::new ()
+  assert! \-> is_invalid (&rel) "download_dir"
+  ask = resolve_with (env_with $ [("VWEBBROWSER_DOWNLOAD_ASK", "sometimes")].to_vec ()) $ Vec::new ()
+  assert! \-> is_invalid (&ask) "VWEBBROWSER_DOWNLOAD_ASK"
 
 test "[keys] parses, and each source's entries win per action over the earlier ones"
-  system = parse_file "/etc/xdg/vwebbrowser/config.toml" "[keys]\nnew_tab = [\"Ctrl+Y\"]\nprint = [\"Ctrl+Shift+P\"]\n" |> .unwrap ()
-  user = parse_file "/h/.config/vwebbrowser/config.toml" "homepage = \"https://x.example/\"\n\n[keys]\nnew_tab = [\"Alt+N\", \"F2\"]\n" |> .unwrap ()
-  s = resolve (&([system, user])) |> .unwrap ()
-  assert_eq! \-> s.keys.get "new_tab" \-> Some (&(.to_vec ([.to_string "Alt+N", .to_string "F2"])))
-  assert_eq! \-> s.keys.get "print" \-> Some (&(.to_vec ([.to_string "Ctrl+Shift+P"])))
-  assert! \-> defaults ().keys.is_empty ()
+  system = (parse_file "/etc/xdg/vwebbrowser/config.toml" "[keys]\nnew_tab = [\"Ctrl+Y\"]\nprint = [\"Ctrl+Shift+P\"]\n").unwrap ()
+  user   = (parse_file "/h/.config/vwebbrowser/config.toml" "homepage = \"https://x.example/\"\n\n[keys]\nnew_tab = [\"Alt+N\", \"F2\"]\n").unwrap ()
+  s      = (resolve $ &([system, user])).unwrap ()
+  assert_eq! \-> s.keys.get "new_tab" \-> Some $ &(["Alt+N".to_string (), "F2".to_string ()].to_vec ())
+  assert_eq! \-> s.keys.get "print" \-> Some $ &(["Ctrl+Shift+P".to_string ()].to_vec ())
+  assert! \-> (defaults ()).keys.is_empty ()
 
 test "a [keys] entry that is not a list of strings is a malformed file"
-  assert! \-> parse_file "/c.toml" "[keys]\nnew_tab = 3\n" |> .is_err
+  assert! \-> (parse_file "/c.toml" "[keys]\nnew_tab = 3\n").is_err ()
 
 test "pdf_inline: on by default; a file turns it off, the environment over the file, a bad value is Invalid"
-  assert! \-> defaults ().pdf_inline
+  assert! \-> (defaults ()).pdf_inline
   file = "pdf_inline = false\n"
-  r = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", file)])) |> .unwrap
+  r    = (resolve_with (env_with $ [("HOME", "/h")].to_vec ()) $ [("/h/.config/vwebbrowser/config.toml", file)].to_vec ()).unwrap ()
   assert! \-> !r.pdf_inline
-  e = resolve_with (env_with (.to_vec ([("HOME", "/h"), ("VWEBBROWSER_PDF_INLINE", "yes")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", file)])) |> .unwrap
+  e = (resolve_with (env_with $ [("HOME", "/h"), ("VWEBBROWSER_PDF_INLINE", "yes")].to_vec ()) $ [("/h/.config/vwebbrowser/config.toml", file)].to_vec ()).unwrap ()
   assert! \-> e.pdf_inline
-  bad = resolve_with (env_with (.to_vec ([("VWEBBROWSER_PDF_INLINE", "sometimes")]))) (Vec::new ())
-  assert! \-> matches!(&bad, Err(SettingsError::Invalid { field, .. }) if field == "VWEBBROWSER_PDF_INLINE")
+  bad = resolve_with (env_with $ [("VWEBBROWSER_PDF_INLINE", "sometimes")].to_vec ()) $ Vec::new ()
+  assert! \-> is_invalid (&bad) "VWEBBROWSER_PDF_INLINE"
 
-#[cfg(test)]
+@cfg test
 engine : &str -> &str -> &str -> SearchEngine
-engine name keyword template = SearchEngine { name = .to_string name, keyword = .to_string keyword, template = .to_string template }
+engine name keyword template = SearchEngine {
+  name = name.to_string (),
+  keyword = keyword.to_string (),
+  template = template.to_string (),
+}
 
 test "search engines: none by default; a later source's engines merge over the earlier ones by keyword"
-  assert! \-> defaults ().search_engines.is_empty ()
-  system = "[[search_engines]]\nname = \"DuckDuckGo\"\nkeyword = \"ddg\"\ntemplate = \"https://duckduckgo.com/?q={query}\"\n\n[[search_engines]]\nname = \"Wikipedia\"\nkeyword = \"wp\"\ntemplate = \"https://en.wikipedia.org/w/index.php?search={query}\"\n"
-  user = "[[search_engines]]\nname = \"Wikipedia (de)\"\nkeyword = \"WP\"\ntemplate = \"https://de.wikipedia.org/w/index.php?search={query}\"\n\n[[search_engines]]\nname = \"Crates\"\nkeyword = \"cr\"\ntemplate = \"https://crates.io/search?q={query}\"\n"
-  s = resolve_with (env_with (.to_vec ([("HOME", "/h"), ("XDG_CONFIG_DIRS", "/etc/xdg")]))) (.to_vec ([("/etc/xdg/vwebbrowser/config.toml", system), ("/h/.config/vwebbrowser/config.toml", user)])) |> .unwrap
-  want = .to_vec ([engine "DuckDuckGo" "ddg" "https://duckduckgo.com/?q={query}", engine "Wikipedia (de)" "WP" "https://de.wikipedia.org/w/index.php?search={query}", engine "Crates" "cr" "https://crates.io/search?q={query}"])
+  assert! \-> (defaults ()).search_engines.is_empty ()
+  system = "[[search_engines]]\nname = \"DuckDuckGo\"\nkeyword = \"ddg\"\ntemplate = \"https://duckduckgo.com/?q={{query}}\"\n\n[[search_engines]]\nname = \"Wikipedia\"\nkeyword = \"wp\"\ntemplate = \"https://en.wikipedia.org/w/index.php?search={{query}}\"\n"
+  user   = "[[search_engines]]\nname = \"Wikipedia (de)\"\nkeyword = \"WP\"\ntemplate = \"https://de.wikipedia.org/w/index.php?search={{query}}\"\n\n[[search_engines]]\nname = \"Crates\"\nkeyword = \"cr\"\ntemplate = \"https://crates.io/search?q={{query}}\"\n"
+  s      = (resolve_with (env_with $ [("HOME", "/h"), ("XDG_CONFIG_DIRS", "/etc/xdg")].to_vec ()) $ [("/etc/xdg/vwebbrowser/config.toml", system), ("/h/.config/vwebbrowser/config.toml", user)].to_vec ()).unwrap ()
+  want   = [engine "DuckDuckGo" "ddg" "https://duckduckgo.com/?q={{query}}", engine "Wikipedia (de)" "WP" "https://de.wikipedia.org/w/index.php?search={{query}}", engine "Crates" "cr" "https://crates.io/search?q={{query}}"].to_vec ()
   assert_eq! \-> s.search_engines \-> want
 
 test "search engines: duplicate keywords, a dotted keyword, a template without {query} or not http(s) are Invalid"
-  for bad in ["[[search_engines]]\nname = \"A\"\nkeyword = \"a\"\ntemplate = \"https://a.test/?q={query}\"\n\n[[search_engines]]\nname = \"B\"\nkeyword = \"A\"\ntemplate = \"https://b.test/?q={query}\"\n", "[[search_engines]]\nname = \"A\"\nkeyword = \"a.b\"\ntemplate = \"https://a.test/?q={query}\"\n", "[[search_engines]]\nname = \"A\"\nkeyword = \"a\"\ntemplate = \"https://a.test/?q=\"\n", "[[search_engines]]\nname = \"A\"\nkeyword = \"a\"\ntemplate = \"javascript:{query}\"\n", "[[search_engines]]\nname = \" \"\nkeyword = \"a\"\ntemplate = \"https://a.test/?q={query}\"\n", "[[search_engines]]\nname = \"A\"\nkeyword = \"a b\"\ntemplate = \"https://a.test/?q={query}\"\n"]
-    r = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([("/h/.config/vwebbrowser/config.toml", bad)]))
-    assert! \-> matches!(&r, Err(SettingsError::Invalid { field, .. }) if field == "search_engines") \-> "#{bad} resolved"
-  assert! \-> parse_file "/c.toml" "[[search_engines]]\nname = \"A\"\nkeyword = \"a\"\n" |> .is_err
+  mut it = ["[[search_engines]]\nname = \"A\"\nkeyword = \"a\"\ntemplate = \"https://a.test/?q={{query}}\"\n\n[[search_engines]]\nname = \"B\"\nkeyword = \"A\"\ntemplate = \"https://b.test/?q={{query}}\"\n", "[[search_engines]]\nname = \"A\"\nkeyword = \"a.b\"\ntemplate = \"https://a.test/?q={{query}}\"\n", "[[search_engines]]\nname = \"A\"\nkeyword = \"a\"\ntemplate = \"https://a.test/?q=\"\n", "[[search_engines]]\nname = \"A\"\nkeyword = \"a\"\ntemplate = \"javascript:{{query}}\"\n", "[[search_engines]]\nname = \" \"\nkeyword = \"a\"\ntemplate = \"https://a.test/?q={{query}}\"\n", "[[search_engines]]\nname = \"A\"\nkeyword = \"a b\"\ntemplate = \"https://a.test/?q={{query}}\"\n"].into_iter ()
+  loop
+    Some bad = it.next () else break
+    r = resolve_with (env_with $ [("HOME", "/h")].to_vec ()) $ [("/h/.config/vwebbrowser/config.toml", bad)].to_vec ()
+    assert! \-> is_invalid (&r) "search_engines" \-> "{bad} resolved"
+  assert! \-> (parse_file "/c.toml" "[[search_engines]]\nname = \"A\"\nkeyword = \"a\"\n").is_err ()
 
 test "default_search names an engine by keyword or name; unset, search_template is the default; an unknown one is Invalid"
-  file = "search_template = \"https://t.test/?q={query}\"\n\n[[search_engines]]\nname = \"Wikipedia\"\nkeyword = \"wp\"\ntemplate = \"https://w.test/?s={query}\"\n\n[[search_engines]]\nname = \"Plain\"\nkeyword = \"pl\"\ntemplate = \"https://t.test/?q={query}\"\n"
-  path = "/h/.config/vwebbrowser/config.toml"
-  unset = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([(path, file)])) |> .unwrap
-  plain = "https://t.test/?q={query}"
-  assert_eq! \-> default_template (&unset) \-> plain
-  assert_eq! \-> default_engine (&unset) |> .map (\e -> e.name.clone ()) \-> Some (.to_string "Plain")
-  by_name = resolve_with (env_with (.to_vec ([("HOME", "/h"), ("VWEBBROWSER_DEFAULT_SEARCH", "wikipedia")]))) (.to_vec ([(path, file)])) |> .unwrap
-  wiki = "https://w.test/?s={query}"
-  assert_eq! \-> default_template (&by_name) \-> wiki
-  with_key = "default_search = \"WP\"\n#{file}"
-  by_key = resolve_with (env_with (.to_vec ([("HOME", "/h")]))) (.to_vec ([(path, with_key.as_str ())])) |> .unwrap
-  assert_eq! \-> default_engine (&by_key) |> .map (\e -> e.keyword.clone ()) \-> Some (.to_string "wp")
-  bad = resolve_with (env_with (.to_vec ([("HOME", "/h"), ("VWEBBROWSER_DEFAULT_SEARCH", "nope")]))) (.to_vec ([(path, file)]))
-  assert! \-> matches!(&bad, Err(SettingsError::Invalid { field, .. }) if field == "default_search") \-> "#{bad:?}"
-  assert_eq! \-> default_engine (&(defaults ())) \-> None
+  file  = "search_template = \"https://t.test/?q={{query}}\"\n\n[[search_engines]]\nname = \"Wikipedia\"\nkeyword = \"wp\"\ntemplate = \"https://w.test/?s={{query}}\"\n\n[[search_engines]]\nname = \"Plain\"\nkeyword = \"pl\"\ntemplate = \"https://t.test/?q={{query}}\"\n"
+  path  = "/h/.config/vwebbrowser/config.toml"
+  unset = (resolve_with (env_with $ [("HOME", "/h")].to_vec ()) $ [(path, file)].to_vec ()).unwrap ()
+  plain = "https://t.test/?q={{query}}"
+  assert_eq! \-> default_template $ &unset \-> plain
+  assert_eq! \-> (default_engine $ &unset).map (\e -> e.name.clone ()) \-> Some $ "Plain".to_string ()
+  by_name = (resolve_with (env_with $ [("HOME", "/h"), ("VWEBBROWSER_DEFAULT_SEARCH", "wikipedia")].to_vec ()) $ [(path, file)].to_vec ()).unwrap ()
+  wiki    = "https://w.test/?s={{query}}"
+  assert_eq! \-> default_template $ &by_name \-> wiki
+  with_key = "default_search = \"WP\"\n{file}"
+  by_key   = (resolve_with (env_with $ [("HOME", "/h")].to_vec ()) $ [(path, with_key.as_str ())].to_vec ()).unwrap ()
+  assert_eq! \-> (default_engine $ &by_key).map (\e -> e.keyword.clone ()) \-> Some $ "wp".to_string ()
+  bad = resolve_with (env_with $ [("HOME", "/h"), ("VWEBBROWSER_DEFAULT_SEARCH", "nope")].to_vec ()) $ [(path, file)].to_vec ()
+  assert! \-> is_invalid (&bad) "default_search" \-> "{bad | ?}"
+  assert_eq! \-> default_engine $ &(defaults ()) \-> None
 
 test "the engine form field round-trips, and a malformed entry is refused"
-  raw = "wp Wikipedia (en)=https://w.test/?s={query}&x=1, ddg DuckDuckGo=https://duckduckgo.com/?q={query}"
-  es = engines_of raw |> .unwrap
-  assert_eq! \-> es[0] \-> engine "Wikipedia (en)" "wp" "https://w.test/?s={query}&x=1"
-  assert_eq! \-> engines_text (&es) \-> raw
-  assert! \-> engines_of "wp=https://w.test/?s={query}" |> .is_err
-  assert! \-> engines_of "wp Wikipedia" |> .is_err
-  assert_eq! \-> engines_of " , " \-> Ok (Vec::new ())
+  raw = "wp Wikipedia (en)=https://w.test/?s={{query}}&x=1, ddg DuckDuckGo=https://duckduckgo.com/?q={{query}}"
+  es  = (engines_of raw).unwrap ()
+  assert_eq! \-> es[0] \-> engine "Wikipedia (en)" "wp" "https://w.test/?s={{query}}&x=1"
+  assert_eq! \-> engines_text $ &es \-> raw
+  assert! \-> (engines_of "wp=https://w.test/?s={{query}}").is_err ()
+  assert! \-> (engines_of "wp Wikipedia").is_err ()
+  assert_eq! \-> engines_of " , " \-> Ok $ Vec::new ()
