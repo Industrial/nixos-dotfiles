@@ -22,46 +22,63 @@
 -- of a pinned tab under another tab is refused (Pinned).
 
 import std::collections::{BTreeMap, BTreeSet}
+
 import crate::ui::{DropPlace, TabId}
 
 -- One tab's place in the tree.
-export data Node { export parent Option<TabId>, export children Vec<TabId> }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data Node
+  pub parent   (Option TabId)
+  pub children (Vec TabId)
 
-export data TabTree { nodes BTreeMap<TabId, Node>, roots Vec<TabId>, next_id u64, pinned BTreeSet<TabId> }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data TabTree
+  nodes   (BTreeMap TabId Node)
+  roots   (Vec TabId)
+  next_id u64
+  pinned  (BTreeSet TabId)
 
 -- What the tree can refuse: an operation on a tab it does not hold, a
 -- move of a tab under itself or one of its own descendants, or a move of
 -- a pinned tab under another tab.
-export data TreeError
+@derive Debug Clone PartialEq Eq
+pub data TreeError
   = Unknown TabId
   | Cycle TabId
   | Pinned TabId
-  deriving (Debug, Clone, PartialEq, Eq)
 
 instance std::fmt::Display TreeError
-  fmt : &self -> &mut std::fmt::Formatter<'_> -> std::fmt::Result
-  fmt self f = case self of
-    TreeError::Unknown tab -> write! \-> f \-> "no tab with id #{tab.id}"
-    TreeError::Cycle tab -> write! \-> f \-> "tab #{tab.id} cannot move under itself or its own descendants"
-    TreeError::Pinned tab -> write! \-> f \-> "tab #{tab.id} is pinned: it stays a top-level tab"
+  fmt : &Self -> &mut std::fmt::Formatter<'_> -> std::fmt::Result
+  fmt it f =
+    | it is TreeError::Unknown tab = write! \-> f \-> "no tab with id {tab.id}"
+    | it is TreeError::Cycle tab   = write! \-> f \-> "tab {tab.id} cannot move under itself or its own descendants"
+    | it is TreeError::Pinned tab  = write! \-> f \-> "tab {tab.id} is pinned: it stays a top-level tab"
 
 -- No tabs; the first one opened is TabId 1.
-export empty : TabTree
-empty = TabTree { nodes = BTreeMap::new (), roots = Vec::new (), next_id = 1, pinned = BTreeSet::new () }
+pub empty : TabTree
+empty = TabTree {
+  nodes = BTreeMap::new (),
+  roots = Vec::new (),
+  next_id = 1,
+  pinned = BTreeSet::new (),
+}
 
 -- A new tab with `parent` (None: a root), and the tree's next id spent on it.
-adopt : &TabTree -> Option<TabId> -> (TabTree, TabId)
+adopt : &TabTree -> Option TabId -> (TabTree, TabId)
 adopt tree parent =
   mut t = tree.clone ()
-  id = TabId { id = t.next_id }
+  id = TabId {
+    id = t.next_id,
+  }
   t.next_id += 1
-  t.nodes.insert id (Node { parent, children = Vec::new () })
+  t.nodes.insert id (Node {
+    parent,
+    children = Vec::new (),
+  })
   (t, id)
 
 -- A new top-level tab, after the existing ones.
-export open_root : &TabTree -> (TabTree, TabId)
+pub open_root : &TabTree -> (TabTree, TabId)
 open_root tree =
   (t, id) = adopt tree None
   mut out = t
@@ -69,26 +86,24 @@ open_root tree =
   (out, id)
 
 -- A new tab opened from `parent`, as its last child.
-export open_child : &TabTree -> TabId -> Result<(TabTree, TabId), TreeError>
+pub open_child : &TabTree -> TabId -> Result (TabTree, TabId) TreeError
 open_child tree parent =
-  if !tree.nodes.contains_key (&parent)
-    Err (TreeError::Unknown parent)
-  else
-    (t, id) = adopt tree (Some parent)
+  | !tree.nodes.contains_key (&parent) = Err $ TreeError::Unknown parent
+  | _                                  =
+    (t, id) = adopt tree $ Some parent
     mut out = t
-    if out.nodes.get_mut (&parent) is Some p
-      p.children.push id
-    Ok ((out, id))
+    | out.nodes.get_mut (&parent) is Some p = p.children.push id
+    Ok (out, id)
 
 -- `list` with `gone` replaced by `promoted`, in order.
-splice : &[TabId] -> TabId -> &[TabId] -> Vec<TabId>
+splice : &[TabId] -> TabId -> &[TabId] -> Vec TabId
 splice list gone promoted =
-  mut out = Vec::new () : Vec<TabId>
-  for x in list
-    if *x == gone
-      out.extend_from_slice promoted
-    else
-      out.push (*x)
+  mut out = Vec::new () : Vec TabId
+  mut it = list.into_iter ()
+  loop
+    Some x = it.next () else break
+    | *x == gone = out.extend_from_slice promoted
+    | _          = out.push (*x)
   out
 
 -- The tree without `id`, whose node is `node`: its children take its place.
@@ -96,144 +111,139 @@ detach : &TabTree -> TabId -> Node -> TabTree
 detach tree id node =
   mut t = tree.clone ()
   t.nodes.remove (&id)
-  for child in node.children.iter ()
-    if t.nodes.get_mut child is Some c
+  mut it = node.children.iter ().into_iter ()
+  loop
+    Some child = it.next () else break
+    | t.nodes.get_mut child is Some c =
       c.parent := node.parent
-  case node.parent of
-    Some p ->
-      if t.nodes.get_mut (&p) is Some pn
-        pn.children := splice (&pn.children) id (&node.children)
-    None ->
-      if t.pinned.remove (&id)
-        t.roots := after_pins (&(without (&t.roots) id)) (t.pinned.len ()) (&node.children)
-      else
-        t.roots := splice (&t.roots) id (&node.children)
+  | node.parent is Some p =
+    | t.nodes.get_mut (&p) is Some pn =
+      pn.children := splice (&pn.children) id $ &node.children
+  | node.parent is None   =
+    | t.pinned.remove (&id) =
+      t.roots := after_pins (&(without (&t.roots) id)) (t.pinned.len ()) $ &node.children
+    | _                     =
+      t.roots := splice (&t.roots) id $ &node.children
   t
 
 -- `roots` with `promoted` inserted, in order, at `at` (the first unpinned
 -- place).
-after_pins : &[TabId] -> usize -> &[TabId] -> Vec<TabId>
+after_pins : &[TabId] -> usize -> &[TabId] -> Vec TabId
 after_pins roots at promoted =
   mut out = roots.to_vec ()
-  for c in promoted.iter ().rev ()
+  mut it = promoted.iter ().rev ().into_iter ()
+  loop
+    Some c = it.next () else break
     out.insert (at.min (out.len ())) (*c)
   out
 
 -- The tree without `id`; its children are promoted into its place, in order.
-export close : &TabTree -> TabId -> Result<TabTree, TreeError>
+pub close : &TabTree -> TabId -> Result TabTree TreeError
 close tree id =
-  found = tree.nodes.get (&id) |> .cloned
-  case found of
-    None -> Err (TreeError::Unknown id)
-    Some node -> Ok (detach tree id node)
+  found = (tree.nodes.get (&id)).cloned ()
+  | found is None      = Err $ TreeError::Unknown id
+  | found is Some node = Ok $ detach tree id node
 
-export contains : &TabTree -> TabId -> bool
+pub contains : &TabTree -> TabId -> bool
 contains tree id = tree.nodes.contains_key (&id)
 
 -- The tab `id` was opened from; None for a root or a tab the tree lacks.
-export parent_of : &TabTree -> TabId -> Option<TabId>
-parent_of tree id = tree.nodes.get (&id) |> .and_then (\n -> n.parent)
+pub parent_of : &TabTree -> TabId -> Option TabId
+parent_of tree id = (tree.nodes.get (&id)).and_then (\n -> n.parent)
 
 -- `id`'s children in order; empty for a leaf or a tab the tree lacks.
-export children_of : &TabTree -> TabId -> Vec<TabId>
-children_of tree id = tree.nodes.get (&id) |> .map (\n -> n.children.clone ()) |> .unwrap_or_default
+pub children_of : &TabTree -> TabId -> Vec TabId
+children_of tree id = ((tree.nodes.get (&id)).map (\n -> n.children.clone ())).unwrap_or_default ()
 
 -- The top-level tabs, in order.
-export roots : &TabTree -> Vec<TabId>
+pub roots : &TabTree -> Vec TabId
 roots tree = tree.roots.clone ()
 
-export len : &TabTree -> usize
+pub len : &TabTree -> usize
 len tree = tree.nodes.len ()
 
-export is_empty : &TabTree -> bool
+pub is_empty : &TabTree -> bool
 is_empty tree = tree.nodes.is_empty ()
 
 -- Every tab in sidebar order: each tab, then its children's subtrees.
-export depth_first : &TabTree -> Vec<TabId>
+pub depth_first : &TabTree -> Vec TabId
 depth_first tree =
-  mut out = Vec::new () : Vec<TabId>
-  mut stack = tree.roots |> .iter |> .rev |> .copied |> .collect : Vec<TabId>
-  while stack.pop () is Some id
+  mut out   = Vec::new () : Vec TabId
+  mut stack = tree.roots.iter ().rev ().copied ().collect () : Vec TabId
+  loop
+    Some id = stack.pop () else break
     out.push id
-    if tree.nodes.get (&id) is Some n
-      for c in n.children.iter ().rev ()
+    | tree.nodes.get (&id) is Some n =
+      mut it = n.children.iter ().rev ().into_iter ()
+      loop
+        Some c = it.next () else break
         stack.push (*c)
   out
 
 -- The tab after (`forward`) or before `id` in depth-first order, wrapping.
 -- None for a tab the tree lacks.
-wrapped : &TabTree -> TabId -> bool -> Option<TabId>
+wrapped : &TabTree -> TabId -> bool -> Option TabId
 wrapped tree id forward =
   order = depth_first tree
-  n = order.len ()
-  at = order |> .iter |> .position (\x -> *x == id)
-  case at of
-    None -> None
-    Some i ->
-      if forward
-        Some (order[(i + 1) % n])
-      else
-        Some (order[(i + n - 1) % n])
+  n     = order.len ()
+  at    = order.iter ().position (\x -> *x == id)
+  | at is None   = None
+  | at is Some i =
+    | forward = Some order[(i + 1) % n]
+    | _       = Some order[(i + n - 1) % n]
 
 -- The tab after `id` in depth-first order; the last wraps to the first.
-export next : &TabTree -> TabId -> Option<TabId>
+pub next : &TabTree -> TabId -> Option TabId
 next tree id = wrapped tree id true
 
 -- The tab before `id` in depth-first order; the first wraps to the last.
-export prev : &TabTree -> TabId -> Option<TabId>
+pub prev : &TabTree -> TabId -> Option TabId
 prev tree id = wrapped tree id false
 
 -- The `n`th tab (from 1) in depth-first order; None for 0 or past the end.
-export nth : &TabTree -> usize -> Option<TabId>
+pub nth : &TabTree -> usize -> Option TabId
 nth tree n =
-  if n == 0
-    None
-  else
-    depth_first tree |> .get (n - 1) |> .copied
+  | n == 0 = None
+  | _      = ((depth_first tree).get (n - 1)).copied ()
 
 -- The last tab in depth-first order (None for an empty tree).
-export last : &TabTree -> Option<TabId>
-last tree = depth_first tree |> .last |> .copied
+pub last : &TabTree -> Option TabId
+last tree = (depth_first tree).last ().copied ()
 
 -- `parent`'s children, or the roots.
-siblings_of : &TabTree -> Option<TabId> -> Vec<TabId>
-siblings_of tree parent = case parent of
-  None -> tree.roots.clone ()
-  Some p -> children_of tree p
+siblings_of : &TabTree -> Option TabId -> Vec TabId
+siblings_of tree parent =
+  | parent is None   = tree.roots.clone ()
+  | parent is Some p = children_of tree p
 
 -- The tab to select once `closed` is closed, read from the tree before the
 -- close: its first child (which takes its place), else the next sibling, else
 -- the previous sibling, else the parent; None when the tree becomes empty or
 -- `closed` is not in it.
-export select_after_close : &TabTree -> TabId -> Option<TabId>
+pub select_after_close : &TabTree -> TabId -> Option TabId
 select_after_close tree closed =
   found = tree.nodes.get (&closed)
-  case found of
-    None -> None
-    Some node -> successor tree closed node
+  | found is None      = None
+  | found is Some node = successor tree closed node
 
-successor : &TabTree -> TabId -> &Node -> Option<TabId>
+successor : &TabTree -> TabId -> &Node -> Option TabId
 successor tree closed node =
   siblings = siblings_of tree node.parent
-  at = siblings |> .iter |> .position (\x -> *x == closed) |> .unwrap_or 0
-  if !node.children.is_empty ()
-    Some (node.children[0])
-  else if at + 1 < siblings.len ()
-    Some (siblings[at + 1])
-  else if at > 0
-    Some (siblings[at - 1])
-  else
-    node.parent
+  at       = (siblings.iter ().position (\x -> *x == closed)).unwrap_or 0
+  | !node.children.is_empty () = Some node.children[0]
+  | at + 1 < siblings.len ()   = Some siblings[at + 1]
+  | at > 0                     = Some siblings[at - 1]
+  | _                          = node.parent
 
 -- How many ancestors `id` has (0 for a root); None for a tab the tree lacks.
-export depth_of : &TabTree -> TabId -> Option<usize>
+pub depth_of : &TabTree -> TabId -> Option usize
 depth_of tree id =
-  if !contains tree id
-    None
-  else
-    mut d = 0 : usize
+  | !contains tree id = None
+  | _                 =
+    mut d  = 0 : usize
     mut at = parent_of tree id
-    while at is Some p
+    loop
+      Some p = at else break
       d += 1
       at := parent_of tree p
     Some d
@@ -243,11 +253,11 @@ depth_of tree id =
 -- its `next_of`, so a TabId is never in two windows' trees.
 
 -- The id the tree's next tab gets.
-export next_of : &TabTree -> u64
+pub next_of : &TabTree -> u64
 next_of tree = tree.next_id
 
 -- `tree`, its next tab's id no lower than `floor`.
-export seeded : &TabTree -> u64 -> TabTree
+pub seeded : &TabTree -> u64 -> TabTree
 seeded tree floor =
   mut t = tree.clone ()
   t.next_id := t.next_id.max floor
@@ -256,43 +266,51 @@ seeded tree floor =
 -- `tree` without `id` and its descendants, and those as a tree of their
 -- own (`id` its one root, the shape kept). Both keep the ids and the next
 -- id. Moving a tab to another window is `pruned` then `grafted`.
-export pruned : &TabTree -> TabId -> Result<(TabTree, TabTree), TreeError>
+pub pruned : &TabTree -> TabId -> Result (TabTree, TabTree) TreeError
 pruned tree id =
-  node = (tree.nodes.get (&id) |> .cloned |> .ok_or (TreeError::Unknown id))?
+  node     = ((tree.nodes.get (&id)).cloned ().ok_or (TreeError::Unknown id))?
   mut rest = tree.clone ()
-  mut sub = TabTree { nodes = BTreeMap::new (), roots = .to_vec ([id]), next_id = tree.next_id, pinned = BTreeSet::new () }
-  if rest.pinned.remove (&id)
-    sub.pinned.insert id
-  mut stack = .to_vec ([id])
-  while stack.pop () is Some x
-    if rest.nodes.remove (&x) is Some n
-      for c in n.children.iter ()
+  mut sub = TabTree {
+    nodes = BTreeMap::new (),
+    roots = [id].to_vec (),
+    next_id = tree.next_id,
+    pinned = BTreeSet::new (),
+  }
+  | rest.pinned.remove (&id) = sub.pinned.insert id
+  mut stack = [id].to_vec ()
+  loop
+    Some x = stack.pop () else break
+    | rest.nodes.remove (&x) is Some n =
+      mut it = n.children.iter ().into_iter ()
+      loop
+        Some c = it.next () else break
         stack.push (*c)
       sub.nodes.insert x n
-  if sub.nodes.get_mut (&id) is Some top
+  | sub.nodes.get_mut (&id) is Some top =
     top.parent := None
-  case node.parent of
-    Some p ->
-      if rest.nodes.get_mut (&p) is Some pn
-        pn.children.retain (\c -> *c != id)
-    None ->
-      rest.roots.retain (\c -> *c != id)
-  Ok ((rest, sub))
+
+  | node.parent is Some p =
+    | rest.nodes.get_mut (&p) is Some pn = pn.children.retain (\c -> *c != id)
+  | node.parent is None   = rest.roots.retain (\c -> *c != id)
+  Ok (rest, sub)
 
 -- `sub`'s tabs added to `tree`, its roots after `tree`'s (a moved tab goes
 -- to the end of the window's top-level tabs; a pinned one to the end of
 -- its pinned tabs, still pinned).
-export grafted : &TabTree -> &TabTree -> TabTree
+pub grafted : &TabTree -> &TabTree -> TabTree
 grafted tree sub =
   mut t = tree.clone ()
-  for e in sub.nodes.iter ()
+  mut it = sub.nodes.iter ().into_iter ()
+  loop
+    Some e = it.next () else break
     t.nodes.insert (*e.0) (e.1.clone ())
-  for r in sub.roots.iter ()
-    if sub.pinned.contains r
+  mut it = sub.roots.iter ().into_iter ()
+  loop
+    Some r = it.next () else break
+    | sub.pinned.contains r =
       t.roots.insert (t.pinned.len ()) (*r)
       t.pinned.insert (*r)
-    else
-      t.roots.push (*r)
+    | _                     = t.roots.push (*r)
   t.next_id := t.next_id.max sub.next_id
   t
 
@@ -300,60 +318,61 @@ grafted tree sub =
 
 -- Every tab in sidebar order with its parent's position in that order
 -- (None for a root): the shape session_tabs stores.
-export positions : &TabTree -> Vec<(TabId, Option<usize>)>
+pub positions : &TabTree -> Vec (TabId, Option usize)
 positions tree =
   order = depth_first tree
-  at = order |> .iter |> .enumerate |> .map (\e -> (*e.1, e.0)) |> .collect : BTreeMap<TabId, usize>
-  order |> .iter |> .map (\id -> (*id, parent_of tree (*id) |> .and_then (\p -> at.get (&p) |> .copied))) |> .collect
+  at    = (order.iter ().enumerate ().map (\e -> (*e.1, e.0))).collect () : BTreeMap TabId usize
+  (order.iter ().map (\id -> (*id, (parent_of tree $ *id).and_then (\p -> (at.get (&p)).copied ())))).collect ()
 
 -- A tree from stored rows, one per tab in position order, each its parent's
 -- position (None: a root). Each row gets a fresh TabId, from 1 in row
 -- order, returned alongside. A row whose parent is not an earlier row (a
 -- damaged or hand-edited store) becomes a root rather than being lost.
-export from_rows : &[Option<usize>] -> (TabTree, Vec<TabId>)
+pub from_rows : &[Option usize] -> (TabTree, Vec TabId)
 from_rows rows = from_rows_at rows 1
 
 -- `from_rows`, the fresh ids from `first` on (each window's saved tree is
 -- rebuilt after the last one's ids, so no two windows share one).
-export from_rows_at : &[Option<usize>] -> u64 -> (TabTree, Vec<TabId>)
+pub from_rows_at : &[Option usize] -> u64 -> (TabTree, Vec TabId)
 from_rows_at rows first =
-  mut t = seeded (&(empty ())) first
-  mut ids = Vec::new () : Vec<TabId>
-  for row in rows.iter ().enumerate ()
-    i = row.0
-    under = (*row.1) |> .filter (\p -> *p < i) |> .map (\p -> ids[p])
+  mut t   = seeded (&(empty ())) first
+  mut ids = Vec::new () : Vec TabId
+  mut it = rows.iter ().enumerate ().into_iter ()
+  loop
+    Some row = it.next () else break
+    i          = row.0
+    under      = ((*row.1).filter (\p -> *p < i)).map (\p -> ids[p])
     (next, id) = placed_in (&t) under
     t := next
     ids.push id
   (t, ids)
 
-placed_in : &TabTree -> Option<TabId> -> (TabTree, TabId)
-placed_in tree parent = case parent of
-  Some p -> open_child tree p |> .unwrap_or_else (\_ -> open_root tree)
-  None -> open_root tree
+placed_in : &TabTree -> Option TabId -> (TabTree, TabId)
+placed_in tree parent =
+  | parent is Some p = (open_child tree p).unwrap_or_else (\_ -> open_root tree)
+  | parent is None   = open_root tree
 
 -- `id`'s index among its siblings (its parent's children, or the roots).
-export index_in_parent : &TabTree -> TabId -> Option<usize>
+pub index_in_parent : &TabTree -> TabId -> Option usize
 index_in_parent tree id =
   node = (tree.nodes.get (&id))?
-  siblings_of tree node.parent |> .iter |> .position (\x -> *x == id)
+  (siblings_of tree node.parent).iter ().position (\x -> *x == id)
 
 -- A new tab at `index` among `parent`'s children (clamped to their end), or
 -- among the roots when `parent` is None or no longer in the tree (never
 -- in front of a pinned tab): where a reopened tab goes back to.
-export open_at : &TabTree -> Option<TabId> -> usize -> (TabTree, TabId)
+pub open_at : &TabTree -> Option TabId -> usize -> (TabTree, TabId)
 open_at tree parent index =
-  under = parent |> .filter (\p -> contains tree (*p))
+  under   = parent.filter (\p -> contains tree $ *p)
   (t, id) = adopt tree under
   mut out = t
-  case under of
-    Some p ->
-      if out.nodes.get_mut (&p) is Some pn
-        at = index.min (pn.children.len ())
-        pn.children.insert at id
-    None ->
-      at = index.min (out.roots.len ()) |> .max (out.pinned.len ())
-      out.roots.insert at id
+  | under is Some p =
+    | out.nodes.get_mut (&p) is Some pn =
+      at = index.min (pn.children.len ())
+      pn.children.insert at id
+  | under is None   =
+    at = (index.min (out.roots.len ())).max (out.pinned.len ())
+    out.roots.insert at id
   (out, id)
 
 -- Moving (the sidebar's drag and drop).
@@ -361,22 +380,23 @@ open_at tree parent index =
 -- Whether `tab` is `ancestor` or one of its descendants.
 within : &TabTree -> TabId -> TabId -> bool
 within tree tab ancestor =
-  mut at = Some tab
+  mut at    = Some tab
   mut found = false
-  while at is Some p
-    if p == ancestor
+  loop
+    Some p = at else break
+    | p == ancestor =
       found := true
       at := None
-    else
+    | _             =
       at := parent_of tree p
   found
 
 -- `ids` without `id`.
-without : &[TabId] -> TabId -> Vec<TabId>
-without ids id = ids |> .iter |> .copied |> .filter (\x -> *x != id) |> .collect
+without : &[TabId] -> TabId -> Vec TabId
+without ids id = (ids.iter ().copied ().filter (\x -> *x != id)).collect ()
 
 -- `ids` with `id` at `at` (clamped to the end).
-inserted : &[TabId] -> TabId -> usize -> Vec<TabId>
+inserted : &[TabId] -> TabId -> usize -> Vec TabId
 inserted ids id at =
   mut out = ids.to_vec ()
   out.insert (at.min (out.len ())) id
@@ -384,41 +404,39 @@ inserted ids id at =
 
 -- A move under `parent` is refused for a parent the tree lacks and for
 -- `id` itself or one of its descendants.
-allowed : &TabTree -> TabId -> Option<TabId> -> Result<(), TreeError>
-allowed tree id parent = case parent of
-  None -> Ok (())
-  Some p ->
-    if !contains tree p
-      Err (TreeError::Unknown p)
-    else if within tree p id
-      Err (TreeError::Cycle id)
-    else
-      Ok (())
+allowed : &TabTree -> TabId -> Option TabId -> Result () TreeError
+allowed tree id parent =
+  | parent is None   = Ok (())
+  | parent is Some p =
+    | !contains tree p = Err $ TreeError::Unknown p
+    | within tree p id = Err $ TreeError::Cycle id
+    | _                = Ok (())
 
 -- The tree with `id` out of `parent`'s child list (or the roots).
-unlisted : &TabTree -> Option<TabId> -> TabId -> TabTree
+unlisted : &TabTree -> Option TabId -> TabId -> TabTree
 unlisted tree parent id =
   mut t = tree.clone ()
-  case parent of
-    Some p ->
-      if t.nodes.get_mut (&p) is Some pn
-        pn.children := without (&pn.children) id
-    None ->
-      t.roots := without (&t.roots) id
+  | parent is Some p =
+    | t.nodes.get_mut (&p) is Some pn =
+      pn.children := without (&pn.children) id
+
+  | parent.is_none () =
+    t.roots := without (&t.roots) id
   t
 
 -- The tree with `id` at `at` in `parent`'s child list (or the roots), its
 -- parent link following.
-relisted : &TabTree -> Option<TabId> -> TabId -> usize -> TabTree
+relisted : &TabTree -> Option TabId -> TabId -> usize -> TabTree
 relisted tree parent id at =
   mut t = tree.clone ()
-  case parent of
-    Some p ->
-      if t.nodes.get_mut (&p) is Some pn
-        pn.children := inserted (&pn.children) id at
-    None ->
-      t.roots := inserted (&t.roots) id at
-  if t.nodes.get_mut (&id) is Some n
+  | parent is Some p =
+    | t.nodes.get_mut (&p) is Some pn =
+      pn.children := inserted (&pn.children) id at
+
+  | parent.is_none () =
+    t.roots := inserted (&t.roots) id at
+
+  | t.nodes.get_mut (&id) is Some n =
     n.parent := parent
   t
 
@@ -431,90 +449,81 @@ relisted tree parent id at =
 -- another tab; the caller's tree is unchanged either way. Among the roots,
 -- a pinned tab stays within the pinned group and any other tab after it
 -- (`index` is clamped to the group's end).
-export move_tab : &TabTree -> TabId -> Option<TabId> -> usize -> Result<TabTree, TreeError>
+pub move_tab : &TabTree -> TabId -> Option TabId -> usize -> Result TabTree TreeError
 move_tab tree id parent index =
-  node = (tree.nodes.get (&id) |> .cloned |> .ok_or (TreeError::Unknown id))?
+  node = ((tree.nodes.get (&id)).cloned ().ok_or (TreeError::Unknown id))?
   (allowed tree id parent)?
   pinned = is_pinned tree id
-  if pinned && parent.is_some ()
-    Err (TreeError::Pinned id)
-  else
-    Ok (moved_to tree id node parent (clamped tree pinned parent index))
+  | pinned && parent.is_some () = Err $ TreeError::Pinned id
+  | _                           = Ok $ moved_to tree id node parent $ clamped tree pinned parent index
 
 -- `index` among the roots kept on its side of the pinned group's end.
-clamped : &TabTree -> bool -> Option<TabId> -> usize -> usize
+clamped : &TabTree -> bool -> Option TabId -> usize -> usize
 clamped tree pinned parent index =
   pins = tree.pinned.len ()
-  if parent.is_some ()
-    index
-  else if pinned
-    index.min pins
-  else
-    index.max pins
+  | parent.is_some () = index
+  | pinned            = index.min pins
+  | _                 = index.max pins
 
-moved_to : &TabTree -> TabId -> Node -> Option<TabId> -> usize -> TabTree
+moved_to : &TabTree -> TabId -> Node -> Option TabId -> usize -> TabTree
 moved_to tree id node parent index =
   old = siblings_of tree node.parent
-  at = old |> .iter |> .position (\x -> *x == id) |> .unwrap_or 0
-  slot = if node.parent == parent && at < index
-    index - 1
-  else
-    index
+  at  = (old.iter ().position (\x -> *x == id)).unwrap_or 0
+  slot =
+    | node.parent == parent && at < index = index - 1
+    | _                                   = index
   out = unlisted tree node.parent id
   relisted (&out) parent id slot
 
 -- Pinning (#634).
 
 -- Whether `id` is pinned.
-export is_pinned : &TabTree -> TabId -> bool
+pub is_pinned : &TabTree -> TabId -> bool
 is_pinned tree id = tree.pinned.contains (&id)
 
 -- The pinned tabs, in order (the first roots).
-export pinned : &TabTree -> Vec<TabId>
-pinned tree = tree.roots |> .iter |> .copied |> .filter (\r -> tree.pinned.contains r) |> .collect
+pub pinned : &TabTree -> Vec TabId
+pinned tree = (tree.roots.iter ().copied ().filter (\r -> tree.pinned.contains r)).collect ()
 
 -- `id` pinned: a root at the end of the pinned group, with its subtree.
 -- A pinned tab is unchanged; an unknown one refused.
-export pin : &TabTree -> TabId -> Result<TabTree, TreeError>
+pub pin : &TabTree -> TabId -> Result TabTree TreeError
 pin tree id =
-  node = (tree.nodes.get (&id) |> .cloned |> .ok_or (TreeError::Unknown id))?
-  if is_pinned tree id
-    Ok (tree.clone ())
-  else
-    out = unlisted tree node.parent id
-    mut t = relisted (&out) None id (tree.pinned.len ())
+  node = ((tree.nodes.get (&id)).cloned ().ok_or (TreeError::Unknown id))?
+  | is_pinned tree id = Ok $ tree.clone ()
+  | _                 =
+    out   = unlisted tree node.parent id
+    mut t = relisted (&out) None id $ tree.pinned.len ()
     t.pinned.insert id
-    Ok (t)
+    Ok t
 
 -- `id` unpinned: the first of the unpinned roots, its subtree kept. A tab
 -- that is not pinned is unchanged; an unknown one refused.
-export unpin : &TabTree -> TabId -> Result<TabTree, TreeError>
+pub unpin : &TabTree -> TabId -> Result TabTree TreeError
 unpin tree id =
-  if !contains tree id
-    Err (TreeError::Unknown id)
-  else if !is_pinned tree id
-    Ok (tree.clone ())
-  else
-    out = unlisted tree None id
-    mut t = relisted (&out) None id (tree.pinned.len () - 1)
+  | !contains tree id  = Err $ TreeError::Unknown id
+  | !is_pinned tree id = Ok $ tree.clone ()
+  | _                  =
+    out   = unlisted tree None id
+    mut t = relisted (&out) None id $ tree.pinned.len () - 1
     t.pinned.remove (&id)
-    Ok (t)
+    Ok t
 
 -- `id` pinned if it was not, else unpinned; whether it is pinned now.
-export toggle_pin : &TabTree -> TabId -> Result<(TabTree, bool), TreeError>
+pub toggle_pin : &TabTree -> TabId -> Result (TabTree, bool) TreeError
 toggle_pin tree id =
-  if is_pinned tree id
-    unpin tree id |> .map (\t -> (t, false))
-  else
-    pin tree id |> .map (\t -> (t, true))
+  | is_pinned tree id = (unpin tree id).map (\t -> (t, false))
+  | _                 = (pin tree id).map (\t -> (t, true))
 
 -- `tree` with each of `ids` pinned in order (a restored session's pinned
 -- rows); ids the tree lacks are skipped.
-export pinned_all : &TabTree -> &[TabId] -> TabTree
+pub pinned_all : &TabTree -> &[TabId] -> TabTree
 pinned_all tree ids =
   mut t = tree.clone ()
-  for id in ids.iter ()
-    if pin (&t) (*id) is Ok next
+  mut it = ids.iter ().into_iter ()
+  loop
+    Some id = it.next () else break
+    | pin (&t) (*id) is Ok next =
       t := next
   t
 
@@ -522,29 +531,30 @@ pinned_all tree ids =
 -- rows) puts a tab, as move_tab's parent and index: in front of or after
 -- `target` among its siblings, last among its children, or last among the
 -- roots. None when `target` is not in the tree.
-export drop_slot : &TabTree -> Option<TabId> -> DropPlace -> Option<(Option<TabId>, usize)>
-drop_slot tree target place = case target of
-  None -> Some ((None, tree.roots.len ()))
-  Some t -> slot_at tree t place
+pub drop_slot : &TabTree -> Option TabId -> DropPlace -> Option (Option TabId, usize)
+drop_slot tree target place =
+  | target is None   = Some (None, tree.roots.len ())
+  | target is Some t = slot_at tree t place
 
-slot_at : &TabTree -> TabId -> DropPlace -> Option<(Option<TabId>, usize)>
+slot_at : &TabTree -> TabId -> DropPlace -> Option (Option TabId, usize)
 slot_at tree target place =
-  index = (index_in_parent tree target)?
+  index  = (index_in_parent tree target)?
   parent = parent_of tree target
-  case place of
-    DropPlace::Before -> Some ((parent, index))
-    DropPlace::After -> Some ((parent, index + 1))
-    DropPlace::Into -> Some ((Some target, (children_of tree target).len ()))
+  | place is DropPlace::Before = Some (parent, index)
+  | place is DropPlace::After  = Some (parent, index + 1)
+  | place is DropPlace::Into   = Some (Some target, (children_of tree target).len ())
 
 -- Tests.
 
-#[cfg(test)]
+@cfg test
 tab : u64 -> TabId
-tab n = TabId { id = n }
+tab n = TabId {
+  id = n,
+}
 
-#[cfg(test)]
-tabs : Vec<u64> -> Vec<TabId>
-tabs ns = ns |> .into_iter |> .map tab |> .collect
+@cfg test
+tabs : Vec u64 -> Vec TabId
+tabs ns = (ns.into_iter ().map tab).collect ()
 
 -- Roots 1 and 2; 1 has children 3 and 4; 3 has child 5.
 --   1
@@ -552,114 +562,125 @@ tabs ns = ns |> .into_iter |> .map tab |> .collect
 --       5
 --     4
 --   2
-#[cfg(test)]
+@cfg test
 sample : TabTree
 sample =
-  (a, _) = open_root (&(empty ()))
-  (b, _) = open_root (&a)
-  (c, _) = (open_child (&b) (tab 1)).unwrap ()
-  (d, _) = (open_child (&c) (tab 1)).unwrap ()
-  (e, _) = (open_child (&d) (tab 3)).unwrap ()
+  (a, _) = open_root $ &(empty ())
+  (b, _) = open_root $ &a
+  (c, _) = (open_child (&b) $ tab 1).unwrap ()
+  (d, _) = (open_child (&c) $ tab 1).unwrap ()
+  (e, _) = (open_child (&d) $ tab 3).unwrap ()
   e
 
 -- The invariants every reachable tree keeps.
-#[cfg(test)]
+@cfg test
 invariants : &TabTree -> ()
 invariants tree =
   order = depth_first tree
-  seen = order |> .iter |> .copied |> .collect : BTreeSet<TabId>
+  seen  = order.iter ().copied ().collect () : BTreeSet TabId
   -- every id reachable from the roots exactly once
   assert_eq! \-> seen.len () \-> order.len ()
   assert_eq! \-> order.len () \-> len tree
-  for id in order.iter ()
-    assert! \-> contains tree (*id)
+  mut it = order.iter ().into_iter ()
+  loop
+    Some id = it.next () else break
+    assert! \-> contains tree $ *id
     assert! \-> id.id < tree.next_id
   -- parent links agree with the child lists
-  for r in tree.roots.iter ()
-    assert_eq! \-> parent_of tree (*r) \-> None
-  for id in tree.nodes.keys ()
-    for c in (children_of tree (*id)).iter ()
-      assert_eq! \-> parent_of tree (*c) \-> Some (*id)
+  mut it = tree.roots.iter ().into_iter ()
+  loop
+    Some r = it.next () else break
+    assert_eq! \-> parent_of tree $ *r \-> None
+  mut it = tree.nodes.keys ().into_iter ()
+  loop
+    Some id = it.next () else break
+    mut it1 = (children_of tree $ *id).iter ().into_iter ()
+    loop
+      Some c = it1.next () else break
+      assert_eq! \-> parent_of tree $ *c \-> Some $ *id
     -- next and prev are inverse
-    back = next tree (*id) |> .and_then (\n -> prev tree n)
-    assert_eq! \-> back \-> Some (*id)
+    back = (next tree $ *id).and_then (\n -> prev tree n)
+    assert_eq! \-> back \-> Some $ *id
   pinned_first tree
   ()
 
 -- The pinned tabs are open roots, and exactly the first roots: no unpinned
 -- root is ever ahead of a pinned one (#634).
-#[cfg(test)]
+@cfg test
 pinned_first : &TabTree -> ()
 pinned_first tree =
   pins = tree.pinned.len ()
   assert! \-> pins <= tree.roots.len ()
-  for at in tree.roots.iter ().enumerate ()
+  mut it = tree.roots.iter ().enumerate ().into_iter ()
+  loop
+    Some at = it.next () else break
     assert_eq! \-> tree.pinned.contains at.1 \-> at.0 < pins
-  for p in tree.pinned.iter ()
-    assert_eq! \-> parent_of tree (*p) \-> None
+  mut it = tree.pinned.iter ().into_iter ()
+  loop
+    Some p = it.next () else break
+    assert_eq! \-> parent_of tree $ *p \-> None
   ()
 
 -- A deterministic 64-bit LCG (Knuth's MMIX constants).
-#[cfg(test)]
+@cfg test
 lcg : u64 -> u64
-lcg s = s |> .wrapping_mul 6364136223846793005 |> .wrapping_add 1442695040888963407
+lcg s = (s.wrapping_mul 6364136223846793005).wrapping_add 1442695040888963407
 
 -- A number below `n` (0 when n is 0) from `r`.
-#[cfg(test)]
+@cfg test
 below : u64 -> usize -> usize
 below r n =
-  if n == 0
-    0
-  else
-    m = u64::try_from n |> .unwrap_or 1
-    usize::try_from (r % m) |> .unwrap_or 0
+  | n == 0 = 0
+  | _      =
+    m = (u64::try_from n).unwrap_or 1
+    (usize::try_from $ r % m).unwrap_or 0
 
 -- One random operation on `tree`, checked as it goes: the new tree, and how
 -- many tabs it opened and closed.
-#[cfg(test)]
+@cfg test
 random_step : &TabTree -> u64 -> (TabTree, usize, usize)
 random_step tree r =
-  ids = depth_first tree
+  ids    = depth_first tree
   choice = r % 9
-  pick = below (r / 9) (ids.len ())
-  fresh = tab tree.next_id
-  if choice == 0 || ids.is_empty ()
+  pick   = below (r / 9) $ ids.len ()
+  fresh  = tab tree.next_id
+  | choice == 0 || ids.is_empty () =
     (t, id) = open_root tree
     assert_eq! \-> id \-> fresh
     (t, 1, 0)
-  else if choice <= 2
-    (t, id) = (open_child tree (ids[pick])).unwrap ()
+  | choice <= 2                    =
+    (t, id) = (open_child tree ids[pick]).unwrap ()
     assert_eq! \-> id \-> fresh
-    assert_eq! \-> parent_of (&t) id \-> Some (ids[pick])
+    assert_eq! \-> parent_of (&t) id \-> Some ids[pick]
     (t, 1, 0)
-  else if choice == 3
-    assert_eq! \-> open_child tree fresh \-> Err (TreeError::Unknown fresh)
-    assert_eq! \-> close tree fresh \-> Err (TreeError::Unknown fresh)
-    assert_eq! \-> move_tab tree fresh None 0 \-> Err (TreeError::Unknown fresh)
+  | choice == 3                    =
+    assert_eq! \-> open_child tree fresh \-> Err $ TreeError::Unknown fresh
+    assert_eq! \-> close tree fresh \-> Err $ TreeError::Unknown fresh
+    assert_eq! \-> move_tab tree fresh None 0 \-> Err $ TreeError::Unknown fresh
     (tree.clone (), 0, 0)
-  else if choice == 6
-    (random_move tree (ids[pick]) (lcg r), 0, 0)
-  else if choice >= 7
-    (random_pin tree (ids[pick]), 0, 0)
-  else
-    gone = ids[pick]
+  | choice == 6                    = (random_move tree ids[pick] $ lcg r, 0, 0)
+  | choice >= 7                    = (random_pin tree ids[pick], 0, 0)
+  | _                              =
+    gone   = ids[pick]
     chosen = select_after_close tree gone
-    t = (close tree gone).unwrap ()
+    t      = (close tree gone).unwrap ()
     assert! \-> !contains (&t) gone
-    case chosen of
-      Some c -> assert! \-> contains (&t) c
-      None -> assert! \-> is_empty (&t)
+    | chosen is Some c = assert! \-> contains (&t) c
+    | chosen is None   = assert! \-> is_empty $ &t
     (t, 0, 1)
 
 -- `id` and its descendants, depth-first.
-#[cfg(test)]
-subtree_of : &TabTree -> TabId -> Vec<TabId>
+@cfg test
+subtree_of : &TabTree -> TabId -> Vec TabId
 subtree_of tree id =
-  mut out = Vec::new () : Vec<TabId>
-  mut stack = .to_vec ([id])
-  while stack.pop () is Some x
+  mut out   = Vec::new () : Vec TabId
+  mut stack = [id].to_vec ()
+  loop
+    Some x = stack.pop () else break
     out.push x
-    for c in (children_of tree x).iter ().rev ()
+    mut it = (children_of tree x).iter ().rev ().into_iter ()
+    loop
+      Some c = it.next () else break
       stack.push (*c)
   out
 
@@ -667,477 +688,489 @@ subtree_of tree id =
 -- index), checked: a move under its own subtree is a Cycle and changes
 -- nothing; any other keeps its subtree, takes the new parent and lands in
 -- front of the first other sibling at or after `index`.
-#[cfg(test)]
+@cfg test
 random_move : &TabTree -> TabId -> u64 -> TabTree
 random_move tree moved r =
-  ids = depth_first tree
-  dest = below r (ids.len () + 1)
-  parent = ids |> .get dest |> .copied
-  sibs = siblings_of tree parent
-  index = below (lcg r) (sibs.len () + 2)
-  result = move_tab tree moved parent index
-  cyclic = parent |> .is_some_and (\p -> within tree p moved)
+  ids        = depth_first tree
+  dest       = below r $ ids.len () + 1
+  parent     = (ids.get dest).copied ()
+  sibs       = siblings_of tree parent
+  index      = below (lcg r) $ sibs.len () + 2
+  result     = move_tab tree moved parent index
+  cyclic     = parent.is_some_and (\p -> within tree p moved)
   was_pinned = is_pinned tree moved
-  if cyclic
-    assert_eq! \-> result \-> Err (TreeError::Cycle moved)
+  | cyclic                          =
+    assert_eq! \-> result \-> Err $ TreeError::Cycle moved
     tree.clone ()
-  else if was_pinned && parent.is_some ()
-    assert_eq! \-> result \-> Err (TreeError::Pinned moved)
+  | was_pinned && parent.is_some () =
+    assert_eq! \-> result \-> Err $ TreeError::Pinned moved
     tree.clone ()
-  else
+  | _                               =
     t = result.unwrap ()
     assert_eq! \-> parent_of (&t) moved \-> parent
     assert_eq! \-> is_pinned (&t) moved \-> was_pinned
-    assert_eq! \-> pinned_count tree \-> pinned_count (&t)
+    assert_eq! \-> pinned_count tree \-> pinned_count $ &t
     assert_eq! \-> subtree_of (&t) moved \-> subtree_of tree moved
-    assert_eq! \-> len (&t) \-> len tree
+    assert_eq! \-> len $ &t \-> len tree
     after = siblings_of (&t) parent
-    at = after |> .iter |> .position (\x -> *x == moved) |> .unwrap ()
+    at    = (after.iter ().position (\x -> *x == moved)).unwrap ()
     -- among the roots the index is kept on the tab's side of the pins
     pins = pinned_count tree
-    wanted = if parent.is_some ()
-      index
-    else if was_pinned
-      index.min pins
-    else
-      index.max pins
-    follower = sibs |> .iter |> .skip wanted |> .copied |> .find (\x -> *x != moved)
-    landed = after |> .get (at + 1) |> .copied
+    wanted =
+      | parent.is_some () = index
+      | was_pinned        = index.min pins
+      | _                 = index.max pins
+    follower = (sibs.iter ().skip wanted).copied ().find (\x -> *x != moved)
+    landed   = (after.get (at + 1)).copied ()
     assert_eq! \-> landed \-> follower
     t
 
-#[cfg(test)]
+@cfg test
 pinned_count : &TabTree -> usize
 pinned_count tree = tree.pinned.len ()
 
 -- `id` pinned or unpinned (toggle_pin), checked: its subtree goes with it,
 -- no other tab changes its pinning, a pinned tab is the last pinned root
 -- and an unpinned one the first unpinned root.
-#[cfg(test)]
+@cfg test
 random_pin : &TabTree -> TabId -> TabTree
 random_pin tree id =
-  was = is_pinned tree id
+  was      = is_pinned tree id
   (t, now) = (toggle_pin tree id).unwrap ()
   assert_eq! \-> now \-> !was
   assert_eq! \-> is_pinned (&t) id \-> now
   assert_eq! \-> parent_of (&t) id \-> None
   assert_eq! \-> subtree_of (&t) id \-> subtree_of tree id
-  assert_eq! \-> len (&t) \-> len tree
-  for other in depth_first tree
-    if other != id
-      assert_eq! \-> is_pinned (&t) other \-> is_pinned tree other
-  pins = pinned_count (&t)
-  at = index_in_parent (&t) id |> .unwrap ()
-  if now
-    assert_eq! \-> at \-> pins - 1
-  else
-    assert_eq! \-> at \-> pins
+  assert_eq! \-> len $ &t \-> len tree
+  mut it = (depth_first tree).into_iter ()
+  loop
+    Some other = it.next () else break
+    | other != id = assert_eq! \-> is_pinned (&t) other \-> is_pinned tree other
+  pins = pinned_count $ &t
+  at   = (index_in_parent (&t) id).unwrap ()
+  | now = assert_eq! \-> at \-> pins - 1
+  | _   = assert_eq! \-> at \-> pins
   t
 
 test "the empty tree has no tabs"
   t = empty ()
-  assert_eq! \-> len (&t) \-> 0
-  assert! \-> is_empty (&t)
-  assert_eq! \-> depth_first (&t) \-> Vec::new ()
+  assert_eq! \-> len $ &t \-> 0
+  assert! \-> is_empty $ &t
+  assert_eq! \-> depth_first $ &t \-> Vec::new ()
   assert! \-> !contains (&t) (tab 1)
-  assert_eq! \-> next (&t) (tab 1) \-> None
+  assert_eq! \-> next (&t) $ tab 1 \-> None
 
 test "open_root appends roots with ids from 1 up"
-  (a, one) = open_root (&(empty ()))
-  (b, two) = open_root (&a)
+  (a, one) = open_root $ &(empty ())
+  (b, two) = open_root $ &a
   assert_eq! \-> one \-> tab 1
   assert_eq! \-> two \-> tab 2
-  assert_eq! \-> roots (&b) \-> tabs (.to_vec ([1, 2]))
+  assert_eq! \-> roots $ &b \-> tabs $ [1, 2].to_vec ()
   assert_eq! \-> parent_of (&b) two \-> None
-  assert_eq! \-> len (&b) \-> 2
+  assert_eq! \-> len $ &b \-> 2
   -- persistent: the tree before is unchanged
-  assert_eq! \-> roots (&a) \-> tabs (.to_vec ([1]))
+  assert_eq! \-> roots $ &a \-> tabs $ [1].to_vec ()
 
 test "open_child appends the child last under its parent"
   t = sample ()
-  assert_eq! \-> children_of (&t) (tab 1) \-> tabs (.to_vec ([3, 4]))
-  assert_eq! \-> children_of (&t) (tab 3) \-> tabs (.to_vec ([5]))
-  assert_eq! \-> parent_of (&t) (tab 5) \-> Some (tab 3)
-  assert_eq! \-> roots (&t) \-> tabs (.to_vec ([1, 2]))
-  (u, six) = (open_child (&t) (tab 1)).unwrap ()
+  assert_eq! \-> children_of (&t) $ tab 1 \-> tabs $ [3, 4].to_vec ()
+  assert_eq! \-> children_of (&t) $ tab 3 \-> tabs $ [5].to_vec ()
+  assert_eq! \-> parent_of (&t) $ tab 5 \-> Some $ tab 3
+  assert_eq! \-> roots $ &t \-> tabs $ [1, 2].to_vec ()
+  (u, six) = (open_child (&t) $ tab 1).unwrap ()
   assert_eq! \-> six \-> tab 6
-  assert_eq! \-> children_of (&u) (tab 1) \-> tabs (.to_vec ([3, 4, 6]))
+  assert_eq! \-> children_of (&u) $ tab 1 \-> tabs $ [3, 4, 6].to_vec ()
 
 test "open_child under an unknown parent is refused"
   t = sample ()
-  assert_eq! \-> open_child (&t) (tab 99) \-> Err (TreeError::Unknown (tab 99))
-  assert_eq! \-> open_child (&(empty ())) (tab 1) \-> Err (TreeError::Unknown (tab 1))
+  assert_eq! \-> open_child (&t) $ tab 99 \-> Err $ TreeError::Unknown $ tab 99
+  assert_eq! \-> open_child (&(empty ())) $ tab 1 \-> Err $ TreeError::Unknown $ tab 1
 
 test "close of a leaf removes it from its parent"
-  t = (close (&(sample ())) (tab 4)).unwrap ()
-  assert_eq! \-> children_of (&t) (tab 1) \-> tabs (.to_vec ([3]))
+  t = (close (&(sample ())) $ tab 4).unwrap ()
+  assert_eq! \-> children_of (&t) $ tab 1 \-> tabs $ [3].to_vec ()
   assert! \-> !contains (&t) (tab 4)
-  assert_eq! \-> len (&t) \-> 4
+  assert_eq! \-> len $ &t \-> 4
 
 test "close of an unknown or already-closed tab is refused"
   t = sample ()
-  assert_eq! \-> close (&t) (tab 99) \-> Err (TreeError::Unknown (tab 99))
-  u = (close (&t) (tab 2)).unwrap ()
-  assert_eq! \-> close (&u) (tab 2) \-> Err (TreeError::Unknown (tab 2))
+  assert_eq! \-> close (&t) $ tab 99 \-> Err $ TreeError::Unknown $ tab 99
+  u = (close (&t) $ tab 2).unwrap ()
+  assert_eq! \-> close (&u) $ tab 2 \-> Err $ TreeError::Unknown $ tab 2
 
 test "close promotes the children, in order, into the closed tab's place"
   -- under a parent: 1 [3 [5 6] 4] -> close 3 -> 1 [5 6 4]
-  (t, _) = (open_child (&(sample ())) (tab 3)).unwrap ()
-  u = (close (&t) (tab 3)).unwrap ()
-  assert_eq! \-> children_of (&u) (tab 1) \-> tabs (.to_vec ([5, 6, 4]))
-  assert_eq! \-> parent_of (&u) (tab 5) \-> Some (tab 1)
-  assert_eq! \-> parent_of (&u) (tab 6) \-> Some (tab 1)
+  (t, _) = (open_child (&(sample ())) $ tab 3).unwrap ()
+  u = (close (&t) $ tab 3).unwrap ()
+  assert_eq! \-> children_of (&u) $ tab 1 \-> tabs $ [5, 6, 4].to_vec ()
+  assert_eq! \-> parent_of (&u) $ tab 5 \-> Some $ tab 1
+  assert_eq! \-> parent_of (&u) $ tab 6 \-> Some $ tab 1
   -- at the roots: [1 [3 4] 2] -> close 1 -> [3 4 2], now roots
-  v = (close (&(sample ())) (tab 1)).unwrap ()
-  assert_eq! \-> roots (&v) \-> tabs (.to_vec ([3, 4, 2]))
-  assert_eq! \-> parent_of (&v) (tab 3) \-> None
-  assert_eq! \-> children_of (&v) (tab 3) \-> tabs (.to_vec ([5]))
-  assert_eq! \-> depth_first (&v) \-> tabs (.to_vec ([3, 5, 4, 2]))
+  v = (close (&(sample ())) $ tab 1).unwrap ()
+  assert_eq! \-> roots $ &v \-> tabs $ [3, 4, 2].to_vec ()
+  assert_eq! \-> parent_of (&v) $ tab 3 \-> None
+  assert_eq! \-> children_of (&v) $ tab 3 \-> tabs $ [5].to_vec ()
+  assert_eq! \-> depth_first $ &v \-> tabs $ [3, 5, 4, 2].to_vec ()
 
 test "ids are never reused after a close"
-  (a, one) = open_root (&(empty ()))
-  b = (close (&a) one).unwrap ()
-  (_, two) = open_root (&b)
+  (a, one) = open_root $ &(empty ())
+  b        = (close (&a) one).unwrap ()
+  (_, two) = open_root $ &b
   assert_eq! \-> two \-> tab 2
 
 test "depth_first lists each tab before its children's subtrees"
-  assert_eq! \-> depth_first (&(sample ())) \-> tabs (.to_vec ([1, 3, 5, 4, 2]))
+  assert_eq! \-> depth_first $ &(sample ()) \-> tabs $ [1, 3, 5, 4, 2].to_vec ()
 
 test "next and prev follow depth-first order and wrap around"
   t = sample ()
-  assert_eq! \-> next (&t) (tab 1) \-> Some (tab 3)
-  assert_eq! \-> next (&t) (tab 5) \-> Some (tab 4)
-  assert_eq! \-> next (&t) (tab 2) \-> Some (tab 1)
-  assert_eq! \-> prev (&t) (tab 1) \-> Some (tab 2)
-  assert_eq! \-> prev (&t) (tab 4) \-> Some (tab 5)
-  assert_eq! \-> next (&t) (tab 99) \-> None
-  assert_eq! \-> prev (&t) (tab 99) \-> None
-  (one, _) = open_root (&(empty ()))
-  assert_eq! \-> next (&one) (tab 1) \-> Some (tab 1)
-  assert_eq! \-> prev (&one) (tab 1) \-> Some (tab 1)
+  assert_eq! \-> next (&t) $ tab 1 \-> Some $ tab 3
+  assert_eq! \-> next (&t) $ tab 5 \-> Some $ tab 4
+  assert_eq! \-> next (&t) $ tab 2 \-> Some $ tab 1
+  assert_eq! \-> prev (&t) $ tab 1 \-> Some $ tab 2
+  assert_eq! \-> prev (&t) $ tab 4 \-> Some $ tab 5
+  assert_eq! \-> next (&t) $ tab 99 \-> None
+  assert_eq! \-> prev (&t) $ tab 99 \-> None
+  (one, _) = open_root $ &(empty ())
+  assert_eq! \-> next (&one) $ tab 1 \-> Some $ tab 1
+  assert_eq! \-> prev (&one) $ tab 1 \-> Some $ tab 1
 
 test "nth counts from 1 in depth-first order; last is the last of it"
   t = sample ()
-  assert_eq! \-> nth (&t) 1 \-> Some (tab 1)
-  assert_eq! \-> nth (&t) 3 \-> Some (tab 5)
-  assert_eq! \-> nth (&t) 5 \-> Some (tab 2)
+  assert_eq! \-> nth (&t) 1 \-> Some $ tab 1
+  assert_eq! \-> nth (&t) 3 \-> Some $ tab 5
+  assert_eq! \-> nth (&t) 5 \-> Some $ tab 2
   assert_eq! \-> nth (&t) 6 \-> None
   assert_eq! \-> nth (&t) 0 \-> None
-  assert_eq! \-> last (&t) \-> Some (tab 2)
-  assert_eq! \-> last (&(empty ())) \-> None
+  assert_eq! \-> last $ &t \-> Some $ tab 2
+  assert_eq! \-> last $ &(empty ()) \-> None
 
 test "select_after_close prefers the next sibling"
-  (a, _) = open_root (&(empty ()))
-  (b, _) = open_root (&a)
-  assert_eq! \-> select_after_close (&b) (tab 1) \-> Some (tab 2)
-  (t, _) = (open_child (&(sample ())) (tab 1)).unwrap ()
-  assert_eq! \-> select_after_close (&t) (tab 4) \-> Some (tab 6)
+  (a, _) = open_root $ &(empty ())
+  (b, _) = open_root $ &a
+  assert_eq! \-> select_after_close (&b) $ tab 1 \-> Some $ tab 2
+  (t, _) = (open_child (&(sample ())) $ tab 1).unwrap ()
+  assert_eq! \-> select_after_close (&t) $ tab 4 \-> Some $ tab 6
 
 test "select_after_close falls back to the previous sibling"
-  assert_eq! \-> select_after_close (&(sample ())) (tab 4) \-> Some (tab 3)
-  assert_eq! \-> select_after_close (&(sample ())) (tab 2) \-> Some (tab 1)
+  assert_eq! \-> select_after_close (&(sample ())) $ tab 4 \-> Some $ tab 3
+  assert_eq! \-> select_after_close (&(sample ())) $ tab 2 \-> Some $ tab 1
 
 test "select_after_close falls back to the parent of an only child"
-  assert_eq! \-> select_after_close (&(sample ())) (tab 5) \-> Some (tab 3)
+  assert_eq! \-> select_after_close (&(sample ())) $ tab 5 \-> Some $ tab 3
 
 test "select_after_close is None when the last tab closes"
-  (one, _) = open_root (&(empty ()))
-  assert_eq! \-> select_after_close (&one) (tab 1) \-> None
-  assert_eq! \-> select_after_close (&(sample ())) (tab 99) \-> None
+  (one, _) = open_root $ &(empty ())
+  assert_eq! \-> select_after_close (&one) $ tab 1 \-> None
+  assert_eq! \-> select_after_close (&(sample ())) $ tab 99 \-> None
 
 test "select_after_close chooses the first promoted child"
-  assert_eq! \-> select_after_close (&(sample ())) (tab 1) \-> Some (tab 3)
-  assert_eq! \-> select_after_close (&(sample ())) (tab 3) \-> Some (tab 5)
+  assert_eq! \-> select_after_close (&(sample ())) $ tab 1 \-> Some $ tab 3
+  assert_eq! \-> select_after_close (&(sample ())) $ tab 3 \-> Some $ tab 5
 
 test "depth_of counts ancestors"
   t = sample ()
-  assert_eq! \-> depth_of (&t) (tab 1) \-> Some 0
-  assert_eq! \-> depth_of (&t) (tab 3) \-> Some 1
-  assert_eq! \-> depth_of (&t) (tab 5) \-> Some 2
-  assert_eq! \-> depth_of (&t) (tab 99) \-> None
+  assert_eq! \-> depth_of (&t) $ tab 1 \-> Some 0
+  assert_eq! \-> depth_of (&t) $ tab 3 \-> Some 1
+  assert_eq! \-> depth_of (&t) $ tab 5 \-> Some 2
+  assert_eq! \-> depth_of (&t) $ tab 99 \-> None
 
 test "TreeError displays the tab id"
-  assert_eq! \-> (TreeError::Unknown (tab 7)).to_string () \-> .to_string "no tab with id 7"
+  assert_eq! \-> (TreeError::Unknown $ tab 7).to_string () \-> "no tab with id 7".to_string ()
 
 test "random op sequences keep every invariant (seeded LCG, 64 runs of 300 ops)"
-  for run in 0 .. 64
-    mut t = empty ()
-    mut opens = 0 : usize
+  mut it = (0..64).into_iter ()
+  loop
+    Some run = it.next () else break
+    mut t      = empty ()
+    mut opens  = 0 : usize
     mut closes = 0 : usize
-    mut s = lcg (run + 1)
-    for _ in 0 .. 300
+    mut s      = lcg $ run + 1
+    mut it1 = (0..300).into_iter ()
+    loop
+      Some _ = it1.next () else break
       s := lcg s
-      (stepped, o, c) = random_step (&t) (s / 4294967296)
+      (stepped, o, c) = random_step (&t) $ s / 4294967296
       t := stepped
       opens += o
       closes += c
-      invariants (&t)
-      assert_eq! \-> len (&t) \-> opens - closes
-      assert_eq! \-> depth_first (&t) |> .len \-> len (&t)
+      invariants $ &t
+      assert_eq! \-> len $ &t \-> opens - closes
+      assert_eq! \-> (depth_first $ &t).len \-> len $ &t
   ()
 
-#[cfg(test)]
-parents : &TabTree -> Vec<Option<usize>>
-parents tree = positions tree |> .into_iter |> .map (\p -> p.1) |> .collect
+@cfg test
+parents : &TabTree -> Vec (Option usize)
+parents tree = ((positions tree).into_iter ().map (\p -> p.1)).collect ()
 
 test "positions: sidebar order with each parent's position"
-  assert_eq! \-> positions (&(sample ())) \-> .to_vec ([(tab 1, None), (tab 3, Some 0), (tab 5, Some 1), (tab 4, Some 0), (tab 2, None)])
-  assert! \-> positions (&(empty ())) |> .is_empty
+  assert_eq! \-> positions $ &(sample ()) \-> [(tab 1, None), (tab 3, Some 0), (tab 5, Some 1), (tab 4, Some 0), (tab 2, None)].to_vec ()
+  assert! \-> (positions $ &(empty ())).is_empty ()
 
 test "from_rows rebuilds the sample's shape with fresh ids in row order"
-  (t, ids) = from_rows (&(parents (&(sample ()))))
-  assert_eq! \-> ids \-> tabs (.to_vec ([1, 2, 3, 4, 5]))
-  assert_eq! \-> depth_first (&t) \-> ids
-  assert_eq! \-> roots (&t) \-> tabs (.to_vec ([1, 5]))
-  assert_eq! \-> children_of (&t) (tab 1) \-> tabs (.to_vec ([2, 4]))
-  assert_eq! \-> children_of (&t) (tab 2) \-> tabs (.to_vec ([3]))
-  invariants (&t)
+  (t, ids) = from_rows $ &(parents $ &(sample ()))
+  assert_eq! \-> ids \-> tabs $ [1, 2, 3, 4, 5].to_vec ()
+  assert_eq! \-> depth_first $ &t \-> ids
+  assert_eq! \-> roots $ &t \-> tabs $ [1, 5].to_vec ()
+  assert_eq! \-> children_of (&t) $ tab 1 \-> tabs $ [2, 4].to_vec ()
+  assert_eq! \-> children_of (&t) $ tab 2 \-> tabs $ [3].to_vec ()
+  invariants $ &t
   -- the next tab opened gets the next fresh id
-  (_, six) = open_root (&t)
+  (_, six) = open_root $ &t
   assert_eq! \-> six \-> tab 6
 
 test "from_rows makes a row whose parent is not an earlier row a root"
-  (t, ids) = from_rows (&([Some 0, None, Some 5, Some 1]))
-  assert_eq! \-> roots (&t) \-> .to_vec ([ids[0], ids[1], ids[2]])
-  assert_eq! \-> children_of (&t) (ids[1]) \-> .to_vec ([ids[3]])
-  invariants (&t)
-  (none, no_ids) = from_rows (&(Vec::new ()))
-  assert! \-> is_empty (&none)
+  (t, ids) = from_rows $ &([Some 0, None, Some 5, Some 1])
+  assert_eq! \-> roots $ &t \-> [ids[0], ids[1], ids[2]].to_vec ()
+  assert_eq! \-> children_of (&t) ids[1] \-> [ids[3]].to_vec ()
+  invariants $ &t
+  (none, no_ids) = from_rows $ &(Vec::new ())
+  assert! \-> is_empty $ &none
   assert! \-> no_ids.is_empty ()
 
 test "from_rows of positions keeps every random tree's shape (seeded LCG, 64 runs of 120 ops)"
-  for run in 0 .. 64
+  mut it = (0..64).into_iter ()
+  loop
+    Some run = it.next () else break
     mut t = empty ()
-    mut s = lcg (run + 1000)
-    for _ in 0 .. 120
+    mut s = lcg $ run + 1000
+    mut it1 = (0..120).into_iter ()
+    loop
+      Some _ = it1.next () else break
       s := lcg s
-      (stepped, _, _) = random_step (&t) (s / 4294967296)
+      (stepped, _, _) = random_step (&t) $ s / 4294967296
       t := stepped
-      shape = parents (&t)
-      (u, ids) = from_rows (&shape)
-      invariants (&u)
-      assert_eq! \-> parents (&u) \-> shape
-      assert_eq! \-> depth_first (&u) \-> ids
-      n = u64::try_from (len (&t)) |> .unwrap_or 0
-      fresh = (1 .. n + 1) |> .map tab |> .collect : Vec<TabId>
+      shape    = parents $ &t
+      (u, ids) = from_rows $ &shape
+      invariants $ &u
+      assert_eq! \-> parents $ &u \-> shape
+      assert_eq! \-> depth_first $ &u \-> ids
+      n     = (u64::try_from $ len $ &t).unwrap_or 0
+      fresh = ((1..n + 1).map tab).collect () : Vec TabId
       assert_eq! \-> ids \-> fresh
   ()
 
 test "index_in_parent: the place among the siblings"
   t = sample ()
-  assert_eq! \-> index_in_parent (&t) (tab 4) \-> Some 1
-  assert_eq! \-> index_in_parent (&t) (tab 2) \-> Some 1
-  assert_eq! \-> index_in_parent (&t) (tab 5) \-> Some 0
-  assert_eq! \-> index_in_parent (&t) (tab 99) \-> None
+  assert_eq! \-> index_in_parent (&t) $ tab 4 \-> Some 1
+  assert_eq! \-> index_in_parent (&t) $ tab 2 \-> Some 1
+  assert_eq! \-> index_in_parent (&t) $ tab 5 \-> Some 0
+  assert_eq! \-> index_in_parent (&t) $ tab 99 \-> None
 
 test "open_at puts a tab back at its index under its parent, else among the roots"
-  (a, six) = open_at (&(sample ())) (Some (tab 1)) 1
+  (a, six) = open_at (&(sample ())) (Some $ tab 1) 1
   assert_eq! \-> six \-> tab 6
-  assert_eq! \-> children_of (&a) (tab 1) \-> tabs (.to_vec ([3, 6, 4]))
-  assert_eq! \-> parent_of (&a) six \-> Some (tab 1)
-  (b, _) = open_at (&(sample ())) (Some (tab 1)) 99
-  assert_eq! \-> children_of (&b) (tab 1) \-> tabs (.to_vec ([3, 4, 6]))
-  (c, _) = open_at (&(sample ())) (Some (tab 42)) 1
-  assert_eq! \-> roots (&c) \-> tabs (.to_vec ([1, 6, 2]))
+  assert_eq! \-> children_of (&a) $ tab 1 \-> tabs $ [3, 6, 4].to_vec ()
+  assert_eq! \-> parent_of (&a) six \-> Some $ tab 1
+  (b, _) = open_at (&(sample ())) (Some $ tab 1) 99
+  assert_eq! \-> children_of (&b) $ tab 1 \-> tabs $ [3, 4, 6].to_vec ()
+  (c, _) = open_at (&(sample ())) (Some $ tab 42) 1
+  assert_eq! \-> roots $ &c \-> tabs $ [1, 6, 2].to_vec ()
   (d, _) = open_at (&(sample ())) None 0
-  assert_eq! \-> roots (&d) \-> tabs (.to_vec ([6, 1, 2]))
-  invariants (&a)
-  invariants (&c)
+  assert_eq! \-> roots $ &d \-> tabs $ [6, 1, 2].to_vec ()
+  invariants $ &a
+  invariants $ &c
 
 test "move_tab onto another tab re-parents it, with its subtree, as the last child"
   -- 3 [5] under 2: 1 [4], 2 [3 [5]]
-  t = (move_tab (&(sample ())) (tab 3) (Some (tab 2)) 99).unwrap ()
-  assert_eq! \-> children_of (&t) (tab 1) \-> tabs (.to_vec ([4]))
-  assert_eq! \-> children_of (&t) (tab 2) \-> tabs (.to_vec ([3]))
-  assert_eq! \-> children_of (&t) (tab 3) \-> tabs (.to_vec ([5]))
-  assert_eq! \-> depth_first (&t) \-> tabs (.to_vec ([1, 4, 2, 3, 5]))
-  assert_eq! \-> depth_of (&t) (tab 5) \-> Some 2
-  invariants (&t)
+  t = (move_tab (&(sample ())) (tab 3) (Some $ tab 2) 99).unwrap ()
+  assert_eq! \-> children_of (&t) $ tab 1 \-> tabs $ [4].to_vec ()
+  assert_eq! \-> children_of (&t) $ tab 2 \-> tabs $ [3].to_vec ()
+  assert_eq! \-> children_of (&t) $ tab 3 \-> tabs $ [5].to_vec ()
+  assert_eq! \-> depth_first $ &t \-> tabs $ [1, 4, 2, 3, 5].to_vec ()
+  assert_eq! \-> depth_of (&t) $ tab 5 \-> Some 2
+  invariants $ &t
 
 test "move_tab between siblings reorders; index counts the siblings before the move"
   -- 4 in front of 3
-  a = (move_tab (&(sample ())) (tab 4) (Some (tab 1)) 0).unwrap ()
-  assert_eq! \-> children_of (&a) (tab 1) \-> tabs (.to_vec ([4, 3]))
+  a = (move_tab (&(sample ())) (tab 4) (Some $ tab 1) 0).unwrap ()
+  assert_eq! \-> children_of (&a) $ tab 1 \-> tabs $ [4, 3].to_vec ()
   -- 3 after 4 (in front of index 2, the end)
-  b = (move_tab (&(sample ())) (tab 3) (Some (tab 1)) 2).unwrap ()
-  assert_eq! \-> children_of (&b) (tab 1) \-> tabs (.to_vec ([4, 3]))
+  b = (move_tab (&(sample ())) (tab 3) (Some $ tab 1) 2).unwrap ()
+  assert_eq! \-> children_of (&b) $ tab 1 \-> tabs $ [4, 3].to_vec ()
   -- just before or just after itself: unchanged
-  assert_eq! \-> move_tab (&(sample ())) (tab 3) (Some (tab 1)) 0 \-> Ok (sample ())
-  assert_eq! \-> move_tab (&(sample ())) (tab 3) (Some (tab 1)) 1 \-> Ok (sample ())
+  assert_eq! \-> move_tab (&(sample ())) (tab 3) (Some $ tab 1) 0 \-> Ok $ sample ()
+  assert_eq! \-> move_tab (&(sample ())) (tab 3) (Some $ tab 1) 1 \-> Ok $ sample ()
   -- 2 to the front of the roots
   c = (move_tab (&(sample ())) (tab 2) None 0).unwrap ()
-  assert_eq! \-> roots (&c) \-> tabs (.to_vec ([2, 1]))
+  assert_eq! \-> roots $ &c \-> tabs $ [2, 1].to_vec ()
 
 test "move_tab out to the roots and in from them"
   a = (move_tab (&(sample ())) (tab 5) None 1).unwrap ()
-  assert_eq! \-> roots (&a) \-> tabs (.to_vec ([1, 5, 2]))
-  assert_eq! \-> parent_of (&a) (tab 5) \-> None
-  assert_eq! \-> children_of (&a) (tab 3) \-> Vec::new ()
-  b = (move_tab (&(sample ())) (tab 2) (Some (tab 5)) 0).unwrap ()
-  assert_eq! \-> roots (&b) \-> tabs (.to_vec ([1]))
-  assert_eq! \-> depth_first (&b) \-> tabs (.to_vec ([1, 3, 5, 2, 4]))
-  invariants (&a)
-  invariants (&b)
+  assert_eq! \-> roots $ &a \-> tabs $ [1, 5, 2].to_vec ()
+  assert_eq! \-> parent_of (&a) $ tab 5 \-> None
+  assert_eq! \-> children_of (&a) $ tab 3 \-> Vec::new ()
+  b = (move_tab (&(sample ())) (tab 2) (Some $ tab 5) 0).unwrap ()
+  assert_eq! \-> roots $ &b \-> tabs $ [1].to_vec ()
+  assert_eq! \-> depth_first $ &b \-> tabs $ [1, 3, 5, 2, 4].to_vec ()
+  invariants $ &a
+  invariants $ &b
 
 test "move_tab under itself or a descendant is a Cycle; unknown tabs are refused"
   t = sample ()
-  assert_eq! \-> move_tab (&t) (tab 1) (Some (tab 1)) 0 \-> Err (TreeError::Cycle (tab 1))
-  assert_eq! \-> move_tab (&t) (tab 1) (Some (tab 5)) 0 \-> Err (TreeError::Cycle (tab 1))
-  assert_eq! \-> move_tab (&t) (tab 3) (Some (tab 5)) 0 \-> Err (TreeError::Cycle (tab 3))
-  assert_eq! \-> move_tab (&t) (tab 99) None 0 \-> Err (TreeError::Unknown (tab 99))
-  assert_eq! \-> move_tab (&t) (tab 3) (Some (tab 99)) 0 \-> Err (TreeError::Unknown (tab 99))
-  assert_eq! \-> (TreeError::Cycle (tab 3)).to_string () \-> .to_string "tab 3 cannot move under itself or its own descendants"
+  assert_eq! \-> move_tab (&t) (tab 1) (Some $ tab 1) 0 \-> Err $ TreeError::Cycle $ tab 1
+  assert_eq! \-> move_tab (&t) (tab 1) (Some $ tab 5) 0 \-> Err $ TreeError::Cycle $ tab 1
+  assert_eq! \-> move_tab (&t) (tab 3) (Some $ tab 5) 0 \-> Err $ TreeError::Cycle $ tab 3
+  assert_eq! \-> move_tab (&t) (tab 99) None 0 \-> Err $ TreeError::Unknown $ tab 99
+  assert_eq! \-> move_tab (&t) (tab 3) (Some $ tab 99) 0 \-> Err $ TreeError::Unknown $ tab 99
+  assert_eq! \-> (TreeError::Cycle $ tab 3).to_string () \-> "tab 3 cannot move under itself or its own descendants".to_string ()
   -- refused moves leave the tree as it was
   assert_eq! \-> t \-> sample ()
 
 test "drop_slot: before, into and after a row; the empty area is the end of the roots"
   t = sample ()
-  assert_eq! \-> drop_slot (&t) (Some (tab 4)) DropPlace::Before \-> Some ((Some (tab 1), 1))
-  assert_eq! \-> drop_slot (&t) (Some (tab 4)) DropPlace::After \-> Some ((Some (tab 1), 2))
-  assert_eq! \-> drop_slot (&t) (Some (tab 1)) DropPlace::Into \-> Some ((Some (tab 1), 2))
-  assert_eq! \-> drop_slot (&t) (Some (tab 2)) DropPlace::Before \-> Some ((None, 1))
-  assert_eq! \-> drop_slot (&t) None DropPlace::After \-> Some ((None, 2))
-  assert_eq! \-> drop_slot (&t) (Some (tab 99)) DropPlace::Into \-> None
+  assert_eq! \-> drop_slot (&t) (Some $ tab 4) DropPlace::Before \-> Some (Some $ tab 1, 1)
+  assert_eq! \-> drop_slot (&t) (Some $ tab 4) DropPlace::After \-> Some (Some $ tab 1, 2)
+  assert_eq! \-> drop_slot (&t) (Some $ tab 1) DropPlace::Into \-> Some (Some $ tab 1, 2)
+  assert_eq! \-> drop_slot (&t) (Some $ tab 2) DropPlace::Before \-> Some (None, 1)
+  assert_eq! \-> drop_slot (&t) None DropPlace::After \-> Some (None, 2)
+  assert_eq! \-> drop_slot (&t) (Some $ tab 99) DropPlace::Into \-> None
   -- dropping 2 before 1 makes it the first root; 5 into 2 its child
-  (p, i) = (drop_slot (&t) (Some (tab 1)) DropPlace::Before).unwrap ()
+  (p, i) = (drop_slot (&t) (Some $ tab 1) DropPlace::Before).unwrap ()
   a = (move_tab (&t) (tab 2) p i).unwrap ()
-  assert_eq! \-> roots (&a) \-> tabs (.to_vec ([2, 1]))
-  (q, j) = (drop_slot (&a) (Some (tab 2)) DropPlace::Into).unwrap ()
-  b = (move_tab (&a) (tab 5) q j).unwrap ()
-  assert_eq! \-> depth_first (&b) \-> tabs (.to_vec ([2, 5, 1, 3, 4]))
+  assert_eq! \-> roots $ &a \-> tabs $ [2, 1].to_vec ()
+  (q, j) = (drop_slot (&a) (Some $ tab 2) DropPlace::Into).unwrap ()
+  b      = (move_tab (&a) (tab 5) q j).unwrap ()
+  assert_eq! \-> depth_first $ &b \-> tabs $ [2, 5, 1, 3, 4].to_vec ()
 
 test "pruned and grafted move a subtree to another tree with its ids and shape"
-  (rest, sub) = (pruned (&(sample ())) (tab 3)).unwrap ()
-  assert_eq! \-> depth_first (&rest) \-> tabs (.to_vec ([1, 4, 2]))
-  assert_eq! \-> depth_first (&sub) \-> tabs (.to_vec ([3, 5]))
-  assert_eq! \-> parent_of (&sub) (tab 3) \-> None
-  invariants (&rest)
-  invariants (&sub)
-  (other, _) = open_root (&(seeded (&(empty ())) (next_of (&rest))))
-  joined = grafted (&other) (&sub)
-  assert_eq! \-> depth_first (&joined) \-> tabs (.to_vec ([6, 3, 5]))
-  assert_eq! \-> children_of (&joined) (tab 3) \-> tabs (.to_vec ([5]))
-  invariants (&joined)
-  (_, next) = open_root (&joined)
+  (rest, sub) = (pruned (&(sample ())) $ tab 3).unwrap ()
+  assert_eq! \-> depth_first $ &rest \-> tabs $ [1, 4, 2].to_vec ()
+  assert_eq! \-> depth_first $ &sub \-> tabs $ [3, 5].to_vec ()
+  assert_eq! \-> parent_of (&sub) $ tab 3 \-> None
+  invariants $ &rest
+  invariants $ &sub
+  (other, _) = open_root $ &(seeded (&(empty ())) $ next_of $ &rest)
+  joined     = grafted (&other) $ &sub
+  assert_eq! \-> depth_first $ &joined \-> tabs $ [6, 3, 5].to_vec ()
+  assert_eq! \-> children_of (&joined) $ tab 3 \-> tabs $ [5].to_vec ()
+  invariants $ &joined
+  (_, next) = open_root $ &joined
   assert_eq! \-> next \-> tab 7
-  assert_eq! \-> pruned (&rest) (tab 3) \-> Err (TreeError::Unknown (tab 3))
+  assert_eq! \-> pruned (&rest) $ tab 3 \-> Err $ TreeError::Unknown $ tab 3
 
 test "from_rows_at numbers from `first`; seeded never lowers the next id"
   (t, ids) = from_rows_at (&([None, Some 0])) 10
-  assert_eq! \-> ids \-> tabs (.to_vec ([10, 11]))
-  assert_eq! \-> next_of (&t) \-> 12
-  assert_eq! \-> next_of (&(seeded (&t) 3)) \-> 12
+  assert_eq! \-> ids \-> tabs $ [10, 11].to_vec ()
+  assert_eq! \-> next_of $ &t \-> 12
+  assert_eq! \-> next_of $ &(seeded (&t) 3) \-> 12
 
 test "pin makes a tab the last pinned root, its children kept; unpin makes it the first unpinned root"
   -- 3 [5] pinned: [3 [5], 1 [4], 2]
-  a = (pin (&(sample ())) (tab 3)).unwrap ()
-  assert_eq! \-> roots (&a) \-> tabs (.to_vec ([3, 1, 2]))
-  assert_eq! \-> children_of (&a) (tab 3) \-> tabs (.to_vec ([5]))
-  assert_eq! \-> children_of (&a) (tab 1) \-> tabs (.to_vec ([4]))
-  assert! \-> is_pinned (&a) (tab 3)
-  invariants (&a)
+  a = (pin (&(sample ())) $ tab 3).unwrap ()
+  assert_eq! \-> roots $ &a \-> tabs $ [3, 1, 2].to_vec ()
+  assert_eq! \-> children_of (&a) $ tab 3 \-> tabs $ [5].to_vec ()
+  assert_eq! \-> children_of (&a) $ tab 1 \-> tabs $ [4].to_vec ()
+  assert! \-> is_pinned (&a) $ tab 3
+  invariants $ &a
   -- 2 pinned after it: [3 [5], 2, 1 [4]]
-  b = (pin (&a) (tab 2)).unwrap ()
-  assert_eq! \-> pinned (&b) \-> tabs (.to_vec ([3, 2]))
-  assert_eq! \-> roots (&b) \-> tabs (.to_vec ([3, 2, 1]))
+  b = (pin (&a) $ tab 2).unwrap ()
+  assert_eq! \-> pinned $ &b \-> tabs $ [3, 2].to_vec ()
+  assert_eq! \-> roots $ &b \-> tabs $ [3, 2, 1].to_vec ()
   -- pinning a pinned tab changes nothing; an unknown one is refused
-  assert_eq! \-> pin (&b) (tab 3) \-> Ok (b.clone ())
-  assert_eq! \-> pin (&b) (tab 99) \-> Err (TreeError::Unknown (tab 99))
+  assert_eq! \-> pin (&b) $ tab 3 \-> Ok $ b.clone ()
+  assert_eq! \-> pin (&b) $ tab 99 \-> Err $ TreeError::Unknown $ tab 99
   -- 3 unpinned: the first unpinned root, its child still its own
-  c = (unpin (&b) (tab 3)).unwrap ()
-  assert_eq! \-> roots (&c) \-> tabs (.to_vec ([2, 3, 1]))
-  assert_eq! \-> children_of (&c) (tab 3) \-> tabs (.to_vec ([5]))
+  c = (unpin (&b) $ tab 3).unwrap ()
+  assert_eq! \-> roots $ &c \-> tabs $ [2, 3, 1].to_vec ()
+  assert_eq! \-> children_of (&c) $ tab 3 \-> tabs $ [5].to_vec ()
   assert! \-> !is_pinned (&c) (tab 3)
-  assert_eq! \-> unpin (&c) (tab 3) \-> Ok (c.clone ())
-  assert_eq! \-> unpin (&c) (tab 99) \-> Err (TreeError::Unknown (tab 99))
-  invariants (&c)
+  assert_eq! \-> unpin (&c) $ tab 3 \-> Ok $ c.clone ()
+  assert_eq! \-> unpin (&c) $ tab 99 \-> Err $ TreeError::Unknown $ tab 99
+  invariants $ &c
   -- toggle_pin says which way it went
-  (d, now) = (toggle_pin (&c) (tab 2)).unwrap ()
+  (d, now) = (toggle_pin (&c) $ tab 2).unwrap ()
   assert! \-> !now
-  assert! \-> pinned (&d) |> .is_empty
-  (_, again) = (toggle_pin (&d) (tab 2)).unwrap ()
+  assert! \-> (pinned $ &d).is_empty ()
+  (_, again) = (toggle_pin (&d) $ tab 2).unwrap ()
   assert! \-> again
 
 test "a closed pinned tab's children become the first unpinned roots"
   -- [3 [5], 2, 1 [4]] -> close 3 -> [2, 5, 1 [4]]
-  a = (pin (&(pin (&(sample ())) (tab 3)).unwrap ()) (tab 2)).unwrap ()
-  b = (close (&a) (tab 3)).unwrap ()
-  assert_eq! \-> roots (&b) \-> tabs (.to_vec ([2, 5, 1]))
-  assert_eq! \-> pinned (&b) \-> tabs (.to_vec ([2]))
+  a = (pin (&(pin (&(sample ())) $ tab 3).unwrap ()) $ tab 2).unwrap ()
+  b = (close (&a) $ tab 3).unwrap ()
+  assert_eq! \-> roots $ &b \-> tabs $ [2, 5, 1].to_vec ()
+  assert_eq! \-> pinned $ &b \-> tabs $ [2].to_vec ()
   assert! \-> !is_pinned (&b) (tab 5)
-  invariants (&b)
+  invariants $ &b
 
 test "opened, reopened and moved tabs land after the pinned ones; a pinned tab stays among them"
-  a = (pin (&(pin (&(sample ())) (tab 2)).unwrap ()) (tab 4)).unwrap ()
-  assert_eq! \-> roots (&a) \-> tabs (.to_vec ([2, 4, 1]))
+  a = (pin (&(pin (&(sample ())) $ tab 2).unwrap ()) $ tab 4).unwrap ()
+  assert_eq! \-> roots $ &a \-> tabs $ [2, 4, 1].to_vec ()
   -- a reopened tab at index 0 of the roots goes after the pins
   (b, six) = open_at (&a) None 0
-  assert_eq! \-> roots (&b) \-> tabs (.to_vec ([2, 4, 6, 1]))
+  assert_eq! \-> roots $ &b \-> tabs $ [2, 4, 6, 1].to_vec ()
   assert! \-> !is_pinned (&b) six
   -- 1 dropped in front of 2: after the pins instead
   c = (move_tab (&a) (tab 1) None 0).unwrap ()
-  assert_eq! \-> roots (&c) \-> tabs (.to_vec ([2, 4, 1]))
-  (p, i) = (drop_slot (&a) (Some (tab 2)) DropPlace::Before).unwrap ()
-  assert_eq! \-> move_tab (&a) (tab 3) p i |> .map (\t -> roots (&t)) \-> Ok (tabs (.to_vec ([2, 4, 3, 1])))
+  assert_eq! \-> roots $ &c \-> tabs $ [2, 4, 1].to_vec ()
+  (p, i) = (drop_slot (&a) (Some $ tab 2) DropPlace::Before).unwrap ()
+  assert_eq! \-> (move_tab (&a) (tab 3) p i).map (\t -> roots $ &t) \-> Ok $ tabs $ [2, 4, 3, 1].to_vec ()
   -- 2 dropped after 1 (the end): the last pinned tab instead
   d = (move_tab (&a) (tab 2) None 3).unwrap ()
-  assert_eq! \-> roots (&d) \-> tabs (.to_vec ([4, 2, 1]))
+  assert_eq! \-> roots $ &d \-> tabs $ [4, 2, 1].to_vec ()
   -- a pinned tab dropped onto another tab is refused
-  assert_eq! \-> move_tab (&a) (tab 4) (Some (tab 1)) 0 \-> Err (TreeError::Pinned (tab 4))
-  assert_eq! \-> (TreeError::Pinned (tab 4)).to_string () \-> .to_string "tab 4 is pinned: it stays a top-level tab"
-  invariants (&b)
-  invariants (&c)
-  invariants (&d)
+  assert_eq! \-> move_tab (&a) (tab 4) (Some $ tab 1) 0 \-> Err $ TreeError::Pinned $ tab 4
+  assert_eq! \-> (TreeError::Pinned $ tab 4).to_string () \-> "tab 4 is pinned: it stays a top-level tab".to_string ()
+  invariants $ &b
+  invariants $ &c
+  invariants $ &d
 
 test "a pinned tab moved to another window stays pinned, after that window's pinned tabs"
-  a = (pin (&(sample ())) (tab 1)).unwrap ()
-  (rest, sub) = (pruned (&a) (tab 1)).unwrap ()
-  assert! \-> pinned (&rest) |> .is_empty
-  assert_eq! \-> pinned (&sub) \-> tabs (.to_vec ([1]))
-  (o1, _) = open_root (&(seeded (&(empty ())) (next_of (&rest))))
-  (o2, seven) = open_root (&o1)
-  other = (pin (&o2) seven).unwrap ()
-  joined = grafted (&other) (&sub)
-  assert_eq! \-> roots (&joined) \-> tabs (.to_vec ([7, 1, 6]))
-  assert_eq! \-> pinned (&joined) \-> tabs (.to_vec ([7, 1]))
-  assert_eq! \-> children_of (&joined) (tab 1) \-> tabs (.to_vec ([3, 4]))
-  invariants (&joined)
-  invariants (&rest)
+  a           = (pin (&(sample ())) $ tab 1).unwrap ()
+  (rest, sub) = (pruned (&a) $ tab 1).unwrap ()
+  assert! \-> (pinned $ &rest).is_empty ()
+  assert_eq! \-> pinned $ &sub \-> tabs $ [1].to_vec ()
+  (o1, _)     = open_root $ &(seeded (&(empty ())) $ next_of $ &rest)
+  (o2, seven) = open_root $ &o1
+  other       = (pin (&o2) seven).unwrap ()
+  joined      = grafted (&other) $ &sub
+  assert_eq! \-> roots $ &joined \-> tabs $ [7, 1, 6].to_vec ()
+  assert_eq! \-> pinned $ &joined \-> tabs $ [7, 1].to_vec ()
+  assert_eq! \-> children_of (&joined) $ tab 1 \-> tabs $ [3, 4].to_vec ()
+  invariants $ &joined
+  invariants $ &rest
 
 test "pinned_all pins a restored session's rows in order, skipping unknown ids"
-  (t, ids) = from_rows (&([None, None, Some 1, None]))
-  u = pinned_all (&t) (&([ids[3], tab 99, ids[1]]))
-  assert_eq! \-> pinned (&u) \-> .to_vec ([ids[3], ids[1]])
-  assert_eq! \-> roots (&u) \-> .to_vec ([ids[3], ids[1], ids[0]])
-  assert_eq! \-> children_of (&u) (ids[1]) \-> .to_vec ([ids[2]])
-  invariants (&u)
+  (t, ids) = from_rows $ &([None, None, Some 1, None])
+  u        = pinned_all (&t) $ &([ids[3], tab 99, ids[1]])
+  assert_eq! \-> pinned $ &u \-> [ids[3], ids[1]].to_vec ()
+  assert_eq! \-> roots $ &u \-> [ids[3], ids[1], ids[0]].to_vec ()
+  assert_eq! \-> children_of (&u) ids[1] \-> [ids[2]].to_vec ()
+  invariants $ &u
 
 test "property: pinned roots stay ahead of unpinned ones after any move (seeded LCG, 64 runs of 200 moves)"
-  for run in 0 .. 64
+  mut it = (0..64).into_iter ()
+  loop
+    Some run = it.next () else break
     mut t = empty ()
-    mut s = lcg (run + 5000)
+    mut s = lcg $ run + 5000
     -- a random tree of 12 tabs, about a third of its tabs pinned
-    for _ in 0 .. 12
+    mut it1 = (0..12).into_iter ()
+    loop
+      Some _ = it1.next () else break
       s := lcg s
-      ids = depth_first (&t)
-      (grown, _) = if ids.is_empty () || s.is_multiple_of 3
-        open_root (&t)
-      else
-        (open_child (&t) (ids[below (s / 3) (ids.len ())])).unwrap ()
+      ids = depth_first $ &t
+      (grown, _) =
+        | ids.is_empty () || s.is_multiple_of 3 = open_root $ &t
+        | _                                     = (open_child (&t) ids[below (s / 3) $ ids.len ()]).unwrap ()
       t := grown
-    for id in depth_first (&t)
+    mut it1 = (depth_first $ &t).into_iter ()
+    loop
+      Some id = it1.next () else break
       s := lcg s
-      if s.is_multiple_of 3
+      | s.is_multiple_of 3 =
         t := (pin (&t) id).unwrap ()
-    pins = pinned (&t) |> .into_iter |> .collect : BTreeSet<TabId>
-    invariants (&t)
-    for _ in 0 .. 200
+    pins = (pinned $ &t).into_iter ().collect () : BTreeSet TabId
+    invariants $ &t
+    mut it1 = (0..200).into_iter ()
+    loop
+      Some _ = it1.next () else break
       s := lcg s
-      ids = depth_first (&t)
-      moved = ids[below (s / 4294967296) (ids.len ())]
-      t := random_move (&t) moved (lcg s)
-      invariants (&t)
+      ids   = depth_first $ &t
+      moved = ids[below (s / 4294967296) $ ids.len ()]
+      t := random_move (&t) moved $ lcg s
+      invariants $ &t
       -- a move never pins or unpins
-      now = pinned (&t) |> .into_iter |> .collect : BTreeSet<TabId>
+      now = (pinned $ &t).into_iter ().collect () : BTreeSet TabId
       assert_eq! \-> now \-> pins
   ()

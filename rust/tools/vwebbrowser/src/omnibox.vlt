@@ -45,12 +45,17 @@ export data OmniboxError
   | BadTemplate
   deriving (Debug, Clone, PartialEq, Eq)
 
-instance std::fmt::Display OmniboxError
-  fmt : &self -> &mut std::fmt::Formatter<'_> -> std::fmt::Result
-  fmt self f = case self of
-    OmniboxError::Empty -> write! \-> f \-> "nothing to load"
-    OmniboxError::Refused scheme -> write! \-> f \-> "refusing to load a #{scheme}: URL"
-    OmniboxError::BadTemplate -> write! \-> f \-> "the search template has no #{PLACEHOLDER} placeholder"
+rust """
+  impl std::fmt::Display for OmniboxError {
+      fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+          match self {
+              OmniboxError::Empty => write!(f, "nothing to load"),
+              OmniboxError::Refused(scheme) => write!(f, "refusing to load a {scheme}: URL"),
+              OmniboxError::BadTemplate => write!(f, "the search template has no {PLACEHOLDER} placeholder"),
+          }
+      }
+  }
+"""
 
 -- The input as a URL to load. `search_template` must contain `{query}`
 -- (e.g. `https://duckduckgo.com/?q={query}`), checked whenever there is
@@ -73,7 +78,9 @@ classify input search_template =
       None ->
         case address s of
           Some url -> Ok (Target::Load url)
-          None -> Ok (Target::Load (search_template.replace PLACEHOLDER (&(percent_encode s))))
+          None ->
+            q = percent_encode s
+            Ok (Target::Load (search_template.replace PLACEHOLDER (&q)))
 
 -- `classify` with search keywords: `<keyword> <words>` searches that
 -- engine for the words (its template must hold `{query}` too).
@@ -81,7 +88,8 @@ export classify_with : &str -> &str -> &[SearchEngine] -> Result<Target, Omnibox
 classify_with input search_template engines = case keyword_search input engines of
   Some (e, words) ->
     if e.template.contains PLACEHOLDER
-      Ok (Target::Load (e.template.replace PLACEHOLDER (&(percent_encode (&words)))))
+      q = percent_encode (&words)
+      Ok (Target::Load (e.template.replace PLACEHOLDER (&q)))
     else
       Err OmniboxError::BadTemplate
   None -> classify input search_template
@@ -100,7 +108,8 @@ keyword_search input engines = case input.trim ().split_once ' ' of
     if words.is_empty () || word.contains '.'
       None
     else
-      engines.iter () |> .find (\e -> e.keyword.eq_ignore_ascii_case word) |> .map (\e -> (e.clone (), .to_string words))
+      found = engines.iter () |> .find (\e -> e.keyword.eq_ignore_ascii_case word)
+      found |> .map (\e -> (e.clone (), .to_string words))
   None -> None
 
 -- Schemes loaded as typed.

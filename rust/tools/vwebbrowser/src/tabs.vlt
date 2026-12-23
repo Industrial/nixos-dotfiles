@@ -57,24 +57,25 @@ import std::collections::BTreeMap
 import std::sync::Arc
 import std::sync::atomic::{AtomicU64, Ordering}
 import std::time::Duration
+
 import id_effect::{Deferred, Effect, ExitKind, HNil, Layer, Queue, Ref, Schedule, Scope, Stream, SubscriptionRef, SupervisorPolicy, caps, effect, fail, hlist, succeed, supervised}
-import crate::privacy::Guard
-import crate::errorpages::Interruption
 import id_effect_process::{ExitReason, ProcessNode}
+
 import crate::error::UiError
+import crate::errorpages::{Answer, Interruption}
+import crate::hints::{Followed, Step}
+import crate::history::Outcome
 import crate::log::Log
 import crate::nav::{NavError, NavEvent, NavHandle, NavState}
 import crate::omnibox::{OmniboxError, Target}
+import crate::permissions::{Ask, Decision}
+import crate::privacy::Guard
 import crate::session::SessionTab
-import crate::history::Outcome
-import crate::errorpages::Answer
 import crate::settings::{HwAccel, Settings}
 import crate::state::{StateEnv, StateError}
 import crate::tabtree::TabTree
 import crate::ui::{DropPlace, KeyReport, KeyStatus, LinkTarget, PermissionKind, Secret, TabId, TabRow, TreeSnapshot, Ui, UiCmd, UiEvent, UiEvents, ViewConfig, WindowId, ZoomStep}
 import crate::webauthn::{Ceremony, DomError, Keys, Plan, Prompt, Webauthn}
-import crate::permissions::{Ask, Decision}
-import crate::hints::{Followed, Step}
 
 -- One tab: what the sidebar shows of it, and its navigation machine with the
 -- state the machine last answered. `pending`: a restored tab whose page has
@@ -242,7 +243,7 @@ view_config s = ViewConfig { hardware_acceleration = s.hardware_acceleration == 
 -- The sidebar's view of `st`.
 export snapshot : &State -> TreeSnapshot
 snapshot st =
-  rows = crate::tabtree::depth_first (&st.tree) |> .into_iter |> .filter_map (\id -> row_of st id) |> .collect : Vec<TabRow>
+  rows = ((crate::tabtree::depth_first (&st.tree)).into_iter ().filter_map (\id -> row_of st id)).collect () : Vec<TabRow>
   TreeSnapshot { rows, selected = st.selected }
 
 row_of : &State -> TabId -> Option<TabRow>
@@ -281,7 +282,7 @@ counts_on st id info = !(shown_in_window st id) && !(pinned_anywhere st id) && !
 
 -- Whether `id` is pinned in its window's tree (the current one or another).
 export pinned_anywhere : &State -> TabId -> bool
-pinned_anywhere st id = crate::tabtree::is_pinned (&st.tree) id || (st.others.values () |> .any (\w -> crate::tabtree::is_pinned (&w.tree) id))
+pinned_anywhere st id = crate::tabtree::is_pinned (&st.tree) id || st.others.values ().any (\w -> crate::tabtree::is_pinned (&w.tree) id)
 
 -- A new tab's place: under `parent` while it is open, else at the top level
 -- (a page whose opener closed meanwhile still gets its tab).
@@ -518,7 +519,7 @@ window_of st id =
 
 -- Whether `id` is the tab its window shows.
 export shown_in_window : &State -> TabId -> bool
-shown_in_window st id = st.selected == Some id || (st.others.values () |> .any (\w -> w.selected == Some id))
+shown_in_window st id = st.selected == Some id || st.others.values ().any (\w -> w.selected == Some id)
 
 -- A new tab's network session: the private session in a private window
 -- (containers do not apply there), else the container `container`.
@@ -836,7 +837,7 @@ top_in key url =
     ~cmd(UiCmd::Select(id));
     let st = ~now();
     ~render(st);
-    ~crate::log::info::<TabsError>(format!("tab {} opened in container {}", id.id, if key.is_empty() { crate::containers::DEFAULT_NAME } else { key.as_str() }));
+    ~crate::log::info::<TabsError>(format!("tab {} opened in container {}", id.id, match key.is_empty() { true => crate::containers::DEFAULT_NAME, false => key.as_str() }));
     Flow::Continue
 
 -- "New tab in" (the container menu, the palette): the homepage in a new
@@ -1072,7 +1073,7 @@ audio_changed id playing =
   effect!
     let st = ~now();
     let info = info_of(&st, id)?;
-    ~crate::log::info::<TabsError>(format!("tab #{}: {}", id.id, if playing { "playing audio" } else { "audio stopped" }));
+    ~crate::log::info::<TabsError>(format!("tab #{}: {}", id.id, match playing { true => "playing audio", false => "audio stopped" }));
     ~commit(with_info(&st, id, TabInfo { audio: playing, ..info }));
     Flow::Continue
 
@@ -1084,7 +1085,7 @@ mute_toggled id =
     let st = ~now();
     let info = info_of(&st, id)?;
     let muted = !info.muted;
-    ~crate::log::info::<TabsError>(format!("tab #{}: {}", id.id, if muted { "muted" } else { "unmuted" }));
+    ~crate::log::info::<TabsError>(format!("tab #{}: {}", id.id, match muted { true => "muted", false => "unmuted" }));
     ~cmd(UiCmd::SetMuted { tab: id, muted });
     ~commit(with_info(&st, id, TabInfo { muted, ..info }));
     Flow::Continue
@@ -1098,7 +1099,7 @@ pin_toggled id =
     let st = ~now();
     let _ = info_of(&st, id)?;
     let (tree, pinned) = crate::tabtree::toggle_pin(&st.tree, id).map_err(|_| TabsError::Stale(id))?;
-    ~crate::log::info::<TabsError>(format!("tab #{}: {}", id.id, if pinned { "pinned" } else { "unpinned" }));
+    ~crate::log::info::<TabsError>(format!("tab #{}: {}", id.id, match pinned { true => "pinned", false => "unpinned" }));
     ~commit(with_tree(&st, tree));
     Flow::Continue
 
@@ -1447,7 +1448,7 @@ bookmark_followed tab outcome = case outcome of
 -- One event into the tab's machine, as a Result: an Illegal step is an
 -- answer here, not a failure.
 stepped : NavHandle -> NavEvent -> Effect<Result<NavState, NavError>, TabsError, HNil>
-stepped nav event = (crate::nav::step (&nav) event).map (\s -> Ok s) |> .catch (\e -> succeed (Err e))
+stepped nav event = Effect::catch ((crate::nav::step (&nav) event).map (\s -> Ok s)) (\e -> succeed (Err e))
 
 -- A load event for `id`: step its machine, keep the new state, show it.
 nav_event : TabId -> NavEvent -> Effect<Flow, TabsError, TabsEnv>
@@ -1550,7 +1551,7 @@ suggested t =
 
 answered : Option<UiCmd> -> Effect<(), TabsError, TabsEnv>
 answered c = case c of
-  Some x -> (cmd x).catch (\_ -> succeed (()))
+  Some x -> Effect::catch (cmd x) (\_ -> succeed (()))
   None -> succeed (())
 
 candidates_for : String -> Effect<Vec<crate::suggest::Candidate>, TabsError, TabsEnv>
@@ -1567,7 +1568,7 @@ looked_up_candidates q =
     ~candidates_noted(outcome)
 
 candidates_outcome : String -> Effect<Result<Vec<crate::suggest::Candidate>, TabsError>, TabsError, StateEnv>
-candidates_outcome q = (crate::suggest::found q).map (\c -> Ok c) |> .catch (\e -> succeed (Err e))
+candidates_outcome q = Effect::catch ((crate::suggest::found q).map (\c -> Ok c)) (\e -> succeed (Err e))
 
 candidates_noted : Result<Vec<crate::suggest::Candidate>, TabsError> -> Effect<Vec<crate::suggest::Candidate>, TabsError, TabsEnv>
 candidates_noted outcome = case outcome of
@@ -1616,7 +1617,7 @@ tabs_typed tab seq text =
     Flow::Continue
 
 palette_outcome : String -> Effect<Result<Vec<crate::suggest::Candidate>, TabsError>, TabsError, StateEnv>
-palette_outcome q = (crate::palette::found q).map (\c -> Ok c) |> .catch (\e -> succeed (Err e))
+palette_outcome q = Effect::catch ((crate::palette::found q).map (\c -> Ok c)) (\e -> succeed (Err e))
 
 -- Link hints (hints.vlt): the mode lives here, the edge only routes keys.
 
@@ -1789,7 +1790,7 @@ primed_maybe target = case target of
 -- The site's switch, as a Result: a store that cannot answer must not
 -- stop the navigation.
 looked_up : Option<String> -> Effect<Result<bool, TabsError>, TabsError, StateEnv>
-looked_up host = (crate::blocker::blocking_at host).map (\b -> Ok b) |> .catch (\e -> succeed (Err e))
+looked_up host = Effect::catch ((crate::blocker::blocking_at host).map (\b -> Ok b)) (\e -> succeed (Err e))
 
 on_unless : Result<bool, TabsError> -> Effect<bool, TabsError, TabsEnv>
 on_unless outcome = case outcome of
@@ -1888,7 +1889,7 @@ zoom_applied id uri =
     ~cmd(UiCmd::SetZoom { tab: id, level })
 
 zoom_looked_up : Option<String> -> Effect<Result<f64, TabsError>, TabsError, StateEnv>
-zoom_looked_up host = (crate::pagetools::zoom_at host).map (\z -> Ok z) |> .catch (\e -> succeed (Err e))
+zoom_looked_up host = Effect::catch ((crate::pagetools::zoom_at host).map (\z -> Ok z)) (\e -> succeed (Err e))
 
 zoom_unless : Result<f64, TabsError> -> Effect<f64, TabsError, TabsEnv>
 zoom_unless outcome = case outcome of
@@ -2079,7 +2080,7 @@ kept_at : String -> bool -> Effect<Flow, TabsError, TabsEnv>
 kept_at host keep =
   effect!
     ~crate::sitepanel::set_keep_logged_in_at::<TabsError>(host.clone(), keep);
-    ~info_noted(format!("keep me logged in {} for {} (clear on exit {} its data)", if keep { "on" } else { "off" }, host, if keep { "keeps" } else { "removes" }));
+    ~info_noted(format!("keep me logged in {} for {} (clear on exit {} its data)", match keep { true => "on", false => "off" }, host, match keep { true => "keeps", false => "removes" }));
     Flow::Continue
 
 -- The panel's "force dark": stored for the site, the darkmode group sent
@@ -2114,7 +2115,7 @@ darkmode_primed =
     ~darkmode_sent(outcome)
 
 darkmode_looked_up : Effect<Result<Vec<String>, TabsError>, TabsError, StateEnv>
-darkmode_looked_up = (crate::darkmode::forced_hosts ()).map (\h -> Ok h) |> .catch (\e -> succeed (Err e))
+darkmode_looked_up = Effect::catch ((crate::darkmode::forced_hosts ()).map (\h -> Ok h)) (\e -> succeed (Err e))
 
 darkmode_sent : Result<Vec<String>, TabsError> -> Effect<(), TabsError, TabsEnv>
 darkmode_sent outcome = case outcome of
@@ -2206,7 +2207,7 @@ scripts_primed =
     ~scripts_sent(outcome)
 
 scripts_looked_up : Effect<Result<Vec<String>, TabsError>, TabsError, StateEnv>
-scripts_looked_up = (crate::sitepanel::scripts_off ()).map (\h -> Ok h) |> .catch (\e -> succeed (Err e))
+scripts_looked_up = Effect::catch ((crate::sitepanel::scripts_off ()).map (\h -> Ok h)) (\e -> succeed (Err e))
 
 scripts_sent : Result<Vec<String>, TabsError> -> Effect<(), TabsError, TabsEnv>
 scripts_sent outcome = case outcome of
@@ -2394,7 +2395,7 @@ webauthn_running : Webauthn -> Ceremony -> u64 -> Effect<Flow, TabsError, TabsEn
 webauthn_running w ceremony number =
   effect!
     ~w.active.set::<TabsError, HNil>(Some(ceremony.clone()));
-    ~crate::log::info::<TabsError>(format!("tab {}: {} asks to {} a security key", ceremony.tab.id, ceremony.site, if ceremony.create { "register" } else { "verify" }));
+    ~crate::log::info::<TabsError>(format!("tab {}: {} asks to {} a security key", ceremony.tab.id, ceremony.site, match ceremony.create { true => "register", false => "verify" }));
     ~cmd(key_dialog(&ceremony, None));
     let _watch = ~key_watch(w.keys.clone(), number, ceremony.tab, ceremony.nonce).fork();
     Flow::Continue
@@ -2473,8 +2474,11 @@ key_pin nonce pin =
   effect!
     let w = ~webauthn_of();
     let active = ~w.active.get::<TabsError, HNil>();
-    if current(active, nonce).is_some() {
-        w.keys.0.pin(pin);
+    match current(active, nonce).is_some() {
+        true => {
+            w.keys.0.pin(pin);
+        }
+        false => {}
     }
     Flow::Continue
 
@@ -2483,8 +2487,11 @@ key_account nonce index =
   effect!
     let w = ~webauthn_of();
     let active = ~w.active.get::<TabsError, HNil>();
-    if current(active, nonce).is_some() {
-        w.keys.0.account(index);
+    match current(active, nonce).is_some() {
+        true => {
+            w.keys.0.account(index);
+        }
+        false => {}
     }
     Flow::Continue
 
@@ -2546,7 +2553,7 @@ permission_requested id nonce uri kinds =
     ~permission_decided(id, Ask { nonce, host, kinds }, decision)
 
 decision_looked_up : Option<String> -> Vec<PermissionKind> -> Effect<Result<Decision, TabsError>, TabsError, StateEnv>
-decision_looked_up host kinds = (crate::permissions::decision_at host kinds).map (\d -> Ok d) |> .catch (\e -> succeed (Err e))
+decision_looked_up host kinds = Effect::catch ((crate::permissions::decision_at host kinds).map (\d -> Ok d)) (\e -> succeed (Err e))
 
 decision_unless : Result<Decision, TabsError> -> Effect<Decision, TabsError, TabsEnv>
 decision_unless outcome = case outcome of
@@ -2645,7 +2652,7 @@ remember_noted host kinds allow =
     ~remember_logged(outcome, note)
 
 remember_outcome : String -> Vec<PermissionKind> -> bool -> Effect<Result<(), TabsError>, TabsError, StateEnv>
-remember_outcome host kinds allow = (crate::permissions::remember_at host kinds allow).map (\_ -> Ok (())) |> .catch (\e -> succeed (Err e))
+remember_outcome host kinds allow = Effect::catch ((crate::permissions::remember_at host kinds allow).map (\_ -> Ok (()))) (\e -> succeed (Err e))
 
 remember_logged : Result<(), TabsError> -> String -> Effect<(), TabsError, TabsEnv>
 remember_logged outcome note = case outcome of
@@ -2858,7 +2865,7 @@ user_content_cmd entries items =
 -- At start: a store that cannot say which files are off is a warning, and
 -- nothing is injected until the next change.
 user_content_started : Effect<(), TabsError, TabsEnv>
-user_content_started = (user_content_sent true).catch (\e -> (warn_on ("user scripts and styles are not loaded: #{e}")).map (\_ -> ()))
+user_content_started = Effect::catch (user_content_sent true) (\e -> (warn_on ("user scripts and styles are not loaded: #{e}")).map (\_ -> ()))
 
 user_content_page : Effect<String, TabsError, TabsEnv>
 user_content_page =
@@ -3187,7 +3194,7 @@ proceeded tab host =
 sign_in : TabId -> u64 -> String -> String -> bool -> bool -> Effect<Flow, TabsError, TabsEnv>
 sign_in tab key host realm retry secure =
   effect!
-    ~crate::log::info::<TabsError>(format!("tab {}: {} asks to sign in{}", tab.id, host, if retry { " again" } else { "" }));
+    ~crate::log::info::<TabsError>(format!("tab {}: {} asks to sign in{}", tab.id, host, match retry { true => " again", false => "" }));
     let title = crate::errorpages::sign_in_title(&host, retry);
     let message = crate::errorpages::sign_in_message(&host, &realm, retry, secure);
     ~sent(UiCmd::AskCredentials { key, title, message })
@@ -3261,7 +3268,7 @@ downloads_loaded =
     ~load_noted(outcome)
 
 loaded_or_not : Effect<Result<(), TabsError>, TabsError, crate::downloads::DownloadsEnv>
-loaded_or_not = (crate::downloads::load ()).map (\_ -> Ok (())) |> .catch (\e -> succeed (Err e))
+loaded_or_not = Effect::catch ((crate::downloads::load ()).map (\_ -> Ok (()))) (\e -> succeed (Err e))
 
 load_noted : Result<(), TabsError> -> Effect<(), TabsError, TabsEnv>
 load_noted outcome = case outcome of
@@ -3445,7 +3452,7 @@ opened_window st private =
     let (next, w) = with_window(&st, private);
     ~store(next);
     ~cmd(UiCmd::OpenWindow { window: w, private });
-    ~crate::log::info::<TabsError>(format!("window {} opened{}", w.id, if private { " (private)" } else { "" }));
+    ~crate::log::info::<TabsError>(format!("window {} opened{}", w.id, match private { true => " (private)", false => "" }));
     w
 
 -- One (address, homepage, settings for its search) per tab to open; no addresses
@@ -3453,7 +3460,7 @@ opened_window st private =
 export remote_inputs : Vec<String> -> &Settings -> Vec<(Option<String>, String, Settings)>
 remote_inputs urls settings =
   if urls.is_empty ()
-    .to_vec ([(None, settings.homepage.clone (), settings.clone ())])
+    [(None, settings.homepage.clone (), settings.clone ())].to_vec ()
   else
     urls |> .into_iter |> .map (\u -> (Some u, settings.homepage.clone (), settings.clone ())) |> .collect
 
@@ -3469,7 +3476,7 @@ new_window private =
     let (next, w) = with_window(&st, private);
     ~store(next);
     ~cmd(UiCmd::OpenWindow { window: w, private });
-    ~crate::log::info::<TabsError>(format!("window {} opened{}", w.id, if private { " (private)" } else { "" }));
+    ~crate::log::info::<TabsError>(format!("window {} opened{}", w.id, match private { true => " (private)", false => "" }));
     ~new_tab()
 
 -- A window's close button (already current: target_of). The last window
@@ -3503,7 +3510,7 @@ closing_each ids =
     Flow::Continue
 
 close_quietly : TabId -> Effect<(), TabsError, TabsEnv>
-close_quietly id = (close_requested id).map (\_ -> ()) |> .catch (\_ -> succeed (()))
+close_quietly id = Effect::catch ((close_requested id).map (\_ -> ())) (\_ -> succeed (()))
 
 -- The current window's last tab closed: the window goes (CloseWindow) and
 -- the focused one is current; the last window's last tab ends the program.
@@ -3620,7 +3627,7 @@ recovered e = case e of
   TabsError::Store why -> warn_on ("state store: #{why}")
 
 handled : UiEvent -> Effect<Flow, TabsError, TabsEnv>
-handled event = (routed event).catch recovered
+handled event = Effect::catch (routed event) recovered
 
 -- Startup: the view settings, then the first tab (the command-line address
 -- through the omnibox, else the homepage), selected.
@@ -3683,7 +3690,7 @@ saved_or_none =
     ~session_noted(outcome)
 
 loaded_session : Effect<Result<Vec<SessionTab>, TabsError>, TabsError, StateEnv>
-loaded_session = (crate::session::load ()).map (\t -> Ok t) |> .catch (\e -> succeed (Err e))
+loaded_session = Effect::catch ((crate::session::load ()).map (\t -> Ok t)) (\e -> succeed (Err e))
 
 session_noted : Result<Vec<SessionTab>, TabsError> -> Effect<Vec<SessionTab>, TabsError, TabsEnv>
 session_noted outcome = case outcome of
@@ -3715,7 +3722,7 @@ consume_once =
   effect!
     let events = ~UiEvents;
     let queue = events.0.clone();
-    ~Stream::from_pull(move |_n: usize| queue.take::<TabsEnv>().map(|e| Some(vec![e])).catch(|_| succeed(None))).map_effect(handled).take_while(|f| *f == Flow::Continue).run_drain()
+    ~Stream::from_pull(move |_n: usize| Effect::catch(queue.take::<TabsEnv>().map(|e| Some(vec![e])), |_| succeed(None))).map_effect(handled).take_while(|f| *f == Flow::Continue).run_drain()
 
 -- The consumer, supervised: a defect restarts it (logged at error), the State
 -- carries over; a typed failure (the window refused a command) ends it; an
@@ -3728,7 +3735,7 @@ consume =
 attempt : Arc<AtomicU64> -> Effect<Result<(), TabsError>, TabsError, TabsEnv>
 attempt attempts =
   n = attempts.fetch_add 1 Ordering::SeqCst
-  body = (consume_once ()).map (\_ -> Ok (())) |> .catch (\e -> succeed (Err e))
+  body = Effect::catch ((consume_once ()).map (\_ -> Ok (()))) (\e -> succeed (Err e))
   if n == 0
     body
   else
@@ -3774,7 +3781,7 @@ run =
 -- cannot list the kept sites skips the clear (it would log the user out of
 -- them), a refused command or a late answer is logged.
 export clear_on_exit : Effect<(), TabsError, TabsEnv>
-clear_on_exit = (clear_step ()).catch (\e -> (warn_on ("clear on exit skipped: #{e}")).map (\_ -> ()))
+clear_on_exit = Effect::catch (clear_step ()) (\e -> (warn_on ("clear on exit skipped: #{e}")).map (\_ -> ()))
 
 clear_step : Effect<(), TabsError, TabsEnv>
 clear_step =
@@ -3804,7 +3811,7 @@ exit_answer =
   effect!
     let events = ~UiEvents;
     let queue = events.0.clone();
-    ~Stream::from_pull(move |_n: usize| queue.take::<TabsEnv>().map(|e| Some(vec![e])).catch(|_| succeed(None))).filter_serial(|e| crate::privacy::is_exit_answer(e)).take(1).run_collect()
+    ~Stream::from_pull(move |_n: usize| Effect::catch(queue.take::<TabsEnv>().map(|e| Some(vec![e])), |_| succeed(None))).filter_serial(|e| crate::privacy::is_exit_answer(e)).take(1).run_collect()
 
 exit_noted : Result<String, String> -> Effect<(), TabsError, TabsEnv>
 exit_noted note = case note of
@@ -3812,7 +3819,7 @@ exit_noted note = case note of
   Err line -> (warn_on line).map (\_ -> ())
 
 consumed : Effect<Result<(), TabsError>, TabsError, TabsEnv>
-consumed = (consume ()).map (\_ -> Ok (())) |> .catch (\e -> succeed (Err e))
+consumed = Effect::catch ((consume ()).map (\_ -> Ok (()))) (\e -> succeed (Err e))
 
 -- An IdleTick every IDLE_TICK_SECS onto the window's events (the consumer
 -- counts): an id_effect Schedule, the first tick one interval in. It runs
@@ -3846,7 +3853,7 @@ saved tabs =
     ~save_noted(outcome)
 
 save_outcome : Vec<SessionTab> -> Effect<Result<(), TabsError>, TabsError, StateEnv>
-save_outcome tabs = (crate::session::save tabs).map (\_ -> Ok (())) |> .catch (\e -> succeed (Err e))
+save_outcome tabs = Effect::catch ((crate::session::save tabs).map (\_ -> Ok (()))) (\e -> succeed (Err e))
 
 save_noted : Result<(), TabsError> -> Effect<(), TabsError, TabsEnv>
 save_noted outcome = case outcome of

@@ -25,13 +25,14 @@
 -- missed, #490).
 
 -- When a shortcut runs, relative to the page.
-export data Phase
+@derive Debug Clone Copy PartialEq Eq
+pub data Phase
   = Capture
   | Bubble
-  deriving (Debug, Clone, Copy, PartialEq, Eq)
 
 -- What a shortcut does (the edge maps each to an event or an edge action).
-export data Action
+@derive Debug Clone Copy PartialEq Eq
+pub data Action
   = NewTab
   | CloseTab
   | ReopenClosed
@@ -76,18 +77,31 @@ export data Action
   | Shortcuts
   | Hints
   | HintsChild
-  deriving (Debug, Clone, Copy, PartialEq, Eq)
 
 -- One key with its modifiers.
-export data Chord { export ctrl bool, export shift bool, export alt bool, export key String }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data Chord
+  pub ctrl  bool
+  pub shift bool
+  pub alt   bool
+  pub key   String
 
 -- One shortcut: its action, keys, phase and the README's words for it.
-export data Binding { export action Action, export keys Vec<Chord>, export aliases Vec<Chord>, export phase Phase, export doc String }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data Binding
+  pub action  Action
+  pub keys    (Vec Chord)
+  pub aliases (Vec Chord)
+  pub phase   Phase
+  pub doc     String
 
 chord : bool -> bool -> bool -> &str -> Chord
-chord ctrl shift alt key = Chord { ctrl, shift, alt, key = .to_string key }
+chord ctrl shift alt key = Chord {
+  ctrl,
+  shift,
+  alt,
+  key = key.to_string (),
+}
 
 bare : &str -> Chord
 bare key = chord false false false key
@@ -104,136 +118,147 @@ with_ctrl_shift key = chord true true false key
 with_alt : &str -> Chord
 with_alt key = chord false false true key
 
-bind : Action -> Vec<Chord> -> Vec<Chord> -> Phase -> &str -> Binding
-bind action keys aliases phase doc = Binding { action, keys, aliases, phase, doc = .to_string doc }
+bind : Action -> Vec Chord -> Vec Chord -> Phase -> &str -> Binding
+bind action keys aliases phase doc = Binding {
+  action,
+  keys,
+  aliases,
+  phase,
+  doc = doc.to_string (),
+}
 
 -- A binding with no aliases, in the capture phase.
-reserved : Action -> Vec<Chord> -> &str -> Binding
+reserved : Action -> Vec Chord -> &str -> Binding
 reserved action keys doc = bind action keys (Vec::new ()) Phase::Capture doc
 
 -- A binding with no aliases that the page sees first.
-page_first : Action -> Vec<Chord> -> &str -> Binding
+page_first : Action -> Vec Chord -> &str -> Binding
 page_first action keys doc = bind action keys (Vec::new ()) Phase::Bubble doc
 
 -- Every window-wide shortcut, in the README's order. Bindings next to each
 -- other with the same words share a README row.
-#[allow(clippy::vec_init_then_push)]
-export bindings : Vec<Binding>
+@allow clippy::vec_init_then_push
+pub bindings : Vec Binding
 bindings =
-  mut out = Vec::new () : Vec<Binding>
-  out.push (reserved Action::NewTab (.to_vec ([with_ctrl "t"])) "New tab")
-  out.push (reserved Action::CloseTab (.to_vec ([with_ctrl "w"])) "Close tab (a window closes with its last tab, the browser with its last window)")
-  out.push (reserved Action::ReopenClosed (.to_vec ([with_ctrl_shift "t"])) "Reopen the last closed tab, in its old place")
-  out.push (reserved Action::NewWindow (.to_vec ([with_ctrl "n"])) "New window")
-  out.push (reserved Action::NewPrivateWindow (.to_vec ([with_ctrl_shift "n"])) "New private window (no history, cookies, downloads list or saved session)")
-  out.push (reserved Action::FocusAddress (.to_vec ([with_ctrl "l"])) "Focus the address bar")
-  out.push (reserved Action::Reload (.to_vec ([bare "F5", with_ctrl "r"])) "Reload")
-  out.push (reserved Action::Back (.to_vec ([with_alt "Left"])) "Back")
-  out.push (reserved Action::Forward (.to_vec ([with_alt "Right"])) "Forward")
-  out.push (reserved Action::Home (.to_vec ([with_alt "Home"])) "The homepage, in the selected tab")
-  out.push (bind Action::NextTab (.to_vec ([with_ctrl "Tab", with_ctrl "Page_Down"])) (Vec::new ()) Phase::Capture "Next tab, depth-first through the tree (the last wraps to the first)")
-  out.push (bind Action::PrevTab (.to_vec ([with_ctrl_shift "Tab", with_ctrl "Page_Up"])) (.to_vec ([with_ctrl_shift "ISO_Left_Tab"])) Phase::Capture "Previous tab (the first wraps to the last)")
-  for n in 1..9
-    out.push (reserved (Action::SelectTab n) (.to_vec ([with_ctrl (&n.to_string ())])) "The 1st to 8th tab in tree order")
-  out.push (reserved Action::SelectLast (.to_vec ([with_ctrl "9"])) "The last tab")
-  out.push (reserved Action::Mute (.to_vec ([with_ctrl "m"])) "Mute or unmute the selected tab (the speaker in its sidebar row does the same)")
-  out.push (reserved Action::Pin (.to_vec ([with_ctrl_shift "k"])) "Pin or unpin the selected tab (Pin tab / Unpin tab in its sidebar row's right-click menu do the same)")
-  out.push (page_first Action::History (.to_vec ([with_ctrl "h"])) "History (`vwb:history`)")
-  out.push (page_first Action::Bookmark (.to_vec ([with_ctrl "d"])) "Bookmark the page, or edit its bookmark (the star does the same)")
-  out.push (page_first Action::Bookmarks (.to_vec ([with_ctrl_shift "o"])) "Bookmarks (`vwb:bookmarks`)")
-  out.push (page_first Action::Downloads (.to_vec ([with_ctrl "j"])) "Downloads (`vwb:downloads`)")
-  out.push (reserved Action::ClearData (.to_vec ([with_ctrl_shift "Delete"])) "Clear browsing data: history, cookies and site data, cache, the downloads list or permissions, by time range (`vwb:clear`)")
-  out.push (reserved Action::Find (.to_vec ([with_ctrl "f"])) "Find in page (Enter: next, Shift+Enter: previous, Escape closes)")
-  out.push (reserved Action::FindNext (.to_vec ([bare "F3"])) "Next match (opens the find bar when it is closed)")
-  out.push (reserved Action::FindPrev (.to_vec ([with_shift "F3"])) "Previous match")
-  out.push (bind Action::ZoomIn (.to_vec ([with_ctrl "plus"])) (.to_vec ([with_ctrl_shift "plus", with_ctrl "equal", with_ctrl "KP_Add"])) Phase::Capture "Zoom in, remembered per site (Ctrl+= too)")
-  out.push (bind Action::ZoomOut (.to_vec ([with_ctrl "minus"])) (.to_vec ([with_ctrl "KP_Subtract"])) Phase::Capture "Zoom out")
-  out.push (bind Action::ZoomReset (.to_vec ([with_ctrl "0"])) (.to_vec ([with_ctrl "KP_0"])) Phase::Capture "Zoom back to 100%")
-  out.push (page_first Action::Print (.to_vec ([with_ctrl "p"])) "Print")
-  out.push (page_first Action::Source (.to_vec ([with_ctrl "u"])) "View the page's source (`vwb:source?tab=N`, a child tab)")
-  out.push (page_first Action::Reader (.to_vec ([chord true false true "r"])) "The page's article alone, in reader view (`vwb:reader?tab=N`, a child tab), when the reader button shows")
-  out.push (reserved Action::DownloadPage (.to_vec ([with_ctrl "s"])) "Save the page's address (a PDF shown in the tab, an image) to the download folder")
-  out.push (reserved Action::OpenExternally (.to_vec ([with_ctrl_shift "e"])) "Open the page's address (a PDF) in another program: saved to the download folder, then opened with the desktop's handler")
-  out.push (page_first Action::SitePanel (.to_vec ([with_ctrl "i"])) "The site panel (the button left of the address bar does the same)")
-  out.push (reserved Action::Fullscreen (.to_vec ([bare "F11"])) "Fullscreen (Escape or F11 leaves; a page's own fullscreen hides the toolbar and sidebar too)")
-  out.push (reserved Action::Inspector (.to_vec ([bare "F12"])) "Open or close the inspector (developer extras are turned on for it)")
-  out.push (reserved Action::Escape (.to_vec ([bare "Escape"])) "Leave the window's fullscreen; else, while the page loads and has the keyboard, stop it; else close the find bar or a popover")
-  out.push (reserved Action::Allow (.to_vec ([with_alt "a"])) "Permission bar: Allow")
-  out.push (reserved Action::Deny (.to_vec ([with_alt "d"])) "Permission bar: Deny")
-  out.push (reserved Action::Remember (.to_vec ([with_alt "r"])) "Permission bar: Remember for this site")
-  out.push (reserved Action::Palette (.to_vec ([with_ctrl_shift "p"])) "Command palette: every shortcut's action, the open tabs, bookmarks and history, fuzzy-filtered")
-  out.push (reserved Action::TabSearch (.to_vec ([with_ctrl_shift "a"])) "Tab search: the palette over the open tabs of every window, by title or address")
-  out.push (reserved Action::Shortcuts (.to_vec ([with_ctrl "question"])) "Shortcuts: every shortcut in effect, your remaps included (`vwb:shortcuts`; Ctrl+Shift+/ on a US keyboard)")
-  out.push (page_first Action::Hints (.to_vec ([bare "f"])) "Link hints: type a link's label to follow it (Escape cancels)")
-  out.push (page_first Action::HintsChild (.to_vec ([with_shift "f"])) "Link hints: the link opens as a background child tab")
+  mut out = Vec::new () : Vec Binding
+  out.push (reserved Action::NewTab ([with_ctrl "t"].to_vec ()) "New tab")
+  out.push (reserved Action::CloseTab ([with_ctrl "w"].to_vec ()) "Close tab (a window closes with its last tab, the browser with its last window)")
+  out.push (reserved Action::ReopenClosed ([with_ctrl_shift "t"].to_vec ()) "Reopen the last closed tab, in its old place")
+  out.push (reserved Action::NewWindow ([with_ctrl "n"].to_vec ()) "New window")
+  out.push (reserved Action::NewPrivateWindow ([with_ctrl_shift "n"].to_vec ()) "New private window (no history, cookies, downloads list or saved session)")
+  out.push (reserved Action::FocusAddress ([with_ctrl "l"].to_vec ()) "Focus the address bar")
+  out.push (reserved Action::Reload ([bare "F5", with_ctrl "r"].to_vec ()) "Reload")
+  out.push (reserved Action::Back ([with_alt "Left"].to_vec ()) "Back")
+  out.push (reserved Action::Forward ([with_alt "Right"].to_vec ()) "Forward")
+  out.push (reserved Action::Home ([with_alt "Home"].to_vec ()) "The homepage, in the selected tab")
+  out.push (bind Action::NextTab ([with_ctrl "Tab", with_ctrl "Page_Down"].to_vec ()) (Vec::new ()) Phase::Capture "Next tab, depth-first through the tree (the last wraps to the first)")
+  out.push (bind Action::PrevTab ([with_ctrl_shift "Tab", with_ctrl "Page_Up"].to_vec ()) ([with_ctrl_shift "ISO_Left_Tab"].to_vec ()) Phase::Capture "Previous tab (the first wraps to the last)")
+  mut it = (1..9).into_iter ()
+  loop
+    Some n = it.next () else break
+    out.push (reserved (Action::SelectTab n) ([with_ctrl (&n.to_string ())].to_vec ()) "The 1st to 8th tab in tree order")
+  out.push (reserved Action::SelectLast ([with_ctrl "9"].to_vec ()) "The last tab")
+  out.push (reserved Action::Mute ([with_ctrl "m"].to_vec ()) "Mute or unmute the selected tab (the speaker in its sidebar row does the same)")
+  out.push (reserved Action::Pin ([with_ctrl_shift "k"].to_vec ()) "Pin or unpin the selected tab (Pin tab / Unpin tab in its sidebar row's right-click menu do the same)")
+  out.push (page_first Action::History ([with_ctrl "h"].to_vec ()) "History (`vwb:history`)")
+  out.push (page_first Action::Bookmark ([with_ctrl "d"].to_vec ()) "Bookmark the page, or edit its bookmark (the star does the same)")
+  out.push (page_first Action::Bookmarks ([with_ctrl_shift "o"].to_vec ()) "Bookmarks (`vwb:bookmarks`)")
+  out.push (page_first Action::Downloads ([with_ctrl "j"].to_vec ()) "Downloads (`vwb:downloads`)")
+  out.push (reserved Action::ClearData ([with_ctrl_shift "Delete"].to_vec ()) "Clear browsing data: history, cookies and site data, cache, the downloads list or permissions, by time range (`vwb:clear`)")
+  out.push (reserved Action::Find ([with_ctrl "f"].to_vec ()) "Find in page (Enter: next, Shift+Enter: previous, Escape closes)")
+  out.push (reserved Action::FindNext ([bare "F3"].to_vec ()) "Next match (opens the find bar when it is closed)")
+  out.push (reserved Action::FindPrev ([with_shift "F3"].to_vec ()) "Previous match")
+  out.push (bind Action::ZoomIn ([with_ctrl "plus"].to_vec ()) ([with_ctrl_shift "plus", with_ctrl "equal", with_ctrl "KP_Add"].to_vec ()) Phase::Capture "Zoom in, remembered per site (Ctrl+= too)")
+  out.push (bind Action::ZoomOut ([with_ctrl "minus"].to_vec ()) ([with_ctrl "KP_Subtract"].to_vec ()) Phase::Capture "Zoom out")
+  out.push (bind Action::ZoomReset ([with_ctrl "0"].to_vec ()) ([with_ctrl "KP_0"].to_vec ()) Phase::Capture "Zoom back to 100%")
+  out.push (page_first Action::Print ([with_ctrl "p"].to_vec ()) "Print")
+  out.push (page_first Action::Source ([with_ctrl "u"].to_vec ()) "View the page's source (`vwb:source?tab=N`, a child tab)")
+  out.push (page_first Action::Reader ([chord true false true "r"].to_vec ()) "The page's article alone, in reader view (`vwb:reader?tab=N`, a child tab), when the reader button shows")
+  out.push (reserved Action::DownloadPage ([with_ctrl "s"].to_vec ()) "Save the page's address (a PDF shown in the tab, an image) to the download folder")
+  out.push (reserved Action::OpenExternally ([with_ctrl_shift "e"].to_vec ()) "Open the page's address (a PDF) in another program: saved to the download folder, then opened with the desktop's handler")
+  out.push (page_first Action::SitePanel ([with_ctrl "i"].to_vec ()) "The site panel (the button left of the address bar does the same)")
+  out.push (reserved Action::Fullscreen ([bare "F11"].to_vec ()) "Fullscreen (Escape or F11 leaves; a page's own fullscreen hides the toolbar and sidebar too)")
+  out.push (reserved Action::Inspector ([bare "F12"].to_vec ()) "Open or close the inspector (developer extras are turned on for it)")
+  out.push (reserved Action::Escape ([bare "Escape"].to_vec ()) "Leave the window's fullscreen; else, while the page loads and has the keyboard, stop it; else close the find bar or a popover")
+  out.push (reserved Action::Allow ([with_alt "a"].to_vec ()) "Permission bar: Allow")
+  out.push (reserved Action::Deny ([with_alt "d"].to_vec ()) "Permission bar: Deny")
+  out.push (reserved Action::Remember ([with_alt "r"].to_vec ()) "Permission bar: Remember for this site")
+  out.push (reserved Action::Palette ([with_ctrl_shift "p"].to_vec ()) "Command palette: every shortcut's action, the open tabs, bookmarks and history, fuzzy-filtered")
+  out.push (reserved Action::TabSearch ([with_ctrl_shift "a"].to_vec ()) "Tab search: the palette over the open tabs of every window, by title or address")
+  out.push (reserved Action::Shortcuts ([with_ctrl "question"].to_vec ()) "Shortcuts: every shortcut in effect, your remaps included (`vwb:shortcuts`; Ctrl+Shift+/ on a US keyboard)")
+  out.push (page_first Action::Hints ([bare "f"].to_vec ()) "Link hints: type a link's label to follow it (Escape cancels)")
+  out.push (page_first Action::HintsChild ([with_shift "f"].to_vec ()) "Link hints: the link opens as a background child tab")
   out
 
 -- How the README writes a key name: letters in capitals, PgUp / PgDn, ?.
 shown_key : &str -> String
 shown_key key =
-  if key == "question"
-    .to_string "?"
-  else if key == "Page_Up"
-    .to_string "PgUp"
-  else if key == "Page_Down"
-    .to_string "PgDn"
-  else if key.len () == 1
-    key.to_uppercase ()
-  else
-    .to_string key
+  | key == "question"  = "?".to_string ()
+  | key == "Page_Up"   = "PgUp".to_string ()
+  | key == "Page_Down" = "PgDn".to_string ()
+  | key.len () == 1    = key.to_uppercase ()
+  | _                  = key.to_string ()
 
 -- A chord as the README writes it ("Ctrl+Shift+T", "Alt+Home").
-export label : &Chord -> String
+pub label : &Chord -> String
 label c =
   mut s = String::new ()
-  if c.ctrl
-    s.push_str "Ctrl+"
-  if c.shift
-    s.push_str "Shift+"
-  if c.alt
-    s.push_str "Alt+"
+  | c.ctrl = s.push_str "Ctrl+"
+
+  | c.shift = s.push_str "Shift+"
+
+  | c.alt = s.push_str "Alt+"
   s.push_str (&shown_key (&c.key))
   s
 
 -- A chord with its key in one case (a letter matches either).
 folded : &Chord -> Chord
-folded c = Chord { ctrl = c.ctrl, shift = c.shift, alt = c.alt, key = c.key.to_lowercase () }
+folded c = Chord {
+  ctrl = c.ctrl,
+  shift = c.shift,
+  alt = c.alt,
+  key = c.key.to_lowercase (),
+}
 
 -- Every chord that more than one binding (or one binding twice) takes,
 -- each once. Empty for a sound keymap.
-export duplicates : &[Binding] -> Vec<Chord>
+pub duplicates : &[Binding] -> Vec Chord
 duplicates table =
-  mut seen = Vec::new () : Vec<Chord>
-  mut twice = Vec::new () : Vec<Chord>
-  for b in table.iter ()
-    for c in b.keys.iter ().chain (b.aliases.iter ())
+  mut seen  = Vec::new () : Vec Chord
+  mut twice = Vec::new () : Vec Chord
+  mut it = table.iter ().into_iter ()
+  loop
+    Some b = it.next () else break
+    mut it1 = (b.keys.iter ().chain (b.aliases.iter ())).into_iter ()
+    loop
+      Some c = it1.next () else break
       k = folded c
-      if seen.contains (&k)
-        if !twice.contains (&k)
-          twice.push k
-      else
-        seen.push k
+      | seen.contains (&k) =
+        | !twice.contains (&k) = twice.push k
+      | _                  = seen.push k
   twice
 
 -- The README's shortcut table (header included, one line per row, each
 -- ending in a newline): bindings next to each other with the same words
 -- share a row, their keys joined with ", ".
-export table : &[Binding] -> String
+pub table : &[Binding] -> String
 table bs =
-  mut rows = Vec::new () : Vec<(Vec<String>, String)>
-  for i in 0..bs.len ()
-    b = &bs[i]
-    labels = b.keys |> .iter |> .map (\c -> label c) |> .collect : Vec<String>
-    if i > 0 && bs[i - 1].doc == b.doc
-      if rows.last_mut () is Some r
-        r.0.extend labels
-    else
-      rows.push ((labels, b.doc.clone ()))
-  mut out = .to_string "| Keys | Action |\n|---|---|\n"
-  for r in rows.iter ()
+  mut rows = Vec::new () : Vec (Vec String, String)
+  mut it = (0..bs.len ()).into_iter ()
+  loop
+    Some i = it.next () else break
+    b      = &bs[i]
+    labels = (b.keys.iter ().map (\c -> label c)).collect () : Vec String
+    | i > 0 && bs[i - 1].doc == b.doc =
+      | rows.last_mut () is Some r = r.0.extend labels
+    | _                               = rows.push (labels, b.doc.clone ())
+  mut out = "| Keys | Action |\n|---|---|\n".to_string ()
+  mut it = rows.iter ().into_iter ()
+  loop
+    Some r = it.next () else break
     keys = r.0.join ", "
-    doc = &r.1
-    out.push_str (&"| #{keys} | #{doc} |\n")
+    doc  = &r.1
+    out.push_str (&"| {keys} | {doc} |\n")
   out
 
 -- Remapping (#498): the settings' `[keys]` table, action name -> the
@@ -273,322 +298,332 @@ rust """
 
   /// Why a `[keys]` table was not applied.
   #[derive(Debug, Clone, PartialEq, Eq)]
-  pub enum KeymapError {
+  pub enum KeymapError {{
       /// No action has this name.
       UnknownAction(String),
       /// An accelerator for `action` is not one.
-      BadAccelerator { action: String, accel: String, detail: String },
+      BadAccelerator {{ action: String, accel: String, detail: String }},
       /// One chord, several actions.
-      Conflict { accel: String, actions: Vec<String> },
-  }
+      Conflict {{ accel: String, actions: Vec<String> }},
+  }}
 
-  impl std::fmt::Display for KeymapError {
-      fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-          match self {
-              KeymapError::UnknownAction(name) => write!(f, "keys: there is no action {name:?} (the README lists them)"),
-              KeymapError::BadAccelerator { action, accel, detail } => write!(f, "keys: {accel:?} for {action}: {detail}"),
-              KeymapError::Conflict { accel, actions } => write!(f, "keys: {accel} is bound to {}", actions.join(" and ")),
-          }
-      }
-  }
+  impl std::fmt::Display for KeymapError {{
+      fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{
+          match self {{
+              KeymapError::UnknownAction(name) => write!(f, "keys: there is no action {{name:?}} (the README lists them)"),
+              KeymapError::BadAccelerator {{ action, accel, detail }} => write!(f, "keys: {{accel:?}} for {{action}}: {{detail}}"),
+              KeymapError::Conflict {{ accel, actions }} => write!(f, "keys: {{accel}} is bound to {{}}", actions.join(" and ")),
+          }}
+      }}
+  }}
 
   /// An action's name in `[keys]`: its constructor in snake_case, a
   /// number appended (SelectTab 1: select_tab_1).
-  pub fn name_of(action: Action) -> String {
+  pub fn name_of(action: Action) -> String {{
       let mut out = String::new();
       let mut digit = false;
-      for c in format!("{action:?}").chars() {
-          if c.is_ascii_uppercase() {
-              if !out.is_empty() {
+      for c in format!("{{action:?}}").chars() {{
+          if c.is_ascii_uppercase() {{
+              if !out.is_empty() {{
                   out.push('_');
-              }
+              }}
               out.push(c.to_ascii_lowercase());
-          } else if c.is_ascii_digit() && !digit {
+          }} else if c.is_ascii_digit() && !digit {{
               out.push('_');
               out.push(c);
-          } else if c.is_ascii_alphanumeric() {
+          }} else if c.is_ascii_alphanumeric() {{
               out.push(c);
-          }
+          }}
           digit = c.is_ascii_digit();
-      }
+      }}
       out
-  }
+  }}
 
   /// A key as the keymap spells it, or None.
-  fn key_of(k: &str) -> Option<String> {
+  fn key_of(k: &str) -> Option<String> {{
       let mut chars = k.chars();
-      if let (Some(c), None) = (chars.next(), chars.next()) {
-          return match c {
+      if let (Some(c), None) = (chars.next(), chars.next()) {{
+          return match c {{
               '?' => Some("question".to_string()),
               _ => c.is_ascii_alphanumeric().then(|| c.to_ascii_lowercase().to_string()),
-          };
-      }
-      match k.to_ascii_lowercase().as_str() {
+          }};
+      }}
+      match k.to_ascii_lowercase().as_str() {{
           "pgup" => return Some("Page_Up".to_string()),
           "pgdn" => return Some("Page_Down".to_string()),
-          _ => {}
-      }
-      if let Some(n) = k.strip_prefix(['F', 'f']).filter(|n| !n.starts_with('0')).and_then(|n| n.parse::<u8>().ok()) {
-          return (1..=24).contains(&n).then(|| format!("F{n}"));
-      }
+          _ => {{}}
+      }}
+      if let Some(n) = k.strip_prefix(['F', 'f']).filter(|n| !n.starts_with('0')).and_then(|n| n.parse::<u8>().ok()) {{
+          return (1..=24).contains(&n).then(|| format!("F{{n}}"));
+      }}
       KEY_NAMES.iter().find(|n| n.eq_ignore_ascii_case(k)).map(|n| n.to_string())
-  }
+  }}
 
   /// "Ctrl+Shift+T" as a chord, or what is wrong with it.
-  pub fn chord_of(text: &str) -> Result<Chord, String> {
+  pub fn chord_of(text: &str) -> Result<Chord, String> {{
       let t = text.trim();
-      if t.is_empty() {
+      if t.is_empty() {{
           return Err("no key given".to_string());
-      }
+      }}
       let parts: Vec<&str> = t.split('+').map(str::trim).collect();
       let (key, mods) = parts.split_last().unwrap_or((&"", &[]));
       let (mut ctrl, mut shift, mut alt) = (false, false, false);
-      for m in mods {
-          let flag = match m.to_ascii_lowercase().as_str() {
+      for m in mods {{
+          let flag = match m.to_ascii_lowercase().as_str() {{
               "ctrl" | "control" => &mut ctrl,
               "shift" => &mut shift,
               "alt" => &mut alt,
               "" => return Err("an empty part (the + key is written plus)".to_string()),
-              _ => return Err(format!("{m:?} is not a modifier (use Ctrl, Shift or Alt)")),
-          };
-          if *flag {
-              return Err(format!("{m} is given twice"));
-          }
+              _ => return Err(format!("{{m:?}} is not a modifier (use Ctrl, Shift or Alt)")),
+          }};
+          if *flag {{
+              return Err(format!("{{m}} is given twice"));
+          }}
           *flag = true;
-      }
-      if key.is_empty() {
+      }}
+      if key.is_empty() {{
           return Err("no key after the modifiers (the + key is written plus)".to_string());
-      }
-      let key = key_of(key).ok_or_else(|| format!("{key:?} is not a key (a letter, a digit, F1 to F24, PgUp, PgDn, or a name such as Left, Home, plus, Escape)"))?;
-      Ok(Chord { ctrl, shift, alt, key })
-  }
+      }}
+      let key = key_of(key).ok_or_else(|| format!("{{key:?}} is not a key (a letter, a digit, F1 to F24, PgUp, PgDn, or a name such as Left, Home, plus, Escape)"))?;
+      Ok(Chord {{ ctrl, shift, alt, key }})
+  }}
 
   /// Whether `c` may run in `phase`: a capture-phase key must not be one
   /// that types a character, or no text field would get it.
-  pub fn fits(c: &Chord, phase: Phase) -> Result<(), String> {
+  pub fn fits(c: &Chord, phase: Phase) -> Result<(), String> {{
       let typed = c.key.chars().count() == 1 || TYPED.contains(&c.key.as_str());
-      if phase == Phase::Capture && typed && !c.ctrl && !c.alt {
-          Err(format!("{} types a character, so it needs Ctrl or Alt for this action", label(c)))
-      } else {
+      if phase == Phase::Capture && typed && !c.ctrl && !c.alt {{
+          Err(format!("{{}} types a character, so it needs Ctrl or Alt for this action", label(c)))
+      }} else {{
           Ok(())
-      }
-  }
+      }}
+  }}
 
   /// Every chord that two or more actions take, as a Conflict naming them.
-  pub fn conflicts(bs: &[Binding]) -> Vec<KeymapError> {
+  pub fn conflicts(bs: &[Binding]) -> Vec<KeymapError> {{
       let mut by: Vec<(Chord, Vec<String>)> = Vec::new();
-      for b in bs {
+      for b in bs {{
           let name = name_of(b.action);
-          for c in b.keys.iter().chain(&b.aliases) {
+          for c in b.keys.iter().chain(&b.aliases) {{
               let k = folded(c);
-              match by.iter_mut().find(|e| e.0 == k) {
-                  Some(e) => {
-                      if !e.1.contains(&name) {
+              match by.iter_mut().find(|e| e.0 == k) {{
+                  Some(e) => {{
+                      if !e.1.contains(&name) {{
                           e.1.push(name.clone());
-                      }
-                  }
+                      }}
+                  }}
                   None => by.push((k, vec![name.clone()])),
-              }
-          }
-      }
-      by.into_iter().filter(|e| e.1.len() > 1).map(|(c, actions)| KeymapError::Conflict { accel: label(&c), actions }).collect()
-  }
+              }}
+          }}
+      }}
+      by.into_iter().filter(|e| e.1.len() > 1).map(|(c, actions)| KeymapError::Conflict {{ accel: label(&c), actions }}).collect()
+  }}
 
   /// One action's accelerators as chords (each once), or an error per one
   /// that is not accepted.
-  pub fn chords_for(name: &str, phase: Phase, accels: &[String]) -> Result<Vec<Chord>, Vec<KeymapError>> {
+  pub fn chords_for(name: &str, phase: Phase, accels: &[String]) -> Result<Vec<Chord>, Vec<KeymapError>> {{
       let mut chords: Vec<Chord> = Vec::new();
       let mut errors = Vec::new();
-      for a in accels {
-          match chord_of(a).and_then(|c| fits(&c, phase).map(|()| c)) {
-              Ok(c) => {
-                  if !chords.iter().any(|d| folded(d) == folded(&c)) {
+      for a in accels {{
+          match chord_of(a).and_then(|c| fits(&c, phase).map(|()| c)) {{
+              Ok(c) => {{
+                  if !chords.iter().any(|d| folded(d) == folded(&c)) {{
                       chords.push(c);
-                  }
-              }
-              Err(detail) => errors.push(KeymapError::BadAccelerator { action: name.to_string(), accel: a.clone(), detail }),
-          }
-      }
-      if errors.is_empty() { Ok(chords) } else { Err(errors) }
-  }
+                  }}
+              }}
+              Err(detail) => errors.push(KeymapError::BadAccelerator {{ action: name.to_string(), accel: a.clone(), detail }}),
+          }}
+      }}
+      if errors.is_empty() {{ Ok(chords) }} else {{ Err(errors) }}
+  }}
 
   /// `keys` over `defaults`: the whole new keymap, or every error (and
   /// nothing applied).
-  pub fn remap(defaults: &[Binding], keys: &std::collections::BTreeMap<String, Vec<String>>) -> Result<Vec<Binding>, Vec<KeymapError>> {
+  pub fn remap(defaults: &[Binding], keys: &std::collections::BTreeMap<String, Vec<String>>) -> Result<Vec<Binding>, Vec<KeymapError>> {{
       let mut out = defaults.to_vec();
       let mut errors = Vec::new();
-      for (name, accels) in keys {
-          let Some(b) = out.iter_mut().find(|b| name_of(b.action) == *name) else {
+      for (name, accels) in keys {{
+          let Some(b) = out.iter_mut().find(|b| name_of(b.action) == *name) else {{
               errors.push(KeymapError::UnknownAction(name.clone()));
               continue;
-          };
-          match chords_for(name, b.phase, accels) {
-              Ok(chords) => {
+          }};
+          match chords_for(name, b.phase, accels) {{
+              Ok(chords) => {{
                   b.keys = chords;
                   b.aliases = Vec::new();
-              }
+              }}
               Err(es) => errors.extend(es),
-          }
-      }
+          }}
+      }}
       errors.extend(conflicts(&out));
-      if errors.is_empty() { Ok(out) } else { Err(errors) }
-  }
+      if errors.is_empty() {{ Ok(out) }} else {{ Err(errors) }}
+  }}
 
   /// The keymap in effect for a `[keys]` table: remapped, or the defaults
   /// and why the table was not applied.
-  pub fn effective(keys: &std::collections::BTreeMap<String, Vec<String>>) -> (Vec<Binding>, Vec<KeymapError>) {
-      match remap(&bindings(), keys) {
+  pub fn effective(keys: &std::collections::BTreeMap<String, Vec<String>>) -> (Vec<Binding>, Vec<KeymapError>) {{
+      match remap(&bindings(), keys) {{
           Ok(bs) => (bs, Vec::new()),
           Err(es) => (bindings(), es),
-      }
-  }
+      }}
+  }}
 
   /// A binding's keys as the settings page writes them ("F5, Ctrl+R").
-  pub fn keys_text(b: &Binding) -> String {
+  pub fn keys_text(b: &Binding) -> String {{
       b.keys.iter().map(label).collect::<Vec<_>>().join(", ")
-  }
+  }}
 
   /// A comma-separated list of accelerators, each trimmed, empty ones
   /// dropped.
-  pub fn accels_of(text: &str) -> Vec<String> {
+  pub fn accels_of(text: &str) -> Vec<String> {{
       text.split(',').map(str::trim).filter(|a| !a.is_empty()).map(str::to_string).collect()
-  }
+  }}
 """
 
 -- Tests
 
 test "the keymap binds no chord twice"
-  assert_eq! \-> duplicates (&bindings ()) \-> Vec::new ()
+  assert_eq! \-> duplicates $ &bindings () \-> Vec::new ()
 
 test "a chord taken twice is found, whatever the letter's case"
   mut bs = bindings ()
-  bs.push (reserved Action::Print (.to_vec ([with_ctrl "T"])) "again")
-  assert_eq! \-> duplicates (&bs) \-> .to_vec ([with_ctrl "t"])
+  bs.push (reserved Action::Print ([with_ctrl "T"].to_vec ()) "again")
+  assert_eq! \-> duplicates $ &bs \-> [with_ctrl "t"].to_vec ()
 
 test "every action of #475's list has a key"
-  bs = bindings ()
-  has = \a -> bs |> .iter |> .any (\b -> b.action == a)
-  for a in .to_vec ([Action::ReopenClosed, Action::SelectLast, Action::NextTab, Action::PrevTab, Action::Find, Action::FindNext, Action::FindPrev, Action::ZoomIn, Action::ZoomOut, Action::ZoomReset, Action::Print, Action::Source, Action::Fullscreen, Action::Inspector, Action::Bookmark, Action::Bookmarks, Action::Downloads, Action::History, Action::Home, Action::Escape])
-    assert! \-> has a \-> "#{a:?} has no key"
-  for n in 1..9
-    assert! \-> has (Action::SelectTab n)
+  bs  = bindings ()
+  has = \a -> bs.iter ().any (\b -> b.action == a)
+  mut it = [Action::ReopenClosed, Action::SelectLast, Action::NextTab, Action::PrevTab, Action::Find, Action::FindNext, Action::FindPrev, Action::ZoomIn, Action::ZoomOut, Action::ZoomReset, Action::Print, Action::Source, Action::Fullscreen, Action::Inspector, Action::Bookmark, Action::Bookmarks, Action::Downloads, Action::History, Action::Home, Action::Escape].to_vec ().into_iter ()
+  loop
+    Some a = it.next () else break
+    assert! \-> has a \-> "{a | ?} has no key"
+  mut it = (1..9).into_iter ()
+  loop
+    Some n = it.next () else break
+    assert! \-> has $ Action::SelectTab n
 
 test "Ctrl+PgDn / Ctrl+PgUp step the tabs as Ctrl+Tab / Ctrl+Shift+Tab do"
-  bs = bindings ()
-  keys_of = \a -> bs |> .iter |> .find (\b -> b.action == a) |> .map (\b -> b.keys |> .iter |> .map (\c -> label c) |> .collect : Vec<String>)
-  assert_eq! \-> keys_of Action::NextTab \-> Some (.to_vec ([.to_string "Ctrl+Tab", .to_string "Ctrl+PgDn"]))
-  assert_eq! \-> keys_of Action::PrevTab \-> Some (.to_vec ([.to_string "Ctrl+Shift+Tab", .to_string "Ctrl+PgUp"]))
+  bs      = bindings ()
+  keys_of = \a -> (bs.iter ().find (\b -> b.action == a)).map (\b -> (b.keys.iter ().map (\c -> label c)).collect () : Vec String)
+  assert_eq! \-> keys_of Action::NextTab \-> Some $ ["Ctrl+Tab".to_string (), "Ctrl+PgDn".to_string ()].to_vec ()
+  assert_eq! \-> keys_of Action::PrevTab \-> Some $ ["Ctrl+Shift+Tab".to_string (), "Ctrl+PgUp".to_string ()].to_vec ()
 
 test "Ctrl+F is ours before the page's; Ctrl+U goes to the page first"
-  bs = bindings ()
-  phase = \a -> bs |> .iter |> .find (\b -> b.action == a) |> .map (\b -> b.phase)
+  bs    = bindings ()
+  phase = \a -> (bs.iter ().find (\b -> b.action == a)).map (\b -> b.phase)
   assert_eq! \-> phase Action::Find \-> Some Phase::Capture
   assert_eq! \-> phase Action::Allow \-> Some Phase::Capture
   assert_eq! \-> phase Action::Source \-> Some Phase::Bubble
 
 test "the palette is ours before the page's; f / Shift+F go to the page first, so a text field keeps its letters"
-  bs = bindings ()
-  keys_of = \a -> bs |> .iter |> .find (\b -> b.action == a) |> .map (\b -> (b.keys |> .iter |> .map (\c -> label c) |> .collect : Vec<String>, b.phase))
-  assert_eq! \-> keys_of Action::Palette \-> Some ((.to_vec ([.to_string "Ctrl+Shift+P"]), Phase::Capture))
-  assert_eq! \-> keys_of Action::TabSearch \-> Some ((.to_vec ([.to_string "Ctrl+Shift+A"]), Phase::Capture))
-  assert_eq! \-> keys_of Action::Shortcuts \-> Some ((.to_vec ([.to_string "Ctrl+?"]), Phase::Capture))
-  assert_eq! \-> keys_of Action::Mute \-> Some ((.to_vec ([.to_string "Ctrl+M"]), Phase::Capture))
-  assert_eq! \-> keys_of Action::Pin \-> Some ((.to_vec ([.to_string "Ctrl+Shift+K"]), Phase::Capture))
-  assert_eq! \-> keys_of Action::ClearData \-> Some ((.to_vec ([.to_string "Ctrl+Shift+Delete"]), Phase::Capture))
-  assert_eq! \-> keys_of Action::Hints \-> Some ((.to_vec ([.to_string "F"]), Phase::Bubble))
-  assert_eq! \-> keys_of Action::HintsChild \-> Some ((.to_vec ([.to_string "Shift+F"]), Phase::Bubble))
+  bs      = bindings ()
+  keys_of = \a -> (bs.iter ().find (\b -> b.action == a)).map (\b -> ((b.keys.iter ().map (\c -> label c)).collect () : Vec String, b.phase))
+  assert_eq! \-> keys_of Action::Palette \-> Some (["Ctrl+Shift+P".to_string ()].to_vec (), Phase::Capture)
+  assert_eq! \-> keys_of Action::TabSearch \-> Some (["Ctrl+Shift+A".to_string ()].to_vec (), Phase::Capture)
+  assert_eq! \-> keys_of Action::Shortcuts \-> Some (["Ctrl+?".to_string ()].to_vec (), Phase::Capture)
+  assert_eq! \-> keys_of Action::Mute \-> Some (["Ctrl+M".to_string ()].to_vec (), Phase::Capture)
+  assert_eq! \-> keys_of Action::Pin \-> Some (["Ctrl+Shift+K".to_string ()].to_vec (), Phase::Capture)
+  assert_eq! \-> keys_of Action::ClearData \-> Some (["Ctrl+Shift+Delete".to_string ()].to_vec (), Phase::Capture)
+  assert_eq! \-> keys_of Action::Hints \-> Some (["F".to_string ()].to_vec (), Phase::Bubble)
+  assert_eq! \-> keys_of Action::HintsChild \-> Some (["Shift+F".to_string ()].to_vec (), Phase::Bubble)
 
 test "labels: modifiers in order, letters in capitals, PgUp / PgDn"
-  assert_eq! \-> label (&with_ctrl_shift "t") \-> "Ctrl+Shift+T"
-  assert_eq! \-> label (&with_ctrl "Page_Up") \-> "Ctrl+PgUp"
-  assert_eq! \-> label (&with_alt "Home") \-> "Alt+Home"
-  assert_eq! \-> label (&bare "F5") \-> "F5"
-  assert_eq! \-> label (&with_ctrl "plus") \-> "Ctrl+plus"
+  assert_eq! \-> label $ &with_ctrl_shift "t" \-> "Ctrl+Shift+T"
+  assert_eq! \-> label $ &with_ctrl "Page_Up" \-> "Ctrl+PgUp"
+  assert_eq! \-> label $ &with_alt "Home" \-> "Alt+Home"
+  assert_eq! \-> label $ &bare "F5" \-> "F5"
+  assert_eq! \-> label $ &with_ctrl "plus" \-> "Ctrl+plus"
 
 test "the table: one row per run of equal words, keys joined"
-  bs = .to_vec ([reserved Action::Reload (.to_vec ([bare "F5", with_ctrl "r"])) "Reload", reserved (Action::SelectTab 1) (.to_vec ([with_ctrl "1"])) "Nth", reserved (Action::SelectTab 2) (.to_vec ([with_ctrl "2"])) "Nth"])
-  assert_eq! \-> table (&bs) \-> "| Keys | Action |\n|---|---|\n| F5, Ctrl+R | Reload |\n| Ctrl+1, Ctrl+2 | Nth |\n"
+  bs = [reserved Action::Reload ([bare "F5", with_ctrl "r"].to_vec ()) "Reload", reserved (Action::SelectTab 1) ([with_ctrl "1"].to_vec ()) "Nth", reserved (Action::SelectTab 2) ([with_ctrl "2"].to_vec ()) "Nth"].to_vec ()
+  assert_eq! \-> table $ &bs \-> "| Keys | Action |\n|---|---|\n| F5, Ctrl+R | Reload |\n| Ctrl+1, Ctrl+2 | Nth |\n"
 
-#[cfg(test)]
+@cfg test
 import std::collections::BTreeMap
 
-#[cfg(test)]
-keys_of : Vec<(&str, Vec<&str>)> -> BTreeMap<String, Vec<String>>
-keys_of pairs = pairs |> .into_iter |> .map (\kv -> (kv.0.to_string (), kv.1 |> .into_iter |> .map (\a -> a.to_string ()) |> .collect : Vec<String>)) |> .collect
+@cfg test
+keys_of : Vec (&str, Vec (&str)) -> BTreeMap String (Vec String)
+keys_of pairs = (pairs.into_iter ().map (\kv -> (kv.0.to_string (), (kv.1.into_iter ().map (\a -> a.to_string ())).collect () : Vec String))).collect ()
 
 test "action names: snake_case constructors, numbers appended, each once"
   assert_eq! \-> name_of Action::NewTab \-> "new_tab"
-  assert_eq! \-> name_of (Action::SelectTab 3) \-> "select_tab_3"
+  assert_eq! \-> name_of $ Action::SelectTab 3 \-> "select_tab_3"
   assert_eq! \-> name_of Action::ZoomReset \-> "zoom_reset"
-  names = bindings () |> .iter |> .map (\b -> name_of b.action) |> .collect : Vec<String>
+  names      = ((bindings ()).iter ().map (\b -> name_of b.action)).collect () : Vec String
   mut unique = names.clone ()
   unique.sort ()
   unique.dedup ()
   assert_eq! \-> unique.len () \-> names.len ()
 
 test "accelerators parse in the README's spelling, any case, and every default label reads back"
-  assert_eq! \-> chord_of "Ctrl+Shift+T" \-> Ok (with_ctrl_shift "t")
-  assert_eq! \-> chord_of " control + pgdn " \-> Ok (with_ctrl "Page_Down")
-  assert_eq! \-> chord_of "alt+left" \-> Ok (with_alt "Left")
-  assert_eq! \-> chord_of "f12" \-> Ok (bare "F12")
-  assert_eq! \-> chord_of "Ctrl+?" \-> Ok (with_ctrl "question")
-  assert_eq! \-> chord_of "ctrl+Question" \-> Ok (with_ctrl "question")
-  for b in bindings ().iter ()
-    for c in b.keys.iter ()
-      assert_eq! \-> chord_of (&label c) \-> Ok (c.clone ())
+  assert_eq! \-> chord_of "Ctrl+Shift+T" \-> Ok $ with_ctrl_shift "t"
+  assert_eq! \-> chord_of " control + pgdn " \-> Ok $ with_ctrl "Page_Down"
+  assert_eq! \-> chord_of "alt+left" \-> Ok $ with_alt "Left"
+  assert_eq! \-> chord_of "f12" \-> Ok $ bare "F12"
+  assert_eq! \-> chord_of "Ctrl+?" \-> Ok $ with_ctrl "question"
+  assert_eq! \-> chord_of "ctrl+Question" \-> Ok $ with_ctrl "question"
+  mut it = (bindings ()).iter ().into_iter ()
+  loop
+    Some b = it.next () else break
+    mut it1 = b.keys.iter ().into_iter ()
+    loop
+      Some c = it1.next () else break
+      assert_eq! \-> chord_of $ &label c \-> Ok $ c.clone ()
 
 test "a bad accelerator says what is wrong"
-  assert! \-> chord_of "" |> .is_err
-  assert! \-> chord_of "Ctrl+" |> .unwrap_err |> .contains "no key"
-  assert! \-> chord_of "Hyper+T" |> .unwrap_err |> .contains "not a modifier"
-  assert! \-> chord_of "Ctrl+Ctrl+T" |> .unwrap_err |> .contains "twice"
-  assert! \-> chord_of "Ctrl+Banana" |> .unwrap_err |> .contains "not a key"
-  assert! \-> chord_of "F25" |> .is_err
+  assert! \-> (chord_of "").is_err ()
+  assert! \-> (chord_of "Ctrl+").unwrap_err ().contains "no key"
+  assert! \-> (chord_of "Hyper+T").unwrap_err ().contains "not a modifier"
+  assert! \-> (chord_of "Ctrl+Ctrl+T").unwrap_err ().contains "twice"
+  assert! \-> (chord_of "Ctrl+Banana").unwrap_err ().contains "not a key"
+  assert! \-> (chord_of "F25").is_err ()
 
 test "a remap replaces the action's keys and aliases; the rest stay"
-  bs = remap (&bindings ()) (&(keys_of (.to_vec ([("new_tab", .to_vec (["Ctrl+Y"])), ("zoom_in", .to_vec (["Alt+Up", "alt+UP"]))])))) |> .unwrap ()
-  find = \a -> bs |> .iter |> .find (\b -> b.action == a) |> .cloned |> .unwrap ()
-  assert_eq! \-> (find Action::NewTab).keys \-> .to_vec ([with_ctrl "y"])
+  bs   = (remap (&bindings ()) (&(keys_of $ [("new_tab", ["Ctrl+Y"].to_vec ()), ("zoom_in", ["Alt+Up", "alt+UP"].to_vec ())].to_vec ()))).unwrap ()
+  find = \a -> (bs.iter ().find (\b -> b.action == a)).cloned ().unwrap ()
+  assert_eq! \-> (find Action::NewTab).keys \-> [with_ctrl "y"].to_vec ()
   zoom = find Action::ZoomIn
-  assert_eq! \-> zoom.keys \-> .to_vec ([with_alt "Up"])
+  assert_eq! \-> zoom.keys \-> [with_alt "Up"].to_vec ()
   assert! \-> zoom.aliases.is_empty ()
-  assert_eq! \-> find Action::CloseTab \-> (bindings () |> .into_iter |> .find (\b -> b.action == Action::CloseTab) |> .unwrap ())
-  assert_eq! \-> bs.len () \-> bindings ().len ()
+  assert_eq! \-> find Action::CloseTab \-> ((bindings ()).into_iter ().find (\b -> b.action == Action::CloseTab)).unwrap ()
+  assert_eq! \-> bs.len () \-> (bindings ()).len ()
 
 test "an empty list unbinds the action"
-  bs = remap (&bindings ()) (&(keys_of (.to_vec ([("print", Vec::new ())])))) |> .unwrap ()
-  assert! \-> bs |> .iter |> .any (\b -> b.action == Action::Print && b.keys.is_empty ())
+  bs = (remap (&bindings ()) (&(keys_of $ [("print", Vec::new ())].to_vec ()))).unwrap ()
+  assert! \-> bs.iter ().any (\b -> b.action == Action::Print && b.keys.is_empty ())
 
 test "an unknown action is an error, and nothing is applied"
-  errs = remap (&bindings ()) (&(keys_of (.to_vec ([("new_tab", .to_vec (["Ctrl+Y"])), ("launch_rockets", .to_vec (["Ctrl+K"]))])))) |> .unwrap_err
-  assert_eq! \-> errs \-> .to_vec ([KeymapError::UnknownAction (.to_string "launch_rockets")])
-  (keymap, why) = effective (&(keys_of (.to_vec ([("launch_rockets", .to_vec (["Ctrl+K"]))]))))
+  errs = (remap (&bindings ()) (&(keys_of $ [("new_tab", ["Ctrl+Y"].to_vec ()), ("launch_rockets", ["Ctrl+K"].to_vec ())].to_vec ()))).unwrap_err ()
+  assert_eq! \-> errs \-> [KeymapError::UnknownAction ("launch_rockets".to_string ())].to_vec ()
+  (keymap, why) = effective $ &(keys_of $ [("launch_rockets", ["Ctrl+K"].to_vec ())].to_vec ())
   assert_eq! \-> keymap \-> bindings ()
   assert_eq! \-> why.len () \-> 1
 
 test "a bad accelerator is an error naming the action"
-  errs = remap (&bindings ()) (&(keys_of (.to_vec ([("reload", .to_vec (["F5", "Ctrl+Banana"]))])))) |> .unwrap_err
-  case &errs[0] of
-    KeymapError::BadAccelerator { action, accel, detail } ->
-      assert_eq! \-> action \-> "reload"
-      assert_eq! \-> accel \-> "Ctrl+Banana"
-      assert! \-> detail.contains "not a key"
-    other -> panic! \-> "#{other:?}"
+  errs = (remap (&bindings ()) (&(keys_of $ [("reload", ["F5", "Ctrl+Banana"].to_vec ())].to_vec ()))).unwrap_err ()
+  | &errs[0] is KeymapError::BadAccelerator { action, accel, detail } =
+    assert_eq! \-> action \-> "reload"
+    assert_eq! \-> accel \-> "Ctrl+Banana"
+    assert! \-> detail.contains "not a key"
+  | &errs[0] is other                                                 = panic! \-> "{other | ?}"
   assert_eq! \-> errs.len () \-> 1
 
 test "a capture-phase key that types a letter needs Ctrl or Alt; a page-first one may be bare"
-  errs = remap (&bindings ()) (&(keys_of (.to_vec ([("new_tab", .to_vec (["t"])), ("find", .to_vec (["Shift+slash"]))])))) |> .unwrap_err
+  errs = (remap (&bindings ()) (&(keys_of $ [("new_tab", ["t"].to_vec ()), ("find", ["Shift+slash"].to_vec ())].to_vec ()))).unwrap_err ()
   assert_eq! \-> errs.len () \-> 2
-  assert! \-> errs[0].to_string () |> .contains "types a character"
-  assert! \-> remap (&bindings ()) (&(keys_of (.to_vec ([("new_tab", .to_vec (["F2"])), ("source", .to_vec (["u"]))])))) |> .is_ok
+  assert! \-> errs[0].to_string ().contains "types a character"
+  assert! \-> (remap (&bindings ()) (&(keys_of $ [("new_tab", ["F2"].to_vec ()), ("source", ["u"].to_vec ())].to_vec ()))).is_ok ()
 
 test "a chord on two actions is a conflict naming both, whatever the case; a swap is fine"
-  errs = remap (&bindings ()) (&(keys_of (.to_vec ([("new_tab", .to_vec (["Ctrl+W"]))])))) |> .unwrap_err
-  assert_eq! \-> errs \-> .to_vec ([KeymapError::Conflict { accel = .to_string "Ctrl+W", actions = .to_vec ([.to_string "new_tab", .to_string "close_tab"]) }])
+  errs = (remap (&bindings ()) (&(keys_of $ [("new_tab", ["Ctrl+W"].to_vec ())].to_vec ()))).unwrap_err ()
+  assert_eq! \-> errs \-> [KeymapError::Conflict {
+    accel = "Ctrl+W".to_string (),
+    actions = ["new_tab".to_string (), "close_tab".to_string ()].to_vec (),
+  }].to_vec ()
   assert_eq! \-> errs[0].to_string () \-> "keys: Ctrl+W is bound to new_tab and close_tab"
-  assert! \-> remap (&bindings ()) (&(keys_of (.to_vec ([("new_tab", .to_vec (["Ctrl+W"])), ("close_tab", .to_vec (["Ctrl+T"]))])))) |> .is_ok
+  assert! \-> (remap (&bindings ()) (&(keys_of $ [("new_tab", ["Ctrl+W"].to_vec ()), ("close_tab", ["Ctrl+T"].to_vec ())].to_vec ()))).is_ok ()
 
 test "the settings page's text: keys joined, a list split"
-  b = bindings () |> .into_iter |> .find (\b -> b.action == Action::Reload) |> .unwrap ()
-  assert_eq! \-> keys_text (&b) \-> "F5, Ctrl+R"
-  assert_eq! \-> accels_of " F5 ,, Ctrl+R ," \-> .to_vec ([.to_string "F5", .to_string "Ctrl+R"])
+  b = ((bindings ()).into_iter ().find (\b -> b.action == Action::Reload)).unwrap ()
+  assert_eq! \-> keys_text $ &b \-> "F5, Ctrl+R"
+  assert_eq! \-> accels_of " F5 ,, Ctrl+R ," \-> ["F5".to_string (), "Ctrl+R".to_string ()].to_vec ()
