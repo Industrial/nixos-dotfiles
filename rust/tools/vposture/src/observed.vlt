@@ -23,304 +23,314 @@
 import std::fs
 import std::path::Path
 import std::process::{Command, Stdio}
+
 import serde_json::Value
+
 import crate::check::{Check, fewer, flag, info, unknown}
 import crate::declared::PQ_KEX
 import crate::exposure::{Socket, distinct, sockets_of, users_of}
 
 -- The EFI global variable GUID.
-export const EFI_GLOBAL : &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
+pub const EFI_GLOBAL : &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
 
-export data Paths { export root String, export ssh_audit Option<String>, export ssh_port u16, export cve_summary Option<String>, export curl Option<String>, export audit_summary Option<String> }
-  deriving (Debug, Clone)
+@derive Debug Clone
+pub data Paths
+  pub root          String
+  pub ssh_audit     (Option String)
+  pub ssh_port      u16
+  pub cve_summary   (Option String)
+  pub curl          (Option String)
+  pub audit_summary (Option String)
 
-export data Readings
-  { export sockets Result<Vec<Socket>, String>
-  , export secure_boot Result<(bool, bool), String>
-  , export tpm Result<Option<i64>, String>
-  , export cmdline Result<String, String>
-  , export ssh_audit Result<Value, String>
-  , export cve Result<Option<Value>, String>
-  , export audit Result<Option<Value>, String>
-  }
-  deriving (Debug, Clone)
+@derive Debug Clone
+pub data Readings
+  pub sockets     (Result (Vec Socket) String)
+  pub secure_boot (Result (bool, bool) String)
+  pub tpm         (Result (Option i64) String)
+  pub cmdline     (Result String String)
+  pub ssh_audit   (Result Value String)
+  pub cve         (Result (Option Value) String)
+  pub audit       (Result (Option Value) String)
 
 -- An efivarfs file: four attribute bytes, then the value.
-export efi_flag : &[u8] -> Option<bool>
-efi_flag bytes = bytes.get 4 |> .map (\b -> *b == 1)
+pub efi_flag : &[u8] -> Option bool
+efi_flag bytes = (bytes.get 4).map (\b -> *b == 1)
 
 -- The declared parameters the running kernel did not boot with.
-export missing_params : &str -> &[String] -> Vec<String>
+pub missing_params : &str -> &[String] -> Vec String
 missing_params cmdline declared =
-  have = cmdline.split_whitespace () |> .collect : Vec<&str>
-  declared.iter () |> .filter (\p -> !(have.contains (&p.as_str ()))) |> .cloned |> .collect
+  have = cmdline.split_whitespace ().collect () : Vec _
+  (declared.iter ().filter (\p -> !have.contains (&p.as_str ()))).cloned ().collect ()
 
-algorithms : &Value -> &str -> Vec<String>
-algorithms v key = v.get key |> .and_then (\a -> a.as_array ()) |> .map (\a -> a.iter () |> .filter_map (\x -> x.get "algorithm" |> .and_then (\s -> s.as_str ()) |> .map (\s -> s.to_string ())) |> .collect) |> .unwrap_or_default
+algorithms : &Value -> &str -> Vec String
+algorithms v key = (((v.get key).and_then (\a -> a.as_array ())).map (\a -> (a.iter ().filter_map (\x -> ((x.get "algorithm").and_then (\s -> s.as_str ())).map (\s -> s.to_string ()))).collect ())).unwrap_or_default ()
 
 fails : &Value -> &str -> usize
-fails v key = v.get key |> .and_then (\a -> a.as_array ()) |> .map (\a -> a.iter () |> .filter (\x -> x.get "notes" |> .and_then (\n -> n.get "fail") |> .is_some) |> .count) |> .unwrap_or 0
+fails v key = (((v.get key).and_then (\a -> a.as_array ())).map (\a -> (a.iter ().filter (\x -> ((x.get "notes").and_then (\n -> n.get "fail")).is_some ())).count ())).unwrap_or 0
 
 -- A pseudo-algorithm (RFC 8308's ext-info, the strict-kex marker), not an exchange.
 pseudo : &str -> bool
 pseudo k = k.starts_with "ext-info-" || k.starts_with "kex-strict-"
 
 count : usize -> i64
-count n = i64::try_from n |> .unwrap_or i64::MAX
+count n = (i64::try_from n).unwrap_or i64::MAX
 
 -- ssh-audit's JSON, judged (#350's expectation: only mlkem768 and sntrup761
 -- exchanges, no RSA host key).
-export audit_checks : &Value -> Vec<Check>
+pub audit_checks : &Value -> Vec Check
 audit_checks v =
-  kex = algorithms v "kex" |> .into_iter |> .filter (\k -> !(pseudo (&k))) |> .collect : Vec<String>
-  keys = algorithms v "key"
-  cves = v.get "cves" |> .and_then (\c -> c.as_array ()) |> .map (\c -> c.len ()) |> .unwrap_or 0
-  software = v.get "banner" |> .and_then (\b -> b.get "software") |> .and_then (\s -> s.as_str ()) |> .unwrap_or "unknown"
+  kex      = ((algorithms v "kex").into_iter ().filter (\k -> !pseudo (&k))).collect () : Vec String
+  keys     = algorithms v "key"
+  cves     = (((v.get "cves").and_then (\c -> c.as_array ())).map (\c -> c.len ())).unwrap_or 0
+  software = (((v.get "banner").and_then (\b -> b.get "software")).and_then (\s -> s.as_str ())).unwrap_or "unknown"
   -- Key algorithms are left out: ssh-audit fails mldsa44-ed25519 as unknown.
   failing = fails v "kex" + fails v "enc" + fails v "mac"
-  pq = !(kex.is_empty ()) && (kex.iter () |> .all (\k -> PQ_KEX.contains (&k.as_str ())))
-  .to_vec ([flag "ssh_audit.kex_pq_only" pq (kex.join ", "), flag "ssh_audit.no_rsa_host_key" (!(keys.iter () |> .any (\k -> k.contains "rsa"))) (keys.join ", "), fewer "ssh_audit.cves" (count cves) (.to_string "CVEs ssh-audit knows for the server's version"), fewer "ssh_audit.failures" (count failing) (.to_string "kex, cipher and MAC algorithms ssh-audit fails"), info "ssh_audit.version" None (software.to_string ())])
+  pq  = !kex.is_empty () && kex.iter ().all (\k -> PQ_KEX.contains (&k.as_str ()))
+  rsa = keys.iter ().any (\k -> k.contains "rsa")
+  [flag "ssh_audit.kex_pq_only" pq (kex.join ", "), flag "ssh_audit.no_rsa_host_key" (!rsa) (keys.join ", "), fewer "ssh_audit.cves" (count cves) ("CVEs ssh-audit knows for the server's version".to_string ()), fewer "ssh_audit.failures" (count failing) ("kex, cipher and MAC algorithms ssh-audit fails".to_string ()), info "ssh_audit.version" None (software.to_string ())].to_vec ()
 
 band : &Value -> &str -> i64
-band v name = v.get "counts" |> .and_then (\c -> c.get name) |> .and_then (\n -> n.as_i64 ()) |> .unwrap_or 0
+band v name = (((v.get "counts").and_then (\c -> c.get name)).and_then (\n -> n.as_i64 ())).unwrap_or 0
 
 -- vci's summary.json (schema 1): findings not allowlisted, by band, and KEV.
-export cve_checks : &Value -> Vec<Check>
+pub cve_checks : &Value -> Vec Check
 cve_checks v =
-  result = v.get "result" |> .and_then (\r -> r.as_str ()) |> .unwrap_or "unknown"
-  sha = v.get "sha" |> .and_then (\r -> r.as_str ()) |> .unwrap_or "?"
-  kev = v.get "kev" |> .and_then (\n -> n.as_i64 ()) |> .unwrap_or 0
-  at = "vci scan of #{sha}: #{result}"
-  .to_vec ([fewer "cve.critical" (band v "critical") (at.clone ()), fewer "cve.high" (band v "high") (at.clone ()), fewer "cve.kev" kev at, info "cve.medium" (Some (band v "medium")) (String::new ())])
+  result = ((v.get "result").and_then (\r -> r.as_str ())).unwrap_or "unknown"
+  sha    = ((v.get "sha").and_then (\r -> r.as_str ())).unwrap_or "?"
+  kev    = ((v.get "kev").and_then (\n -> n.as_i64 ())).unwrap_or 0
+  at     = "vci scan of {sha}: {result}"
+  [fewer "cve.critical" (band v "critical") (at.clone ()), fewer "cve.high" (band v "high") (at.clone ()), fewer "cve.kev" kev at, info "cve.medium" (Some $ band v "medium") (String::new ())].to_vec ()
 
 -- Every observed check from the readings and the declared kernel parameters.
-export observed_checks : &Readings -> &[String] -> i64 -> Vec<Check>
+pub observed_checks : &Readings -> &[String] -> i64 -> Vec Check
 observed_checks r params unlisted =
-  mut out = Vec::new () : Vec<Check>
-  case &r.secure_boot of
-    Ok (on, setup) ->
-      out.push (flag "secureboot.enabled" (*on) (.to_string "the SecureBoot EFI variable"))
-      out.push (flag "secureboot.keys_enrolled" (!(*setup)) (.to_string "platform key enrolled (SetupMode 0)"))
-    Err why ->
-      out.push (unknown "secureboot.enabled" (why.clone ()))
-  case &r.tpm of
-    Ok v ->
-      version = v.map (\n -> n.to_string ()) |> .unwrap_or_default
-      out.push (flag "tpm.present" (*v == Some 2) "TPM version #{version}")
-    Err why ->
-      out.push (unknown "tpm.present" (why.clone ()))
-  case &r.cmdline of
-    Ok text ->
-      missing = missing_params text params
-      gone = missing.join " "
-      out.push (fewer "kernel.cmdline_missing" (count (missing.len ())) "declared, not booted (pending reboot): #{gone}")
-    Err why ->
-      out.push (unknown "kernel.cmdline_missing" (why.clone ()))
-  case &r.ssh_audit of
-    Ok v ->
-      out.extend (audit_checks v)
-    Err why ->
-      out.push (unknown "ssh_audit.kex_pq_only" (why.clone ()))
-  if &r.cve is Ok (Some v)
-    out.extend (cve_checks v)
-  if r.sockets.is_ok ()
-    out.push (fewer "exposure.unlisted" unlisted (.to_string "non-loopback listening sockets no allowlist entry names"))
-  else
-    out.push (unknown "exposure.unlisted" (.to_string "the socket tables were not read"))
+  mut out = Vec::new () : Vec Check
+  | &r.secure_boot is Ok (on, setup) =
+    out.push (flag "secureboot.enabled" (*on) ("the SecureBoot EFI variable".to_string ()))
+    out.push (flag "secureboot.keys_enrolled" (!*setup) ("platform key enrolled (SetupMode 0)".to_string ()))
+  | &r.secure_boot is Err why        = out.push (unknown "secureboot.enabled" (why.clone ()))
+
+  | &r.tpm is Ok v    =
+    version = (v.map (\n -> n.to_string ())).unwrap_or_default ()
+    out.push (flag "tpm.present" (*v == Some 2) "TPM version {version}")
+  | &r.tpm is Err why = out.push (unknown "tpm.present" (why.clone ()))
+
+  | &r.cmdline is Ok text =
+    missing = missing_params text params
+    gone    = missing.join " "
+    out.push (fewer "kernel.cmdline_missing" (count $ missing.len ()) "declared, not booted (pending reboot): {gone}")
+  | &r.cmdline is Err why = out.push (unknown "kernel.cmdline_missing" (why.clone ()))
+
+  | &r.ssh_audit is Ok v    = out.extend (audit_checks v)
+  | &r.ssh_audit is Err why = out.push (unknown "ssh_audit.kex_pq_only" (why.clone ()))
+
+  | &r.cve is Ok (Some v) = out.extend (cve_checks v)
+
+  | r.sockets.is_ok () = out.push (fewer "exposure.unlisted" unlisted ("non-loopback listening sockets no allowlist entry names".to_string ()))
+  | _                  = out.push (unknown "exposure.unlisted" ("the socket tables were not read".to_string ()))
   out
 
 -- The live readings. `root` prefixes /proc, /sys and /etc (tests use a tree).
 
 at : &str -> &str -> std::path::PathBuf
-at root p = Path::new root |> .join (p.trim_start_matches '/')
+at root p = (Path::new root).join (p.trim_start_matches '/')
 
-read : &str -> &str -> Result<String, String>
+read : &str -> &str -> Result String String
 read root p =
   file = at root p
-  fs::read_to_string (&file) |> .map_err (\e -> "#{file.display ()}: #{e}")
+  (fs::read_to_string $ &file).map_err (\e -> "{file.display ()}: {e}")
 
-export sockets_now : &str -> Result<Vec<Socket>, String>
+pub sockets_now : &str -> Result (Vec Socket) String
 sockets_now root =
-  passwd = read root "/etc/passwd" |> .unwrap_or_default
-  users = users_of (&passwd)
-  mut all = Vec::new () : Vec<Socket>
+  passwd       = (read root "/etc/passwd").unwrap_or_default ()
+  users        = users_of $ &passwd
+  mut all      = Vec::new () : Vec Socket
   mut read_any = false
-  for pair in [("tcp", "/proc/net/tcp"), ("tcp", "/proc/net/tcp6"), ("udp", "/proc/net/udp"), ("udp", "/proc/net/udp6")]
+  mut it = [("tcp", "/proc/net/tcp"), ("tcp", "/proc/net/tcp6"), ("udp", "/proc/net/udp"), ("udp", "/proc/net/udp6")].into_iter ()
+  loop
+    Some pair = it.next () else break
     (proto, file) = pair
-    if (read root file) is Ok text
+    | read root file is Ok text =
       read_any := true
       all.extend (sockets_of proto (&text) (&users))
-  if read_any
-    Ok (distinct all)
-  else
-    Err (.to_string "no /proc/net table was readable")
+  | read_any = Ok $ distinct all
+  | _        = Err $ "no /proc/net table was readable".to_string ()
 
-efi : &str -> &str -> Result<bool, String>
+efi : &str -> &str -> Result bool String
 efi root name =
-  file = at root (&"/sys/firmware/efi/efivars/#{name}-#{EFI_GLOBAL}")
-  bytes = (fs::read (&file) |> .map_err (\e -> "#{file.display ()}: #{e}"))?
-  efi_flag (&bytes) |> .ok_or ("#{file.display ()}: too short")
+  file  = at root $ &"/sys/firmware/efi/efivars/{name}-{EFI_GLOBAL}"
+  bytes = ((fs::read $ &file).map_err (\e -> "{file.display ()}: {e}"))?
+  (efi_flag $ &bytes).ok_or "{file.display ()}: too short"
 
-export secure_boot_now : &str -> Result<(bool, bool), String>
+pub secure_boot_now : &str -> Result (bool, bool) String
 secure_boot_now root =
-  on = (efi root "SecureBoot")?
+  on    = (efi root "SecureBoot")?
   setup = (efi root "SetupMode")?
   Ok (on, setup)
 
-export tpm_now : &str -> Result<Option<i64>, String>
+pub tpm_now : &str -> Result (Option i64) String
 tpm_now root =
-  if !(at root "/sys/class/tpm/tpm0" |> .exists)
+  present = (at root "/sys/class/tpm/tpm0").exists ()
+  | !present =
     return Ok None
   v = (read root "/sys/class/tpm/tpm0/tpm_version_major")?
-  Ok ((v.trim ().parse () : Result<i64, std::num::ParseIntError>) |> .ok)
+  Ok $ (i64::from_str_radix (v.trim ()) 10).ok ()
 
 -- ssh-audit exits non-zero whenever it warns; its JSON is the answer.
-export ssh_audit_now : &Option<String> -> u16 -> Result<Value, String>
+pub ssh_audit_now : &Option String -> u16 -> Result Value String
 ssh_audit_now program port =
-  case program of
-    None -> Err (.to_string "no ssh-audit given")
-    Some p ->
-      out = (Command::new p |> .args (["-j", "-n", "-t", "10", "-p", &port.to_string (), "127.0.0.1"]) |> .stdin (Stdio::null ()) |> .stderr (Stdio::null ()) |> .output () |> .map_err (\e -> "#{p}: #{e}"))?
-      serde_json::from_slice (&out.stdout) |> .map_err (\e -> "ssh-audit's output: #{e}")
+  | program is None   = Err $ "no ssh-audit given".to_string ()
+  | program is Some p =
+    out = (((((Command::new p).args (["-j", "-n", "-t", "10", "-p", &port.to_string (), "127.0.0.1"])).stdin (Stdio::null ())).stderr (Stdio::null ())).output ().map_err (\e -> "{p}: {e}"))?
+    (serde_json::from_slice $ &out.stdout).map_err (\e -> "ssh-audit's output: {e}")
 
 -- Whether a summary source is fetched (an http:// or https:// URL) rather
 -- than read as a file.
-export is_url : &str -> bool
+pub is_url : &str -> bool
 is_url s = s.starts_with "http://" || s.starts_with "https://"
 
 -- curl's argv for a summary URL: fail on an HTTP error, no progress, and a
 -- bound on the whole transfer, so a scan host that is away costs one
 -- source down for this run and nothing more.
-export curl_args : &str -> Vec<String>
-curl_args url = .to_vec ([.to_string "-fsS", .to_string "--max-time", .to_string "10", url.to_string ()])
+pub curl_args : &str -> Vec String
+curl_args url = ["-fsS".to_string (), "--max-time".to_string (), "10".to_string (), url.to_string ()].to_vec ()
 
-fetch : &Option<String> -> &str -> Result<String, String>
+fetch : &Option String -> &str -> Result String String
 fetch curl url =
-  case curl of
-    None -> Err ("#{url}: no curl given")
-    Some p ->
-      out = (Command::new p |> .args (curl_args url) |> .stdin (Stdio::null ()) |> .stderr (Stdio::null ()) |> .output () |> .map_err (\e -> "#{p}: #{e}"))?
-      if !out.status.success ()
-        return Err ("#{url}: curl #{out.status}")
-      String::from_utf8 out.stdout |> .map_err (\e -> "#{url}: #{e}")
+  | curl is None   = Err "{url}: no curl given"
+  | curl is Some p =
+    out = (((((Command::new p).args (curl_args url)).stdin (Stdio::null ())).stderr (Stdio::null ())).output ().map_err (\e -> "{p}: {e}"))?
+    | !out.status.success () =
+      return Err "{url}: curl {out.status}"
+    (String::from_utf8 out.stdout).map_err (\e -> "{url}: {e}")
 
-source_text : &Option<String> -> &str -> Result<String, String>
+source_text : &Option String -> &str -> Result String String
 source_text curl f =
-  if is_url f
-    fetch curl f
-  else
-    fs::read_to_string f |> .map_err (\e -> "#{f}: #{e}")
+  | is_url f = fetch curl f
+  | _        = (fs::read_to_string f).map_err (\e -> "{f}: {e}")
 
-export cve_now : &Option<String> -> &Option<String> -> Result<Option<Value>, String>
+pub cve_now : &Option String -> &Option String -> Result (Option Value) String
 cve_now source curl =
-  case source of
-    None -> Ok None
-    Some f ->
-      text = (source_text curl f)?
-      (serde_json::from_str (&text) |> .map_err (\e -> "#{f}: #{e}")) |> .map Some
+  | source is None   = Ok None
+  | source is Some f =
+    text = (source_text curl f)?
+    ((serde_json::from_str $ &text).map_err (\e -> "{f}: {e}")).map Some
 
 -- vaudit's summary, when there is one to read.
-export audit_now : &Option<String> -> Result<Option<Value>, String>
+pub audit_now : &Option String -> Result (Option Value) String
 audit_now source =
-  case source of
-    None -> Ok None
-    Some f ->
-      text = (fs::read_to_string f |> .map_err (\e -> "#{f}: #{e}"))?
-      (serde_json::from_str (&text) |> .map_err (\e -> "#{f}: #{e}")) |> .map Some
+  | source is None   = Ok None
+  | source is Some f =
+    text = ((fs::read_to_string f).map_err (\e -> "{f}: {e}"))?
+    ((serde_json::from_str $ &text).map_err (\e -> "{f}: {e}")).map Some
 
 -- vaudit's last pass may be this old (seconds) and still count as evidence.
-export const AUDIT_FRESH : u64 = 3600
+pub const AUDIT_FRESH : u64 = 3600
 
 today_count : &Value -> &str -> i64
-today_count v name = v.get "today" |> .and_then (\t -> t.get name) |> .and_then (\n -> n.as_i64 ()) |> .unwrap_or 0
+today_count v name = (((v.get "today").and_then (\t -> t.get name)).and_then (\n -> n.as_i64 ())).unwrap_or 0
 
 kernel_count : &Value -> &str -> i64
-kernel_count v kind = v.get "today" |> .and_then (\t -> t.get "kernel") |> .and_then (\k -> k.get kind) |> .and_then (\n -> n.as_i64 ()) |> .unwrap_or 0
+kernel_count v kind = ((((v.get "today").and_then (\t -> t.get "kernel")).and_then (\k -> k.get kind)).and_then (\n -> n.as_i64 ())).unwrap_or 0
 
 -- vaudit's summary (schema 1), judged at `now`: the STIG card's audit trail.
-export vaudit_checks : &Value -> u64 -> Vec<Check>
+pub vaudit_checks : &Value -> u64 -> Vec Check
 vaudit_checks v now =
-  finished = v.get "finished" |> .and_then (\x -> x.as_u64 ()) |> .unwrap_or 0
-  read_ok = v.get "sources" |> .and_then (\s -> s.get "audit_log") |> .and_then (\b -> b.as_bool ()) |> .unwrap_or false
-  age = now.saturating_sub finished
-  events = today_count v "events"
-  reports = v.get "reports_stored" |> .and_then (\n -> n.as_i64 ()) |> .unwrap_or 0
-  lost = kernel_count v "lost" + kernel_count v "backlog" + kernel_count v "rate_limit" + today_count v "gaps"
-  anomalies = v.get "today" |> .and_then (\t -> t.get "anomalies") |> .and_then (\a -> a.as_array ()) |> .map (\a -> a.iter () |> .filter_map (\x -> x.get "key" |> .and_then (\k -> k.as_str ()) |> .map (\k -> k.to_string ())) |> .collect) |> .unwrap_or_default : Vec<String>
-  failures = today_count v "failures" + today_count v "auth_failures"
-  .to_vec ([flag "stig.audit_evidence" (read_ok && age <= AUDIT_FRESH) "vaudit read auditd's log #{age}s ago: #{events} audit events today, #{reports} day reports stored", fewer "stig.audit_lost" lost (.to_string "lost, backlog and rate-limit messages and gaps today"), info "stig.audit_failures" (Some failures) (.to_string "failed audited syscalls and authentications today"), info "stig.audit_anomalies" (Some (count (anomalies.len ()))) (anomalies.join ", ")])
+  finished  = ((v.get "finished").and_then (\x -> x.as_u64 ())).unwrap_or 0
+  read_ok   = (((v.get "sources").and_then (\s -> s.get "audit_log")).and_then (\b -> b.as_bool ())).unwrap_or false
+  age       = now.saturating_sub finished
+  events    = today_count v "events"
+  reports   = ((v.get "reports_stored").and_then (\n -> n.as_i64 ())).unwrap_or 0
+  lost      = kernel_count v "lost" + kernel_count v "backlog" + kernel_count v "rate_limit" + today_count v "gaps"
+  anomalies = ((((v.get "today").and_then (\t -> t.get "anomalies")).and_then (\a -> a.as_array ())).map (\a -> (a.iter ().filter_map (\x -> ((x.get "key").and_then (\k -> k.as_str ())).map (\k -> k.to_string ()))).collect ())).unwrap_or_default () : Vec String
+  failures  = today_count v "failures" + today_count v "auth_failures"
+  [flag "stig.audit_evidence" (read_ok && age <= AUDIT_FRESH) "vaudit read auditd's log {age}s ago: {events} audit events today, {reports} day reports stored", fewer "stig.audit_lost" lost ("lost, backlog and rate-limit messages and gaps today".to_string ()), info "stig.audit_failures" (Some failures) ("failed audited syscalls and authentications today".to_string ()), info "stig.audit_anomalies" (Some $ count $ anomalies.len ()) (anomalies.join ", ")].to_vec ()
 
 -- The audit checks, when vaudit's summary is a source here.
-export audit_of : &Result<Option<Value>, String> -> u64 -> Vec<Check>
+pub audit_of : &Result (Option Value) String -> u64 -> Vec Check
 audit_of r now =
-  case r of
-    Ok (Some v) -> vaudit_checks v now
-    Ok None -> Vec::new ()
-    Err why -> .to_vec ([unknown "stig.audit_evidence" (why.clone ())])
+  | r is Ok (Some v) = vaudit_checks v now
+  | r is Ok None     = Vec::new ()
+  | r is Err why     = [unknown "stig.audit_evidence" (why.clone ())].to_vec ()
 
-export read_all : &Paths -> Readings
-read_all p = Readings { sockets = sockets_now (&p.root), secure_boot = secure_boot_now (&p.root), tpm = tpm_now (&p.root), cmdline = read (&p.root) "/proc/cmdline", ssh_audit = ssh_audit_now (&p.ssh_audit) p.ssh_port, cve = cve_now (&p.cve_summary) (&p.curl), audit = audit_now (&p.audit_summary) }
+pub read_all : &Paths -> Readings
+read_all p = Readings {
+  sockets = sockets_now $ &p.root,
+  secure_boot = secure_boot_now $ &p.root,
+  tpm = tpm_now $ &p.root,
+  cmdline = read (&p.root) "/proc/cmdline",
+  ssh_audit = ssh_audit_now (&p.ssh_audit) p.ssh_port,
+  cve = cve_now (&p.cve_summary) $ &p.curl,
+  audit = audit_now $ &p.audit_summary,
+}
 
-export sources_of : &Readings -> Vec<(String, bool)>
-sources_of r = .to_vec ([(.to_string "sockets", r.sockets.is_ok ()), (.to_string "secureboot", r.secure_boot.is_ok ()), (.to_string "tpm", r.tpm.is_ok ()), (.to_string "cmdline", r.cmdline.is_ok ()), (.to_string "ssh_audit", r.ssh_audit.is_ok ()), (.to_string "cve", r.cve.is_ok ()), (.to_string "audit", r.audit.is_ok ())])
+pub sources_of : &Readings -> Vec (String, bool)
+sources_of r = [("sockets".to_string (), r.sockets.is_ok ()), ("secureboot".to_string (), r.secure_boot.is_ok ()), ("tpm".to_string (), r.tpm.is_ok ()), ("cmdline".to_string (), r.cmdline.is_ok ()), ("ssh_audit".to_string (), r.ssh_audit.is_ok ()), ("cve".to_string (), r.cve.is_ok ()), ("audit".to_string (), r.audit.is_ok ())].to_vec ()
 
-#[cfg(test)]
+@cfg test
 by_id : &[Check] -> &str -> Check
-by_id checks id = checks.iter () |> .find (\c -> c.id == id) |> .cloned |> .expect id
+by_id checks id = (checks.iter ().find (\c -> c.id == id)).cloned ().expect id
 
-#[cfg(test)]
-const AUDIT : &str = "{\"banner\":{\"software\":\"OpenSSH_10.6\"},\"cves\":[],\"kex\":[{\"algorithm\":\"mlkem768x25519-sha256\",\"notes\":{\"info\":[]}},{\"algorithm\":\"sntrup761x25519-sha512\",\"notes\":{}},{\"algorithm\":\"ext-info-s\",\"notes\":{}},{\"algorithm\":\"kex-strict-s-v00@openssh.com\",\"notes\":{}}],\"key\":[{\"algorithm\":\"ssh-ed25519\",\"notes\":{}},{\"algorithm\":\"ssh-mldsa44-ed25519\",\"notes\":{\"fail\":[\"using unknown algorithm\"]}}],\"enc\":[{\"algorithm\":\"aes256-ctr\",\"notes\":{}}],\"mac\":[{\"algorithm\":\"hmac-sha2-512\",\"notes\":{\"warn\":[\"using encrypt-and-MAC mode\"]}}]}"
+@cfg test
+const AUDIT : &str = "{{\"banner\":{{\"software\":\"OpenSSH_10.6\"}},\"cves\":[],\"kex\":[{{\"algorithm\":\"mlkem768x25519-sha256\",\"notes\":{{\"info\":[]}}}},{{\"algorithm\":\"sntrup761x25519-sha512\",\"notes\":{{}}}},{{\"algorithm\":\"ext-info-s\",\"notes\":{{}}}},{{\"algorithm\":\"kex-strict-s-v00@openssh.com\",\"notes\":{{}}}}],\"key\":[{{\"algorithm\":\"ssh-ed25519\",\"notes\":{{}}}},{{\"algorithm\":\"ssh-mldsa44-ed25519\",\"notes\":{{\"fail\":[\"using unknown algorithm\"]}}}}],\"enc\":[{{\"algorithm\":\"aes256-ctr\",\"notes\":{{}}}}],\"mac\":[{{\"algorithm\":\"hmac-sha2-512\",\"notes\":{{\"warn\":[\"using encrypt-and-MAC mode\"]}}}}]}}"
 
 test "ssh-audit's JSON: post-quantum only, no RSA, the pseudo-algorithms and the unknown mldsa key ignored"
-  v = serde_json::from_str AUDIT |> .expect "json" : Value
-  c = audit_checks (&v)
+  v = (serde_json::from_str AUDIT).expect "json" : Value
+  c = audit_checks $ &v
   assert_eq! \-> ((by_id (&c) "ssh_audit.kex_pq_only").pass, (by_id (&c) "ssh_audit.no_rsa_host_key").pass, (by_id (&c) "ssh_audit.failures").value) \-> (Some true, Some true, Some 0)
   assert_eq! \-> (by_id (&c) "ssh_audit.version").detail \-> "OpenSSH_10.6"
-  classical = serde_json::from_str "{\"kex\":[{\"algorithm\":\"curve25519-sha256\",\"notes\":{}}],\"key\":[{\"algorithm\":\"rsa-sha2-512\",\"notes\":{}}],\"cves\":[{}]}" |> .expect "json" : Value
-  d = audit_checks (&classical)
+  classical = (serde_json::from_str "{{\"kex\":[{{\"algorithm\":\"curve25519-sha256\",\"notes\":{{}}}}],\"key\":[{{\"algorithm\":\"rsa-sha2-512\",\"notes\":{{}}}}],\"cves\":[{{}}]}}").expect "json" : Value
+  d         = audit_checks $ &classical
   assert_eq! \-> ((by_id (&d) "ssh_audit.kex_pq_only").pass, (by_id (&d) "ssh_audit.no_rsa_host_key").pass, (by_id (&d) "ssh_audit.cves").value) \-> (Some false, Some false, Some 1)
 
 test "the kernel command line against the declared parameters"
-  assert_eq! \-> missing_params "init=/x audit=1 apparmor=1" (&[.to_string "audit=1", .to_string "kernel.sysrq=0"]) \-> .to_vec ([.to_string "kernel.sysrq=0"])
+  assert_eq! \-> missing_params "init=/x audit=1 apparmor=1" $ &["audit=1".to_string (), "kernel.sysrq=0".to_string ()] \-> ["kernel.sysrq=0".to_string ()].to_vec ()
 
 test "vci's summary: the bands and KEV"
-  v = serde_json::from_str "{\"schema\":1,\"sha\":\"abc\",\"result\":\"pass\",\"counts\":{\"critical\":1,\"high\":4,\"medium\":9,\"low\":0,\"unknown\":2},\"kev\":0}" |> .expect "json" : Value
-  c = cve_checks (&v)
+  v = (serde_json::from_str "{{\"schema\":1,\"sha\":\"abc\",\"result\":\"pass\",\"counts\":{{\"critical\":1,\"high\":4,\"medium\":9,\"low\":0,\"unknown\":2}},\"kev\":0}}").expect "json" : Value
+  c = cve_checks $ &v
   assert_eq! \-> ((by_id (&c) "cve.critical").value, (by_id (&c) "cve.high").value, (by_id (&c) "cve.kev").pass) \-> (Some 1, Some 4, Some true)
 
 test "EFI variables: the value byte after four attribute bytes"
-  assert_eq! \-> (efi_flag (&[6, 0, 0, 0, 1]), efi_flag (&[6, 0, 0, 0, 0]), efi_flag (&[6])) \-> (Some true, Some false, None)
+  assert_eq! \-> (efi_flag $ &[6, 0, 0, 0, 1], efi_flag $ &[6, 0, 0, 0, 0], efi_flag $ &[6]) \-> (Some true, Some false, None)
 
 test "the live readings from a tree, one source failing without stopping the rest"
-  d = std::env::temp_dir () |> .join ("vposture-tree-#{std::process::id ()}")
-  fs::remove_dir_all (&d) |> .ok
-  fs::create_dir_all (d.join "proc/net") |> .ok
-  fs::create_dir_all (d.join "etc") |> .ok
-  fs::write (d.join "proc/net/tcp") "  sl local rem st\n   0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 2 1\n" |> .ok
-  fs::write (d.join "proc/cmdline") "audit=1\n" |> .ok
-  fs::write (d.join "etc/passwd") "root:x:0:0::/root:/bin/sh\n" |> .ok
-  p = Paths { root = d.to_string_lossy () |> .to_string, ssh_audit = None, ssh_port = 22, cve_summary = None, curl = None, audit_summary = None }
-  r = read_all (&p)
-  assert_eq! \-> r.sockets |> .clone |> .map (\s -> s.len ()) \-> Ok 1
+  d = (std::env::temp_dir ()).join "vposture-tree-{std::process::id ()}"
+  (fs::remove_dir_all $ &d).ok ()
+  (fs::create_dir_all $ d.join "proc/net").ok ()
+  (fs::create_dir_all $ d.join "etc").ok ()
+  (fs::write (d.join "proc/net/tcp") "  sl local rem st\n   0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 2 1\n").ok ()
+  (fs::write (d.join "proc/cmdline") "audit=1\n").ok ()
+  (fs::write (d.join "etc/passwd") "root:x:0:0::/root:/bin/sh\n").ok ()
+  p = Paths {
+    root = d.to_string_lossy ().to_string (),
+    ssh_audit = None,
+    ssh_port = 22,
+    cve_summary = None,
+    curl = None,
+    audit_summary = None,
+  }
+  r = read_all $ &p
+  assert_eq! \-> r.sockets.clone ().map (\s -> s.len ()) \-> Ok 1
   assert! \-> r.secure_boot.is_err () && r.ssh_audit.is_err ()
   assert_eq! \-> r.tpm \-> Ok None
-  c = observed_checks (&r) (&[.to_string "audit=1"]) 0
+  c = observed_checks (&r) (&["audit=1".to_string ()]) 0
   assert_eq! \-> (by_id (&c) "kernel.cmdline_missing").pass \-> Some true
   assert_eq! \-> (by_id (&c) "secureboot.enabled").pass \-> None
-  fs::remove_dir_all (&d) |> .ok
+  (fs::remove_dir_all $ &d).ok ()
 
 test "vci's summary from a URL: fetched with curl, bounded, and down without one"
-  assert! \-> is_url "http://100.69.213.35:5100/vci/scan/main-mimir.json" && !(is_url "/var/lib/vci/scan/main-drakkar.json")
-  assert_eq! \-> curl_args "http://h/x.json" \-> .to_vec ([.to_string "-fsS", .to_string "--max-time", .to_string "10", .to_string "http://h/x.json"])
-  assert! \-> cve_now (&Some (.to_string "http://h/x.json")) (&None) |> .is_err
-  assert! \-> cve_now (&Some (.to_string "http://h/x.json")) (&Some (.to_string "/nonexistent/curl")) |> .is_err
-  assert_eq! \-> cve_now (&None) (&None) \-> Ok None
+  assert! \-> is_url "http://100.69.213.35:5100/vci/scan/main-mimir.json" && !is_url "/var/lib/vci/scan/main-drakkar.json"
+  assert_eq! \-> curl_args "http://h/x.json" \-> ["-fsS".to_string (), "--max-time".to_string (), "10".to_string (), "http://h/x.json".to_string ()].to_vec ()
+  assert! \-> (cve_now (&Some ("http://h/x.json".to_string ())) $ &None).is_err ()
+  assert! \-> (cve_now (&Some ("http://h/x.json".to_string ())) $ &Some ("/nonexistent/curl".to_string ())).is_err ()
+  assert_eq! \-> cve_now (&None) $ &None \-> Ok None
 
 test "vaudit's summary: fresh evidence, lost records, failures and anomalies"
-  v = serde_json::from_str "{\"schema\":1,\"finished\":1000,\"sources\":{\"audit_log\":true,\"journal\":true},\"reports_stored\":3,\"today\":{\"events\":12,\"failures\":2,\"auth_failures\":1,\"gaps\":1,\"kernel\":{\"lost\":0,\"backlog\":2,\"rate_limit\":0,\"space\":0,\"disk_error\":0},\"anomalies\":[{\"kind\":\"new\",\"key\":\"identity\",\"count\":1,\"baseline\":0}]}}" |> .expect "json" : Value
+  v = (serde_json::from_str "{{\"schema\":1,\"finished\":1000,\"sources\":{{\"audit_log\":true,\"journal\":true}},\"reports_stored\":3,\"today\":{{\"events\":12,\"failures\":2,\"auth_failures\":1,\"gaps\":1,\"kernel\":{{\"lost\":0,\"backlog\":2,\"rate_limit\":0,\"space\":0,\"disk_error\":0}},\"anomalies\":[{{\"kind\":\"new\",\"key\":\"identity\",\"count\":1,\"baseline\":0}}]}}}}").expect "json" : Value
   c = vaudit_checks (&v) 1600
-  assert_eq! \-> ((by_id (&c) "stig.audit_evidence").pass, (by_id (&c) "stig.audit_lost").value, (by_id (&c) "stig.audit_failures").value, (by_id (&c) "stig.audit_anomalies").detail) \-> (Some true, Some 3, Some 3, .to_string "identity")
-  stale = vaudit_checks (&v) (1000 + AUDIT_FRESH + 1)
+  assert_eq! \-> ((by_id (&c) "stig.audit_evidence").pass, (by_id (&c) "stig.audit_lost").value, (by_id (&c) "stig.audit_failures").value, (by_id (&c) "stig.audit_anomalies").detail) \-> (Some true, Some 3, Some 3, "identity".to_string ())
+  stale = vaudit_checks (&v) $ 1000 + AUDIT_FRESH + 1
   assert_eq! \-> (by_id (&stale) "stig.audit_evidence").pass \-> Some false
-  assert! \-> audit_of (&Ok None) 0 |> .is_empty
-  assert_eq! \-> (by_id (&audit_of (&Err (.to_string "gone")) 0) "stig.audit_evidence").pass \-> None
+  assert! \-> (audit_of (&Ok None) 0).is_empty ()
+  assert_eq! \-> (by_id (&audit_of (&Err ("gone".to_string ())) 0) "stig.audit_evidence").pass \-> None
