@@ -11,132 +11,135 @@
 -- --api URL, --tailnet NAME, --settle SECS and --self NAME. The credential is read from
 -- the environment only (TS_API_KEY, or TS_OAUTH_ID and TS_OAUTH_SECRET).
 
-export const USAGE : &str = "usage: vtailnet (fetch | diff | validate | check [HOST] | apply --yes | rollback FILE) [--policy FILE] [--facts FILE] [--state DIR] [--api URL] [--tailnet NAME] [--settle SECS] [--self NAME]\n  fetch     save the live policy and its ETag under --state, print the path\n  diff      fetch, then diff the live policy against --policy\n  validate  Tailscale parses --policy and runs its tests\n  check     the lockout check: ssh, vdeploy, vpush, vcache, NFS, scrapes, dashboards and the relay, from every online member (or HOST only); exit 1 on any FAIL\n  apply     save the live policy, validate, check before, post with If-Match, check after, roll back if the after-check fails\n  rollback  put FILE back as the live policy (saving the one it replaces)\nCredential (never on the command line): TS_API_KEY, or TS_OAUTH_ID and TS_OAUTH_SECRET of an OAuth client with the policy_file scope."
+pub const USAGE : &str = "usage: vtailnet (fetch | diff | validate | check [HOST] | apply --yes | rollback FILE) [--policy FILE] [--facts FILE] [--state DIR] [--api URL] [--tailnet NAME] [--settle SECS] [--self NAME]\n  fetch     save the live policy and its ETag under --state, print the path\n  diff      fetch, then diff the live policy against --policy\n  validate  Tailscale parses --policy and runs its tests\n  check     the lockout check: ssh, vdeploy, vpush, vcache, NFS, scrapes, dashboards and the relay, from every online member (or HOST only); exit 1 on any FAIL\n  apply     save the live policy, validate, check before, post with If-Match, check after, roll back if the after-check fails\n  rollback  put FILE back as the live policy (saving the one it replaces)\nCredential (never on the command line): TS_API_KEY, or TS_OAUTH_ID and TS_OAUTH_SECRET of an OAuth client with the policy_file scope."
 
-export data Verb
+@derive Debug Clone PartialEq Eq
+pub data Verb
   = Fetch
   | Diff
   | Validate
-  | Check (Option<String>)
+  | Check (Option String)
   | Apply
   | Rollback String
-  deriving (Debug, Clone, PartialEq, Eq)
 
-export data Options
-  { export verb Verb
-  , export policy String
-  , export facts String
-  , export state String
-  , export api String
-  , export tailnet String
-  , export settle u64
-  , export self_name Option<String>
-  }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data Options
+  pub verb      Verb
+  pub policy    String
+  pub facts     String
+  pub state     String
+  pub api       String
+  pub tailnet   String
+  pub settle    u64
+  pub self_name (Option String)
 
-export data Command
+@derive Debug Clone PartialEq Eq
+pub data Command
   = Help
-  | Run (Box<Options>)
-  deriving (Debug, Clone, PartialEq, Eq)
+  | Run (Box Options)
 
-export defaults : Options
-defaults = Options { verb = Verb::Fetch, policy = .to_string "tailscale/policy.hujson", facts = String::new (), state = .to_string ".tmp/tailnet", api = .to_string "https://api.tailscale.com", tailnet = .to_string "-", settle = 15, self_name = None }
+pub defaults : Options
+defaults = Options {
+  verb = Verb::Fetch,
+  policy = "tailscale/policy.hujson".to_string (),
+  facts = String::new (),
+  state = ".tmp/tailnet".to_string (),
+  api = "https://api.tailscale.com".to_string (),
+  tailnet = "-".to_string (),
+  settle = 15,
+  self_name = None,
+}
 
-value : Option<&String> -> &str -> Result<String, String>
+value : Option (&String) -> &str -> Result String String
 value v flag =
-  case v of
-    Some s -> Ok (s.clone ())
-    None -> Err "#{flag} needs a value"
+  | v is Some s = Ok $ s.clone ()
+  | v is None   = Err "{flag} needs a value"
 
-export parse_args : &[String] -> Result<Command, String>
+pub parse_args : &[String] -> Result Command String
 parse_args args =
-  mut o = defaults ()
-  mut verb = None : Option<String>
-  mut operand = None : Option<String>
-  mut yes = false
-  mut it = args.iter ()
-  while it.next () is Some a
-    case a.as_str () of
-      "-h" ->
-        return Ok (Command::Help)
-      "--help" ->
-        return Ok (Command::Help)
-      "--yes" ->
-        yes := true
-      "--policy" ->
-        o.policy := (value (it.next ()) "--policy")?
-      "--facts" ->
-        o.facts := (value (it.next ()) "--facts")?
-      "--state" ->
-        o.state := (value (it.next ()) "--state")?
-      "--api" ->
-        o.api := (value (it.next ()) "--api")?
-      "--tailnet" ->
-        o.tailnet := (value (it.next ()) "--tailnet")?
-      "--settle" ->
-        n = (value (it.next ()) "--settle")?
-        o.settle := (n.parse () : Result<u64, _> |> .map_err (\_ -> "--settle: #{n} is not a number of seconds"))?
-      "--self" ->
-        o.self_name := Some ((value (it.next ()) "--self")?)
-      other ->
-        if other.starts_with "-"
-          return Err "unknown option: #{other}"
-        if verb.is_none ()
-          verb := Some (other.to_string ())
-        else if operand.is_none ()
-          operand := Some (other.to_string ())
-        else
-          return Err "unexpected argument: #{other}"
-  v = (verb.ok_or (.to_string "no command (fetch, diff, validate, check, apply, rollback)"))?
+  mut o       = defaults ()
+  mut verb    = None : Option String
+  mut operand = None : Option String
+  mut yes     = false
+  mut it      = args.iter ()
+  loop
+    Some a = it.next () else break
+    | a.as_str () is "-h"        =
+      return Ok Command::Help
+    | a.as_str () is "--help"    =
+      return Ok Command::Help
+    | a.as_str () is "--yes"     =
+      yes := true
+    | a.as_str () is "--policy"  =
+      o.policy := (value (it.next ()) "--policy")?
+    | a.as_str () is "--facts"   =
+      o.facts := (value (it.next ()) "--facts")?
+    | a.as_str () is "--state"   =
+      o.state := (value (it.next ()) "--state")?
+    | a.as_str () is "--api"     =
+      o.api := (value (it.next ()) "--api")?
+    | a.as_str () is "--tailnet" =
+      o.tailnet := (value (it.next ()) "--tailnet")?
+    | a.as_str () is "--settle"  =
+      n = (value (it.next ()) "--settle")?
+      o.settle := (((n.parse () : Result u64 _)).map_err (\_ -> "--settle: {n} is not a number of seconds"))?
+    | a.as_str () is "--self"    =
+      o.self_name := Some (value (it.next ()) "--self")?
+    | a.as_str () is other       =
+      | other.starts_with "-" =
+        return Err "unknown option: {other}"
+
+      | verb.is_none ()    =
+        verb := Some $ other.to_string ()
+      | operand.is_none () =
+        operand := Some $ other.to_string ()
+      | _                  =
+        return Err "unexpected argument: {other}"
+  v = (verb.ok_or ("no command (fetch, diff, validate, check, apply, rollback)".to_string ()))?
   o.verb := (verb_of (&v) operand yes)?
-  Ok (Command::Run (Box::new o))
+  Ok $ Command::Run $ Box::new o
 
-verb_of : &str -> Option<String> -> bool -> Result<Verb, String>
+verb_of : &str -> Option String -> bool -> Result Verb String
 verb_of v operand yes =
-  case (v, operand) of
-    ("fetch", None) -> Ok Verb::Fetch
-    ("diff", None) -> Ok Verb::Diff
-    ("validate", None) -> Ok Verb::Validate
-    ("check", host) -> Ok (Verb::Check host)
-    ("apply", None) ->
-      if yes
-        Ok Verb::Apply
-      else
-        Err (.to_string "apply changes the whole tailnet: run it as 'vtailnet apply --yes'")
-    ("rollback", Some file) -> Ok (Verb::Rollback file)
-    ("rollback", None) -> Err (.to_string "rollback needs a saved policy file")
-    (other, _) -> Err "unknown command or argument: #{other}"
+  | (v, operand) is ("fetch", None)         = Ok Verb::Fetch
+  | (v, operand) is ("diff", None)          = Ok Verb::Diff
+  | (v, operand) is ("validate", None)      = Ok Verb::Validate
+  | (v, operand) is ("check", host)         = Ok $ Verb::Check host
+  | (v, operand) is ("apply", None)         =
+    | yes = Ok Verb::Apply
+    | _   = Err $ "apply changes the whole tailnet: run it as 'vtailnet apply --yes'".to_string ()
+  | (v, operand) is ("rollback", Some file) = Ok $ Verb::Rollback file
+  | (v, operand) is ("rollback", None)      = Err $ "rollback needs a saved policy file".to_string ()
+  | (v, operand) is (other, _)              = Err "unknown command or argument: {other}"
 
-#[cfg(test)]
-strs : &[&str] -> Vec<String>
-strs xs = xs.iter () |> .map (\x -> x.to_string ()) |> .collect
+@cfg test
+strs : &[&str] -> Vec String
+strs xs = (xs.iter ().map (\x -> x.to_string ())).collect ()
 
-#[cfg(test)]
-verb_in : &[&str] -> Option<Verb>
+@cfg test
+verb_in : &[&str] -> Option Verb
 verb_in xs =
-  case parse_args (&strs xs) of
-    Ok (Command::Run o) -> Some o.verb
-    _ -> None
+  | parse_args (&strs xs) is Ok (Command::Run o) = Some o.verb
+  | _                                            = None
 
 test "verbs and their operands"
-  assert_eq! \-> verb_in (&["fetch"]) \-> Some Verb::Fetch
-  assert_eq! \-> verb_in (&["check"]) \-> Some (Verb::Check None)
-  assert_eq! \-> verb_in (&["check", "mimir"]) \-> Some (Verb::Check (Some (.to_string "mimir")))
-  assert_eq! \-> verb_in (&["apply", "--yes"]) \-> Some Verb::Apply
-  assert_eq! \-> verb_in (&["rollback", "/s/live.hujson"]) \-> Some (Verb::Rollback (.to_string "/s/live.hujson"))
+  assert_eq! \-> verb_in $ &["fetch"] \-> Some Verb::Fetch
+  assert_eq! \-> verb_in $ &["check"] \-> Some $ Verb::Check None
+  assert_eq! \-> verb_in $ &["check", "mimir"] \-> Some $ Verb::Check $ Some $ "mimir".to_string ()
+  assert_eq! \-> verb_in $ &["apply", "--yes"] \-> Some Verb::Apply
+  assert_eq! \-> verb_in $ &["rollback", "/s/live.hujson"] \-> Some $ Verb::Rollback $ "/s/live.hujson".to_string ()
 
 test "apply needs --yes; rollback needs its file; strays are refused"
-  assert! \-> parse_args (&strs (&["apply"])) |> .is_err
-  assert! \-> parse_args (&strs (&["rollback"])) |> .is_err
-  assert! \-> parse_args (&strs (&["fetch", "x"])) |> .is_err
-  assert! \-> parse_args (&strs (&["--bogus"])) |> .is_err
-  assert! \-> parse_args (&strs (&[])) |> .is_err
-  assert_eq! \-> parse_args (&strs (&["--help"])) \-> Ok (Command::Help)
+  assert! \-> (parse_args $ &strs (&["apply"])).is_err ()
+  assert! \-> (parse_args $ &strs (&["rollback"])).is_err ()
+  assert! \-> (parse_args $ &strs (&["fetch", "x"])).is_err ()
+  assert! \-> (parse_args $ &strs (&["--bogus"])).is_err ()
+  assert! \-> (parse_args $ &strs (&[])).is_err ()
+  assert_eq! \-> parse_args $ &strs (&["--help"]) \-> Ok Command::Help
 
 test "options"
-  case parse_args (&strs (&["check", "--policy", "/p", "--facts", "/f", "--settle", "3", "--self", "drakkar", "--api", "http://127.0.0.1:9"])) of
-    Ok (Command::Run o) ->
-      assert_eq! \-> (o.policy.as_str (), o.facts.as_str (), o.settle, o.api.as_str ()) \-> ("/p", "/f", 3, "http://127.0.0.1:9")
-      assert_eq! \-> o.self_name \-> Some (.to_string "drakkar")
-    other -> panic! \-> "unexpected #{other:?}"
-  assert! \-> parse_args (&strs (&["check", "--settle", "soon"])) |> .is_err
+  | parse_args (&strs (&["check", "--policy", "/p", "--facts", "/f", "--settle", "3", "--self", "drakkar", "--api", "http://127.0.0.1:9"])) is Ok (Command::Run o) =
+    assert_eq! \-> (o.policy.as_str (), o.facts.as_str (), o.settle, o.api.as_str ()) \-> ("/p", "/f", 3, "http://127.0.0.1:9")
+    assert_eq! \-> o.self_name \-> Some $ "drakkar".to_string ()
+  | parse_args (&strs (&["check", "--policy", "/p", "--facts", "/f", "--settle", "3", "--self", "drakkar", "--api", "http://127.0.0.1:9"])) is other               = panic! \-> "unexpected {other | ?}"
+  assert! \-> (parse_args $ &strs (&["check", "--settle", "soon"])).is_err ()
