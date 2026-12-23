@@ -5,6 +5,7 @@
 -- its fiber).
 
 import id_effect::{Effect, HNil, effect, fail}
+
 import crate::agent::{Settings, daemon, own_first, step}
 import crate::caps::{Caps, LiveIssues, LiveScan, Wiring, live}
 import crate::cli::{Options, USAGE, parse_args}
@@ -13,66 +14,113 @@ import crate::common::VciError::Usage
 import crate::gate::Limits
 
 -- Who a provenance record says built it (#376): `vci@<own host>`, or `vci`.
-export builder_of : Option<&str> -> String
+pub builder_of : Option (&str) -> String
 builder_of own =
-  case own of
-    Some h -> "vci@#{h}"
-    None -> .to_string "vci"
+  | own is Some h = "vci@{h}"
+  | own is None   = "vci".to_string ()
 
-export wiring_of : &Options -> Wiring
-wiring_of o = Wiring { git = o.git.clone (), curl = o.curl.clone (), nix = o.nix.clone (), repo = o.repo.clone (), url = o.url.clone (), branch = o.branch.clone (), pulls_url = o.pulls_url.clone (), repo_slug = o.repo_slug.clone (), state = o.state_dir.clone (), textfile_dir = o.textfile_dir.clone (), db = o.db.clone (), api = o.api.clone (), token_file = o.token_file.clone (), systemctl = o.systemctl.clone (), limits = Limits { max_load = o.max_load, min_free = o.min_free }, scan = LiveScan { sbomnix = o.sbomnix.clone (), vulnxscan = o.vulnxscan.clone (), curl = o.curl.clone (), git = o.git.clone (), repo = o.repo.clone (), state = o.state_dir.clone (), kev_url = o.kev_url.clone (), osv = o.scan_osv }, issues = LiveIssues { curl = o.curl.clone (), api = o.api.clone (), repo_slug = o.repo_slug.clone (), token_file = o.token_file.clone () |> .filter (\_ -> o.scan_issues), state = o.state_dir.clone () }, attest_key_file = o.attest_key_file.clone (), builder = builder_of (o.own_host.as_deref ()) }
+pub wiring_of : &Options -> Wiring
+wiring_of o = Wiring {
+  git = o.git.clone (),
+  curl = o.curl.clone (),
+  nix = o.nix.clone (),
+  repo = o.repo.clone (),
+  url = o.url.clone (),
+  branch = o.branch.clone (),
+  pulls_url = o.pulls_url.clone (),
+  repo_slug = o.repo_slug.clone (),
+  state = o.state_dir.clone (),
+  textfile_dir = o.textfile_dir.clone (),
+  db = o.db.clone (),
+  api = o.api.clone (),
+  token_file = o.token_file.clone (),
+  systemctl = o.systemctl.clone (),
+  limits = Limits {
+    max_load = o.max_load,
+    min_free = o.min_free,
+  },
+  scan = LiveScan {
+    sbomnix = o.sbomnix.clone (),
+    vulnxscan = o.vulnxscan.clone (),
+    curl = o.curl.clone (),
+    git = o.git.clone (),
+    repo = o.repo.clone (),
+    state = o.state_dir.clone (),
+    kev_url = o.kev_url.clone (),
+    osv = o.scan_osv,
+  },
+  issues = LiveIssues {
+    curl = o.curl.clone (),
+    api = o.api.clone (),
+    repo_slug = o.repo_slug.clone (),
+    token_file = o.token_file.clone ().filter (\_ -> o.scan_issues),
+    state = o.state_dir.clone (),
+  },
+  attest_key_file = o.attest_key_file.clone (),
+  builder = builder_of $ o.own_host.as_deref (),
+}
 
 -- The hosts in build order: `--own-host` first (GH-287).
-export settings_of : &Options -> Settings
-settings_of o = Settings { hosts = own_first (&o.hosts) (o.own_host.as_deref ()), interval = o.interval, scan_hosts = o.scan_hosts.clone () }
+pub settings_of : &Options -> Settings
+settings_of o = Settings {
+  hosts = own_first (&o.hosts) (o.own_host.as_deref ()),
+  interval = o.interval,
+  scan_hosts = o.scan_hosts.clone (),
+}
 
 -- The program for parsed options (or the usage error).
-export program : Result<Options, String> -> Effect<(), VciError, HNil>
+pub program : Result Options String -> Effect () VciError HNil
 program parsed =
-  case parsed of
-    Err why -> fail (Usage ("#{why}\n#{USAGE}"))
-    Ok o ->
-      caps = live (wiring_of (&o)) : Caps
-      if o.once
-        step caps (settings_of (&o)) |> .widen
-      else
-        daemon caps (settings_of (&o)) |> .widen
+  | parsed is Err why = fail $ Usage "{why}\n{USAGE}"
+  | parsed is Ok o    =
+    caps = live $ wiring_of $ &o : Caps
+    | o.once = (step caps (settings_of $ &o)).widen ()
+    | _      = (daemon caps (settings_of $ &o)).widen ()
 
 -- On a fiber of the runtime's executor (as rust/tools/vdeploy's app.vlt):
 -- `run_main` polls its root outside the executor's context.
-supervised : Effect<(), VciError, HNil> -> Effect<(), VciError, HNil>
-supervised eff =
-  effect!
-    let child = ~eff.fork();
-    ~child.join::<HNil>()
+supervised : Effect () VciError HNil -> Effect () VciError HNil
+supervised eff = effect!
+  let child = ~eff.fork();
+  ~child.join::<HNil>()
 
 -- The process.
-export main_code : std::process::ExitCode
+pub main_code : std::process::ExitCode
 main_code =
-  args = std::env::args () |> .skip 1 |> .collect : Vec<String>
-  parsed = parse_args (&args)
-  if parsed |> .as_ref |> .map (\o -> o.help) |> .unwrap_or false
-    println! \-> "#{USAGE}"
+  args   = ((std::env::args ()).skip 1).collect () : Vec String
+  parsed = parse_args $ &args
+  | (parsed.as_ref ().map (\o -> o.help)).unwrap_or false =
+    println! \-> "{USAGE}"
     std::process::ExitCode::SUCCESS
-  else
-    id_effect_cli::run_main (supervised (program parsed)) HNil (id_effect_cli::RunMainConfig::default ())
+  | _                                                     = id_effect_cli::run_main (supervised $ program parsed) HNil (id_effect_cli::RunMainConfig::default ())
 
 test "a usage error carries the usage line"
-  exit = id_effect::testing::run_test (program (Err (.to_string "unknown argument: -x")))
-  err = exit |> .into_result |> .err |> .and_then (\c -> c.fail_option ()) |> .map (\e -> e.to_string ())
-  assert! \-> err |> .map (\e -> e.contains USAGE && e.contains "-x") |> .unwrap_or false
+  exit = id_effect::testing::run_test $ program $ Err $ "unknown argument: -x".to_string ()
+  err  = (exit.into_result ().err ().and_then (\c -> c.fail_option ())).map (\e -> e.to_string ())
+  assert! \-> (err.map (\e -> e.contains USAGE && e.contains "-x")).unwrap_or false
 
 test "the options become the live wiring and the settings"
-  o = parse_args (&[.to_string "--host", .to_string "a", .to_string "--host", .to_string "b", .to_string "--state-dir", .to_string "/s", .to_string "--interval", .to_string "30"]) |> .expect "options"
-  w = wiring_of (&o)
-  assert_eq! \-> (w.state.as_str (), w.token_file.clone (), crate::caps::roots_dir (&w.state)) \-> ("/s", None, .to_string "/s/roots")
-  assert_eq! \-> settings_of (&o) \-> Settings { hosts = .to_vec ([.to_string "a", .to_string "b"]), interval = 30, scan_hosts = Vec::new () }
+  o = (parse_args $ &["--host".to_string (), "a".to_string (), "--host".to_string (), "b".to_string (), "--state-dir".to_string (), "/s".to_string (), "--interval".to_string (), "30".to_string ()]).expect "options"
+  w = wiring_of $ &o
+  assert_eq! \-> (w.state.as_str (), w.token_file.clone (), crate::caps::roots_dir $ &w.state) \-> ("/s", None, "/s/roots".to_string ())
+  assert_eq! \-> settings_of $ &o \-> Settings {
+    hosts = ["a".to_string (), "b".to_string ()].to_vec (),
+    interval = 30,
+    scan_hosts = Vec::new (),
+  }
   -- The host vci runs on is built first (GH-287).
-  own = Options { own_host = Some (.to_string "b"), ...o.clone () }
-  assert_eq! \-> settings_of (&own) \-> Settings { hosts = .to_vec ([.to_string "b", .to_string "a"]), interval = 30, scan_hosts = Vec::new () }
+  own = Options {
+    own_host = Some $ "b".to_string (),
+    ...o.clone ()
+  }
+  assert_eq! \-> settings_of $ &own \-> Settings {
+    hosts = ["b".to_string (), "a".to_string ()].to_vec (),
+    interval = 30,
+    scan_hosts = Vec::new (),
+  }
 
 test "the attestation key and the builder reach the wiring (#376)"
-  o = parse_args (&[.to_string "--host", .to_string "a", .to_string "--own-host", .to_string "drakkar", .to_string "--attest-key-file", .to_string "/k"]) |> .expect "options"
-  w = wiring_of (&o)
-  assert_eq! \-> (w.attest_key_file.clone (), w.builder.as_str ()) \-> (Some (.to_string "/k"), "vci@drakkar")
-  assert_eq! \-> builder_of None \-> .to_string "vci"
+  o = (parse_args $ &["--host".to_string (), "a".to_string (), "--own-host".to_string (), "drakkar".to_string (), "--attest-key-file".to_string (), "/k".to_string ()]).expect "options"
+  w = wiring_of $ &o
+  assert_eq! \-> (w.attest_key_file.clone (), w.builder.as_str ()) \-> (Some $ "/k".to_string (), "vci@drakkar")
+  assert_eq! \-> builder_of None \-> "vci".to_string ()
