@@ -4,54 +4,54 @@
 -- disconnect interrupts it).
 
 import std::path::PathBuf
+import std::sync::Arc
+
 import axum::extract::State
 import axum::http::{StatusCode, Uri, header}
 import axum::response::{IntoResponse, Response}
 import id_effect::{Effect, HCons, HNil, effect, succeed}
-import id_effect_axum::execute
 import id_effect_axum::body::stream_body
+import id_effect_axum::execute
 import nix_store_core::nar
 import nix_store_core::narinfo::{NarInfo, cache_info, fingerprint, render}
 import nix_store_core::signing::{SecretKey, sign}
+import nix_store_core::veval::served
+
+import crate::metrics::{Counters, nar_seen, narinfo_seen, vattest_seen, veval_seen}
 import crate::route::{Route, route}
 import crate::store::{PathInfoStore, StoreError}
-import crate::metrics::{Counters, nar_seen, narinfo_seen, vattest_seen, veval_seen}
-import nix_store_core::veval::served
-import std::sync::Arc
 
 -- What the routes read besides the store.
-export data Settings
-  { export db String
-  , export store_dir String
-  , export priority i64
-  , export sign_key_file Option<String>
-  , export textfile_dir Option<String>
-  , export veval_dir Option<String>
-  , export scan_dir Option<String>
-  , export vattest_dir Option<String>
-  , export meter Arc<Counters>
-  }
-  deriving (Clone, Debug)
+@derive Clone Debug
+pub data Settings
+  pub db            String
+  pub store_dir     String
+  pub priority      i64
+  pub sign_key_file (Option String)
+  pub textfile_dir  (Option String)
+  pub veval_dir     (Option String)
+  pub scan_dir      (Option String)
+  pub vattest_dir   (Option String)
+  pub meter         (Arc Counters)
 
 -- The key narinfos are signed with, when there is one.
-export newtype Signer = Signer (export Option<SecretKey>)
+pub newtype Signer = Signer (pub Option SecretKey)
 
 instance Clone Signer
-  clone : &self -> Self
-  clone self = Signer (self.0.clone ())
+  clone : &Self -> Self
+  clone it = Signer $ it.0.clone ()
 
-export type AppEnv = HCons<PathInfoStore, HCons<Settings, HCons<Signer, HNil>>>
+pub type AppEnv = HCons PathInfoStore (HCons Settings (HCons Signer HNil))
 
 -- A store failure is the client's 503: try another substituter, or later.
 instance IntoResponse StoreError
-  into_response : self -> Response
-  into_response self =
-    eprintln! \-> "vcache: #{self}"
+  into_response : Self -> Response
+  into_response it =
+    eprintln! \-> "vcache: {it}"
     (StatusCode::SERVICE_UNAVAILABLE, "store unavailable\n").into_response ()
 
 text : &'static str -> String -> Response
-text content_type body =
-  (StatusCode::OK, [(header::CONTENT_TYPE, content_type)], body).into_response ()
+text content_type body = (StatusCode::OK, [(header::CONTENT_TYPE, content_type)], body).into_response ()
 
 not_found : Response
 not_found = (StatusCode::NOT_FOUND, "not found\n").into_response ()
@@ -59,260 +59,278 @@ not_found = (StatusCode::NOT_FOUND, "not found\n").into_response ()
 -- The narinfo, with this cache's signature added when it has a key.
 signed : &Signer -> NarInfo -> NarInfo
 signed signer info =
-  case &signer.0 of
-    None -> info
-    Some k -> with_signature k info
+  | &signer.0 is None   = info
+  | &signer.0 is Some k = with_signature k info
 
 with_signature : &SecretKey -> NarInfo -> NarInfo
 with_signature k info =
-  sig = sign k (&fingerprint (&info))
+  sig     = sign k (&fingerprint (&info))
   mut out = info
   out.sigs.push sig
   out
 
-export narinfo_page : &Signer -> Option<NarInfo> -> Response
+pub narinfo_page : &Signer -> Option NarInfo -> Response
 narinfo_page signer found =
-  case found of
-    None -> not_found ()
-    Some info -> text "text/x-nix-narinfo" (render (&signed signer info))
+  | found is None      = not_found ()
+  | found is Some info = text "text/x-nix-narinfo" $ render $ &signed signer info
 
 -- The NAR, streamed: the body pulls the archive chunk by chunk, and its
 -- length is the one the database recorded.
-export nar_page : Option<NarInfo> -> Response
+pub nar_page : Option NarInfo -> Response
 nar_page found =
-  case found of
-    None -> not_found ()
-    Some info -> nar_body info
+  | found is None      = not_found ()
+  | found is Some info = nar_body info
 
 nar_body : NarInfo -> Response
 nar_body info =
-  body = stream_body (nar::stream (PathBuf::from (&info.store_path)))
-  (StatusCode::OK, [(header::CONTENT_TYPE, .to_string "application/x-nix-nar"), (header::CONTENT_LENGTH, info.nar_size.to_string ())], body).into_response ()
+  body = stream_body $ nar::stream $ PathBuf::from $ &info.store_path
+  (StatusCode::OK, [(header::CONTENT_TYPE, "application/x-nix-nar".to_string ()), (header::CONTENT_LENGTH, info.nar_size.to_string ())], body).into_response ()
 
 -- A veval record (GH-243): the file `<dir>/<id>.veval` vci wrote, signed
 -- with this cache's key. None (a 404) without a key or a directory, when
 -- there is no such file, or when the file is not the record of `id`: an
 -- unsigned record is useless to a client, which refuses it as a miss.
-export veval_text : &Signer -> Option<&str> -> &str -> Option<String>
+pub veval_text : &Signer -> Option (&str) -> &str -> Option String
 veval_text signer dir id =
-  case &signer.0 of
-    None -> None
-    Some k -> dir |> .and_then (\d -> std::fs::read_to_string (PathBuf::from d |> .join ("#{id}.veval")) |> .ok) |> .and_then (\t -> served k id (&t))
+  | &signer.0 is None   = None
+  | &signer.0 is Some k = (dir.and_then (\d -> (std::fs::read_to_string $ (PathBuf::from d).join "{id}.veval").ok ())).and_then (\t -> served k id (&t))
 
-export veval_page : Option<String> -> Response
+pub veval_page : Option String -> Response
 veval_page found =
-  case found of
-    None -> not_found ()
-    Some t -> text "text/plain; charset=utf-8" t
+  | found is None   = not_found ()
+  | found is Some t = text "text/plain; charset=utf-8" t
 
 -- vci's CVE summary of main for `host` (#673): `<dir>/main-<host>.json`,
 -- schema 1 (rust/tools/vci/README.md), served as vci wrote it. None (a 404)
 -- without a directory or such a file. Not signed: the counts are reported,
 -- never acted on, and they travel over the tailnet to this host's tailnet
 -- address only, which WireGuard authenticates.
-export scan_text : Option<&str> -> &str -> Option<String>
-scan_text dir host =
-  dir |> .and_then (\d -> std::fs::read_to_string (PathBuf::from d |> .join ("main-#{host}.json")) |> .ok)
+pub scan_text : Option (&str) -> &str -> Option String
+scan_text dir host = dir.and_then (\d -> (std::fs::read_to_string $ (PathBuf::from d).join "main-{host}.json").ok ())
 
-export scan_page : Option<String> -> Response
+pub scan_page : Option String -> Response
 scan_page found =
-  case found of
-    None -> not_found ()
-    Some t -> text "application/json" t
+  | found is None   = not_found ()
+  | found is Some t = text "application/json" t
 
-scan_effect : String -> Effect<Response, StoreError, AppEnv>
-scan_effect host =
-  effect!
-    let settings = ~Settings;
-    let found = scan_text(settings.scan_dir.as_deref(), &host);
-    scan_page(found)
+scan_effect : String -> Effect Response StoreError AppEnv
+scan_effect host = effect!
+  let settings = ~Settings;
+  let found = scan_text(settings.scan_dir.as_deref(), &host);
+  scan_page(found)
 
-veval_effect : String -> Effect<Response, StoreError, AppEnv>
-veval_effect id =
-  effect!
-    let signer = ~Signer;
-    let settings = ~Settings;
-    let found = veval_text(signer, settings.veval_dir.as_deref(), &id);
-    veval_seen(&settings.meter, found.is_some());
-    veval_page(found)
+veval_effect : String -> Effect Response StoreError AppEnv
+veval_effect id = effect!
+  let signer = ~Signer;
+  let settings = ~Settings;
+  let found = veval_text(signer, settings.veval_dir.as_deref(), &id);
+  veval_seen(&settings.meter, found.is_some());
+  veval_page(found)
 
 -- vci's provenance record of a host built for main (#376):
 -- `<dir>/<commit>-<host>.vattest`, served as vci wrote it. Not re-signed: the
 -- record carries vci's attestation signature, which is what vdeploy checks;
 -- this cache's key vouches for store paths, not for builds. None (a 404)
 -- without a directory or such a file.
-export vattest_text : Option<&str> -> &str -> Option<String>
-vattest_text dir name =
-  dir |> .and_then (\d -> std::fs::read_to_string (PathBuf::from d |> .join ("#{name}.vattest")) |> .ok)
+pub vattest_text : Option (&str) -> &str -> Option String
+vattest_text dir name = dir.and_then (\d -> (std::fs::read_to_string $ (PathBuf::from d).join "{name}.vattest").ok ())
 
-vattest_effect : String -> Effect<Response, StoreError, AppEnv>
-vattest_effect name =
-  effect!
-    let settings = ~Settings;
-    let found = vattest_text(settings.vattest_dir.as_deref(), &name);
-    vattest_seen(&settings.meter, found.is_some());
-    veval_page(found)
+vattest_effect : String -> Effect Response StoreError AppEnv
+vattest_effect name = effect!
+  let settings = ~Settings;
+  let found = vattest_text(settings.vattest_dir.as_deref(), &name);
+  vattest_seen(&settings.meter, found.is_some());
+  veval_page(found)
 
-cache_info_effect : Effect<Response, StoreError, AppEnv>
-cache_info_effect =
-  effect!
-    let settings = ~Settings;
-    text("text/x-nix-cache-info", cache_info(&settings.store_dir, settings.priority))
+cache_info_effect : Effect Response StoreError AppEnv
+cache_info_effect = effect!
+  let settings = ~Settings;
+  text("text/x-nix-cache-info", cache_info(&settings.store_dir, settings.priority))
 
-narinfo_effect : String -> Effect<Response, StoreError, AppEnv>
-narinfo_effect hash =
-  effect!
-    let store = ~PathInfoStore;
-    let signer = ~Signer;
-    let settings = ~Settings;
-    let found = ~store.0.lookup(hash);
-    narinfo_seen(&settings.meter, &found);
-    narinfo_page(signer, found)
+narinfo_effect : String -> Effect Response StoreError AppEnv
+narinfo_effect hash = effect!
+  let store = ~PathInfoStore;
+  let signer = ~Signer;
+  let settings = ~Settings;
+  let found = ~store.0.lookup(hash);
+  narinfo_seen(&settings.meter, &found);
+  narinfo_page(signer, found)
 
-nar_effect : String -> Effect<Response, StoreError, AppEnv>
-nar_effect hash =
-  effect!
-    let store = ~PathInfoStore;
-    let settings = ~Settings;
-    let found = ~store.0.lookup(hash);
-    nar_seen(&settings.meter, &found);
-    nar_page(found)
+nar_effect : String -> Effect Response StoreError AppEnv
+nar_effect hash = effect!
+  let store = ~PathInfoStore;
+  let settings = ~Settings;
+  let found = ~store.0.lookup(hash);
+  nar_seen(&settings.meter, &found);
+  nar_page(found)
 
 -- What a request is answered with.
-export answer : Route -> Effect<Response, StoreError, AppEnv>
+pub answer : Route -> Effect Response StoreError AppEnv
 answer r =
-  case r of
-    Route::CacheInfo -> cache_info_effect ()
-    Route::NarInfo hash -> narinfo_effect hash
-    Route::Nar hash -> nar_effect hash
-    Route::Veval id -> veval_effect id
-    Route::Scan host -> scan_effect host
-    Route::Vattest name -> vattest_effect name
-    Route::Missing -> succeed (not_found ())
+  | r is Route::CacheInfo    = cache_info_effect ()
+  | r is Route::NarInfo hash = narinfo_effect hash
+  | r is Route::Nar hash     = nar_effect hash
+  | r is Route::Veval id     = veval_effect id
+  | r is Route::Scan host    = scan_effect host
+  | r is Route::Vattest name = vattest_effect name
+  | r is Route::Missing      = succeed $ not_found ()
 
-handle : State<AppEnv> -> Uri -> impl std::future::Future<Output = Response> + Send
+handle : State AppEnv -> Uri -> impl std::future::Future<Output = Response> + Send
 handle st uri =
   target = uri.path ().to_string ()
-  execute st (move \_env -> answer (route (&target)))
+  execute st (move \_env -> answer $ route $ &target)
 
 -- The app: every path through `handle`, over `env`.
-export router : AppEnv -> axum::Router
-router env =
-  axum::Router::new () |> .fallback handle |> .with_state env
+pub router : AppEnv -> axum::Router
+router env = ((axum::Router::new ()).fallback handle).with_state env
 
-#[cfg(test)]
+@cfg test
 sample_info : NarInfo
 sample_info = NarInfo {
-    store_path = .to_string "/nix/store/vj1c3wf9c11a0qs6p3ymfvrnsdgsdcbq-source-stdenv.sh"
-    , nar_hash = .to_string "sha256:00m9rmlp4446y79k0s295c61zxdbq9cmnwjgs1f9xn1xrr7qhjq4"
-    , nar_size = 256
-    , references = Vec::new ()
-    , deriver = None
-    , sigs = Vec::new ()
-    , ca = None
-    }
+  store_path = "/nix/store/vj1c3wf9c11a0qs6p3ymfvrnsdgsdcbq-source-stdenv.sh".to_string (),
+  nar_hash = "sha256:00m9rmlp4446y79k0s295c61zxdbq9cmnwjgs1f9xn1xrr7qhjq4".to_string (),
+  nar_size = 256,
+  references = Vec::new (),
+  deriver = None,
+  sigs = Vec::new (),
+  ca = None,
+}
 
-#[cfg(test)]
+@cfg test
 test_env : AppEnv
 test_env =
-  settings = Settings { db = String::new (), store_dir = .to_string "/nix/store", priority = 41, sign_key_file = None, textfile_dir = None, veval_dir = None, scan_dir = None, vattest_dir = None, meter = Arc::new (Counters::default ()) }
-  HCons::new (crate::store::memory (.to_vec ([sample_info ()]))) (HCons::new settings (HCons::new (Signer None) HNil))
+  settings = Settings {
+    db = String::new (),
+    store_dir = "/nix/store".to_string (),
+    priority = 41,
+    sign_key_file = None,
+    textfile_dir = None,
+    veval_dir = None,
+    scan_dir = None,
+    vattest_dir = None,
+    meter = Arc::new $ Counters::default (),
+  }
+  HCons::new (crate::store::memory $ [sample_info ()].to_vec ()) (HCons::new settings (HCons::new (Signer None) HNil))
 
 -- The status a request's effect answers with, run on the test executor.
-#[cfg(test)]
-status_of : Route -> Option<StatusCode>
-status_of r =
-  id_effect::testing::run_test (answer r |> .provide_env (test_env ())) |> .into_result |> .ok |> .map (\resp -> resp.status ())
+@cfg test
+status_of : Route -> Option StatusCode
+status_of r = (id_effect::testing::run_test $ (answer r).provide_env (test_env ())).into_result ().ok ().map (\resp -> resp.status ())
 
 test "a hash part the store has is a 200 narinfo"
-  assert_eq! \-> status_of (Route::NarInfo (.to_string "vj1c3wf9c11a0qs6p3ymfvrnsdgsdcbq")) \-> Some StatusCode::OK
+  assert_eq! \-> status_of $ Route::NarInfo $ "vj1c3wf9c11a0qs6p3ymfvrnsdgsdcbq".to_string () \-> Some StatusCode::OK
 
 test "a hash part the store lacks is a 404"
-  assert_eq! \-> status_of (Route::NarInfo (.to_string "00000000000000000000000000000000")) \-> Some StatusCode::NOT_FOUND
-  assert_eq! \-> status_of (Route::Nar (.to_string "00000000000000000000000000000000")) \-> Some StatusCode::NOT_FOUND
+  assert_eq! \-> status_of $ Route::NarInfo $ "00000000000000000000000000000000".to_string () \-> Some StatusCode::NOT_FOUND
+  assert_eq! \-> status_of $ Route::Nar $ "00000000000000000000000000000000".to_string () \-> Some StatusCode::NOT_FOUND
 
 test "anything else is a 404, and cache info a 200"
   assert_eq! \-> status_of Route::Missing \-> Some StatusCode::NOT_FOUND
   assert_eq! \-> status_of Route::CacheInfo \-> Some StatusCode::OK
 
 test "without a key the narinfo keeps only the store's signatures"
-  assert! \-> !(render (&signed (&Signer None) (sample_info ())) |> .contains "Sig:")
+  assert! \-> !((render $ &signed (&Signer None) (sample_info ())).contains "Sig:")
 
 -- A key for the tests only (`nix key generate-secret --key-name test-vcache-1`);
 -- it signs nothing outside them.
-#[cfg(test)]
+@cfg test
 const TEST_SECRET : &str = "test-vcache-1:2kDtNwcDPPeTWBkV+9ETrTMKazto/WkPmn96l6drwlg4JEOzCseS8/jfEJpvdqohsbpOPuVkamCK2c73bhibHg=="
 
-#[cfg(test)]
+@cfg test
 const TEST_PUBLIC : &str = "test-vcache-1:OCRDswrHkvP43xCab3aqIbG6Tj7lZGpgitnO924Ymx4="
 
-#[cfg(test)]
+@cfg test
 import nix_store_core::veval::{Key, Record, accept, key_id, render as render_record}
 
-#[cfg(test)]
+@cfg test
 sample_key : Key
-sample_key = Key { commit = .to_string "20456cfc2d62540970eb9c40bc34a840da517ca7", tree = .to_string "4b825dc642cb6eb9a060e54bf8d69288fbee4904", lock = .to_string "8f2a1c0a51a0a2a9b4a3e5d1e7c1c0b8a7f6e5d4", host = .to_string "mimir", nix = .to_string "nix (Nix) 2.31.2" }
+sample_key = Key {
+  commit = "20456cfc2d62540970eb9c40bc34a840da517ca7".to_string (),
+  tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904".to_string (),
+  lock = "8f2a1c0a51a0a2a9b4a3e5d1e7c1c0b8a7f6e5d4".to_string (),
+  host = "mimir".to_string (),
+  nix = "nix (Nix) 2.31.2".to_string (),
+}
 
-#[cfg(test)]
+@cfg test
 sample_record : Record
-sample_record = Record { key = sample_key (), drv = .to_string "/nix/store/vpxys7j0hfbnlqw3nwmxmjrbpw7rlcir-nixos-system-mimir.drv", out = .to_string "/nix/store/znv01c9nzn3ydv9bvr33vanzcdff8bc3-nixos-system-mimir", eval_secs = 32, sigs = Vec::new () }
+sample_record = Record {
+  key = sample_key (),
+  drv = "/nix/store/vpxys7j0hfbnlqw3nwmxmjrbpw7rlcir-nixos-system-mimir.drv".to_string (),
+  out = "/nix/store/znv01c9nzn3ydv9bvr33vanzcdff8bc3-nixos-system-mimir".to_string (),
+  eval_secs = 32,
+  sigs = Vec::new (),
+}
 
 test "a veval record is served signed with the cache's key, and verifies"
-  d = std::env::temp_dir () |> .join ("vcache-veval-#{std::process::id ()}")
-  std::fs::remove_dir_all (&d) |> .ok
-  std::fs::create_dir_all (&d) |> .ok
-  id = key_id (&sample_key ())
-  std::fs::write (d.join ("#{id}.veval")) (render_record (&sample_record ())) |> .ok
+  d = (std::env::temp_dir ()).join "vcache-veval-{std::process::id ()}"
+  (std::fs::remove_dir_all $ &d).ok ()
+  (std::fs::create_dir_all $ &d).ok ()
+  id = key_id $ &sample_key ()
+  (std::fs::write (d.join "{id}.veval") (render_record $ &sample_record ())).ok ()
   -- A file named for one key that holds another's record is never signed.
-  other = key_id (&Key { host = .to_string "drakkar", ...sample_key () })
-  std::fs::write (d.join ("#{other}.veval")) (render_record (&sample_record ())) |> .ok
-  dir = d.to_string_lossy () |> .to_string
-  key = Signer (nix_store_core::signing::parse_secret_key TEST_SECRET |> .ok)
-  trusted = nix_store_core::signing::parse_public_key TEST_PUBLIC |> .into_iter |> .collect : Vec<nix_store_core::signing::PublicKey>
-  served_text = veval_text (&key) (Some (dir.as_str ())) (&id)
-  assert! \-> served_text.as_ref () |> .map (\t -> accept (&trusted) (&sample_key ()) t |> .is_ok) |> .unwrap_or false
-  assert_eq! \-> veval_text (&key) (Some (dir.as_str ())) (&other) \-> None
+  other = key_id $ &Key {
+    host = "drakkar".to_string (),
+    ...sample_key ()
+  }
+  (std::fs::write (d.join "{other}.veval") (render_record $ &sample_record ())).ok ()
+  dir         = d.to_string_lossy ().to_string ()
+  key         = Signer $ (nix_store_core::signing::parse_secret_key TEST_SECRET).ok ()
+  trusted     = (nix_store_core::signing::parse_public_key TEST_PUBLIC).into_iter ().collect () : Vec nix_store_core::signing::PublicKey
+  served_text = veval_text (&key) (Some $ dir.as_str ()) $ &id
+  assert! \-> (served_text.as_ref ().map (\t -> (accept (&trusted) (&sample_key ()) t).is_ok ())).unwrap_or false
+  assert_eq! \-> veval_text (&key) (Some $ dir.as_str ()) $ &other \-> None
   -- No key, no directory, no file: not found.
-  assert_eq! \-> veval_text (&Signer None) (Some (dir.as_str ())) (&id) \-> None
-  assert_eq! \-> veval_text (&key) None (&id) \-> None
-  assert_eq! \-> veval_text (&key) (Some (dir.as_str ())) (&"0".repeat 64) \-> None
-  assert_eq! \-> veval_page None |> .status \-> StatusCode::NOT_FOUND
-  std::fs::remove_dir_all (&d) |> .ok
+  assert_eq! \-> veval_text (&Signer None) (Some $ dir.as_str ()) $ &id \-> None
+  assert_eq! \-> veval_text (&key) None $ &id \-> None
+  assert_eq! \-> veval_text (&key) (Some $ dir.as_str ()) $ &"0".repeat 64 \-> None
+  assert_eq! \-> (veval_page None).status () \-> StatusCode::NOT_FOUND
+  (std::fs::remove_dir_all $ &d).ok ()
 
 test "a scan summary is served as vci wrote it, and is a 404 without one"
-  d = std::env::temp_dir () |> .join ("vcache-scan-#{std::process::id ()}")
-  std::fs::remove_dir_all (&d) |> .ok
-  std::fs::create_dir_all (&d) |> .ok
-  body = "{\"schema\":1,\"host\":\"mimir\"}"
-  std::fs::write (d.join "main-mimir.json") body |> .ok
-  dir = d.to_string_lossy () |> .to_string
-  assert_eq! \-> scan_text (Some (dir.as_str ())) "mimir" \-> Some (body.to_string ())
-  assert_eq! \-> scan_text (Some (dir.as_str ())) "muninn" \-> None
+  d = (std::env::temp_dir ()).join "vcache-scan-{std::process::id ()}"
+  (std::fs::remove_dir_all $ &d).ok ()
+  (std::fs::create_dir_all $ &d).ok ()
+  body = "{{\"schema\":1,\"host\":\"mimir\"}}"
+  (std::fs::write (d.join "main-mimir.json") body).ok ()
+  dir = d.to_string_lossy ().to_string ()
+  assert_eq! \-> scan_text (Some $ dir.as_str ()) "mimir" \-> Some $ body.to_string ()
+  assert_eq! \-> scan_text (Some $ dir.as_str ()) "muninn" \-> None
   assert_eq! \-> scan_text None "mimir" \-> None
-  assert_eq! \-> scan_page None |> .status \-> StatusCode::NOT_FOUND
-  assert_eq! \-> status_of (Route::Scan (.to_string "mimir")) \-> Some StatusCode::NOT_FOUND
-  std::fs::remove_dir_all (&d) |> .ok
+  assert_eq! \-> (scan_page None).status () \-> StatusCode::NOT_FOUND
+  assert_eq! \-> status_of $ Route::Scan $ "mimir".to_string () \-> Some StatusCode::NOT_FOUND
+  (std::fs::remove_dir_all $ &d).ok ()
 
 test "without a veval directory a record route is a 404"
-  assert_eq! \-> status_of (Route::Veval ("0".repeat 64)) \-> Some StatusCode::NOT_FOUND
+  assert_eq! \-> status_of $ Route::Veval $ "0".repeat 64 \-> Some StatusCode::NOT_FOUND
 
 test "a vattest record is served as vci wrote it, and is a 404 without one (#376)"
-  d = std::env::temp_dir () |> .join ("vcache-vattest-#{std::process::id ()}")
-  std::fs::remove_dir_all (&d) |> .ok
-  std::fs::create_dir_all (&d) |> .ok
+  d = (std::env::temp_dir ()).join "vcache-vattest-{std::process::id ()}"
+  (std::fs::remove_dir_all $ &d).ok ()
+  (std::fs::create_dir_all $ &d).ok ()
   name = "20456cfc2d62540970eb9c40bc34a840da517ca7-mimir"
   body = "Version: vattest-1\nSig: vci-attest-1:AAAA\n"
-  std::fs::write (d.join ("#{name}.vattest")) body |> .ok
-  dir = d.to_string_lossy () |> .to_string
-  assert_eq! \-> vattest_text (Some (dir.as_str ())) name \-> Some (body.to_string ())
-  assert_eq! \-> vattest_text (Some (dir.as_str ())) "20456cfc2d62540970eb9c40bc34a840da517ca7-drakkar" \-> None
+  (std::fs::write (d.join "{name}.vattest") body).ok ()
+  dir = d.to_string_lossy ().to_string ()
+  assert_eq! \-> vattest_text (Some $ dir.as_str ()) name \-> Some $ body.to_string ()
+  assert_eq! \-> vattest_text (Some $ dir.as_str ()) "20456cfc2d62540970eb9c40bc34a840da517ca7-drakkar" \-> None
   assert_eq! \-> vattest_text None name \-> None
   -- Without a directory the route is a 404; with one, a 200, counted as a hit.
-  assert_eq! \-> status_of (Route::Vattest (name.to_string ())) \-> Some StatusCode::NOT_FOUND
-  s = Settings { db = String::new (), store_dir = .to_string "/nix/store", priority = 41, sign_key_file = None, textfile_dir = None, veval_dir = None, scan_dir = None, vattest_dir = Some (dir.clone ()), meter = Arc::new (Counters::default ()) }
-  s2 = s.clone ()
-  env = HCons::new (crate::store::memory (Vec::new ())) (HCons::new s2 (HCons::new (Signer None) HNil))
-  served = id_effect::testing::run_test (vattest_effect (name.to_string ()) |> .provide_env env) |> .into_result |> .ok |> .map (\r -> r.status ())
+  assert_eq! \-> status_of $ Route::Vattest $ name.to_string () \-> Some StatusCode::NOT_FOUND
+  s = Settings {
+    db = String::new (),
+    store_dir = "/nix/store".to_string (),
+    priority = 41,
+    sign_key_file = None,
+    textfile_dir = None,
+    veval_dir = None,
+    scan_dir = None,
+    vattest_dir = Some $ dir.clone (),
+    meter = Arc::new $ Counters::default (),
+  }
+  s2     = s.clone ()
+  env    = HCons::new (crate::store::memory $ Vec::new ()) (HCons::new s2 (HCons::new (Signer None) HNil))
+  served = (id_effect::testing::run_test $ (vattest_effect $ name.to_string ()).provide_env env).into_result ().ok ().map (\r -> r.status ())
   assert_eq! \-> served \-> Some StatusCode::OK
-  assert! \-> crate::metrics::text_of (&s.meter) |> .contains "vcache_vattest_requests_total{result=\"hit\"} 1\n"
-  std::fs::remove_dir_all (&d) |> .ok
+  assert! \-> (crate::metrics::text_of $ &s.meter).contains "vcache_vattest_requests_total{{result=\"hit\"}} 1\n"
+  (std::fs::remove_dir_all $ &d).ok ()
