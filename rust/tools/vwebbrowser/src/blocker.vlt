@@ -354,10 +354,11 @@ discovered dir =
 
 reported : given <E: Send + 'static> Result<Vec<FilterList>, BlockerError> -> Effect<Vec<FilterList>, E, LogEnv>
 reported outcome = case outcome of
-  Ok lists -> if lists.is_empty ()
-    none_after (.to_string "the filter directory has no lists: ad and tracker blocking is off")
-  else
-    succeed lists
+  Ok lists ->
+    if lists.is_empty ()
+      none_after (.to_string "the filter directory has no lists: ad and tracker blocking is off")
+    else
+      succeed lists
   Err e -> none_after ("#{e}: ad and tracker blocking is off")
 
 none_after : given <E: Send + 'static> String -> Effect<Vec<FilterList>, E, LogEnv>

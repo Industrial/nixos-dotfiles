@@ -25,49 +25,56 @@
 
 import std::collections::BTreeMap
 import std::sync::Arc
+
 import id_effect::{Effect, HNil, effect, fail, succeed, suspend}
 import id_effect_sql::{SqlRow, SqlTransaction, SqlValue, with_transaction}
+
 import crate::state::{State, StateEnv, StateError}
 
 -- How long the tree must stay unchanged before it is saved.
-export const SAVE_DELAY_MS : u64 = 1000
+pub const SAVE_DELAY_MS : u64 = 1000
 
-export const LOAD_SQL : &str = "SELECT pos, parent_pos, url, title, selected, collapsed, container, win, pinned, state FROM session_tabs ORDER BY pos"
-
-export const CLEAR_SQL : &str = "DELETE FROM session_tabs"
-
-export const INSERT_SQL : &str = "INSERT INTO session_tabs (pos, parent_pos, url, title, selected, collapsed, container, win, pinned, state) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+pub const LOAD_SQL : &str = "SELECT pos, parent_pos, url, title, selected, collapsed, container, win, pinned, state FROM session_tabs ORDER BY pos"
+pub const CLEAR_SQL : &str = "DELETE FROM session_tabs"
+pub const INSERT_SQL : &str = "INSERT INTO session_tabs (pos, parent_pos, url, title, selected, collapsed, container, win, pinned, state) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
 
 -- One saved tab; its position is its index in the list.
-export data SessionTab { export parent Option<usize>, export url String, export title String, export selected bool, export collapsed bool, export container String, export window u64, export pinned bool, export state Option<Vec<u8>> }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data SessionTab
+  pub parent    (Option usize)
+  pub url       String
+  pub title     String
+  pub selected  bool
+  pub collapsed bool
+  pub container String
+  pub window    u64
+  pub pinned    bool
+  pub state     (Option (Vec u8))
 
 -- Every row's parent position, in order: what tabtree::from_rows takes.
-export parents_of : &[SessionTab] -> Vec<Option<usize>>
-parents_of tabs = tabs |> .iter |> .map (\t -> t.parent) |> .collect
+pub parents_of : &[SessionTab] -> Vec (Option usize)
+parents_of tabs = (tabs.iter ().map (\t -> t.parent)).collect ()
 
 -- The position of the selected tab: the first marked selected, else the
 -- first tab; None for no tabs.
-export selected_of : &[SessionTab] -> Option<usize>
+pub selected_of : &[SessionTab] -> Option usize
 selected_of tabs =
-  marked = tabs |> .iter |> .position (\t -> t.selected)
-  if marked.is_some () || tabs.is_empty ()
-    marked
-  else
-    Some 0
+  marked = tabs.iter ().position (\t -> t.selected)
+  | marked.is_some () || tabs.is_empty () = marked
+  | _                                     = Some 0
 
 rust """
-  fn int(n: usize) -> SqlValue {
+  fn int(n: usize) -> SqlValue {{
       SqlValue::I64(i64::try_from(n).unwrap_or(i64::MAX))
-  }
+  }}
 
-  fn flag(b: bool) -> SqlValue {
+  fn flag(b: bool) -> SqlValue {{
       SqlValue::I64(i64::from(b))
-  }
+  }}
 
   /// A SessionTab as INSERT_SQL's parameters, at position `pos`, its
   /// window's first row at `start` (the stored parent is a pos of the table).
-  pub fn params_of(pos: usize, start: usize, tab: &SessionTab) -> Vec<SqlValue> {
+  pub fn params_of(pos: usize, start: usize, tab: &SessionTab) -> Vec<SqlValue> {{
       vec![
           int(pos),
           tab.parent.map_or(SqlValue::Null, |p| int(p + start)),
@@ -80,14 +87,14 @@ rust """
           flag(tab.pinned),
           tab.state.clone().map_or(SqlValue::Null, SqlValue::Bytes),
       ]
-  }
+  }}
 
   /// The stored rows (in pos order) as SessionTabs. Positions are renumbered
   /// from 0 and parents follow them; a parent that is not a stored pos
   /// becomes None.
-  pub fn tabs_of(rows: &[SqlRow]) -> Result<Vec<SessionTab>, StateError> {
+  pub fn tabs_of(rows: &[SqlRow]) -> Result<Vec<SessionTab>, StateError> {{
       let mut read = Vec::with_capacity(rows.len());
-      for r in rows {
+      for r in rows {{
           let pos: i64 = r.get("pos")?;
           let parent: Option<i64> = r.get("parent_pos")?;
           let selected: i64 = r.get("selected")?;
@@ -103,11 +110,11 @@ rust """
           // A row with no state column (or a NULL) has no saved history.
           let state: Option<Vec<u8>> = r.get("state").unwrap_or(None);
           read.push((pos, parent, url, title, selected != 0, collapsed != 0, container.unwrap_or_default(), window, pinned.unwrap_or(0) != 0, state));
-      }
+      }}
       let at: BTreeMap<i64, usize> = read.iter().enumerate().map(|(i, r)| (r.0, i)).collect();
       let stored: Vec<SessionTab> = read
           .into_iter()
-          .map(|(_, parent, url, title, selected, collapsed, container, window, pinned, state)| SessionTab {
+          .map(|(_, parent, url, title, selected, collapsed, container, window, pinned, state)| SessionTab {{
               parent: parent.and_then(|p| at.get(&p).copied()),
               url,
               title,
@@ -117,188 +124,191 @@ rust """
               window,
               pinned,
               state,
-          })
+          }})
           .collect();
       Ok(localized(stored))
-  }
+  }}
 
   /// Each row's window's first row (a window's rows are together).
-  pub fn starts_of(tabs: &[SessionTab]) -> Vec<usize> {
+  pub fn starts_of(tabs: &[SessionTab]) -> Vec<usize> {{
       let mut start = 0;
       (0..tabs.len())
-          .map(|i| {
-              if i > 0 && tabs[i - 1].window != tabs[i].window {
+          .map(|i| {{
+              if i > 0 && tabs[i - 1].window != tabs[i].window {{
                   start = i;
-              }
+              }}
               start
-          })
+          }})
           .collect()
-  }
+  }}
 
   /// Parents as positions within each row's own window; one outside it (a
   /// damaged store) is None.
-  pub fn localized(tabs: Vec<SessionTab>) -> Vec<SessionTab> {
+  pub fn localized(tabs: Vec<SessionTab>) -> Vec<SessionTab> {{
       let starts = starts_of(&tabs);
       tabs.into_iter()
           .zip(starts)
-          .map(|(t, start)| SessionTab {
+          .map(|(t, start)| SessionTab {{
               parent: t.parent.and_then(|p| p.checked_sub(start)),
               ..t
-          })
+          }})
           .collect()
-  }
+  }}
 
   /// The old rows deleted and `tabs` inserted, in `tx`.
-  fn written(tx: Arc<dyn SqlTransaction>, tabs: Vec<SessionTab>) -> Effect<(), StateError, HNil> {
+  fn written(tx: Arc<dyn SqlTransaction>, tabs: Vec<SessionTab>) -> Effect<(), StateError, HNil> {{
       let first = tx.execute(CLEAR_SQL, &[]).map(|_| ()).map_err(StateError::from);
       let starts = starts_of(&tabs);
-      tabs.into_iter().zip(starts).enumerate().fold(first, |done, (pos, (tab, start))| {
+      tabs.into_iter().zip(starts).enumerate().fold(first, |done, (pos, (tab, start))| {{
           let tx = Arc::clone(&tx);
-          done.flat_map(move |()| {
+          done.flat_map(move |()| {{
               tx.execute(INSERT_SQL, &params_of(pos, start, &tab)).map(|_| ()).map_err(StateError::from)
-          })
-      })
-  }
+          }})
+      }})
+  }}
 """
 
-lifted : given <A: Send + 'static> Result<A, StateError> -> Effect<A, StateError, HNil>
-lifted r = case r of
-  Ok a -> succeed a
-  Err e -> fail e
+lifted : given <A: Send + 'static> Result A StateError -> Effect A StateError HNil
+lifted r =
+  | r is Ok a  = succeed a
+  | r is Err e = fail e
 
 -- The whole session, replacing the one stored, in one transaction.
-export save : given <E: From<StateError> + Send + 'static> Vec<SessionTab> -> Effect<(), E, StateEnv>
-save tabs =
-  effect!
-    let st = ~State;
-    ~with_transaction::<(), StateError, _>(crate::state::client_of(&st), move |tx| written(tx, tabs));
-    ()
+pub save : given <E: From<StateError> + Send + 'static> Vec SessionTab -> Effect () E StateEnv
+save tabs = effect!
+  let st = ~State;
+  ~with_transaction::<(), StateError, _>(crate::state::client_of(&st), move |tx| written(tx, tabs));
+  ()
 
 -- The stored session, in position order (empty when none was saved).
-export load : given <E: From<StateError> + Send + 'static> Effect<Vec<SessionTab>, E, StateEnv>
-load =
-  effect!
-    let st = ~State;
-    let rows = ~crate::state::client_of(&st).query(LOAD_SQL, &[]).map_err(StateError::from);
-    ~suspend(move || lifted(tabs_of(&rows)))
+pub load : given <E: From<StateError> + Send + 'static> Effect (Vec SessionTab) E StateEnv
+load = effect!
+  let st = ~State;
+  let rows = ~crate::state::client_of(&st).query(LOAD_SQL, &[]).map_err(StateError::from);
+  ~suspend(move || lifted(tabs_of(&rows)))
 
 -- Tests
 
-#[cfg(test)]
+@cfg test
 import id_effect::Exit
-#[cfg(test)]
+@cfg test
 import id_effect_tokio::TokioRuntime
 
-#[cfg(test)]
-on_tokio : given <A: Send + 'static> Effect<A, StateError, HNil> -> Exit<A, StateError>
+@cfg test
+on_tokio : given <A: Send + 'static> Effect A StateError HNil -> Exit A StateError
 on_tokio eff =
-  rt = TokioRuntime::new_current_thread () |> .expect "a tokio runtime"
+  rt = (TokioRuntime::new_current_thread ()).expect "a tokio runtime"
   rt.block_on (rt.run eff)
 
-#[cfg(test)]
-tab : Option<usize> -> &str -> bool -> SessionTab
-tab parent url selected = SessionTab { parent, url = .to_string url, title = "title of #{url}", selected, collapsed = false, container = String::new (), window = 0, pinned = false, state = None }
+@cfg test
+tab : Option usize -> &str -> bool -> SessionTab
+tab parent url selected = SessionTab {
+  parent,
+  url = url.to_string (),
+  title = "title of {url}",
+  selected,
+  collapsed = false,
+  container = String::new (),
+  window = 0,
+  pinned = false,
+  state = None,
+}
 
-#[cfg(test)]
-three_levels : Vec<SessionTab>
-three_levels = .to_vec ([tab None "https://a.test/" false, tab (Some 0) "https://b.test/" true, tab (Some 1) "https://c.test/" false, tab None "https://d.test/" false])
+@cfg test
+three_levels : Vec SessionTab
+three_levels = [tab None "https://a.test/" false, tab (Some 0) "https://b.test/" true, tab (Some 1) "https://c.test/" false, tab None "https://d.test/" false].to_vec ()
 
 -- What the store answered before, after a save, and after a second save.
-#[cfg(test)]
-type Loads = (Vec<SessionTab>, Vec<SessionTab>, Vec<SessionTab>)
+@cfg test
+type Loads = (Vec SessionTab, Vec SessionTab, Vec SessionTab)
 
-#[cfg(test)]
-saved_twice : Effect<Loads, StateError, StateEnv>
-saved_twice =
-  effect!
-    let before = ~load::<StateError>();
-    ~save::<StateError>(three_levels());
-    let first = ~load::<StateError>();
-    ~save::<StateError>(vec![tab(None, "https://only.test/", true)]);
-    let second = ~load::<StateError>();
-    (before, first, second)
+@cfg test
+saved_twice : Effect Loads StateError StateEnv
+saved_twice = effect!
+  let before = ~load::<StateError>();
+  ~save::<StateError>(three_levels());
+  let first = ~load::<StateError>();
+  ~save::<StateError>(vec![tab(None, "https://only.test/", true)]);
+  let second = ~load::<StateError>();
+  (before, first, second)
 
 test "a saved session loads back as saved; a later save replaces it whole"
   program = (saved_twice ()).provide_layer (crate::state::temp_file_layer ())
-  (before, first, second) = case on_tokio program of
-    Exit::Success v -> v
-    Exit::Failure cause -> panic! \-> "expected success, got #{cause:?}"
+  (before, first, second) =
+    | on_tokio program is Exit::Success v     = v
+    | on_tokio program is Exit::Failure cause = panic! \-> "expected success, got {cause | ?}"
   assert! \-> before.is_empty ()
   assert_eq! \-> first \-> three_levels ()
-  assert_eq! \-> second \-> .to_vec ([tab None "https://only.test/" true])
+  assert_eq! \-> second \-> [tab None "https://only.test/" true].to_vec ()
 
 test "selected_of: the marked tab, else the first, else none"
-  assert_eq! \-> selected_of (&(three_levels ())) \-> Some 1
-  assert_eq! \-> selected_of (&([tab None "x" false, tab None "y" false])) \-> Some 0
-  assert_eq! \-> selected_of (&(Vec::new ())) \-> None
-  assert_eq! \-> parents_of (&(three_levels ())) \-> .to_vec ([None, Some 0, Some 1, None])
+  assert_eq! \-> selected_of $ &(three_levels ()) \-> Some 1
+  assert_eq! \-> selected_of $ &([tab None "x" false, tab None "y" false]) \-> Some 0
+  assert_eq! \-> selected_of $ &(Vec::new ()) \-> None
+  assert_eq! \-> parents_of $ &(three_levels ()) \-> [None, Some 0, Some 1, None].to_vec ()
 
 test "stored rows with gaps in pos are renumbered, parents following them"
-  rows = .to_vec ([SqlRow::from_pairs (.to_vec ([("pos", SqlValue::I64 4), ("parent_pos", SqlValue::Null), ("url", SqlValue::Text (.to_string "a")), ("title", SqlValue::Text (.to_string "A")), ("selected", SqlValue::I64 0), ("collapsed", SqlValue::I64 0)])), SqlRow::from_pairs (.to_vec ([("pos", SqlValue::I64 9), ("parent_pos", SqlValue::I64 4), ("url", SqlValue::Text (.to_string "b")), ("title", SqlValue::Text (.to_string "B")), ("selected", SqlValue::I64 1), ("collapsed", SqlValue::I64 0)])), SqlRow::from_pairs (.to_vec ([("pos", SqlValue::I64 10), ("parent_pos", SqlValue::I64 77), ("url", SqlValue::Text (.to_string "c")), ("title", SqlValue::Text (.to_string "C")), ("selected", SqlValue::I64 0), ("collapsed", SqlValue::I64 1)]))])
-  got = tabs_of (&rows) |> .expect "rows read"
-  assert_eq! \-> parents_of (&got) \-> .to_vec ([None, Some 0, None])
+  rows = [SqlRow::from_pairs ([("pos", SqlValue::I64 4), ("parent_pos", SqlValue::Null), ("url", SqlValue::Text $ "a".to_string ()), ("title", SqlValue::Text $ "A".to_string ()), ("selected", SqlValue::I64 0), ("collapsed", SqlValue::I64 0)].to_vec ()), SqlRow::from_pairs $ [("pos", SqlValue::I64 9), ("parent_pos", SqlValue::I64 4), ("url", SqlValue::Text $ "b".to_string ()), ("title", SqlValue::Text $ "B".to_string ()), ("selected", SqlValue::I64 1), ("collapsed", SqlValue::I64 0)].to_vec (), SqlRow::from_pairs $ [("pos", SqlValue::I64 10), ("parent_pos", SqlValue::I64 77), ("url", SqlValue::Text $ "c".to_string ()), ("title", SqlValue::Text $ "C".to_string ()), ("selected", SqlValue::I64 0), ("collapsed", SqlValue::I64 1)].to_vec ()].to_vec ()
+  got  = (tabs_of $ &rows).expect "rows read"
+  assert_eq! \-> parents_of $ &got \-> [None, Some 0, None].to_vec ()
   assert! \-> got[1].selected
   assert! \-> got[2].collapsed
 
-#[cfg(test)]
-contained_saved : Effect<Vec<SessionTab>, StateError, StateEnv>
-contained_saved =
-  effect!
-    ~save::<StateError>(vec![SessionTab { container: "work".to_string(), ..tab(None, "https://w.test/", true) }, tab(Some(0), "https://child.test/", false)]);
-    ~load::<StateError>()
+@cfg test
+contained_saved : Effect (Vec SessionTab) StateError StateEnv
+contained_saved = effect!
+  ~save::<StateError>(vec![SessionTab { container: "work".to_string(), ..tab(None, "https://w.test/", true) }, tab(Some(0), "https://child.test/", false)]);
+  ~load::<StateError>()
 
 test "each tab's container is saved and loads back (migration 0006's column)"
   program = (contained_saved ()).provide_layer (crate::state::temp_file_layer ())
-  got = case on_tokio program of
-    Exit::Success v -> v
-    Exit::Failure cause -> panic! \-> "expected success, got #{cause:?}"
+  got =
+    | on_tokio program is Exit::Success v     = v
+    | on_tokio program is Exit::Failure cause = panic! \-> "expected success, got {cause | ?}"
   assert_eq! \-> got[0].container \-> "work"
   assert_eq! \-> got[1].container \-> ""
 
-#[cfg(test)]
-windowed_saved : Effect<Vec<SessionTab>, StateError, StateEnv>
-windowed_saved =
-  effect!
-    let second = |t: SessionTab| SessionTab { window: 1, ..t };
-    ~save::<StateError>(vec![tab(None, "https://a.test/", true), tab(Some(0), "https://a.test/child", false), second(tab(None, "https://b.test/", false)), second(tab(Some(0), "https://b.test/child", true))]);
-    ~load::<StateError>()
+@cfg test
+windowed_saved : Effect (Vec SessionTab) StateError StateEnv
+windowed_saved = effect!
+  let second = |t: SessionTab| SessionTab { window: 1, ..t };
+  ~save::<StateError>(vec![tab(None, "https://a.test/", true), tab(Some(0), "https://a.test/child", false), second(tab(None, "https://b.test/", false)), second(tab(Some(0), "https://b.test/child", true))]);
+  ~load::<StateError>()
 
 test "each tab's window is saved and loads back, parents within their window (migration 0007's column)"
   program = (windowed_saved ()).provide_layer (crate::state::temp_file_layer ())
-  got = case on_tokio program of
-    Exit::Success v -> v
-    Exit::Failure cause -> panic! \-> "expected success, got #{cause:?}"
-  windows = got |> .iter |> .map (\t -> t.window) |> .collect : Vec<u64>
-  assert_eq! \-> windows \-> .to_vec ([0, 0, 1, 1])
-  assert_eq! \-> parents_of (&got) \-> .to_vec ([None, Some 0, None, Some 0])
+  got =
+    | on_tokio program is Exit::Success v     = v
+    | on_tokio program is Exit::Failure cause = panic! \-> "expected success, got {cause | ?}"
+  windows = (got.iter ().map (\t -> t.window)).collect () : Vec u64
+  assert_eq! \-> windows \-> [0, 0, 1, 1].to_vec ()
+  assert_eq! \-> parents_of $ &got \-> [None, Some 0, None, Some 0].to_vec ()
   assert! \-> got[3].selected
 
-#[cfg(test)]
-pinned_saved : Effect<Vec<SessionTab>, StateError, StateEnv>
-pinned_saved =
-  effect!
-    ~save::<StateError>(vec![SessionTab { pinned: true, ..tab(None, "https://p.test/", false) }, tab(None, "https://a.test/", true)]);
-    ~load::<StateError>()
+@cfg test
+pinned_saved : Effect (Vec SessionTab) StateError StateEnv
+pinned_saved = effect!
+  ~save::<StateError>(vec![SessionTab { pinned: true, ..tab(None, "https://p.test/", false) }, tab(None, "https://a.test/", true)]);
+  ~load::<StateError>()
 
 test "whether each tab is pinned is saved and loads back (migration 0008's column)"
   program = (pinned_saved ()).provide_layer (crate::state::temp_file_layer ())
-  got = case on_tokio program of
-    Exit::Success v -> v
-    Exit::Failure cause -> panic! \-> "expected success, got #{cause:?}"
-  pins = got |> .iter |> .map (\t -> t.pinned) |> .collect : Vec<bool>
-  assert_eq! \-> pins \-> .to_vec ([true, false])
+  got =
+    | on_tokio program is Exit::Success v     = v
+    | on_tokio program is Exit::Failure cause = panic! \-> "expected success, got {cause | ?}"
+  pins = (got.iter ().map (\t -> t.pinned)).collect () : Vec bool
+  assert_eq! \-> pins \-> [true, false].to_vec ()
 
-#[cfg(test)]
-stated_saved : Effect<Vec<SessionTab>, StateError, StateEnv>
-stated_saved =
-  effect!
-    ~save::<StateError>(vec![SessionTab { state: Some(vec![0u8, 1, 2, 255]), ..tab(None, "https://s.test/", true) }, tab(None, "https://none.test/", false)]);
-    ~load::<StateError>()
+@cfg test
+stated_saved : Effect (Vec SessionTab) StateError StateEnv
+stated_saved = effect!
+  ~save::<StateError>(vec![SessionTab { state: Some(vec![0u8, 1, 2, 255]), ..tab(None, "https://s.test/", true) }, tab(None, "https://none.test/", false)]);
+  ~load::<StateError>()
 
 test "each tab's session state is saved as opaque bytes and loads back; none stays none (migration 0009's column)"
   program = (stated_saved ()).provide_layer (crate::state::temp_file_layer ())
-  got = case on_tokio program of
-    Exit::Success v -> v
-    Exit::Failure cause -> panic! \-> "expected success, got #{cause:?}"
-  assert_eq! \-> got[0].state \-> Some (.to_vec ([0u8, 1, 2, 255]))
+  got =
+    | on_tokio program is Exit::Success v     = v
+    | on_tokio program is Exit::Failure cause = panic! \-> "expected success, got {cause | ?}"
+  assert_eq! \-> got[0].state \-> Some $ [0u8, 1, 2, 255].to_vec ()
   assert_eq! \-> got[1].state \-> None

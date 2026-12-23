@@ -176,8 +176,9 @@ export data LogError
 
 instance std::fmt::Display LogError
   fmt : &self -> &mut std::fmt::Formatter<'_> -> std::fmt::Result
-  fmt self f = case self of
-    LogError::Open { path, detail } -> write! \-> f \-> "cannot open the log file #{path}: #{detail} (set XDG_STATE_HOME to a writable directory)"
+  fmt self f =
+    (LogError::Open { path, detail }) = self
+    write! \-> f \-> "cannot open the log file #{path}: #{detail} (set XDG_STATE_HOME to a writable directory)"
 
 instance From ConfigError LogError
   from : ConfigError -> Self

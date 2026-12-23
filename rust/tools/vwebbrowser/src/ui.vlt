@@ -8,25 +8,29 @@
 --                   handlers feed with `try_offer`, settled inline.
 
 import std::sync::Arc
+
 import id_effect::{Effect, HCons, HNil, Layer, Never, Queue, caps}
+
 import crate::error::{AppError, UiError}
 import crate::keymap::Action
 
 -- A tab's identity. Widgets are looked up by it on the GTK thread; the id is
 -- all that ever crosses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-export newtype TabId = TabId { export id u64 }
+@derive Clone Copy Debug PartialEq Eq Hash PartialOrd Ord
+pub newtype TabId = TabId
+  pub id u64
 
 -- A window's identity (the first window is 1). Tabs belong to one window
 -- at a time; the edge keeps which.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-export newtype WindowId = WindowId { export id u64 }
+@derive Clone Copy Debug PartialEq Eq Hash PartialOrd Ord
+pub newtype WindowId = WindowId
+  pub id u64
 
 -- The network session key of private windows: one ephemeral session (no
 -- cookie jar, cache or storage on disk) that every private window shares,
 -- gone with the last of them. No container key can be it (containers are
 -- [a-z0-9-]); containers do not apply in a private window.
-export const PRIVATE : &str = ":private"
+pub const PRIVATE : &str = ":private"
 
 -- How every web view is set up, from the Settings (sent once, at start).
 -- `block_third_party_cookies` is the session's cookie policy, for every
@@ -36,14 +40,24 @@ export const PRIVATE : &str = ":private"
 -- checker, for every view's text fields. `back_forward_gestures`: a
 -- two-finger touchpad swipe goes back or forward (WebKit's own gesture,
 -- #633).
-export data ViewConfig { export hardware_acceleration bool, export developer_extras bool, export block_third_party_cookies bool, export https_only bool, export spell_check bool, export spell_languages Vec<String>, export pdf_inline bool, export back_forward_gestures bool }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data ViewConfig
+  pub hardware_acceleration bool
+  pub developer_extras bool
+  pub block_third_party_cookies bool
+  pub https_only bool
+  pub spell_check bool
+  pub spell_languages (Vec String)
+  pub pdf_inline bool
+  pub back_forward_gestures bool
 
 -- A content-blocker list for the window's filter store: the JSON file and
 -- the identifier it is compiled under (blocker.vlt: its stem and a hash of
 -- its JSON, so an unchanged list is reused, never compiled twice).
-export data FilterList { export id String, export path String }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data FilterList
+  pub id   String
+  pub path String
 
 -- Injected content (SetUserContent): when a script runs (WebKit has only
 -- the document's start and its end, after parsing), in which frames, in
@@ -51,101 +65,136 @@ export data FilterList { export id String, export path String }
 -- `@grant none`; Isolated: a named world the page cannot reach, for the
 -- browser's own scripts), and a style sheet's cascade level (User beats
 -- the page's own rules, as a user style should).
-export data RunAt = DocumentStart | DocumentEnd
-  deriving (Debug, Clone, Copy, PartialEq, Eq)
+@derive Debug Clone Copy PartialEq Eq
+pub data RunAt
+  = DocumentStart
+  | DocumentEnd
 
-export data Frames = AllFrames | TopFrame
-  deriving (Debug, Clone, Copy, PartialEq, Eq)
+@derive Debug Clone Copy PartialEq Eq
+pub data Frames
+  = AllFrames
+  | TopFrame
 
-export data World = Page | Isolated String
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data World
+  = Page
+  | Isolated String
 
-export data StyleLevel = UserLevel | AuthorLevel
-  deriving (Debug, Clone, Copy, PartialEq, Eq)
+@derive Debug Clone Copy PartialEq Eq
+pub data StyleLevel
+  = UserLevel
+  | AuthorLevel
 
-export data Injected = Script RunAt World | Style StyleLevel
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data Injected
+  = Script RunAt World
+  | Style StyleLevel
 
 -- One script or style sheet for every view's content manager. `allow` and
 -- `block` are WebKit URL patterns (`scheme://host/path`, `*` wildcards);
 -- `allow` is never empty (WebKit reads an empty list as every page, so
 -- the edge drops such an item). `id` names it in the log.
-export data UserContent { export id String, export source String, export injected Injected, export frames Frames, export allow Vec<String>, export block Vec<String> }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data UserContent
+  pub id       String
+  pub source   String
+  pub injected Injected
+  pub frames   Frames
+  pub allow    (Vec String)
+  pub block    (Vec String)
 
 -- A bookmark folder as the star's popover offers it: its id and its path
 -- from the top ("Work / Reading").
-export data FolderChoice { export id u64, export name String }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data FolderChoice
+  pub id   u64
+  pub name String
 
 -- What choosing an address-bar suggestion does (suggest.vlt): load a
 -- visited or bookmarked address, switch to the open tab showing it, or run
 -- the search (its `url` is the search URL; the engine's name, "" for an
 -- unnamed search template).
-export data SuggestionKind
+@derive Debug Clone PartialEq Eq
+pub data SuggestionKind
   = History
   | Bookmark
   | Switch TabId
   | Search String
-  deriving (Debug, Clone, PartialEq, Eq)
 
 -- One row of the address bar's dropdown.
-export data Suggestion { export title String, export url String, export kind SuggestionKind }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data Suggestion
+  pub title String
+  pub url   String
+  pub kind  SuggestionKind
 
 -- What choosing a command-palette row does (palette.vlt): run a keymap
 -- action (the edge does it as the shortcut would), switch to an open tab,
 -- or load an address (a bookmark, a visit) in the selected tab; open a new
 -- tab in a container, or reopen the selected tab's address in one (by
 -- container key, "" for Default).
-export data Pick
+@derive Debug Clone PartialEq Eq
+pub data Pick
   = Run Action
   | SwitchTo TabId
   | Load String
   | NewTabIn String
   | ReopenIn String
-  | MoveTo { tab TabId, window Option<WindowId> }
-  deriving (Debug, Clone, PartialEq, Eq)
+  | MoveTo
+    tab    TabId
+    window (Option WindowId)
 
 -- One palette row: its name, a second line (the keys, the address) and
 -- what choosing it does.
-export data PaletteItem { export title String, export detail String, export pick Pick }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data PaletteItem
+  pub title  String
+  pub detail String
+  pub pick   Pick
 
 -- Reader view (reader.vlt): the article Readability extracted from a page.
 -- Its content is the page's own markup as a tree, UNTRUSTED: reader.vlt
 -- keeps only allow-listed tags and attributes and rebuilds the rest as text.
-export data Article { export title String, export byline String, export site String, export content ArticleNode }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data Article
+  pub title   String
+  pub byline  String
+  pub site    String
+  pub content ArticleNode
 
 -- One node of an article: a text, or an element with its attributes (name,
 -- value) and children.
-export data ArticleNode
+@derive Debug Clone PartialEq Eq
+pub data ArticleNode
   = Text String
-  | Element { tag String, attrs Vec<(String, String)>, kids Vec<ArticleNode> }
-  deriving (Debug, Clone, PartialEq, Eq)
+  | Element
+    tag   String
+    attrs (Vec (String, String))
+    kids  (Vec ArticleNode)
 
 -- A zoom shortcut: Ctrl+plus, Ctrl+minus, Ctrl+0 (pagetools.vlt).
-export data ZoomStep
+@derive Debug Clone Copy PartialEq Eq
+pub data ZoomStep
   = In
   | Out
   | Reset
-  deriving (Debug, Clone, Copy, PartialEq, Eq)
+
 -- Why a page did not load (errorpages.vlt words it): the site did not
 -- answer or broke off, there is no such file, the browser cannot open that
 -- kind of address, or it does not connect to that port. Interrupted: the
 -- load was cancelled by no one (a GIO cancellation; WebKit's own Cancelled,
 -- for Stop or a newer load, is not a failure), so tabs.vlt retries it once.
-export data LoadProblem
+@derive Debug Clone Copy PartialEq Eq
+pub data LoadProblem
   = Unreachable
   | NotFound
   | Unsupported
   | Blocked
   | Interrupted
-  deriving (Debug, Clone, Copy, PartialEq, Eq)
 
 -- What is wrong with a site's certificate (GTlsCertificateFlags).
-export data TlsProblem
+@derive Debug Clone Copy PartialEq Eq
+pub data TlsProblem
   = UnknownIssuer
   | BadIdentity
   | NotActivated
@@ -153,7 +202,6 @@ export data TlsProblem
   | Revoked
   | Insecure
   | Other
-  deriving (Debug, Clone, Copy, PartialEq, Eq)
 
 -- Security keys (webauthn.vlt, #819).
 --
@@ -165,15 +213,18 @@ export data TlsProblem
 -- (Accounts: their names, in the key's order); or a key that refuses PINs
 -- (Locked: `forever` until it is reset, else until it is unplugged and put
 -- back).
-export data KeyStatus
+@derive Debug Clone PartialEq Eq
+pub data KeyStatus
   = Touch
   | Insert
   | Choose
-  | Pin { wrong bool, retries Option<u8> }
-  | Retry (Option<u8>)
-  | Accounts (Vec<String>)
-  | Locked { forever bool }
-  deriving (Debug, Clone, PartialEq, Eq)
+  | Pin
+    wrong   bool
+    retries (Option u8)
+  | Retry (Option u8)
+  | Accounts (Vec String)
+  | Locked
+    forever bool
 
 -- What the key made. Registered: the new credential's id, the attestation
 -- object and the authenticator data inside it, the key's algorithm (COSE)
@@ -182,31 +233,42 @@ export data KeyStatus
 -- Signed: the credential that signed, the authenticator data and the
 -- signature over it and the client data's hash, the user handle of a
 -- discoverable credential, and whether the U2F AppID was the one used.
-export data KeyAnswer
-  = Registered { credential Vec<u8>, attestation Vec<u8>, auth_data Vec<u8>, algorithm i64, public_key Option<Vec<u8>>, resident Option<bool> }
-  | Signed { credential Vec<u8>, auth_data Vec<u8>, signature Vec<u8>, user Option<Vec<u8>>, app_id Option<bool> }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data KeyAnswer
+  = Registered
+    credential  (Vec u8)
+    attestation (Vec u8)
+    auth_data   (Vec u8)
+    algorithm   i64
+    public_key  (Option (Vec u8))
+    resident    (Option bool)
+  | Signed
+    credential (Vec u8)
+    auth_data  (Vec u8)
+    signature  (Vec u8)
+    user       (Option (Vec u8))
+    app_id     (Option bool)
 
 -- Why a ceremony made nothing: cancelled (by the user, the page or the
 -- browser); the key already holds a credential the site excluded; the key
 -- has no PIN and the site requires one; the key refuses PINs; the key
 -- cannot do what was asked; or anything else (no key, the wrong key, time
 -- ran out), with the library's words for the log.
-export data KeyFailure
+@derive Debug Clone PartialEq Eq
+pub data KeyFailure
   = Cancelled
   | Excluded
   | NoPin
   | PinLocked
   | Unsupported
   | Refused String
-  deriving (Debug, Clone, PartialEq, Eq)
 
 -- One report from a running ceremony: what it waits for, or its end.
-export data KeyReport
+@derive Debug Clone PartialEq Eq
+pub data KeyReport
   = Status KeyStatus
   | Done KeyAnswer
   | Failed KeyFailure
-  deriving (Debug, Clone, PartialEq, Eq)
 
 rust """
   /// A security key's PIN on its way from the dialog to the key: never
@@ -214,56 +276,70 @@ rust """
   #[derive(Clone, PartialEq, Eq)]
   pub struct Secret(String);
 
-  impl Secret {
-      pub fn new(text: String) -> Self {
+  impl Secret {{
+      pub fn new(text: String) -> Self {{
           Secret(text)
-      }
+      }}
 
       /// The PIN itself, for the key library only.
-      pub fn reveal(&self) -> &str {
+      pub fn reveal(&self) -> &str {{
           &self.0
-      }
-  }
+      }}
+  }}
 
-  impl std::fmt::Debug for Secret {
-      fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+  impl std::fmt::Debug for Secret {{
+      fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{
           f.write_str("Secret(redacted)")
-      }
-  }
+      }}
+  }}
 
-  impl Drop for Secret {
-      fn drop(&mut self) {
+  impl Drop for Secret {{
+      fn drop(&mut self) {{
           zeroize::Zeroize::zeroize(&mut self.0);
-      }
-  }
+      }}
+  }}
 """
 
 -- A certificate as the TLS error page shows it ("" where it says nothing;
 -- the dates are the edge's, YYYY-MM-DD).
-export data CertificateInfo { export subject String, export issuer String, export valid_from String, export valid_until String }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data CertificateInfo
+  pub subject     String
+  pub issuer      String
+  pub valid_from  String
+  pub valid_until String
 
 -- What a page asks to use (permissions.vlt). A camera-and-microphone
 -- request (getUserMedia with both) is the two kinds at once.
-export data PermissionKind
+@derive Debug Clone Copy PartialEq Eq PartialOrd Ord Hash
+pub data PermissionKind
   = Camera
   | Microphone
   | Location
   | Notifications
   | Clipboard
-  deriving (Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)
 
 -- A remembered permission answer as the site panel lists it, with the
 -- words it shows ("Camera: allowed").
-export data SitePermission { export kind PermissionKind, export label String }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data SitePermission
+  pub kind  PermissionKind
+  pub label String
 
 -- What the site panel (sitepanel.vlt) shows for a tab's page: its site
 -- (None: a page with no site, whose switches are off limits), how it is
 -- connected, the site's switches, the global third-party cookie rule (in
 -- words) and the remembered permissions.
-export data SitePanel { export host Option<String>, export connection String, export javascript bool, export blocking bool, export keep_logged_in bool, export force_dark bool, export cookies String, export permissions Vec<SitePermission> }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data SitePanel
+  pub host           (Option String)
+  pub connection     String
+  pub javascript     bool
+  pub blocking       bool
+  pub keep_logged_in bool
+  pub force_dark     bool
+  pub cookies        String
+  pub permissions    (Vec SitePermission)
 
 -- One sidebar row. `depth` is the number of ancestors (0 for a top-level
 -- tab); `progress` is the load bar's fill, 0.0..=1.0, while loading;
@@ -276,16 +352,34 @@ export data SitePanel { export host Option<String>, export connection String, ex
 -- click on it is MuteToggled. `pinned`: the tab is pinned (#634): a
 -- top-level tab ahead of the unpinned ones; the row shows a pin and no
 -- close button.
-export data TabRow { export id TabId, export depth usize, export title String, export uri String, export loading bool, export progress Option<f64>, export crashed bool, export has_children bool, export collapsed bool, export unloaded bool, export container String, export audio bool, export muted bool, export pinned bool }
-  deriving (Debug, Clone, PartialEq)
+@derive Debug Clone PartialEq
+pub data TabRow
+  pub id           TabId
+  pub depth        usize
+  pub title        String
+  pub uri          String
+  pub loading      bool
+  pub progress     (Option f64)
+  pub crashed      bool
+  pub has_children bool
+  pub collapsed    bool
+  pub unloaded     bool
+  pub container    String
+  pub audio        bool
+  pub muted        bool
+  pub pinned       bool
 
 -- A container as the window knows it (settings.vlt `[[containers]]`):
 -- `key` names its own network session (cookies, storage, cache), `name`
 -- and `colour` (#rgb / #rrggbb) are for the menu and the sidebar stripe.
 -- The Default container (key "") is implicit and never listed. `proxy`
 -- is how its session connects (#508).
-export data Container { export key String, export name String, export colour String, export proxy Proxy }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data Container
+  pub key    String
+  pub name   String
+  pub colour String
+  pub proxy  Proxy
 
 -- A container's proxy (settings.vlt `proxy`, checked by `proxy_of`):
 -- System follows the desktop's proxy settings (WebKit's default mode; also
@@ -294,35 +388,37 @@ export data Container { export key String, export name String, export colour Str
 -- container's proxy), NoProxy always connects directly, and Custom sends
 -- every request of the session through the URI (http://, https://,
 -- socks://, socks4://, socks4a:// or socks5:// host:port).
-export data Proxy
+@derive Debug Clone PartialEq Eq
+pub data Proxy
   = System
   | NoProxy
   | Custom String
-  deriving (Debug, Clone, PartialEq, Eq)
 
 -- The whole tab tree as the sidebar shows it: rows in depth-first order
 -- (a tab, then its children, then its next sibling), and the selected tab.
-export data TreeSnapshot { export rows Vec<TabRow>, export selected Option<TabId> }
-  deriving (Debug, Clone, PartialEq)
+@derive Debug Clone PartialEq
+pub data TreeSnapshot
+  pub rows     (Vec TabRow)
+  pub selected (Option TabId)
 
 -- Where a tab dragged in the sidebar was dropped, against the row under the
 -- pointer: in front of it (its upper third), onto it as its last child (the
 -- middle) or after it (the lower third).
-export data DropPlace
+@derive Debug Clone Copy PartialEq Eq
+pub data DropPlace
   = Before
   | Into
   | After
-  deriving (Debug, Clone, Copy, PartialEq, Eq)
 
 -- Where a link from a page opens (#632): a background child of its tab, as
 -- a target=_blank link does (a middle-click); a new top-level tab in the
 -- container with this key ("" = Default); or a private window, the one
 -- open or a new one.
-export data LinkTarget
+@derive Debug Clone PartialEq Eq
+pub data LinkTarget
   = Child
   | Container String
   | Private
-  deriving (Debug, Clone, PartialEq, Eq)
 
 -- What the program asks of the window.
 --
@@ -463,73 +559,157 @@ export data LinkTarget
 --                  RemoteOpen landed in it)
 --   MoveTabs       the tabs' views move, as they are, into `window`'s stack
 --   Quit           close every window and end the GTK main loop
-export data UiCmd
-  = OpenTab { id TabId, url String, load bool, container String }
-  | SetContainers (Vec<Container>)
-  | AdoptChild { nonce u64, id TabId }
+@derive Debug Clone PartialEq
+pub data UiCmd
+  = OpenTab
+    id        TabId
+    url       String
+    load      bool
+    container String
+  | SetContainers (Vec Container)
+  | AdoptChild
+    nonce u64
+    id    TabId
   | TryClose TabId
   | CloseTab TabId
   | UnloadTab TabId
   | CaptureState TabId
-  | RestoreState { tab TabId, url String, state Vec<u8> }
-  | SetMuted { tab TabId, muted bool }
+  | RestoreState
+    tab   TabId
+    url   String
+    state (Vec u8)
+  | SetMuted
+    tab   TabId
+    muted bool
   | Navigate TabId String
   | Reload TabId
   | Stop TabId
   | GoBack TabId
   | GoForward TabId
-  | SetHistory { tab TabId, back bool, forward bool }
+  | SetHistory
+    tab     TabId
+    back    bool
+    forward bool
   | Select TabId
   | RenderTree TreeSnapshot
   | SetAddress TabId String
-  | SetProgress TabId (Option<f64>)
+  | SetProgress TabId (Option f64)
   | FocusAddress
   | Configure ViewConfig
-  | LoadFilters (Vec<FilterList>)
-  | SetBlocking { tab TabId, enabled bool }
-  | InternalPageResponse { request u64, html String }
-  | SetDownloadDestination { key u64, path String }
-  | AskDownloadDestination { key u64, folder String, name String }
+  | LoadFilters (Vec FilterList)
+  | SetBlocking
+    tab     TabId
+    enabled bool
+  | InternalPageResponse
+    request u64
+    html    String
+  | SetDownloadDestination
+    key  u64
+    path String
+  | AskDownloadDestination
+    key    u64
+    folder String
+    name   String
   | CancelDownload u64
   | StartDownload String
   | OpenFile String
   | ShowInFolder String
-  | ShowDownloads { active usize, progress Option<f64> }
-  | SetBookmarked { tab TabId, bookmarked bool }
-  | EditBookmark { tab TabId, id u64, title String, folder Option<u64>, folders Vec<FolderChoice> }
-  | ShowSuggestions { tab TabId, seq u64, items Vec<Suggestion> }
-  | SetZoom { tab TabId, level f64 }
-  | FetchSource { tab TabId, request u64 }
-  | SetReaderable { tab TabId, on bool }
-  | FetchArticle { tab TabId, request u64 }
-  | ShowErrorPage { tab TabId, uri String, html String }
+  | ShowDownloads
+    active   usize
+    progress (Option f64)
+  | SetBookmarked
+    tab        TabId
+    bookmarked bool
+  | EditBookmark
+    tab     TabId
+    id      u64
+    title   String
+    folder  (Option u64)
+    folders (Vec FolderChoice)
+  | ShowSuggestions
+    tab   TabId
+    seq   u64
+    items (Vec Suggestion)
+  | SetZoom
+    tab   TabId
+    level f64
+  | FetchSource
+    tab     TabId
+    request u64
+  | SetReaderable
+    tab TabId
+    on  bool
+  | FetchArticle
+    tab     TabId
+    request u64
+  | ShowErrorPage
+    tab  TabId
+    uri  String
+    html String
   | AllowCertificate TabId
-  | AskCredentials { key u64, title String, message String }
-  | AskPermission { tab TabId, nonce u64, message String }
-  | ResolvePermission { nonce u64, allow bool }
-  | AskSecurityKey { tab TabId, nonce u64, title String, message String, pin bool, accounts Vec<String> }
+  | AskCredentials
+    key     u64
+    title   String
+    message String
+  | AskPermission
+    tab     TabId
+    nonce   u64
+    message String
+  | ResolvePermission
+    nonce u64
+    allow bool
+  | AskSecurityKey
+    tab      TabId
+    nonce    u64
+    title    String
+    message  String
+    pin      bool
+    accounts (Vec String)
   | EndSecurityKey u64
-  | AnswerWebauthn { nonce u64, body String }
-  | ShowSitePanel { tab TabId, panel SitePanel }
-  | ScriptsOff (Vec<String>)
-  | ClearSiteData { host String, container String }
+  | AnswerWebauthn
+    nonce u64
+    body  String
+  | ShowSitePanel
+    tab   TabId
+    panel SitePanel
+  | ScriptsOff (Vec String)
+  | ClearSiteData
+    host      String
+    container String
   | AllowHttp String
-  | ClearOnExit (Vec<String>)
-  | ClearBrowsingData { tab TabId, cookies bool, cache bool, span u64, done String }
-  | SetUserContent { group String, items Vec<UserContent> }
-  | SetKeymap (Vec<crate::keymap::Binding>)
+  | ClearOnExit (Vec String)
+  | ClearBrowsingData
+    tab     TabId
+    cookies bool
+    cache   bool
+    span    u64
+    done    String
+  | SetUserContent
+    group String
+    items (Vec UserContent)
+  | SetKeymap (Vec crate::keymap::Binding)
   | CosmeticDone String
-  | ShowPalette { seq u64, items Vec<PaletteItem> }
+  | ShowPalette
+    seq   u64
+    items (Vec PaletteItem)
   | FindHints TabId
-  | ShowHints { tab TabId, labels Vec<String>, typed String }
-  | EndHints { tab TabId, click Option<usize> }
-  | OpenWindow { window WindowId, private bool }
+  | ShowHints
+    tab    TabId
+    labels (Vec String)
+    typed  String
+  | EndHints
+    tab   TabId
+    click (Option usize)
+  | OpenWindow
+    window  WindowId
+    private bool
   | InWindow WindowId
   | CloseWindow WindowId
   | PresentWindow WindowId
-  | MoveTabs { tabs Vec<TabId>, window WindowId }
+  | MoveTabs
+    tabs   (Vec TabId)
+    window WindowId
   | Quit
-  deriving (Debug, Clone, PartialEq)
 
 -- What the window tells the program: WebKit's signals for a tab, then the
 -- user's intents (shortcuts, the sidebar, the address bar).
@@ -690,7 +870,8 @@ export data UiCmd
 --
 -- OpenLinkRequested: a link on the tab's page, middle-clicked (Child) or
 -- picked from its context menu, to open per `target` (#632).
-export data UiEvent
+@derive Debug Clone PartialEq Eq
+pub data UiEvent
   = WindowClosed
   | TitleChanged TabId String
   | UriChanged TabId String
@@ -699,21 +880,43 @@ export data UiEvent
   | LoadCommitted TabId
   | LoadFinished TabId
   | Progress TabId u8
-  | LoadFailed { tab TabId, uri String, problem LoadProblem, message String }
-  | TlsFailed { tab TabId, uri String, certificate CertificateInfo, problems Vec<TlsProblem> }
-  | AuthRequested { tab TabId, key u64, host String, realm String, retry bool, secure bool }
+  | LoadFailed
+    tab     TabId
+    uri     String
+    problem LoadProblem
+    message String
+  | TlsFailed
+    tab         TabId
+    uri         String
+    certificate CertificateInfo
+    problems    (Vec TlsProblem)
+  | AuthRequested
+    tab    TabId
+    key    u64
+    host   String
+    realm  String
+    retry  bool
+    secure bool
   | WebProcessTerminated TabId
-  | ChildRequested { parent TabId, nonce u64, uri String }
+  | ChildRequested
+    parent TabId
+    nonce  u64
+    uri    String
   | PageClosed TabId
   | NewTabRequested
   | NewTabInRequested String
-  | ReopenInRequested { tab TabId, container String }
+  | ReopenInRequested
+    tab       TabId
+    container String
   | CloseRequested TabId
   | ReopenClosedRequested
   | HistoryRequested
   | ShortcutsRequested
   | ClearDataRequested
-  | BrowsingDataCleared { tab TabId, done String, error Option<String> }
+  | BrowsingDataCleared
+    tab   TabId
+    done  String
+    error (Option String)
   | SelectRequested TabId
   | NextTabRequested
   | PrevTabRequested
@@ -726,53 +929,132 @@ export data UiEvent
   | BackRequested TabId
   | ForwardRequested TabId
   | FocusAddressRequested
-  | FilterReady { id String, compiled bool, millis u64 }
-  | FilterFailed { id String, why String }
+  | FilterReady
+    id       String
+    compiled bool
+    millis   u64
+  | FilterFailed
+    id  String
+    why String
   | BlockingToggled TabId bool
-  | InternalPageRequested { tab TabId, request u64, uri String }
-  | InternalAction { tab TabId, uri String }
-  | InternalRefused { tab TabId, uri String }
+  | InternalPageRequested
+    tab     TabId
+    request u64
+    uri     String
+  | InternalAction
+    tab TabId
+    uri String
+  | InternalRefused
+    tab TabId
+    uri String
   | DownloadsRequested
-  | DownloadStarted { key u64, uri String, private bool }
-  | DownloadDestination { key u64, suggested String }
-  | DownloadCreated { key u64, path String }
-  | DownloadProgress { key u64, received u64, total u64 }
-  | DownloadFinished { key u64, received u64 }
-  | DownloadFailed { key u64, why String, cancelled bool }
+  | DownloadStarted
+    key     u64
+    uri     String
+    private bool
+  | DownloadDestination
+    key       u64
+    suggested String
+  | DownloadCreated
+    key  u64
+    path String
+  | DownloadProgress
+    key      u64
+    received u64
+    total    u64
+  | DownloadFinished
+    key      u64
+    received u64
+  | DownloadFailed
+    key       u64
+    why       String
+    cancelled bool
   | LaunchFailed String
   | BookmarkRequested TabId
-  | BookmarkEdited { id u64, title String, folder Option<u64> }
+  | BookmarkEdited
+    id     u64
+    title  String
+    folder (Option u64)
   | BookmarkRemoved u64
   | BookmarksRequested
-  | AddressTyping { tab TabId, seq u64, text String }
+  | AddressTyping
+    tab  TabId
+    seq  u64
+    text String
   | ZoomRequested TabId ZoomStep
   | SourceRequested TabId
-  | SourceFetched { request u64, uri String, source Option<String> }
-  | Readerable { tab TabId, uri String, on bool }
+  | SourceFetched
+    request u64
+    uri     String
+    source  (Option String)
+  | Readerable
+    tab TabId
+    uri String
+    on  bool
   | ReaderRequested TabId
   | DownloadPageRequested TabId
   | OpenExternallyRequested TabId
-  | ArticleFetched { request u64, uri String, article Option<Article> }
-  | PermissionRequested { tab TabId, nonce u64, uri String, kinds Vec<PermissionKind> }
-  | PermissionAnswered { tab TabId, nonce u64, allow bool, remember bool }
-  | WebauthnRequested { tab TabId, nonce u64, uri String, request String }
+  | ArticleFetched
+    request u64
+    uri     String
+    article (Option Article)
+  | PermissionRequested
+    tab   TabId
+    nonce u64
+    uri   String
+    kinds (Vec PermissionKind)
+  | PermissionAnswered
+    tab      TabId
+    nonce    u64
+    allow    bool
+    remember bool
+  | WebauthnRequested
+    tab     TabId
+    nonce   u64
+    uri     String
+    request String
   | WebauthnForeign TabId
-  | SecurityKeyPin { tab TabId, nonce u64, pin Secret }
-  | SecurityKeyAccount { tab TabId, nonce u64, index usize }
-  | SecurityKeyCancelled { tab TabId, nonce u64 }
-  | SecurityKeyReport { tab TabId, nonce u64, report KeyReport }
+  | SecurityKeyPin
+    tab   TabId
+    nonce u64
+    pin   Secret
+  | SecurityKeyAccount
+    tab   TabId
+    nonce u64
+    index usize
+  | SecurityKeyCancelled
+    tab   TabId
+    nonce u64
+  | SecurityKeyReport
+    tab    TabId
+    nonce  u64
+    report KeyReport
   | SitePanelRequested TabId
   | JavascriptToggled TabId bool
   | KeepLoggedInToggled TabId bool
   | ForceDarkToggled TabId bool
   | PermissionRevoked TabId PermissionKind
   | SiteDataClearRequested TabId
-  | SiteDataCleared { host String, removed usize, error Option<String> }
-  | HttpsUpgraded { tab TabId, from String }
-  | ExitDataCleared { removed usize, kept usize, error Option<String> }
-  | MoveRequested { tab TabId, target Option<TabId>, place DropPlace }
+  | SiteDataCleared
+    host    String
+    removed usize
+    error   (Option String)
+  | HttpsUpgraded
+    tab  TabId
+    from String
+  | ExitDataCleared
+    removed usize
+    kept    usize
+    error   (Option String)
+  | MoveRequested
+    tab    TabId
+    target (Option TabId)
+    place  DropPlace
   | CollapseToggled TabId bool
-  | HistoryState { tab TabId, can_back bool, can_forward bool }
+  | HistoryState
+    tab         TabId
+    can_back    bool
+    can_forward bool
   | CloseAsked TabId
   | CloseOverdue TabId
   | RetryDue TabId String
@@ -781,60 +1063,78 @@ export data UiEvent
   | PinToggled TabId
   | Unloaded TabId
   | UnloadDeclined TabId
-  | SessionState { tab TabId, state Vec<u8> }
+  | SessionState
+    tab   TabId
+    state (Vec u8)
   | StateRefused TabId
   | IdleTick
   | UserContentPoll
   | CosmeticWanted String
-  | PaletteTyping { tab TabId, seq u64, text String, tabs_only bool }
-  | HintsRequested { tab TabId, child bool }
-  | HintsFound { tab TabId, links Vec<String> }
-  | HintKey { tab TabId, key String }
+  | PaletteTyping
+    tab       TabId
+    seq       u64
+    text      String
+    tabs_only bool
+  | HintsRequested
+    tab   TabId
+    child bool
+  | HintsFound
+    tab   TabId
+    links (Vec String)
+  | HintKey
+    tab TabId
+    key String
   | WindowCloseRequested WindowId
   | WindowFocused WindowId
   | NewWindowRequested bool
-  | MoveToWindowRequested { tab TabId, window Option<WindowId> }
-  | RemoteOpen { urls Vec<String>, new_window bool }
-  | OpenLinkRequested { tab TabId, uri String, target LinkTarget }
-  deriving (Debug, Clone, PartialEq, Eq)
+  | MoveToWindowRequested
+    tab    TabId
+    window (Option WindowId)
+  | RemoteOpen
+    urls       (Vec String)
+    new_window bool
+  | OpenLinkRequested
+    tab    TabId
+    uri    String
+    target LinkTarget
 
 -- The window as a port: one method, because handing a command over is all
 -- the program asks of it. The command is applied later, on the GTK thread.
-export class UiPort
-  send : &self -> UiCmd -> Effect<(), UiError>
+pub class UiPort
+  send : &Self -> UiCmd -> Effect () UiError
 
-export newtype Ui = Ui (export Arc<dyn UiPort + Send + Sync>)
+pub newtype Ui = Ui (pub Arc (dyn UiPort + Send + Sync))
 
 instance Clone Ui
-  clone : &self -> Self
-  clone self = Ui (Arc::clone (&self.0))
+  clone : &Self -> Self
+  clone it = Ui $ Arc::clone $ &it.0
 
 -- The window's events, oldest first. Sliding: a burst the program has not
 -- caught up with drops the oldest event, never blocks the GTK thread.
-export newtype UiEvents = UiEvents (export Queue<UiEvent>)
+pub newtype UiEvents = UiEvents (pub Queue UiEvent)
 
 instance Clone UiEvents
-  clone : &self -> Self
-  clone self = UiEvents (self.0.clone ())
+  clone : &Self -> Self
+  clone it = UiEvents $ it.0.clone ()
 
 -- How many events wait for the program before the oldest is dropped.
-export const EVENT_CAPACITY : usize = 1024
+pub const EVENT_CAPACITY : usize = 1024
 
-export new_events : UiEvents
-new_events = UiEvents (Queue::sliding EVENT_CAPACITY)
+pub new_events : UiEvents
+new_events = UiEvents $ Queue::sliding EVENT_CAPACITY
 
-export type UiEnv = caps!(Ui, UiEvents)
+pub type UiEnv = caps!(Ui, UiEvents)
 
-export env : Ui -> UiEvents -> UiEnv
+pub env : Ui -> UiEvents -> UiEnv
 env ui events = HCons (Arc::new ui) (HCons (Arc::new events) HNil)
 
 -- Both capabilities, ready values: the live edge builds them before the root
 -- starts (the queue is shared with the GTK thread), tests build fakes.
-export layer : Ui -> UiEvents -> Layer<UiEnv, AppError>
-layer ui events = Layer::succeed (env ui events)
+pub layer : Ui -> UiEvents -> Layer UiEnv AppError
+layer ui events = Layer::succeed $ env ui events
 
 -- One event into the queue, without suspending: a pure synchronous step, so
 -- the GTK thread settles it inline (`Runtime::try_block_on`) and never parks.
 -- `false` when the queue is shut down.
-export offer : &UiEvents -> UiEvent -> Effect<bool, Never, HNil>
+pub offer : &UiEvents -> UiEvent -> Effect bool Never HNil
 offer events event = events.0.try_offer event

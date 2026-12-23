@@ -19,10 +19,10 @@
 import crate::ui::{Frames, Injected, RunAt, UserContent, World}
 
 -- The injection group this module owns.
-export const GROUP : &str = "viewtransition"
+pub const GROUP : &str = "viewtransition"
 
 -- What the log says at start when acceleration is off.
-export const NOTE : &str = "hardware acceleration is off: pages get no View Transitions API (#566)"
+pub const NOTE : &str = "hardware acceleration is off: pages get no View Transitions API (#566)"
 
 rust """
   /// The page script: runs at document start in the page's own world, so
@@ -31,18 +31,23 @@ rust """
 """
 
 -- Every web page: http and https (WebKit's `*` scheme), and local files.
-export pages : Vec<String>
-pages = .to_vec ([.to_string "*://*/*", .to_string "file:///*"])
+pub pages : Vec String
+pages = ["*://*/*".to_string (), "file:///*".to_string ()].to_vec ()
 
 -- The group for the acceleration setting: empty when it is on (the group is
 -- cleared), else the script, in every frame, at document start, in the
 -- page's world.
-export content_of : bool -> Vec<UserContent>
+pub content_of : bool -> Vec UserContent
 content_of accelerated =
-  if accelerated
-    Vec::new ()
-  else
-    .to_vec ([UserContent { id = .to_string GROUP, source = .to_string SCRIPT, injected = Injected::Script RunAt::DocumentStart World::Page, frames = Frames::AllFrames, allow = pages (), block = Vec::new () }])
+  | accelerated = Vec::new ()
+  | _           = [UserContent {
+    id = GROUP.to_string (),
+    source = SCRIPT.to_string (),
+    injected = Injected::Script RunAt::DocumentStart World::Page,
+    frames = Frames::AllFrames,
+    allow = pages (),
+    block = Vec::new (),
+  }].to_vec ()
 
 -- Tests
 
@@ -52,9 +57,9 @@ test "acceleration on: the group is empty"
 test "acceleration off: one page-world script at document start, in every frame, on every web page"
   items = content_of false
   assert_eq! \-> items.len () \-> 1
-  assert_eq! \-> items[0].id \-> .to_string GROUP
+  assert_eq! \-> items[0].id \-> GROUP.to_string ()
   assert_eq! \-> items[0].injected \-> Injected::Script RunAt::DocumentStart World::Page
   assert_eq! \-> items[0].frames \-> Frames::AllFrames
-  assert_eq! \-> items[0].allow \-> .to_vec ([.to_string "*://*/*", .to_string "file:///*"])
+  assert_eq! \-> items[0].allow \-> ["*://*/*".to_string (), "file:///*".to_string ()].to_vec ()
   assert! \-> items[0].block.is_empty ()
   assert! \-> items[0].source.contains "delete Document.prototype.startViewTransition;"

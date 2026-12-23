@@ -109,10 +109,11 @@ name_from_uri uri =
 -- archive.tar.gz is (archive, .tar.gz), .profile and README have none.
 export split_ext : &str -> (String, String)
 split_ext name = case name.rfind '.' of
-  Some i -> if i > 0
-    tar_aware (name.split_at i)
-  else
-    (.to_string name, String::new ())
+  Some i ->
+    if i > 0
+      tar_aware (name.split_at i)
+    else
+      (.to_string name, String::new ())
   None -> (.to_string name, String::new ())
 
 tar_aware : (&str, &str) -> (String, String)

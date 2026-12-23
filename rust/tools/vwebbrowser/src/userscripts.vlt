@@ -423,12 +423,13 @@ rescanned scripts dir force =
 
 refreshed : given <E: From<StateError> + Send + 'static> Scripts -> String -> Stamp -> Option<Loaded> -> bool -> Effect<Reload, E, StateEnv>
 refreshed scripts dir stamp last force = case last of
-  Some l -> if l.stamp != stamp
-    fresh_scan scripts dir stamp
-  else if force
-    (contents l.entries).map Some
-  else
-    succeed None
+  Some l ->
+    if l.stamp != stamp
+      fresh_scan scripts dir stamp
+    else if force
+      (contents l.entries).map Some
+    else
+      succeed None
   None -> fresh_scan scripts dir stamp
 
 fresh_scan : given <E: From<StateError> + Send + 'static> Scripts -> String -> Stamp -> Effect<Reload, E, StateEnv>

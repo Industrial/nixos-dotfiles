@@ -516,10 +516,11 @@ cosmetic_dir tag =
 #[cfg(test)]
 cosmetic_ids_of : &UiCmd -> Option<Vec<String>>
 cosmetic_ids_of c = case c of
-  UiCmd::SetUserContent { group, items } -> if group == crate::cosmetic::GROUP
-    Some (items |> .iter |> .map (\i -> i.id.clone ()) |> .collect)
-  else
-    None
+  UiCmd::SetUserContent { group, items } ->
+    if group == crate::cosmetic::GROUP
+      Some (items |> .iter |> .map (\i -> i.id.clone ()) |> .collect)
+    else
+      None
   _ -> None
 
 test "cosmetic (#523): the engine is built at start; a site's first page gets its scriptlets and procedural filters, then CosmeticDone"

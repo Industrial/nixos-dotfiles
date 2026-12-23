@@ -172,10 +172,11 @@ export data EnvVars { export homepage Option<String>, export search_template Opt
 -- A set, non-empty, absolute value of a path variable.
 absolute : &Option<String> -> Option<String>
 absolute value = case value of
-  Some v -> if v.starts_with "/"
-    Some (v.clone ())
-  else
-    None
+  Some v ->
+    if v.starts_with "/"
+      Some (v.clone ())
+    else
+      None
   None -> None
 
 -- The files to read, lowest priority first. Relative XDG entries are
@@ -262,10 +263,11 @@ resolve layers =
 -- The default search names an engine in effect.
 check_default : &Settings -> Result<(), SettingsError>
 check_default s = case &s.default_search of
-  Some d -> if (engine_named (&s.search_engines) d).is_some ()
-    Ok (())
-  else
-    Err (SettingsError::Invalid { field = .to_string "default_search", detail = "#{d:?} is not the keyword or the name of a search engine" })
+  Some d ->
+    if (engine_named (&s.search_engines) d).is_some ()
+      Ok (())
+    else
+      Err (SettingsError::Invalid { field = .to_string "default_search", detail = "#{d:?} is not the keyword or the name of a search engine" })
   None -> Ok (())
 
 -- A source's [keys] over the current ones, per action. Not checked here:
@@ -292,10 +294,11 @@ check p =
   (check_containers p)?
   (check_engines p)?
   case &p.search_template of
-    Some t -> if t.contains QUERY_PLACEHOLDER
-      Ok (())
-    else
-      Err (SettingsError::Invalid { field = .to_string "search_template", detail = "#{t:?} from #{p.origin} has no {query} placeholder (e.g. https://duckduckgo.com/?q={query})" })
+    Some t ->
+      if t.contains QUERY_PLACEHOLDER
+        Ok (())
+      else
+        Err (SettingsError::Invalid { field = .to_string "search_template", detail = "#{t:?} from #{p.origin} has no {query} placeholder (e.g. https://duckduckgo.com/?q={query})" })
     None -> Ok (())
 
 check_languages : &Partial -> Result<(), SettingsError>
@@ -321,10 +324,11 @@ check_engines p = case &p.search_engines of
 
 check_download_dir : &Partial -> Result<(), SettingsError>
 check_download_dir p = case &p.download_dir of
-  Some d -> if d.starts_with "/"
-    Ok (())
-  else
-    Err (SettingsError::Invalid { field = .to_string "download_dir", detail = "#{d:?} from #{p.origin} is not an absolute path" })
+  Some d ->
+    if d.starts_with "/"
+      Ok (())
+    else
+      Err (SettingsError::Invalid { field = .to_string "download_dir", detail = "#{d:?} from #{p.origin} is not an absolute path" })
   None -> Ok (())
 
 -- The XDG download directory a user-dirs.dirs document names

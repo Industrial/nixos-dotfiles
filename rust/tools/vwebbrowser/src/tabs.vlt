@@ -1013,10 +1013,11 @@ shown st id =
 
 viewed : TabId -> Option<TabInfo> -> Effect<(), TabsError, TabsEnv>
 viewed id info = case info of
-  Some i -> if i.unloaded
-    new_view id i
-  else
-    succeed (())
+  Some i ->
+    if i.unloaded
+      new_view id i
+    else
+      succeed (())
   None -> succeed (())
 
 -- A new view for the unloaded tab `id`, muted again if the tab is.
@@ -1035,10 +1036,11 @@ muted_again id muted =
 
 woken : State -> TabId -> Effect<State, TabsError, TabsEnv>
 woken st id = case st.tabs.get (&id) |> .cloned of
-  Some info -> if info.pending
-    wake st id info
-  else
-    succeed st
+  Some info ->
+    if info.pending
+      wake st id info
+    else
+      succeed st
   None -> succeed st
 
 wake : State -> TabId -> TabInfo -> Effect<State, TabsError, TabsEnv>
@@ -1271,10 +1273,11 @@ retitle id title =
 -- starting clears it) is the old page going, not a title.
 visit_retitled : Option<u64> -> String -> Effect<(), TabsError, TabsEnv>
 visit_retitled visit title = case visit of
-  Some v -> if title.trim ().is_empty ()
-    succeed (())
-  else
-    retitled_visit v title
+  Some v ->
+    if title.trim ().is_empty ()
+      succeed (())
+    else
+      retitled_visit v title
   None -> succeed (())
 
 retitled_visit : u64 -> String -> Effect<(), TabsError, TabsEnv>
@@ -2664,24 +2667,25 @@ showing st page = st.tabs |> .iter |> .filter (\e -> crate::pages::page_of (&e.1
 -- an address no page answers to gets the not-found page.
 page_html : String -> Effect<String, TabsError, TabsEnv>
 page_html uri = case crate::pages::page_of (&uri) of
-  Some page -> if page == crate::downloads::PAGE
-    downloads_page ()
-  else if page == crate::history::PAGE
-    history_page (uri.clone ())
-  else if page == crate::bookmarks::PAGE
-    bookmarks_page (uri.clone ())
-  else if page == crate::settingspage::PAGE
-    settings_page ()
-  else if page == crate::userscripts::PAGE
-    user_content_page ()
-  else if page == crate::import::PAGE
-    import_page (uri.clone ())
-  else if page == crate::cheatsheet::PAGE
-    shortcuts_page ()
-  else if page == crate::cleardata::PAGE
-    succeed (crate::cleardata::page (&uri))
-  else
-    succeed (crate::pages::not_found (&uri))
+  Some page ->
+    if page == crate::downloads::PAGE
+      downloads_page ()
+    else if page == crate::history::PAGE
+      history_page (uri.clone ())
+    else if page == crate::bookmarks::PAGE
+      bookmarks_page (uri.clone ())
+    else if page == crate::settingspage::PAGE
+      settings_page ()
+    else if page == crate::userscripts::PAGE
+      user_content_page ()
+    else if page == crate::import::PAGE
+      import_page (uri.clone ())
+    else if page == crate::cheatsheet::PAGE
+      shortcuts_page ()
+    else if page == crate::cleardata::PAGE
+      succeed (crate::cleardata::page (&uri))
+    else
+      succeed (crate::pages::not_found (&uri))
   None -> succeed (crate::pages::not_found (&uri))
 
 -- vwb:shortcuts (cheatsheet.vlt): the keymap in effect, remaps included.

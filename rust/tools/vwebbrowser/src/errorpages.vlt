@@ -85,10 +85,11 @@ shown_host uri =
 -- stale, or the action is not one of ours).
 export answer : &str -> &NavState -> Option<Answer>
 answer verb state = case state of
-  NavState::Failed { uri, .. } -> if verb == RETRY
-    Some (Answer::Retry (uri.clone ()))
-  else
-    None
+  NavState::Failed { uri, .. } ->
+    if verb == RETRY
+      Some (Answer::Retry (uri.clone ()))
+    else
+      None
   NavState::TlsFailed { uri } -> if verb == RETRY
     Some (Answer::Retry (uri.clone ()))
   else if verb == PROCEED
