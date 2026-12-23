@@ -10,25 +10,23 @@
 --   Import       the import into the target store failed
 --   Usage        the command line or the trusted keys
 
-export errors VfetchError
-  Transient String    "#{0}"
-  Refused String      "#{0}"
-  Missing String      "#{0} is in none of the caches"
-  Untrusted String    "#{0}"
-  Unsupported String  "#{0}"
-  Corrupt String      "#{0}"
-  Io String           "#{0}"
-  Import String       "import: #{0}"
-  Usage String        "#{0}"
+pub errors VfetchError
+  Transient String    "{0}"
+  Refused String      "{0}"
+  Missing String      "{0} is in none of the caches"
+  Untrusted String    "{0}"
+  Unsupported String  "{0}"
+  Corrupt String      "{0}"
+  Io String           "{0}"
+  Import String       "import: {0}"
+  Usage String        "{0}"
 
 -- Only a transient fault is worth another attempt.
-export is_transient : &VfetchError -> bool
-is_transient e =
-  case e of
-    Transient _ -> true
-    _ -> false
+pub is_transient : &VfetchError -> bool
+is_transient (Transient _) = true
+is_transient _             = false
 
 test "only transient faults are retried"
-  assert! \-> is_transient (&Transient (.to_string "reset"))
-  assert! \-> !(is_transient (&Corrupt (.to_string "bad hash")))
-  assert! \-> !(is_transient (&Refused (.to_string "HTTP 404")))
+  assert! \-> is_transient $ &Transient ("reset".to_string ())
+  assert! \-> !(is_transient $ &Corrupt ("bad hash".to_string ()))
+  assert! \-> !(is_transient $ &Refused ("HTTP 404".to_string ()))
