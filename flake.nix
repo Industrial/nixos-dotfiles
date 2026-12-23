@@ -99,7 +99,7 @@
     # oomkiller's package, NixOS module and checks (#875). Pinned to a release tag: equilibrium
     # moves refs it finds in a URL, and leaves unpinned inputs alone.
     id_voomkiller = {
-      url = "github:Industrial/id_voomkiller/v0.1.3";
+      url = "github:Industrial/id_voomkiller/v0.1.4";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
@@ -131,7 +131,7 @@
     # Pinned to a release tag: equilibrium moves this pin itself after each of its own
     # releases (release PR, tag; Industrial/equilibrium#13), and vdeploy deploys the merge.
     equilibrium = {
-      url = "github:Industrial/equilibrium/v0.1.0";
+      url = "github:Industrial/equilibrium/v0.1.1";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
