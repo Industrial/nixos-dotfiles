@@ -128,8 +128,10 @@
     # The dependency-equilibrium reconciler over Industrial's repositories
     # (features/nix/equilibrium): `packages.<system>.default`, its one binary wrapped with
     # gh, git and curl as a PATH fallback. Its only input is nixpkgs, which follows ours.
+    # Pinned to a release tag: equilibrium moves this pin itself after each of its own
+    # releases (release PR, tag; Industrial/equilibrium#13), and vdeploy deploys the merge.
     equilibrium = {
-      url = "github:Industrial/equilibrium";
+      url = "github:Industrial/equilibrium/v0.1.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
