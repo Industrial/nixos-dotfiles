@@ -370,6 +370,7 @@
       },
       "original": {
         "owner": "Industrial",
+        "ref": "v0.1.0",
         "repo": "equilibrium",
         "type": "github"
       }
