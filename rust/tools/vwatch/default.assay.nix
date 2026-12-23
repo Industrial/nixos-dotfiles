@@ -22,7 +22,7 @@ in
     vendorsFromCargoLock = assay.eq (pkg.cargoHash or null) null;
     standaloneWorkspace = assay.eq (manifest.workspace or null) {};
     idEffectPinned = assay.eq [manifest.dependencies.id_effect manifest.dependencies.id_effect_cli] ["=0.13.0" "=0.13.0"];
-    voltaicPinned = assay.eq [manifest.build-dependencies.voltaic-driver manifest.build-dependencies.voltaic-diag] ["=0.3.0" "=0.3.0"];
+    voltaicPinned = assay.eq [manifest.build-dependencies.voltaic-driver manifest.build-dependencies.voltaic-diag] ["=3.0.1" "=3.0.1"];
     # Every watcher's recorded old and new upstream answer, and the issue body they give,
     # is in the source the checkPhase tests run against.
     fixturesInSource = assay.eq (builtins.all (f: builtins.pathExists "${pkg.src}/tests/fixtures/${f}") fixtures) true;
