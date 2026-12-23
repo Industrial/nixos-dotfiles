@@ -12,20 +12,19 @@ import id_effect::{Effect, HNil, fail, succeed}
 --   Lockout       the fleet failed the lockout check before any change: nothing was posted
 --   RolledBack    the check failed after the apply; the saved policy is live again
 --   StillFailing  the check fails even after the rollback: use the admin console
-export errors TailnetError
-  Usage String         "#{0}"
-  Credential String    "#{0}"
-  Api String           "#{0}"
-  Changed String       "#{0}"
-  Rejected String      "#{0}"
-  Local String         "#{0}"
-  Lockout String       "#{0}"
-  RolledBack String    "#{0}"
-  StillFailing String  "#{0}"
+pub errors TailnetError
+  Usage String         "{0}"
+  Credential String    "{0}"
+  Api String           "{0}"
+  Changed String       "{0}"
+  Rejected String      "{0}"
+  Local String         "{0}"
+  Lockout String       "{0}"
+  RolledBack String    "{0}"
+  StillFailing String  "{0}"
 
 -- An effect for a computed result: the planned failure stays typed.
-export lifted : given <A: Send + 'static> Result<A, TailnetError> -> Effect<A, TailnetError, HNil>
+pub lifted : given <A: Send + 'static> Result A TailnetError -> Effect A TailnetError HNil
 lifted r =
-  case r of
-    Ok a -> succeed a
-    Err e -> fail e
+  | r is Ok a  = succeed a
+  | r is Err e = fail e

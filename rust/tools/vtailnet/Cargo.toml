@@ -25,8 +25,8 @@ serde_json = "1"
 # Voltaic as a library: build.rs compiles src/*.vlt into OUT_DIR. Pinned
 # exactly (never 0.2.0: it miscompiles).
 [build-dependencies]
-voltaic-driver = "=0.3.0"
-voltaic-diag = "=0.3.0"
+voltaic-driver = "=3.0.1"
+voltaic-diag = "=3.0.1"
 
 [lib]
 name = "vtailnet"
