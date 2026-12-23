@@ -1,3 +1,4 @@
+import std::collections::BTreeSet
 -- One step, and the daemon that repeats it.
 --
 -- A step lists the open refs (main, and the open same-repository PRs;
@@ -13,32 +14,35 @@
 -- the next step lists again and takes the newest heads then (latest-wins).
 -- A commit is built once, whichever ref names it. No loops, threads, sleeps
 -- or timers of vci's own.
-
 import std::time::Duration
+
 import id_effect::{Effect, HNil, Never, Schedule, Semaphore, effect, succeed}
+import nix_store_core::vattest::NOT_SCANNED
+import nix_store_core::veval::{Key, Record}
 import vdeploy::common::{now_secs, tail_lines}
+
 import crate::caps::Caps
 import crate::common::VciError
 import crate::refs::{Target, next_of, root_of, short, stale_roots}
 import crate::report::{Built, Summary, line_of, status_of}
-import nix_store_core::veval::{Key, Record}
-import std::collections::BTreeSet
-import nix_store_core::vattest::NOT_SCANNED
-import crate::scan::{Allow, Baseline, Finding, Scanned, active, cve_summary, cve_status_of, date_of, judged, nightly_due, nightly_note, scan_line, verdict_of}
+import crate::scan::{Allow, Baseline, Finding, Scanned, active, cve_status_of, cve_summary, date_of, judged, nightly_due, nightly_note, scan_line, verdict_of}
 
 -- `scan_hosts`: the hosts whose built toplevel is scanned for CVEs (#345);
 -- empty, nothing is scanned.
-export data Settings { export hosts Vec<String>, export interval u64, export scan_hosts Vec<String> }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data Settings
+  pub hosts      (Vec String)
+  pub interval   u64
+  pub scan_hosts (Vec String)
 
 -- Listing and fetching get two more attempts, 10 s and 20 s later: the
 -- network is the step that flakes.
-export transient : Schedule<(Duration, u64), VciError>
-transient = Schedule::exponential (Duration::from_secs 10) |> .intersect (Schedule::recurs 2)
+pub transient : Schedule (Duration, u64) VciError
+transient = (Schedule::exponential $ Duration::from_secs 10).intersect (Schedule::recurs 2)
 
-joined : Option<Target> -> Vec<Target> -> Vec<Target>
+joined : Option Target -> Vec Target -> Vec Target
 joined main pulls =
-  mut all = main |> .into_iter |> .collect : Vec<Target>
+  mut all = main.into_iter ().collect () : Vec Target
   all.extend pulls
   all
 
@@ -46,798 +50,1052 @@ joined main pulls =
 -- one of them, then the rest in the order given (common/fleet.nix's). The
 -- cache host's vdeploy plans a new commit at once, so its veval record has to
 -- be written first; the other hosts' vdeploys wait out a debounce.
-export own_first : &[String] -> Option<&str> -> Vec<String>
+pub own_first : &[String] -> Option (&str) -> Vec String
 own_first hosts own =
-  mut ordered = hosts.iter () |> .filter (\h -> Some (h.as_str ()) == own) |> .cloned |> .collect : Vec<String>
-  ordered.extend (hosts.iter () |> .filter (\h -> Some (h.as_str ()) != own) |> .cloned)
+  mut ordered = (hosts.iter ().filter (\h -> Some (h.as_str ()) == own)).cloned ().collect () : Vec String
+  ordered.extend ((hosts.iter ().filter (\h -> Some (h.as_str ()) != own)).cloned ())
   ordered
 
 -- The open refs.
-export listed : Caps -> Effect<Vec<Target>, VciError, HNil>
+pub listed : Caps -> Effect (Vec Target) VciError HNil
 listed caps =
   f1 = caps.forge.clone ()
   f2 = caps.forge.clone ()
-  Effect::retry (move \-> f1.0.main ()) transient |> .flat_map (move \m -> Effect::retry (move \-> f2.0.pulls ()) transient |> .map (move \ps -> joined m ps))
+  (Effect::retry (move \-> f1.0.main ()) transient).flat_map (move \m -> (Effect::retry (move \-> f2.0.pulls ()) transient).map (move \ps -> joined m ps))
 
 -- Distinct head commits not built yet.
-export pending_of : &[Target] -> &[String] -> u64
+pub pending_of : &[Target] -> &[String] -> u64
 pending_of targets done =
-  mut shas = targets.iter () |> .map (\t -> t.sha.clone ()) |> .filter (\s -> !(done.contains s)) |> .collect : Vec<String>
+  mut shas = ((targets.iter ().map (\t -> t.sha.clone ())).filter (\s -> !(done.contains s))).collect () : Vec String
   shas.sort ()
   shas.dedup ()
-  u64::try_from (shas.len ()) |> .unwrap_or u64::MAX
+  (u64::try_from $ shas.len ()).unwrap_or u64::MAX
 
-#[allow(clippy::type_complexity)]
-settled : Effect<(String, u64), (String, u64), HNil> -> Effect<Result<(String, u64), (String, u64)>, Never, HNil>
-settled eff = eff |> .map (\p -> Ok p) |> .catch (\e -> succeed (Err e))
+@allow clippy::type_complexity
+settled : Effect (String, u64) (String, u64) HNil -> Effect (Result (String, u64) (String, u64)) Never HNil
+settled eff = (eff.map (\p -> Ok p)).catch (\e -> succeed $ Err e)
 
 blank : &Target -> &str -> Built
-blank t host = Built { sha = t.sha.clone (), target = t.name.clone (), host = host.to_string (), result = String::new (), drv = None, out = None, eval_secs = 0, build_secs = 0, error = String::new (), diff = None, at = now_secs () }
+blank t host = Built {
+  sha = t.sha.clone (),
+  target = t.name.clone (),
+  host = host.to_string (),
+  result = String::new (),
+  drv = None,
+  out = None,
+  eval_secs = 0,
+  build_secs = 0,
+  error = String::new (),
+  diff = None,
+  at = now_secs (),
+}
 
 -- Record one host's result and post its status.
-concluded : Caps -> Built -> Effect<(), VciError, HNil>
+concluded : Caps -> Built -> Effect () VciError HNil
 concluded caps b =
-  eprintln! \-> "#{line_of (&b)}"
-  (state, description) = status_of (&b)
+  eprintln! \-> "{line_of (&b)}"
+  (state, description) = status_of $ &b
   status = caps.status.clone ()
   sha = b.sha.clone ()
   host = b.host.clone ()
-  caps.ledger.0.record b |> .flat_map (move \_ -> status.0.post sha host (state.to_string ()) description |> .widen)
+  (caps.ledger.0.record b).flat_map (move \_ -> (status.0.post sha host (state.to_string ()) description).widen ())
 
 -- A PR's generation against main's for the same host, when main has one.
-compared : Caps -> Target -> String -> String -> Effect<Option<Summary>, Never, HNil>
+compared : Caps -> Target -> String -> String -> Effect (Option Summary) Never HNil
 compared caps t host out =
-  if t.number.is_none ()
-    succeed None
-  else
+  | t.number.is_none () = succeed None
+  | _                   =
     store = caps.store.clone ()
-    caps.store.0.root_target (root_of (&Target { name = .to_string "main", sha = String::new (), number = None }) (&host)) |> .flat_map (move \main -> against store main out)
+    (caps.store.0.root_target (root_of (&Target {
+      name = "main".to_string (),
+      sha = String::new (),
+      number = None,
+    }) (&host))).flat_map (move \main -> against store main out)
 
-against : crate::caps::StoreTool -> Option<String> -> String -> Effect<Option<Summary>, Never, HNil>
+against : crate::caps::StoreTool -> Option String -> String -> Effect (Option Summary) Never HNil
 against store main out =
-  case main of
-    None -> succeed None
-    Some m -> store.0.summary m out
+  | main is None   = succeed None
+  | main is Some m = store.0.summary m out
 
 -- The veval record of a host that built (GH-243): written only once its out
 -- is in the store vcache serves, so a consumer's hit always substitutes.
 -- Without a key (no flake.lock, a git or nix that failed) there is no record.
-shared : Caps -> Built -> Effect<(), Never, HNil>
+shared : Caps -> Built -> Effect () Never HNil
 shared caps b =
   evals = caps.evals.clone ()
-  caps.evals.0.key (b.sha.clone ()) (b.host.clone ()) |> .flat_map (move \k -> recorded evals k b)
+  (caps.evals.0.key (b.sha.clone ()) (b.host.clone ())).flat_map (move \k -> recorded evals k b)
 
-recorded : crate::caps::EvalsTool -> Option<Key> -> Built -> Effect<(), Never, HNil>
+recorded : crate::caps::EvalsTool -> Option Key -> Built -> Effect () Never HNil
 recorded evals k b =
-  case (k, b.drv.clone (), b.out.clone ()) of
-    (Some key, Some drv, Some out) -> evals.0.write (Record { key, drv, out, eval_secs = b.eval_secs, sigs = Vec::new () })
-    _ -> succeed (())
+  | (k, b.drv.clone (), b.out.clone ()) is (Some key, Some drv, Some out) = evals.0.write (Record {
+    key,
+    drv,
+    out,
+    eval_secs = b.eval_secs,
+    sigs = Vec::new (),
+  })
+  | _                                                                     = succeed (())
 
 -- A host's result recorded; its out path when it built (the scan phase's input).
-built_out : Caps -> Target -> String -> Built -> Result<(String, u64), (String, u64)> -> Effect<Option<(String, String)>, VciError, HNil>
+built_out : Caps -> Target -> String -> Built -> Result (String, u64) (String, u64) -> Effect (Option (String, String)) VciError HNil
 built_out caps t host b r =
-  case r of
-    Err (e, secs) -> concluded caps (Built { result = .to_string "build-failed", build_secs = secs, error = tail_lines (&e) 20, ...b }) |> .map (\_ -> None)
-    Ok (out, secs) ->
-      c = caps.clone ()
-      done = Built { result = .to_string "built", out = Some (out.clone ()), build_secs = secs, ...b }
-      record = done.clone ()
-      kept = (out.clone (), done.drv.clone () |> .unwrap_or_default)
-      shared caps record |> .widen |> .flat_map (move \_ -> summarised c t host out done) |> .map (move \_ -> Some kept)
+  | r is Err (e, secs)  = (concluded caps (Built {
+    result = "build-failed".to_string (),
+    build_secs = secs,
+    error = tail_lines (&e) 20,
+    ...b
+  })).map (\_ -> None)
+  | r is Ok (out, secs) =
+    c = caps.clone ()
+    done = Built {
+      result = "built".to_string (),
+      out = Some $ out.clone (),
+      build_secs = secs,
+      ...b
+    }
+    record = done.clone ()
+    kept   = (out.clone (), done.drv.clone ().unwrap_or_default ())
+    ((shared caps record).widen ().flat_map (move \_ -> summarised c t host out done)).map (move \_ -> Some kept)
 
-summarised : Caps -> Target -> String -> String -> Built -> Effect<(), VciError, HNil>
+summarised : Caps -> Target -> String -> String -> Built -> Effect () VciError HNil
 summarised caps t host out done =
   c = caps.clone ()
-  compared caps t host out |> .widen |> .flat_map (move \d -> concluded c (Built { diff = d, ...done }))
+  (compared caps t host out).widen ().flat_map (move \d -> concluded c (Built {
+    diff = d,
+    ...done
+  }))
 
-evaluated : Caps -> Target -> String -> Result<(String, u64), (String, u64)> -> Effect<Option<(String, String)>, VciError, HNil>
+evaluated : Caps -> Target -> String -> Result (String, u64) (String, u64) -> Effect (Option (String, String)) VciError HNil
 evaluated caps t host r =
-  b = blank (&t) (&host)
-  case r of
-    Err (e, secs) -> concluded caps (Built { result = .to_string "eval-failed", eval_secs = secs, error = tail_lines (&e) 20, ...b }) |> .map (\_ -> None)
-    Ok (drv, secs) ->
-      c = caps.clone ()
-      link = root_of (&t) (&host)
-      next = Built { drv = Some (drv.clone ()), eval_secs = secs, ...b }
-      settled (caps.nix.0.build drv link) |> .widen |> .flat_map (move \r2 -> built_out c t host next r2)
+  b = blank (&t) $ &host
+  | r is Err (e, secs)  = (concluded caps (Built {
+    result = "eval-failed".to_string (),
+    eval_secs = secs,
+    error = tail_lines (&e) 20,
+    ...b
+  })).map (\_ -> None)
+  | r is Ok (drv, secs) =
+    c    = caps.clone ()
+    link = root_of (&t) (&host)
+    next = Built {
+      drv = Some $ drv.clone (),
+      eval_secs = secs,
+      ...b
+    }
+    (settled $ caps.nix.0.build drv link).widen ().flat_map (move \r2 -> built_out c t host next r2)
 
 -- One host for one commit: its out path, when it built.
-export one_host : Caps -> Target -> String -> Effect<Option<(String, String)>, VciError, HNil>
+pub one_host : Caps -> Target -> String -> Effect (Option (String, String)) VciError HNil
 one_host caps t host =
-  c = caps.clone ()
-  t2 = t.clone ()
-  h2 = host.clone ()
+  c   = caps.clone ()
+  t2  = t.clone ()
+  h2  = host.clone ()
   sha = t.sha.clone ()
-  caps.status.0.post sha (host.clone ()) (.to_string "pending") ("building #{t.name}") |> .widen |> .flat_map (move \_ -> settled (c.nix.0.eval (t2.sha.clone ()) (h2.clone ())) |> .widen |> .flat_map (move \r -> evaluated c t2 h2 r))
+  (caps.status.0.post sha (host.clone ()) ("pending".to_string ()) "building {t.name}").widen ().flat_map (move \_ -> (settled $ c.nix.0.eval (t2.sha.clone ()) (h2.clone ())).widen ().flat_map (move \r -> evaluated c t2 h2 r))
 
-with_built : Vec<(String, String, String)> -> String -> Option<(String, String)> -> Vec<(String, String, String)>
+with_built : Vec (String, String, String) -> String -> Option (String, String) -> Vec (String, String, String)
 with_built acc host out =
   mut all = acc
-  if out is Some o
-    all.push ((host, o.0.clone (), o.1.clone ()))
+  | out is Some o = all.push (host, o.0.clone (), o.1.clone ())
   all
 
 -- Every host for one commit, one after another: the (host, out) of each
 -- that built, in build order.
-export hosts_from : Caps -> Target -> Vec<String> -> Vec<(String, String, String)> -> Effect<Vec<(String, String, String)>, VciError, HNil>
+pub hosts_from : Caps -> Target -> Vec String -> Vec (String, String, String) -> Effect (Vec (String, String, String)) VciError HNil
 hosts_from caps t rest acc =
-  case rest.split_first () of
-    None -> succeed acc
-    Some (h, tail) ->
-      c = caps.clone ()
-      t2 = t.clone ()
-      more = tail.to_vec ()
-      host = h.clone ()
-      one_host caps t (h.clone ()) |> .flat_map (move \out -> hosts_from c t2 more (with_built acc host out))
+  | rest.split_first () is None           = succeed acc
+  | rest.split_first () is Some (h, tail) =
+    c    = caps.clone ()
+    t2   = t.clone ()
+    more = tail.to_vec ()
+    host = h.clone ()
+    (one_host caps t $ h.clone ()).flat_map (move \out -> hosts_from c t2 more $ with_built acc host out)
 
 -- ---------------------------------------------------------------- the scan (#345)
 
 -- The built hosts that are scanned, in build order.
-export to_scan : &[(String, String, String)] -> &[String] -> Vec<(String, String, String)>
-to_scan built wanted = built.iter () |> .filter (\b -> wanted.contains (&b.0)) |> .cloned |> .collect
+pub to_scan : &[(String, String, String)] -> &[String] -> Vec (String, String, String)
+to_scan built wanted = (built.iter ().filter (\b -> wanted.contains (&b.0))).cloned ().collect ()
 
 -- CISA's KEV feed, once per commit, retried on `transient`. Down, it is
 -- None: the scans can still fail, but never pass.
-kev_now : Caps -> Effect<Option<BTreeSet<String>>, Never, HNil>
+kev_now : Caps -> Effect (Option (BTreeSet String)) Never HNil
 kev_now caps =
   s = caps.scan.clone ()
-  Effect::retry (move \-> s.0.kev ()) transient |> .map (\k -> Some k) |> .catch (\e -> kev_down e)
+  ((Effect::retry (move \-> s.0.kev ()) transient).map (\k -> Some k)).catch (\e -> kev_down e)
 
-kev_down : VciError -> Effect<Option<BTreeSet<String>>, Never, HNil>
+kev_down : VciError -> Effect (Option (BTreeSet String)) Never HNil
 kev_down e =
-  eprintln! \-> "vci: scan: #{e}: this commit's scans can fail, never pass"
+  eprintln! \-> "vci: scan: {e}: this commit's scans can fail, never pass"
   succeed None
 
 -- The scan phase of a commit: after every host is built (so it never delays
 -- a deploy's veval record), the KEV feed and the commit's allowlist once,
 -- then each built host that is scanned, one after another. Nothing here
 -- fails the step: a scanner or feed that failed is the scan's own result.
-export scanned_all : Caps -> Target -> Vec<(String, String, String)> -> Effect<(), Never, HNil>
+pub scanned_all : Caps -> Target -> Vec (String, String, String) -> Effect () Never HNil
 scanned_all caps t hosts =
-  if hosts.is_empty ()
-    succeed (())
-  else
-    c = caps.clone ()
-    c2 = caps.clone ()
+  | hosts.is_empty () = succeed (())
+  | _                 =
+    c   = caps.clone ()
+    c2  = caps.clone ()
     sha = t.sha.clone ()
-    kev_now caps |> .flat_map (move \kev -> c.scan.0.allowlist sha |> .flat_map (move \allow -> scans_from c2 t kev allow hosts))
+    (kev_now caps).flat_map (move \kev -> (c.scan.0.allowlist sha).flat_map (move \allow -> scans_from c2 t kev allow hosts))
 
-scans_from : Caps -> Target -> Option<BTreeSet<String>> -> Result<Vec<Allow>, String> -> Vec<(String, String, String)> -> Effect<(), Never, HNil>
+scans_from : Caps -> Target -> Option (BTreeSet String) -> Result (Vec Allow) String -> Vec (String, String, String) -> Effect () Never HNil
 scans_from caps t kev allow rest =
-  case rest.split_first () of
-    None -> succeed (())
-    Some (h, tail) ->
-      c = caps.clone ()
-      t2 = t.clone ()
-      k2 = kev.clone ()
-      a2 = allow.clone ()
-      more = tail.to_vec ()
-      c3 = caps.clone ()
-      t3 = t.clone ()
-      drv = h.2.clone ()
-      scan_one caps t (h.0.clone ()) (h.1.clone ()) kev allow |> .flat_map (move \s -> attested_scan c3 t3 drv s) |> .flat_map (move \_ -> scans_from c t2 k2 a2 more)
+  | rest.split_first () is None           = succeed (())
+  | rest.split_first () is Some (h, tail) =
+    c    = caps.clone ()
+    t2   = t.clone ()
+    k2   = kev.clone ()
+    a2   = allow.clone ()
+    more = tail.to_vec ()
+    c3   = caps.clone ()
+    t3   = t.clone ()
+    drv  = h.2.clone ()
+    ((scan_one caps t (h.0.clone ()) (h.1.clone ()) kev allow).flat_map (move \s -> attested_scan c3 t3 drv s)).flat_map (move \_ -> scans_from c t2 k2 a2 more)
 
-#[allow(clippy::type_complexity)]
-scan_settled : Effect<(Vec<Finding>, u64), (String, u64), HNil> -> Effect<Result<(Vec<Finding>, u64), (String, u64)>, Never, HNil>
-scan_settled eff = eff |> .map (\p -> Ok p) |> .catch (\e -> succeed (Err e))
+@allow clippy::type_complexity
+scan_settled : Effect (Vec Finding, u64) (String, u64) HNil -> Effect (Result (Vec Finding, u64) (String, u64)) Never HNil
+scan_settled eff = (eff.map (\p -> Ok p)).catch (\e -> succeed $ Err e)
 
 -- One host's scan: a pending `vci/cve/<host>` status, the scanner, main's
 -- baseline, the verdict, summary.json, then the status with the verdict
 -- (statuses are a no-op without a token).
-export scan_one : Caps -> Target -> String -> String -> Option<BTreeSet<String>> -> Result<Vec<Allow>, String> -> Effect<Scanned, Never, HNil>
+pub scan_one : Caps -> Target -> String -> String -> Option (BTreeSet String) -> Result (Vec Allow) String -> Effect Scanned Never HNil
 scan_one caps t host out kev allow =
-  c = caps.clone ()
-  h2 = host.clone ()
-  run = caps.scan.0.run (t.sha.clone ()) (host.clone ()) (out.clone ())
-  pending = caps.status.0.post (t.sha.clone ()) ("cve/#{host}") (.to_string "pending") ("scanning #{t.name} for CVEs")
-  pending |> .flat_map (move \_ -> scan_settled run) |> .flat_map (move \r -> c.scan.0.baseline h2 |> .flat_map (move \base -> recorded_scan c t host out kev allow r base))
+  c       = caps.clone ()
+  h2      = host.clone ()
+  run     = caps.scan.0.run (t.sha.clone ()) (host.clone ()) (out.clone ())
+  pending = caps.status.0.post (t.sha.clone ()) "cve/{host}" ("pending".to_string ()) "scanning {t.name} for CVEs"
+  (pending.flat_map (move \_ -> scan_settled run)).flat_map (move \r -> (c.scan.0.baseline h2).flat_map (move \base -> recorded_scan c t host out kev allow r base))
 
-#[allow(clippy::too_many_arguments)]
-recorded_scan : Caps -> Target -> String -> String -> Option<BTreeSet<String>> -> Result<Vec<Allow>, String> -> Result<(Vec<Finding>, u64), (String, u64)> -> Option<Baseline> -> Effect<Scanned, Never, HNil>
+@allow clippy::too_many_arguments
+recorded_scan : Caps -> Target -> String -> String -> Option (BTreeSet String) -> Result (Vec Allow) String -> Result (Vec Finding, u64) (String, u64) -> Option Baseline -> Effect Scanned Never HNil
 recorded_scan caps t host out kev allow r base =
-  s = scanned_of (&t) (&host) (&out) (&kev) (&allow) r base (now_secs ())
-  eprintln! \-> "#{scan_line (&s)}"
-  (state, description) = cve_status_of (&s)
+  s = scanned_of (&t) (&host) (&out) (&kev) (&allow) r base $ now_secs ()
+  eprintln! \-> "{scan_line (&s)}"
+  (state, description) = cve_status_of $ &s
   status = caps.status.clone ()
   sha = s.sha.clone ()
-  context = "cve/#{s.host}"
+  context = "cve/{s.host}"
   kept = s.clone ()
-  caps.scan.0.save s |> .flat_map (move \_ -> status.0.post sha context (state.to_string ()) description) |> .map (move \_ -> kept)
+  ((caps.scan.0.save s).flat_map (move \_ -> status.0.post sha context (state.to_string ()) description)).map (move \_ -> kept)
 
 -- A scan's record from what was found and known (pure): the allowlist
 -- entries in force today, KEV, main's baseline, the verdict.
-#[allow(clippy::too_many_arguments)]
-export scanned_of : &Target -> &str -> &str -> &Option<BTreeSet<String>> -> &Result<Vec<Allow>, String> -> Result<(Vec<Finding>, u64), (String, u64)> -> Option<Baseline> -> u64 -> Scanned
+@allow clippy::too_many_arguments
+pub scanned_of : &Target -> &str -> &str -> &Option (BTreeSet String) -> &Result (Vec Allow) String -> Result (Vec Finding, u64) (String, u64) -> Option Baseline -> u64 -> Scanned
 scanned_of t host out kev allow r base now =
-  in_force = case allow of
-    Ok entries -> active entries (&date_of now)
-    Err _ -> Vec::new ()
-  allow_error = allow |> .as_ref |> .err |> .cloned
-  baseline = base |> .as_ref |> .map (\b -> b.sha.clone ())
-  keys = base |> .map (\b -> b.keys)
-  blank = Scanned { sha = t.sha.clone (), target = t.name.clone (), host = host.to_string (), out = out.to_string (), result = String::new (), error = String::new (), scan_secs = 0, kev_known = kev.is_some (), baseline, allow_error, marks = Vec::new (), at = now }
-  case r of
-    Err (e, secs) -> Scanned { result = .to_string "scan-failed", error = tail_lines (&e) 20, scan_secs = secs, ...blank }
-    Ok (found, secs) ->
-      marks = judged found kev (&in_force) (&keys)
-      result = verdict_of (&marks) (kev.is_some ()) (keys.is_some ()) (blank.allow_error.is_none ())
-      Scanned { result = result.to_string (), scan_secs = secs, marks, ...blank }
+  in_force =
+    | allow is Ok entries = active entries (&date_of now)
+    | allow is Err _      = Vec::new ()
+  allow_error = allow.as_ref ().err ().cloned ()
+  baseline    = base.as_ref ().map (\b -> b.sha.clone ())
+  keys        = base.map (\b -> b.keys)
+  blank = Scanned {
+    sha = t.sha.clone (),
+    target = t.name.clone (),
+    host = host.to_string (),
+    out = out.to_string (),
+    result = String::new (),
+    error = String::new (),
+    scan_secs = 0,
+    kev_known = kev.is_some (),
+    baseline,
+    allow_error,
+    marks = Vec::new (),
+    at = now,
+  }
+  | r is Err (e, secs)    = Scanned {
+    result = "scan-failed".to_string (),
+    error = tail_lines (&e) 20,
+    scan_secs = secs,
+    ...blank
+  }
+  | r is Ok (found, secs) =
+    marks  = judged found kev (&in_force) (&keys)
+    result = verdict_of (&marks) (kev.is_some ()) (keys.is_some ()) (blank.allow_error.is_none ())
+    Scanned {
+      result = result.to_string (),
+      scan_secs = secs,
+      marks,
+      ...blank
+    }
 
 -- ---------------------------------------------------------------- provenance (#376)
 
 -- Records are written for main only: vdeploy deploys main, and a PR's build
 -- is never activated.
-export attests : &Target -> bool
+pub attests : &Target -> bool
 attests t = t.number.is_none () && t.name == "main"
 
 -- The built hosts that are not scanned, in build order: their records say
 -- `not-scanned`, written before the scans start.
-export unscanned : &[(String, String, String)] -> &[String] -> Vec<(String, String, String)>
-unscanned built wanted = built.iter () |> .filter (\b -> !(wanted.contains (&b.0))) |> .cloned |> .collect
+pub unscanned : &[(String, String, String)] -> &[String] -> Vec (String, String, String)
+unscanned built wanted = (built.iter ().filter (\b -> !(wanted.contains (&b.0)))).cloned ().collect ()
 
 -- One record per host, one after another.
-attested_all : Caps -> Target -> Vec<(String, String, String)> -> Effect<(), Never, HNil>
+attested_all : Caps -> Target -> Vec (String, String, String) -> Effect () Never HNil
 attested_all caps t rest =
-  case rest.split_first () of
-    None -> succeed (())
-    Some (h, tail) ->
-      c = caps.clone ()
-      t2 = t.clone ()
-      more = tail.to_vec ()
-      attested_one caps (&t) (h.0.clone ()) (h.2.clone ()) (h.1.clone ()) (NOT_SCANNED.to_string ()) |> .flat_map (move \_ -> attested_all c t2 more)
+  | rest.split_first () is None           = succeed (())
+  | rest.split_first () is Some (h, tail) =
+    c    = caps.clone ()
+    t2   = t.clone ()
+    more = tail.to_vec ()
+    (attested_one caps (&t) (h.0.clone ()) (h.2.clone ()) (h.1.clone ()) $ NOT_SCANNED.to_string ()).flat_map (move \_ -> attested_all c t2 more)
 
-attested_one : Caps -> &Target -> String -> String -> String -> String -> Effect<(), Never, HNil>
+attested_one : Caps -> &Target -> String -> String -> String -> String -> Effect () Never HNil
 attested_one caps t host drv out cve =
-  if attests t
-    caps.attest.0.write (t.sha.clone ()) host drv out cve
-  else
-    succeed (())
+  | attests t = caps.attest.0.write (t.sha.clone ()) host drv out cve
+  | _         = succeed (())
 
 -- A scanned host's record, right after its own scan, with its CVE line.
-attested_scan : Caps -> Target -> String -> Scanned -> Effect<(), Never, HNil>
-attested_scan caps t drv s =
-  attested_one caps (&t) (s.host.clone ()) drv (s.out.clone ()) (cve_summary (&s))
+attested_scan : Caps -> Target -> String -> Scanned -> Effect () Never HNil
+attested_scan caps t drv s = attested_one caps (&t) (s.host.clone ()) drv (s.out.clone ()) $ cve_summary $ &s
 
 -- Build `t` for every host, scan the ones that are scanned, then mark it built.
-export commit : Caps -> Settings -> Target -> u64 -> Effect<(), VciError, HNil>
+pub commit : Caps -> Settings -> Target -> u64 -> Effect () VciError HNil
 commit caps s t pending =
-  eprintln! \-> "vci: building #{t.name} at #{short (&t.sha)} for #{s.hosts.join ", "}"
+  eprintln! \-> "vci: building {t.name} at {short (&t.sha)} for {s.hosts.join ", "}"
   ledger = caps.ledger.clone ()
-  c = caps.clone ()
+  c      = caps.clone ()
   wanted = s.scan_hosts.clone ()
-  t2 = t.clone ()
-  sha = t.sha.clone ()
-  c2 = caps.clone ()
-  t3 = t.clone ()
-  hosts_from caps t (s.hosts.clone ()) (Vec::new ()) |> .flat_map (move \built -> attested_all c2 t3 (unscanned (&built) (&wanted)) |> .flat_map (move \_ -> scanned_all c t2 (to_scan (&built) (&wanted))) |> .widen) |> .flat_map (move \_ -> ledger.0.finish sha (pending.saturating_sub 1))
+  t2     = t.clone ()
+  sha    = t.sha.clone ()
+  c2     = caps.clone ()
+  t3     = t.clone ()
+  ((hosts_from caps t (s.hosts.clone ()) $ Vec::new ()).flat_map (move \built -> ((attested_all c2 t3 $ unscanned (&built) $ &wanted).flat_map (move \_ -> scanned_all c t2 $ to_scan (&built) $ &wanted)).widen ())).flat_map (move \_ -> ledger.0.finish sha (pending.saturating_sub 1))
 
-chosen : Caps -> Settings -> Vec<Target> -> Vec<String> -> Effect<(), VciError, HNil>
+chosen : Caps -> Settings -> Vec Target -> Vec String -> Effect () VciError HNil
 chosen caps s targets done =
-  pending = pending_of (&targets) (&done)
-  case next_of (&targets) (&done) of
-    None -> caps.ledger.0.publish pending
-    Some t -> commit caps s t pending
+  pending = pending_of (&targets) $ &done
+  | next_of (&targets) (&done) is None   = caps.ledger.0.publish pending
+  | next_of (&targets) (&done) is Some t = commit caps s t pending
 
 -- The roots of refs that are gone, dropped one after another.
-dropped_all : Caps -> Vec<String> -> Effect<(), Never, HNil>
+dropped_all : Caps -> Vec String -> Effect () Never HNil
 dropped_all caps names =
-  case names.split_first () of
-    None -> succeed (())
-    Some (n, tail) ->
-      c = caps.clone ()
-      more = tail.to_vec ()
-      caps.store.0.drop_root (n.clone ()) |> .flat_map (move \_ -> dropped_all c more)
+  | names.split_first () is None           = succeed (())
+  | names.split_first () is Some (n, tail) =
+    c    = caps.clone ()
+    more = tail.to_vec ()
+    (caps.store.0.drop_root (n.clone ())).flat_map (move \_ -> dropped_all c more)
 
-pruned : Caps -> Settings -> Vec<Target> -> Effect<(), VciError, HNil>
+pruned : Caps -> Settings -> Vec Target -> Effect () VciError HNil
 pruned caps s targets =
-  c = caps.clone ()
-  hosts = s.hosts.clone ()
-  t2 = targets.clone ()
-  evals = caps.evals.clone ()
-  scans = caps.scan.clone ()
+  c      = caps.clone ()
+  hosts  = s.hosts.clone ()
+  t2     = targets.clone ()
+  evals  = caps.evals.clone ()
+  scans  = caps.scan.clone ()
   proofs = caps.attest.clone ()
-  caps.store.0.roots () |> .flat_map (move \existing -> dropped_all c (stale_roots (&existing) (&t2) (&hosts))) |> .flat_map (move \_ -> evals.0.prune ()) |> .flat_map (move \_ -> scans.0.prune ()) |> .flat_map (move \_ -> proofs.0.prune ()) |> .widen |> .flat_map (move \_ -> done_then caps s targets)
+  ((((caps.store.0.roots ().flat_map (move \existing -> dropped_all c $ stale_roots (&existing) (&t2) (&hosts))).flat_map (move \_ -> evals.0.prune ())).flat_map (move \_ -> scans.0.prune ())).flat_map (move \_ -> proofs.0.prune ())).widen ().flat_map (move \_ -> done_then caps s targets)
 
-done_then : Caps -> Settings -> Vec<Target> -> Effect<(), VciError, HNil>
+done_then : Caps -> Settings -> Vec Target -> Effect () VciError HNil
 done_then caps s targets =
   c = caps.clone ()
-  caps.ledger.0.done () |> .widen |> .flat_map (move \done -> chosen c s targets done)
+  caps.ledger.0.done ().widen ().flat_map (move \done -> chosen c s targets done)
 
-fetched : Caps -> Settings -> Vec<Target> -> Effect<(), VciError, HNil>
+fetched : Caps -> Settings -> Vec Target -> Effect () VciError HNil
 fetched caps s targets =
-  f = caps.forge.clone ()
+  f  = caps.forge.clone ()
   ts = targets.clone ()
-  c = caps.clone ()
-  Effect::retry (move \-> f.0.fetch (ts.clone ())) transient |> .flat_map (move \_ -> pruned c s targets)
+  c  = caps.clone ()
+  (Effect::retry (move \-> f.0.fetch (ts.clone ())) transient).flat_map (move \_ -> pruned c s targets)
 
-warned : VciError -> Effect<(), Never, HNil>
+warned : VciError -> Effect () Never HNil
 warned e =
-  eprintln! \-> "vci: step: #{e}"
+  eprintln! \-> "vci: step: {e}"
   succeed (())
 
 -- One step; its failure is logged and the next step tries again.
-export step : Caps -> Settings -> Effect<(), Never, HNil>
+pub step : Caps -> Settings -> Effect () Never HNil
 step caps s =
   c = caps.clone ()
-  caps.gate.0.busy () |> .flat_map (move \why -> gated c s why)
+  caps.gate.0.busy ().flat_map (move \why -> gated c s why)
 
 -- A busy host (gate.vlt) skips the step: nothing is listed, evaluated or built.
-gated : Caps -> Settings -> Option<String> -> Effect<(), Never, HNil>
+gated : Caps -> Settings -> Option String -> Effect () Never HNil
 gated caps s why =
-  case why of
-    Some reason ->
-      eprintln! \-> "vci: waiting: #{reason}"
-      succeed (())
-    None ->
-      c = caps.clone ()
-      listed caps |> .flat_map (move \ts -> fetched c s ts) |> .catch warned
+  | why is Some reason =
+    eprintln! \-> "vci: waiting: {reason}"
+    succeed (())
+  | why is None        =
+    c = caps.clone ()
+    ((listed caps).flat_map (move \ts -> fetched c s ts)).catch (\e -> warned e)
 
 -- ---------------------------------------------------------------- the nightly re-scan (#345)
 
 -- How often the nightly checks whether it is due. The day itself is
 -- `NIGHTLY_SECS`, counted from when it last ran (kept on disk), so a restart
 -- never re-scans early.
-export const NIGHTLY_CHECK_SECS : u64 = 3600
+pub const NIGHTLY_CHECK_SECS : u64 = 3600
 
 -- The nightly re-scan: when a day has passed since the last one and the host
 -- is not busy, main's root of each scanned host is scanned again with
 -- refreshed databases. Findings that the previous scan of main did not have
 -- (a CVE published since, a database that learned more) go to the host's
 -- issue. With no scan hosts it does nothing.
-export nightly : Caps -> Settings -> Effect<(), Never, HNil>
+pub nightly : Caps -> Settings -> Effect () Never HNil
 nightly caps s =
-  if s.scan_hosts.is_empty ()
-    succeed (())
-  else
+  | s.scan_hosts.is_empty () = succeed (())
+  | _                        =
     c = caps.clone ()
-    caps.scan.0.nightly_at () |> .flat_map (move \last -> nightly_if c s last (now_secs ()))
+    caps.scan.0.nightly_at ().flat_map (move \last -> nightly_if c s last $ now_secs ())
 
-nightly_if : Caps -> Settings -> u64 -> u64 -> Effect<(), Never, HNil>
+nightly_if : Caps -> Settings -> u64 -> u64 -> Effect () Never HNil
 nightly_if caps s last now =
-  if !(nightly_due last now)
-    succeed (())
-  else
+  | !(nightly_due last now) = succeed (())
+  | _                       =
     c = caps.clone ()
-    caps.gate.0.busy () |> .flat_map (move \why -> nightly_now c s now why)
+    caps.gate.0.busy ().flat_map (move \why -> nightly_now c s now why)
 
-nightly_now : Caps -> Settings -> u64 -> Option<String> -> Effect<(), Never, HNil>
+nightly_now : Caps -> Settings -> u64 -> Option String -> Effect () Never HNil
 nightly_now caps s now why =
-  case why of
-    Some reason ->
-      eprintln! \-> "vci: nightly: waiting: #{reason}"
-      succeed (())
-    None ->
-      eprintln! \-> "vci: nightly: re-scanning main for #{s.scan_hosts.join ", "}"
-      c = caps.clone ()
-      done = caps.scan.clone ()
-      hosts = s.scan_hosts.clone ()
-      kev_now caps |> .flat_map (move \kev -> rescans_from c hosts kev) |> .flat_map (move \_ -> done.0.mark_nightly now)
+  | why is Some reason =
+    eprintln! \-> "vci: nightly: waiting: {reason}"
+    succeed (())
+  | why is None        =
+    eprintln! \-> "vci: nightly: re-scanning main for {s.scan_hosts.join ", "}"
+    c     = caps.clone ()
+    done  = caps.scan.clone ()
+    hosts = s.scan_hosts.clone ()
+    ((kev_now caps).flat_map (move \kev -> rescans_from c hosts kev)).flat_map (move \_ -> done.0.mark_nightly now)
 
-rescans_from : Caps -> Vec<String> -> Option<BTreeSet<String>> -> Effect<(), Never, HNil>
+rescans_from : Caps -> Vec String -> Option (BTreeSet String) -> Effect () Never HNil
 rescans_from caps hosts kev =
-  case hosts.split_first () of
-    None -> succeed (())
-    Some (h, tail) ->
-      c = caps.clone ()
-      k2 = kev.clone ()
-      more = tail.to_vec ()
-      rescan_one caps (h.clone ()) kev |> .flat_map (move \_ -> rescans_from c more k2)
+  | hosts.split_first () is None           = succeed (())
+  | hosts.split_first () is Some (h, tail) =
+    c    = caps.clone ()
+    k2   = kev.clone ()
+    more = tail.to_vec ()
+    (rescan_one caps (h.clone ()) kev).flat_map (move \_ -> rescans_from c more k2)
 
 main_target : Target
-main_target = Target { name = .to_string "main", sha = String::new (), number = None }
+main_target = Target {
+  name = "main".to_string (),
+  sha = String::new (),
+  number = None,
+}
 
-rescan_one : Caps -> String -> Option<BTreeSet<String>> -> Effect<(), Never, HNil>
+rescan_one : Caps -> String -> Option (BTreeSet String) -> Effect () Never HNil
 rescan_one caps host kev =
-  c = caps.clone ()
+  c  = caps.clone ()
   c2 = caps.clone ()
   h2 = host.clone ()
-  caps.store.0.root_target (root_of (&main_target ()) (&host)) |> .flat_map (move \root -> c.scan.0.baseline h2 |> .flat_map (move \base -> rescan_at c2 host kev root base))
+  (caps.store.0.root_target (root_of (&main_target ()) (&host))).flat_map (move \root -> (c.scan.0.baseline h2).flat_map (move \base -> rescan_at c2 host kev root base))
 
 -- main's root is re-scanned at the commit of its last scan, when that scan
 -- is of this root. A root that moved past its last scan (a scan that failed
 -- since) is left to the next scan of main.
-rescan_at : Caps -> String -> Option<BTreeSet<String>> -> Option<String> -> Option<Baseline> -> Effect<(), Never, HNil>
+rescan_at : Caps -> String -> Option (BTreeSet String) -> Option String -> Option Baseline -> Effect () Never HNil
 rescan_at caps host kev root base =
-  case (root, base) of
-    (Some out, Some b) ->
-      if out != b.out
-        eprintln! \-> "vci: nightly: main's root of #{host} moved past its last scan; the next scan of main covers it"
-        succeed (())
-      else
-        c = caps.clone ()
-        c2 = caps.clone ()
-        t = Target { name = .to_string "main", sha = b.sha.clone (), number = None }
-        caps.scan.0.allowlist (b.sha.clone ()) |> .flat_map (move \allow -> scan_one c t host out kev allow) |> .flat_map (move \s -> issued c2 s)
-    _ ->
-      eprintln! \-> "vci: nightly: no scan of main for #{host} yet"
+  | (root, base) is (Some out, Some b) =
+    | out != b.out =
+      eprintln! \-> "vci: nightly: main's root of {host} moved past its last scan; the next scan of main covers it"
       succeed (())
+    | _            =
+      c  = caps.clone ()
+      c2 = caps.clone ()
+      t = Target {
+        name = "main".to_string (),
+        sha = b.sha.clone (),
+        number = None,
+      }
+      ((caps.scan.0.allowlist (b.sha.clone ())).flat_map (move \allow -> scan_one c t host out kev allow)).flat_map (move \s -> issued c2 s)
+  | _                                  =
+    eprintln! \-> "vci: nightly: no scan of main for {host} yet"
+    succeed (())
 
 -- The note for the host's issue, when there is something new.
-issued : Caps -> Scanned -> Effect<(), Never, HNil>
+issued : Caps -> Scanned -> Effect () Never HNil
 issued caps s =
-  case nightly_note (&s) of
-    None -> succeed (())
-    Some note -> caps.issues.0.file (s.host.clone ()) note |> .map (\_ -> ())
+  | nightly_note (&s) is None      = succeed (())
+  | nightly_note (&s) is Some note = (caps.issues.0.file (s.host.clone ()) note).map (\_ -> ())
 
 -- Two effects that never end, side by side: `a` on this fiber, `b` forked.
-beside : Effect<(), Never, HNil> -> Effect<(), Never, HNil> -> Effect<(), Never, HNil>
-beside a b =
-  effect!
-    let night = ~b.fork();
-    ~a;
-    ~night.join::<HNil>()
+beside : Effect () Never HNil -> Effect () Never HNil -> Effect () Never HNil
+beside a b = effect!
+  let night = ~b.fork();
+  ~a;
+  ~night.join::<HNil>()
 
 -- The daemon: the step on a spaced Schedule and, with scan hosts, the
 -- nightly's hourly check beside it. They share one permit, so a re-scan
 -- never runs beside a step's evaluation or build (vci's memory cap holds one
 -- of them at a time).
-export daemon : Caps -> Settings -> Effect<(), Never, HNil>
+pub daemon : Caps -> Settings -> Effect () Never HNil
 daemon caps s =
-  eprintln! \-> "vci: building #{s.hosts.join ", "} for main and open PRs, listing every #{s.interval}s"
-  every = Schedule::spaced (Duration::from_secs s.interval)
-  one = Semaphore::new 1
+  eprintln! \-> "vci: building {s.hosts.join ", "} for main and open PRs, listing every {s.interval}s"
+  every     = Schedule::spaced $ Duration::from_secs s.interval
+  one       = Semaphore::new 1
   with_scan = !s.scan_hosts.is_empty ()
-  c2 = caps.clone ()
-  s2 = s.clone ()
-  one2 = one.clone ()
-  steps = Effect::repeat (move \-> one.with_permit (step (caps.clone ()) (s.clone ()))) every |> .map (\_ -> ())
-  if with_scan
-    hourly = Schedule::spaced (Duration::from_secs NIGHTLY_CHECK_SECS)
-    nights = Effect::repeat (move \-> one2.with_permit (nightly (c2.clone ()) (s2.clone ()))) hourly |> .map (\_ -> ())
+  c2        = caps.clone ()
+  s2        = s.clone ()
+  one2      = one.clone ()
+  steps     = (Effect::repeat (move \-> one.with_permit (step (caps.clone ()) $ s.clone ())) every).map (\_ -> ())
+  | with_scan =
+    hourly = Schedule::spaced $ Duration::from_secs NIGHTLY_CHECK_SECS
+    nights = (Effect::repeat (move \-> one2.with_permit (nightly (c2.clone ()) $ s2.clone ())) hourly).map (\_ -> ())
     beside steps nights
-  else
-    steps
+  | _         = steps
 
-#[cfg(test)]
+@cfg test
 import crate::caps::{Scripted, scripted_caps, snapshot}
 
-#[cfg(test)]
+@cfg test
 sha : char -> String
-sha c = std::iter::repeat_n c 40 |> .collect
+sha c = (std::iter::repeat_n c 40).collect ()
 
-#[cfg(test)]
-main_at : char -> Option<Target>
-main_at c = Some (Target { name = .to_string "main", sha = sha c, number = None })
+@cfg test
+main_at : char -> Option Target
+main_at c = Some (Target {
+  name = "main".to_string (),
+  sha = sha c,
+  number = None,
+})
 
-#[cfg(test)]
+@cfg test
 pull : u64 -> char -> Target
-pull n c = Target { name = "pull/#{n}", sha = sha c, number = Some n }
+pull n c = Target {
+  name = "pull/{n}",
+  sha = sha c,
+  number = Some n,
+}
 
-#[cfg(test)]
+@cfg test
 settings : Settings
-settings = Settings { hosts = .to_vec ([.to_string "drakkar", .to_string "mimir"]), interval = 1, scan_hosts = Vec::new () }
+settings = Settings {
+  hosts = ["drakkar".to_string (), "mimir".to_string ()].to_vec (),
+  interval = 1,
+  scan_hosts = Vec::new (),
+}
 
-#[cfg(test)]
+@cfg test
 stepped : &Scripted -> ()
 stepped w =
-  id_effect::testing::run_test (step (scripted_caps (w.clone ())) (settings ())) |> .into_result |> .ok
+  (id_effect::testing::run_test $ step (scripted_caps $ w.clone ()) $ settings ()).into_result ().ok ()
   ()
 
-#[cfg(test)]
-results : &Scripted -> Vec<(String, String, String)>
-results w = snapshot (&w.records) |> .into_iter |> .map (\b -> (b.target, b.host, b.result)) |> .collect
+@cfg test
+results : &Scripted -> Vec (String, String, String)
+results w = ((snapshot $ &w.records).into_iter ().map (\b -> (b.target, b.host, b.result))).collect ()
 
-#[cfg(test)]
-logged : &Scripted -> Vec<String>
-logged w = snapshot (&w.log)
+@cfg test
+logged : &Scripted -> Vec String
+logged w = snapshot $ &w.log
 
 test "main is built first, for every host, rooted, and marked built once"
-  w = Scripted { main = main_at 'a', pulls = .to_vec ([pull 7 'b']), ...Scripted::default () }
-  stepped (&w)
-  assert_eq! \-> results (&w) \-> .to_vec ([(.to_string "main", .to_string "drakkar", .to_string "built"), (.to_string "main", .to_string "mimir", .to_string "built")])
-  assert_eq! \-> snapshot (&w.done) \-> .to_vec ([sha 'a'])
-  roots = snapshot (&w.roots) |> .into_iter |> .map (\r -> r.0) |> .collect : Vec<String>
-  assert_eq! \-> roots \-> .to_vec ([.to_string "main-drakkar", .to_string "main-mimir"])
+  w = Scripted {
+    main = main_at 'a',
+    pulls = [pull 7 'b'].to_vec (),
+    ...Scripted::default ()
+  }
+  stepped $ &w
+  assert_eq! \-> results $ &w \-> [("main".to_string (), "drakkar".to_string (), "built".to_string ()), ("main".to_string (), "mimir".to_string (), "built".to_string ())].to_vec ()
+  assert_eq! \-> snapshot $ &w.done \-> [sha 'a'].to_vec ()
+  roots = ((snapshot $ &w.roots).into_iter ().map (\r -> r.0)).collect () : Vec String
+  assert_eq! \-> roots \-> ["main-drakkar".to_string (), "main-mimir".to_string ()].to_vec ()
   -- The next step takes the PR, and diffs it against main's generation.
-  stepped (&w)
-  both_built = .to_vec ([sha 'a', sha 'b']) : Vec<String>
-  assert_eq! \-> snapshot (&w.done) \-> both_built
-  pr = snapshot (&w.records) |> .into_iter |> .filter (\b -> b.target == "pull/7") |> .collect : Vec<Built>
+  stepped $ &w
+  both_built = [sha 'a', sha 'b'].to_vec () : Vec String
+  assert_eq! \-> snapshot $ &w.done \-> both_built
+  pr = ((snapshot $ &w.records).into_iter ().filter (\b -> b.target == "pull/7")).collect () : Vec Built
   assert_eq! \-> pr.len () \-> 2
-  assert! \-> pr.iter () |> .all (\b -> b.diff.is_some ())
-  assert! \-> logged (&w) |> .iter |> .any (\l -> l.starts_with "diff /nix/store/aaaaaaaaa-drakkar /nix/store/bbbbbbbbb-drakkar")
+  assert! \-> pr.iter ().all (\b -> b.diff.is_some ())
+  assert! \-> (logged $ &w).iter ().any (\l -> l.starts_with "diff /nix/store/aaaaaaaaa-drakkar /nix/store/bbbbbbbbb-drakkar")
   -- Nothing left: the step only refreshes the metrics.
-  stepped (&w)
-  assert_eq! \-> snapshot (&w.records) |> .len \-> 4
-  assert! \-> logged (&w) |> .last |> .map (\l -> l == "publish pending 0") |> .unwrap_or false
+  stepped $ &w
+  assert_eq! \-> (snapshot $ &w.records).len () \-> 4
+  assert! \-> ((logged $ &w).last ().map (\l -> l == "publish pending 0")).unwrap_or false
 
 test "one host's failure is its own result: the others are built, and the commit is done"
-  w = Scripted { main = main_at 'a', eval_broken = .to_vec ([.to_string "drakkar"]), ...Scripted::default () }
-  stepped (&w)
-  assert_eq! \-> results (&w) \-> .to_vec ([(.to_string "main", .to_string "drakkar", .to_string "eval-failed"), (.to_string "main", .to_string "mimir", .to_string "built")])
-  assert_eq! \-> snapshot (&w.done) \-> .to_vec ([sha 'a'])
-  b = Scripted { main = main_at 'c', build_broken = .to_vec ([.to_string "mimir"]), ...Scripted::default () }
-  stepped (&b)
-  assert_eq! \-> results (&b) \-> .to_vec ([(.to_string "main", .to_string "drakkar", .to_string "built"), (.to_string "main", .to_string "mimir", .to_string "build-failed")])
-  failed = snapshot (&b.records) |> .into_iter |> .find (\r -> r.result == "build-failed") |> .expect "failed"
+  w = Scripted {
+    main = main_at 'a',
+    eval_broken = ["drakkar".to_string ()].to_vec (),
+    ...Scripted::default ()
+  }
+  stepped $ &w
+  assert_eq! \-> results $ &w \-> [("main".to_string (), "drakkar".to_string (), "eval-failed".to_string ()), ("main".to_string (), "mimir".to_string (), "built".to_string ())].to_vec ()
+  assert_eq! \-> snapshot $ &w.done \-> [sha 'a'].to_vec ()
+  b = Scripted {
+    main = main_at 'c',
+    build_broken = ["mimir".to_string ()].to_vec (),
+    ...Scripted::default ()
+  }
+  stepped $ &b
+  assert_eq! \-> results $ &b \-> [("main".to_string (), "drakkar".to_string (), "built".to_string ()), ("main".to_string (), "mimir".to_string (), "build-failed".to_string ())].to_vec ()
+  failed = ((snapshot $ &b.records).into_iter ().find (\r -> r.result == "build-failed")).expect "failed"
   assert! \-> failed.error.contains "scripted build failure" && failed.drv.is_some () && failed.out.is_none ()
 
 test "every host gets a pending status, then its result"
-  w = Scripted { main = main_at 'a', eval_broken = .to_vec ([.to_string "mimir"]), ...Scripted::default () }
-  stepped (&w)
-  statuses = logged (&w) |> .into_iter |> .filter (\l -> l.starts_with "status ") |> .collect : Vec<String>
+  w = Scripted {
+    main = main_at 'a',
+    eval_broken = ["mimir".to_string ()].to_vec (),
+    ...Scripted::default ()
+  }
+  stepped $ &w
+  statuses = ((logged $ &w).into_iter ().filter (\l -> l.starts_with "status ")).collect () : Vec String
   assert_eq! \-> statuses.len () \-> 4
   assert! \-> statuses[0].contains "drakkar pending" && statuses[1].contains "drakkar success: built in 7s (eval 3s)"
   assert! \-> statuses[2].contains "mimir pending" && statuses[3].contains "mimir failure: evaluation failed after 2s"
 
 test "a busy host skips the step: nothing is listed, fetched, evaluated or built"
-  w = Scripted { main = main_at 'a', busy = Some (.to_string "a switch is in progress"), ...Scripted::default () }
-  stepped (&w)
-  assert! \-> snapshot (&w.records) |> .is_empty
-  assert! \-> logged (&w) |> .is_empty
+  w = Scripted {
+    main = main_at 'a',
+    busy = Some $ "a switch is in progress".to_string (),
+    ...Scripted::default ()
+  }
+  stepped $ &w
+  assert! \-> (snapshot $ &w.records).is_empty ()
+  assert! \-> (logged $ &w).is_empty ()
   -- Once it is quiet, the next step builds.
-  quiet = Scripted { busy = None, ...w.clone () }
-  stepped (&quiet)
-  assert_eq! \-> snapshot (&w.done) \-> .to_vec ([sha 'a'])
+  quiet = Scripted {
+    busy = None,
+    ...w.clone ()
+  }
+  stepped $ &quiet
+  assert_eq! \-> snapshot $ &w.done \-> [sha 'a'].to_vec ()
 
 test "one request at a time: each host is evaluated and built before the next starts"
-  w = Scripted { main = main_at 'a', ...Scripted::default () }
-  stepped (&w)
-  work = logged (&w) |> .into_iter |> .filter (\l -> l.starts_with "eval " || l.starts_with "build ") |> .map (\l -> l.split_whitespace () |> .next |> .unwrap_or "" |> .to_string) |> .collect : Vec<String>
-  assert_eq! \-> work \-> .to_vec ([.to_string "eval", .to_string "build", .to_string "eval", .to_string "build"])
+  w = Scripted {
+    main = main_at 'a',
+    ...Scripted::default ()
+  }
+  stepped $ &w
+  work = (((logged $ &w).into_iter ().filter (\l -> l.starts_with "eval " || l.starts_with "build ")).map (\l -> (l.split_whitespace ().next ().unwrap_or "").to_string ())).collect () : Vec String
+  assert_eq! \-> work \-> ["eval".to_string (), "build".to_string (), "eval".to_string (), "build".to_string ()].to_vec ()
 
 test "a forge that is down builds nothing and the step does not fail"
-  w = Scripted { forge_down = true, ...Scripted::default () }
-  stepped (&w)
-  assert! \-> snapshot (&w.records) |> .is_empty
-  assert! \-> snapshot (&w.done) |> .is_empty
+  w = Scripted {
+    forge_down = true,
+    ...Scripted::default ()
+  }
+  stepped $ &w
+  assert! \-> (snapshot $ &w.records).is_empty ()
+  assert! \-> (snapshot $ &w.done).is_empty ()
 
 test "a closed PR's roots are dropped; main's stay"
-  w = Scripted { main = main_at 'a', pulls = .to_vec ([pull 7 'b']), ...Scripted::default () }
-  stepped (&w)
-  stepped (&w)
-  closed = Scripted { pulls = Vec::new (), ...w.clone () }
-  stepped (&closed)
-  roots = snapshot (&w.roots) |> .into_iter |> .map (\r -> r.0) |> .collect : Vec<String>
-  assert_eq! \-> roots \-> .to_vec ([.to_string "main-drakkar", .to_string "main-mimir"])
-  assert! \-> logged (&w) |> .iter |> .any (\l -> l == "drop pull-7-drakkar")
+  w = Scripted {
+    main = main_at 'a',
+    pulls = [pull 7 'b'].to_vec (),
+    ...Scripted::default ()
+  }
+  stepped $ &w
+  stepped $ &w
+  closed = Scripted {
+    pulls = Vec::new (),
+    ...w.clone ()
+  }
+  stepped $ &closed
+  roots = ((snapshot $ &w.roots).into_iter ().map (\r -> r.0)).collect () : Vec String
+  assert_eq! \-> roots \-> ["main-drakkar".to_string (), "main-mimir".to_string ()].to_vec ()
+  assert! \-> (logged $ &w).iter ().any (\l -> l == "drop pull-7-drakkar")
 
 test "own_first: the host vci runs on first, the rest in the order given"
-  fleet = .to_vec ([.to_string "mimir", .to_string "drakkar", .to_string "huginn", .to_string "muninn"]) : Vec<String>
-  assert_eq! \-> own_first (&fleet) (Some "drakkar") \-> .to_vec ([.to_string "drakkar", .to_string "mimir", .to_string "huginn", .to_string "muninn"])
+  fleet = ["mimir".to_string (), "drakkar".to_string (), "huginn".to_string (), "muninn".to_string ()].to_vec () : Vec String
+  assert_eq! \-> own_first (&fleet) $ Some "drakkar" \-> ["drakkar".to_string (), "mimir".to_string (), "huginn".to_string (), "muninn".to_string ()].to_vec ()
   -- Already first, not a fleet host, or not told: the order is unchanged.
-  assert_eq! \-> own_first (&fleet) (Some "mimir") \-> fleet.clone ()
-  assert_eq! \-> own_first (&fleet) (Some "cache") \-> fleet.clone ()
+  assert_eq! \-> own_first (&fleet) $ Some "mimir" \-> fleet.clone ()
+  assert_eq! \-> own_first (&fleet) $ Some "cache" \-> fleet.clone ()
   assert_eq! \-> own_first (&fleet) None \-> fleet.clone ()
-  assert_eq! \-> own_first (&fleet) (Some "muninn") \-> .to_vec ([.to_string "muninn", .to_string "mimir", .to_string "drakkar", .to_string "huginn"])
-  assert! \-> own_first (&[]) (Some "drakkar") |> .is_empty
+  assert_eq! \-> own_first (&fleet) $ Some "muninn" \-> ["muninn".to_string (), "mimir".to_string (), "drakkar".to_string (), "huginn".to_string ()].to_vec ()
+  assert! \-> (own_first (&[]) $ Some "drakkar").is_empty ()
 
 test "own host first: its veval record is written before the next host is evaluated"
-  w = Scripted { main = main_at 'a', ...Scripted::default () }
-  s = Settings { hosts = own_first (&[.to_string "mimir", .to_string "drakkar"]) (Some "drakkar"), interval = 1, scan_hosts = Vec::new () }
-  id_effect::testing::run_test (step (scripted_caps (w.clone ())) s) |> .into_result |> .ok
-  assert_eq! \-> results (&w) \-> .to_vec ([(.to_string "main", .to_string "drakkar", .to_string "built"), (.to_string "main", .to_string "mimir", .to_string "built")])
-  work = logged (&w) |> .into_iter |> .filter (\l -> l.starts_with "eval " || l.starts_with "veval ") |> .map (\l -> l.split_whitespace () |> .take 3 |> .last |> .unwrap_or "" |> .to_string) |> .collect : Vec<String>
+  w = Scripted {
+    main = main_at 'a',
+    ...Scripted::default ()
+  }
+  s = Settings {
+    hosts = own_first (&["mimir".to_string (), "drakkar".to_string ()]) $ Some "drakkar",
+    interval = 1,
+    scan_hosts = Vec::new (),
+  }
+  (id_effect::testing::run_test $ step (scripted_caps $ w.clone ()) s).into_result ().ok ()
+  assert_eq! \-> results $ &w \-> [("main".to_string (), "drakkar".to_string (), "built".to_string ()), ("main".to_string (), "mimir".to_string (), "built".to_string ())].to_vec ()
+  work = (((logged $ &w).into_iter ().filter (\l -> l.starts_with "eval " || l.starts_with "veval ")).map (\l -> ((l.split_whitespace ().take 3).last ().unwrap_or "").to_string ())).collect () : Vec String
   -- eval <sha> drakkar, veval <sha> drakkar, eval <sha> mimir, veval <sha> mimir
-  assert_eq! \-> work \-> .to_vec ([.to_string "drakkar", .to_string "drakkar", .to_string "mimir", .to_string "mimir"])
-  kinds = logged (&w) |> .into_iter |> .filter (\l -> l.starts_with "eval " || l.starts_with "veval ") |> .map (\l -> l.split_whitespace () |> .next |> .unwrap_or "" |> .to_string) |> .collect : Vec<String>
-  assert_eq! \-> kinds \-> .to_vec ([.to_string "eval", .to_string "veval", .to_string "eval", .to_string "veval"])
+  assert_eq! \-> work \-> ["drakkar".to_string (), "drakkar".to_string (), "mimir".to_string (), "mimir".to_string ()].to_vec ()
+  kinds = (((logged $ &w).into_iter ().filter (\l -> l.starts_with "eval " || l.starts_with "veval ")).map (\l -> (l.split_whitespace ().next ().unwrap_or "").to_string ())).collect () : Vec String
+  assert_eq! \-> kinds \-> ["eval".to_string (), "veval".to_string (), "eval".to_string (), "veval".to_string ()].to_vec ()
 
 test "pending counts distinct commits not built"
-  ts = .to_vec ([(main_at 'a' |> .expect "main"), pull 3 'a', pull 4 'b']) : Vec<Target>
-  assert_eq! \-> pending_of (&ts) (&[]) \-> 2
-  assert_eq! \-> pending_of (&ts) (&[sha 'a']) \-> 1
+  ts = [(main_at 'a').expect "main", pull 3 'a', pull 4 'b'].to_vec () : Vec Target
+  assert_eq! \-> pending_of (&ts) $ &[] \-> 2
+  assert_eq! \-> pending_of (&ts) $ &[sha 'a'] \-> 1
 
 test "veval: a built host is recorded once built, with its eval seconds; a failed one never"
-  w = Scripted { main = main_at 'a', build_broken = .to_vec ([.to_string "mimir"]), ...Scripted::default () }
-  stepped (&w)
-  recs = snapshot (&w.evals)
+  w = Scripted {
+    main = main_at 'a',
+    build_broken = ["mimir".to_string ()].to_vec (),
+    ...Scripted::default ()
+  }
+  stepped $ &w
+  recs = snapshot $ &w.evals
   assert_eq! \-> recs.len () \-> 1
   r = &recs[0]
   assert_eq! \-> (r.key.host.as_str (), r.key.commit.clone (), r.drv.as_str (), r.out.as_str (), r.eval_secs) \-> ("drakkar", sha 'a', "/nix/store/aaaaaaaaa-drakkar.drv", "/nix/store/aaaaaaaaa-drakkar", 3)
   assert! \-> r.sigs.is_empty ()
   -- The record is written after the build, never before it.
-  work = logged (&w) |> .into_iter |> .filter (\l -> l.starts_with "build " || l.starts_with "veval ") |> .map (\l -> l.split_whitespace () |> .next |> .unwrap_or "" |> .to_string) |> .collect : Vec<String>
-  assert_eq! \-> work \-> .to_vec ([.to_string "build", .to_string "veval", .to_string "build"])
-  e = Scripted { main = main_at 'b', eval_broken = .to_vec ([.to_string "drakkar", .to_string "mimir"]), ...Scripted::default () }
-  stepped (&e)
-  assert! \-> snapshot (&e.evals) |> .is_empty
+  work = (((logged $ &w).into_iter ().filter (\l -> l.starts_with "build " || l.starts_with "veval ")).map (\l -> (l.split_whitespace ().next ().unwrap_or "").to_string ())).collect () : Vec String
+  assert_eq! \-> work \-> ["build".to_string (), "veval".to_string (), "build".to_string ()].to_vec ()
+  e = Scripted {
+    main = main_at 'b',
+    eval_broken = ["drakkar".to_string (), "mimir".to_string ()].to_vec (),
+    ...Scripted::default ()
+  }
+  stepped $ &e
+  assert! \-> (snapshot $ &e.evals).is_empty ()
 
 test "veval: without a key (no flake.lock, git or nix failing) there is no record, and the build stands"
-  w = Scripted { main = main_at 'a', no_key = true, ...Scripted::default () }
-  stepped (&w)
-  assert! \-> snapshot (&w.evals) |> .is_empty
-  assert_eq! \-> results (&w) \-> .to_vec ([(.to_string "main", .to_string "drakkar", .to_string "built"), (.to_string "main", .to_string "mimir", .to_string "built")])
+  w = Scripted {
+    main = main_at 'a',
+    no_key = true,
+    ...Scripted::default ()
+  }
+  stepped $ &w
+  assert! \-> (snapshot $ &w.evals).is_empty ()
+  assert_eq! \-> results $ &w \-> [("main".to_string (), "drakkar".to_string (), "built".to_string ()), ("main".to_string (), "mimir".to_string (), "built".to_string ())].to_vec ()
 
-#[cfg(test)]
+@cfg test
 scanning : Settings
-scanning = Settings { scan_hosts = .to_vec ([.to_string "mimir"]), ...settings () }
+scanning = Settings {
+  scan_hosts = ["mimir".to_string ()].to_vec (),
+  ...settings ()
+}
 
-#[cfg(test)]
+@cfg test
 scan_stepped : &Scripted -> ()
 scan_stepped w =
-  id_effect::testing::run_test (step (scripted_caps (w.clone ())) (scanning ())) |> .into_result |> .ok
+  (id_effect::testing::run_test $ step (scripted_caps $ w.clone ()) $ scanning ()).into_result ().ok ()
   ()
 
-#[cfg(test)]
-verdicts : &Scripted -> Vec<(String, String, String)>
-verdicts w = snapshot (&w.scans) |> .into_iter |> .map (\s -> (s.target, s.host, s.result)) |> .collect
+@cfg test
+verdicts : &Scripted -> Vec (String, String, String)
+verdicts w = ((snapshot $ &w.scans).into_iter ().map (\s -> (s.target, s.host, s.result))).collect ()
 
-#[cfg(test)]
-last_verdict : &Scripted -> Option<(String, String, String)>
-last_verdict w = verdicts w |> .last |> .cloned
+@cfg test
+last_verdict : &Scripted -> Option (String, String, String)
+last_verdict w = (verdicts w).last ().cloned ()
 
-#[cfg(test)]
+@cfg test
 crit : &str -> &str -> Finding
-crit id package = Finding { id = id.to_string (), package = package.to_string (), version = .to_string "1", severity = Some 98 }
+crit id package = Finding {
+  id = id.to_string (),
+  package = package.to_string (),
+  version = "1".to_string (),
+  severity = Some 98,
+}
 
-#[cfg(test)]
-verdict : &str -> &str -> Option<(String, String, String)>
-verdict target result = Some ((target.to_string (), .to_string "mimir", result.to_string ()))
+@cfg test
+verdict : &str -> &str -> Option (String, String, String)
+verdict target result = Some (target.to_string (), "mimir".to_string (), result.to_string ())
 
-#[cfg(test)]
-allowed_until : &str -> Vec<Allow>
-allowed_until expires = .to_vec ([Allow { id = .to_string "CVE-NEW", package = .to_string "zlib", reason = .to_string "not reachable here", expires = expires.to_string () }])
+@cfg test
+allowed_until : &str -> Vec Allow
+allowed_until expires = [Allow {
+  id = "CVE-NEW".to_string (),
+  package = "zlib".to_string (),
+  reason = "not reachable here".to_string (),
+  expires = expires.to_string (),
+}].to_vec ()
 
 test "the scan runs after every host is built, once per scanned host; without scan hosts, never"
-  w = Scripted { main = main_at 'a', findings = .to_vec ([crit "CVE-OLD" "glibc"]), ...Scripted::default () }
-  scan_stepped (&w)
+  w = Scripted {
+    main = main_at 'a',
+    findings = [crit "CVE-OLD" "glibc"].to_vec (),
+    ...Scripted::default ()
+  }
+  scan_stepped $ &w
   -- main's first scan has no baseline: incomplete, never pass.
-  assert_eq! \-> verdicts (&w) \-> .to_vec ([(.to_string "main", .to_string "mimir", .to_string "incomplete")])
-  work = logged (&w) |> .into_iter |> .filter (\l -> l.starts_with "build " || l.starts_with "scan " || l == "kev" || l.starts_with "finish ") |> .map (\l -> l.split_whitespace () |> .next |> .unwrap_or "" |> .to_string) |> .collect : Vec<String>
-  assert_eq! \-> work \-> .to_vec ([.to_string "build", .to_string "build", .to_string "kev", .to_string "scan", .to_string "finish"])
-  quiet = Scripted { main = main_at 'a', findings = .to_vec ([crit "CVE-OLD" "glibc"]), ...Scripted::default () }
-  stepped (&quiet)
-  assert! \-> snapshot (&quiet.scans) |> .is_empty
-  assert! \-> !(logged (&quiet) |> .iter |> .any (\l -> l == "kev"))
+  assert_eq! \-> verdicts $ &w \-> [("main".to_string (), "mimir".to_string (), "incomplete".to_string ())].to_vec ()
+  work = (((logged $ &w).into_iter ().filter (\l -> l.starts_with "build " || l.starts_with "scan " || l == "kev" || l.starts_with "finish ")).map (\l -> (l.split_whitespace ().next ().unwrap_or "").to_string ())).collect () : Vec String
+  assert_eq! \-> work \-> ["build".to_string (), "build".to_string (), "kev".to_string (), "scan".to_string (), "finish".to_string ()].to_vec ()
+  quiet = Scripted {
+    main = main_at 'a',
+    findings = [crit "CVE-OLD" "glibc"].to_vec (),
+    ...Scripted::default ()
+  }
+  stepped $ &quiet
+  assert! \-> (snapshot $ &quiet.scans).is_empty ()
+  assert! \-> !((logged $ &quiet).iter ().any (\l -> l == "kev"))
 
 test "a PR that adds a critical fails; existing findings pass; allowlisted passes; expired fails"
-  w = Scripted { main = main_at 'a', pulls = .to_vec ([pull 7 'b']), findings = .to_vec ([crit "CVE-OLD" "glibc"]), ...Scripted::default () }
-  scan_stepped (&w)
-  scan_stepped (&w)
-  assert_eq! \-> last_verdict (&w) \-> verdict "pull/7" "pass"
-  added = Scripted { pulls = .to_vec ([pull 8 'c']), findings = .to_vec ([crit "CVE-OLD" "glibc", crit "CVE-NEW" "zlib"]), ...w.clone () }
-  scan_stepped (&added)
-  assert_eq! \-> last_verdict (&w) \-> verdict "pull/8" "fail"
-  allowed = Scripted { pulls = .to_vec ([pull 9 'd']), allow = allowed_until "2999-12-31", ...added.clone () }
-  scan_stepped (&allowed)
-  assert_eq! \-> last_verdict (&w) \-> verdict "pull/9" "pass"
-  expired = Scripted { pulls = .to_vec ([pull 10 'e']), allow = allowed_until "2000-01-01", ...added.clone () }
-  scan_stepped (&expired)
-  assert_eq! \-> last_verdict (&w) \-> verdict "pull/10" "fail"
+  w = Scripted {
+    main = main_at 'a',
+    pulls = [pull 7 'b'].to_vec (),
+    findings = [crit "CVE-OLD" "glibc"].to_vec (),
+    ...Scripted::default ()
+  }
+  scan_stepped $ &w
+  scan_stepped $ &w
+  assert_eq! \-> last_verdict $ &w \-> verdict "pull/7" "pass"
+  added = Scripted {
+    pulls = [pull 8 'c'].to_vec (),
+    findings = [crit "CVE-OLD" "glibc", crit "CVE-NEW" "zlib"].to_vec (),
+    ...w.clone ()
+  }
+  scan_stepped $ &added
+  assert_eq! \-> last_verdict $ &w \-> verdict "pull/8" "fail"
+  allowed = Scripted {
+    pulls = [pull 9 'd'].to_vec (),
+    allow = allowed_until "2999-12-31",
+    ...added.clone ()
+  }
+  scan_stepped $ &allowed
+  assert_eq! \-> last_verdict $ &w \-> verdict "pull/9" "pass"
+  expired = Scripted {
+    pulls = [pull 10 'e'].to_vec (),
+    allow = allowed_until "2000-01-01",
+    ...added.clone ()
+  }
+  scan_stepped $ &expired
+  assert_eq! \-> last_verdict $ &w \-> verdict "pull/10" "fail"
   -- The KEV feed marks a new low-scored finding as blocking too.
-  known = Scripted { pulls = .to_vec ([pull 11 'f']), findings = .to_vec ([crit "CVE-OLD" "glibc", Finding { severity = Some 30, ...crit "CVE-K" "brotli" }]), kev = .to_vec ([.to_string "CVE-K"]), ...w.clone () }
-  scan_stepped (&known)
-  assert_eq! \-> last_verdict (&w) \-> verdict "pull/11" "fail"
+  known = Scripted {
+    pulls = [pull 11 'f'].to_vec (),
+    findings = [crit "CVE-OLD" "glibc", Finding {
+      severity = Some 30,
+      ...crit "CVE-K" "brotli"
+    }].to_vec (),
+    kev = ["CVE-K".to_string ()].to_vec (),
+    ...w.clone ()
+  }
+  scan_stepped $ &known
+  assert_eq! \-> last_verdict $ &w \-> verdict "pull/11" "fail"
 
 test "a feed, scanner or allowlist that fails is never clean, and never stops the commit"
-  w = Scripted { main = main_at 'a', findings = .to_vec ([crit "CVE-OLD" "glibc"]), ...Scripted::default () }
-  scan_stepped (&w)
-  down = Scripted { pulls = .to_vec ([pull 7 'b']), kev_down = true, ...w.clone () }
-  scan_stepped (&down)
-  assert_eq! \-> last_verdict (&w) \-> verdict "pull/7" "incomplete"
-  broken = Scripted { pulls = .to_vec ([pull 8 'c']), scan_broken = .to_vec ([.to_string "mimir"]), ...w.clone () }
-  scan_stepped (&broken)
-  assert_eq! \-> last_verdict (&w) \-> verdict "pull/8" "scan-failed"
-  failed = snapshot (&w.scans) |> .into_iter |> .last |> .expect "scan"
+  w = Scripted {
+    main = main_at 'a',
+    findings = [crit "CVE-OLD" "glibc"].to_vec (),
+    ...Scripted::default ()
+  }
+  scan_stepped $ &w
+  down = Scripted {
+    pulls = [pull 7 'b'].to_vec (),
+    kev_down = true,
+    ...w.clone ()
+  }
+  scan_stepped $ &down
+  assert_eq! \-> last_verdict $ &w \-> verdict "pull/7" "incomplete"
+  broken = Scripted {
+    pulls = [pull 8 'c'].to_vec (),
+    scan_broken = ["mimir".to_string ()].to_vec (),
+    ...w.clone ()
+  }
+  scan_stepped $ &broken
+  assert_eq! \-> last_verdict $ &w \-> verdict "pull/8" "scan-failed"
+  failed = (snapshot $ &w.scans).into_iter ().last ().expect "scan"
   assert! \-> failed.error.contains "scripted scanner failure"
-  bad = Scripted { pulls = .to_vec ([pull 9 'd']), allow_broken = true, ...w.clone () }
-  scan_stepped (&bad)
-  assert_eq! \-> last_verdict (&w) \-> verdict "pull/9" "incomplete"
+  bad = Scripted {
+    pulls = [pull 9 'd'].to_vec (),
+    allow_broken = true,
+    ...w.clone ()
+  }
+  scan_stepped $ &bad
+  assert_eq! \-> last_verdict $ &w \-> verdict "pull/9" "incomplete"
   -- Every commit is still done.
-  assert_eq! \-> snapshot (&w.done) |> .len \-> 4
+  assert_eq! \-> (snapshot $ &w.done).len () \-> 4
 
 test "a host that failed to build is not scanned"
-  w = Scripted { main = main_at 'a', build_broken = .to_vec ([.to_string "mimir"]), ...Scripted::default () }
-  scan_stepped (&w)
-  assert! \-> snapshot (&w.scans) |> .is_empty
-  assert_eq! \-> snapshot (&w.done) \-> .to_vec ([sha 'a'])
+  w = Scripted {
+    main = main_at 'a',
+    build_broken = ["mimir".to_string ()].to_vec (),
+    ...Scripted::default ()
+  }
+  scan_stepped $ &w
+  assert! \-> (snapshot $ &w.scans).is_empty ()
+  assert_eq! \-> snapshot $ &w.done \-> [sha 'a'].to_vec ()
 
 test "every scanned host gets a vci/cve status: pending, then its verdict"
-  w = Scripted { main = main_at 'a', pulls = .to_vec ([pull 7 'b']), findings = .to_vec ([crit "CVE-OLD" "glibc"]), ...Scripted::default () }
-  scan_stepped (&w)
-  added = Scripted { findings = .to_vec ([crit "CVE-OLD" "glibc", crit "CVE-NEW" "zlib"]), ...w.clone () }
-  scan_stepped (&added)
-  cve = logged (&w) |> .into_iter |> .filter (\l -> l.contains " cve/") |> .collect : Vec<String>
+  w = Scripted {
+    main = main_at 'a',
+    pulls = [pull 7 'b'].to_vec (),
+    findings = [crit "CVE-OLD" "glibc"].to_vec (),
+    ...Scripted::default ()
+  }
+  scan_stepped $ &w
+  added = Scripted {
+    findings = [crit "CVE-OLD" "glibc", crit "CVE-NEW" "zlib"].to_vec (),
+    ...w.clone ()
+  }
+  scan_stepped $ &added
+  cve = ((logged $ &w).into_iter ().filter (\l -> l.contains " cve/")).collect () : Vec String
   assert_eq! \-> cve.len () \-> 4
   assert! \-> cve[0].contains "cve/mimir pending: scanning main" && cve[1].contains "cve/mimir error: incomplete: no scan of main yet"
   assert! \-> cve[2].contains "cve/mimir pending: scanning pull/7" && cve[3].contains "cve/mimir failure: 1 new critical/KEV vs main: CVE-NEW (zlib)"
 
-#[cfg(test)]
+@cfg test
 nightly_run : &Scripted -> ()
 nightly_run w =
-  id_effect::testing::run_test (nightly (scripted_caps (w.clone ())) (scanning ())) |> .into_result |> .ok
+  (id_effect::testing::run_test $ nightly (scripted_caps $ w.clone ()) $ scanning ()).into_result ().ok ()
   ()
 
-#[cfg(test)]
-filed : &Scripted -> Vec<(String, String)>
-filed w = snapshot (&w.filed)
+@cfg test
+filed : &Scripted -> Vec (String, String)
+filed w = snapshot $ &w.filed
 
-#[cfg(test)]
+@cfg test
 fresh_day : Scripted -> Scripted
-fresh_day w = Scripted { nightlies = std::sync::Arc::new (std::sync::Mutex::new (Vec::new ())), ...w }
+fresh_day w = Scripted {
+  nightlies = std::sync::Arc::new $ std::sync::Mutex::new $ Vec::new (),
+  ...w
+}
 
 test "the nightly re-scans main's root once a day and files what is new as the host's issue"
-  w = Scripted { main = main_at 'a', findings = .to_vec ([crit "CVE-OLD" "glibc"]), ...Scripted::default () }
-  scan_stepped (&w)
-  later = Scripted { findings = .to_vec ([crit "CVE-OLD" "glibc", crit "CVE-NEW" "zlib"]), ...w.clone () }
-  nightly_run (&later)
+  w = Scripted {
+    main = main_at 'a',
+    findings = [crit "CVE-OLD" "glibc"].to_vec (),
+    ...Scripted::default ()
+  }
+  scan_stepped $ &w
+  later = Scripted {
+    findings = [crit "CVE-OLD" "glibc", crit "CVE-NEW" "zlib"].to_vec (),
+    ...w.clone ()
+  }
+  nightly_run $ &later
   -- main's root, at main's commit, scanned again; the new finding filed for mimir.
-  rescans = snapshot (&w.scans) |> .into_iter |> .filter (\s -> s.sha == sha 'a') |> .count
+  rescans = ((snapshot $ &w.scans).into_iter ().filter (\s -> s.sha == sha 'a')).count ()
   assert_eq! \-> rescans \-> 2
-  f = filed (&w)
+  f = filed $ &w
   assert_eq! \-> f.len () \-> 1
   assert! \-> f[0].0 == "mimir" && f[0].1.contains "CVE-NEW" && !(f[0].1.contains "CVE-OLD")
-  assert_eq! \-> snapshot (&w.nightlies) |> .len \-> 1
+  assert_eq! \-> (snapshot $ &w.nightlies).len () \-> 1
   -- Not due again within the day: nothing is scanned.
-  nightly_run (&later)
-  assert_eq! \-> snapshot (&w.scans) |> .len \-> 2
+  nightly_run $ &later
+  assert_eq! \-> (snapshot $ &w.scans).len () \-> 2
   -- A day on, nothing new: scanned, nothing filed.
-  nightly_run (&fresh_day (later.clone ()))
-  assert_eq! \-> snapshot (&w.scans) |> .len \-> 3
-  assert_eq! \-> filed (&w) |> .len \-> 1
+  nightly_run $ &fresh_day (later.clone ())
+  assert_eq! \-> (snapshot $ &w.scans).len () \-> 3
+  assert_eq! \-> (filed $ &w).len () \-> 1
 
 test "a forge that is down loses no note: it goes out with the next one"
-  w = Scripted { main = main_at 'a', findings = .to_vec ([crit "CVE-OLD" "glibc"]), ...Scripted::default () }
-  scan_stepped (&w)
-  down = Scripted { findings = .to_vec ([crit "CVE-OLD" "glibc", crit "CVE-ONE" "zlib"]), issues_down = true, ...w.clone () }
-  nightly_run (&down)
-  assert! \-> filed (&w) |> .is_empty
-  assert_eq! \-> snapshot (&w.unfiled) |> .len \-> 1
+  w = Scripted {
+    main = main_at 'a',
+    findings = [crit "CVE-OLD" "glibc"].to_vec (),
+    ...Scripted::default ()
+  }
+  scan_stepped $ &w
+  down = Scripted {
+    findings = [crit "CVE-OLD" "glibc", crit "CVE-ONE" "zlib"].to_vec (),
+    issues_down = true,
+    ...w.clone ()
+  }
+  nightly_run $ &down
+  assert! \-> (filed $ &w).is_empty ()
+  assert_eq! \-> (snapshot $ &w.unfiled).len () \-> 1
   -- Still marked done: the day's re-scan ran.
-  assert_eq! \-> snapshot (&w.nightlies) |> .len \-> 1
-  up = Scripted { findings = .to_vec ([crit "CVE-OLD" "glibc", crit "CVE-ONE" "zlib", crit "CVE-TWO" "curl"]), issues_down = false, ...fresh_day (w.clone ()) }
-  nightly_run (&up)
-  f = filed (&w)
+  assert_eq! \-> (snapshot $ &w.nightlies).len () \-> 1
+  up = Scripted {
+    findings = [crit "CVE-OLD" "glibc", crit "CVE-ONE" "zlib", crit "CVE-TWO" "curl"].to_vec (),
+    issues_down = false,
+    ...fresh_day $ w.clone ()
+  }
+  nightly_run $ &up
+  f = filed $ &w
   assert_eq! \-> f.len () \-> 1
   assert! \-> f[0].1.contains "CVE-ONE" && f[0].1.contains "CVE-TWO" && f[0].1.contains "---"
-  assert! \-> snapshot (&w.unfiled) |> .is_empty
+  assert! \-> (snapshot $ &w.unfiled).is_empty ()
 
 test "a busy host, or no scan of main yet: the nightly waits, or skips the host"
-  w = Scripted { main = main_at 'a', findings = .to_vec ([crit "CVE-OLD" "glibc"]), ...Scripted::default () }
-  scan_stepped (&w)
-  busy = Scripted { busy = Some (.to_string "a switch is in progress"), findings = .to_vec ([crit "CVE-NEW" "zlib"]), ...w.clone () }
-  nightly_run (&busy)
-  assert_eq! \-> (snapshot (&w.scans) |> .len, snapshot (&w.nightlies) |> .len) \-> (1, 0)
-  empty = Scripted { main = main_at 'b', ...Scripted::default () }
-  nightly_run (&empty)
-  assert! \-> snapshot (&empty.scans) |> .is_empty
-  assert_eq! \-> snapshot (&empty.nightlies) |> .len \-> 1
+  w = Scripted {
+    main = main_at 'a',
+    findings = [crit "CVE-OLD" "glibc"].to_vec (),
+    ...Scripted::default ()
+  }
+  scan_stepped $ &w
+  busy = Scripted {
+    busy = Some $ "a switch is in progress".to_string (),
+    findings = [crit "CVE-NEW" "zlib"].to_vec (),
+    ...w.clone ()
+  }
+  nightly_run $ &busy
+  assert_eq! \-> ((snapshot $ &w.scans).len (), (snapshot $ &w.nightlies).len ()) \-> (1, 0)
+  empty = Scripted {
+    main = main_at 'b',
+    ...Scripted::default ()
+  }
+  nightly_run $ &empty
+  assert! \-> (snapshot $ &empty.scans).is_empty ()
+  assert_eq! \-> (snapshot $ &empty.nightlies).len () \-> 1
 
 -- ---------------------------------------------------------------- provenance (#376)
 
-#[cfg(test)]
-attested_in : &Scripted -> Vec<(String, String, String)>
-attested_in w = snapshot (&w.attests)
+@cfg test
+attested_in : &Scripted -> Vec (String, String, String)
+attested_in w = snapshot $ &w.attests
 
 test "vattest: main writes a record for every built host; scanned hosts carry their scan"
-  w = Scripted { main = main_at 'a', findings = .to_vec ([crit "CVE-OLD" "glibc"]), ...Scripted::default () }
-  scan_stepped (&w)
-  got = attested_in (&w)
+  w = Scripted {
+    main = main_at 'a',
+    findings = [crit "CVE-OLD" "glibc"].to_vec (),
+    ...Scripted::default ()
+  }
+  scan_stepped $ &w
+  got = attested_in $ &w
   assert_eq! \-> got.len () \-> 2
   -- drakkar is not scanned: `not-scanned`, before the scans start. mimir: its own scan's line.
   assert_eq! \-> (got[0].0.clone (), got[0].1.as_str (), got[0].2.as_str ()) \-> (sha 'a', "drakkar", "not-scanned")
   assert_eq! \-> (got[1].1.as_str (), got[1].2.as_str ()) \-> ("mimir", "incomplete findings=1 critical=1 kev=0 new=0")
   -- Order: drakkar's record before any scan; mimir's right after its scan, before the commit is done.
-  work = logged (&w) |> .into_iter |> .filter (\l -> l.starts_with "vattest " || l.starts_with "scanned " || l.starts_with "finish ") |> .map (\l -> l.split_whitespace () |> .take 3 |> .collect : Vec<&str> |> .join " ") |> .collect : Vec<String>
-  assert_eq! \-> work \-> .to_vec ([.to_string "vattest aaaaaaaaa drakkar", .to_string "scanned aaaaaaaaa mimir", .to_string "vattest aaaaaaaaa mimir", .to_string "finish aaaaaaaaa pending"])
+  work = (((logged $ &w).into_iter ().filter (\l -> l.starts_with "vattest " || l.starts_with "scanned " || l.starts_with "finish ")).map (\l -> ((l.split_whitespace ().take 3).collect () : Vec (&str)).join " ")).collect () : Vec String
+  assert_eq! \-> work \-> ["vattest aaaaaaaaa drakkar".to_string (), "scanned aaaaaaaaa mimir".to_string (), "vattest aaaaaaaaa mimir".to_string (), "finish aaaaaaaaa pending".to_string ()].to_vec ()
 
 test "vattest: no scan hosts, every built host is not-scanned; a failed scan still gets its record"
-  w = Scripted { main = main_at 'a', ...Scripted::default () }
-  stepped (&w)
-  pairs = attested_in (&w) |> .into_iter |> .map (\a -> (a.1, a.2)) |> .collect : Vec<(String, String)>
-  assert_eq! \-> pairs \-> .to_vec ([(.to_string "drakkar", .to_string "not-scanned"), (.to_string "mimir", .to_string "not-scanned")])
-  b = Scripted { main = main_at 'b', scan_broken = .to_vec ([.to_string "mimir"]), ...Scripted::default () }
-  scan_stepped (&b)
-  last = attested_in (&b) |> .last |> .cloned |> .expect "a record"
+  w = Scripted {
+    main = main_at 'a',
+    ...Scripted::default ()
+  }
+  stepped $ &w
+  pairs = ((attested_in $ &w).into_iter ().map (\a -> (a.1, a.2))).collect () : Vec (String, String)
+  assert_eq! \-> pairs \-> [("drakkar".to_string (), "not-scanned".to_string ()), ("mimir".to_string (), "not-scanned".to_string ())].to_vec ()
+  b = Scripted {
+    main = main_at 'b',
+    scan_broken = ["mimir".to_string ()].to_vec (),
+    ...Scripted::default ()
+  }
+  scan_stepped $ &b
+  last = (attested_in $ &b).last ().cloned ().expect "a record"
   assert! \-> last.1 == "mimir" && last.2.starts_with "scan-failed "
 
 test "vattest: PRs, failed hosts and a vci without a key write none"
-  w = Scripted { pulls = .to_vec ([pull 7 'b']), ...Scripted::default () }
-  stepped (&w)
-  assert! \-> !(snapshot (&w.done) |> .is_empty)
-  assert! \-> attested_in (&w) |> .is_empty
-  f = Scripted { main = main_at 'a', build_broken = .to_vec ([.to_string "mimir"]), eval_broken = .to_vec ([.to_string "drakkar"]), ...Scripted::default () }
-  scan_stepped (&f)
-  assert! \-> attested_in (&f) |> .is_empty
-  off = Scripted { main = main_at 'a', attest_off = true, ...Scripted::default () }
-  stepped (&off)
-  assert! \-> attested_in (&off) |> .is_empty
-  assert_eq! \-> snapshot (&off.done) \-> .to_vec ([sha 'a'])
+  w = Scripted {
+    pulls = [pull 7 'b'].to_vec (),
+    ...Scripted::default ()
+  }
+  stepped $ &w
+  assert! \-> !((snapshot $ &w.done).is_empty ())
+  assert! \-> (attested_in $ &w).is_empty ()
+  f = Scripted {
+    main = main_at 'a',
+    build_broken = ["mimir".to_string ()].to_vec (),
+    eval_broken = ["drakkar".to_string ()].to_vec (),
+    ...Scripted::default ()
+  }
+  scan_stepped $ &f
+  assert! \-> (attested_in $ &f).is_empty ()
+  off = Scripted {
+    main = main_at 'a',
+    attest_off = true,
+    ...Scripted::default ()
+  }
+  stepped $ &off
+  assert! \-> (attested_in $ &off).is_empty ()
+  assert_eq! \-> snapshot $ &off.done \-> [sha 'a'].to_vec ()
 
 test "vattest: the nightly re-scan writes no record"
-  w = Scripted { main = main_at 'a', findings = .to_vec ([crit "CVE-OLD" "glibc"]), ...Scripted::default () }
-  scan_stepped (&w)
-  before = attested_in (&w) |> .len
-  nightly_run (&Scripted { findings = .to_vec ([crit "CVE-NEW" "zlib"]), ...w.clone () })
-  assert_eq! \-> attested_in (&w) |> .len \-> before
+  w = Scripted {
+    main = main_at 'a',
+    findings = [crit "CVE-OLD" "glibc"].to_vec (),
+    ...Scripted::default ()
+  }
+  scan_stepped $ &w
+  before = (attested_in $ &w).len ()
+  nightly_run $ &Scripted {
+    findings = [crit "CVE-NEW" "zlib"].to_vec (),
+    ...w.clone ()
+  }
+  assert_eq! \-> (attested_in $ &w).len () \-> before
