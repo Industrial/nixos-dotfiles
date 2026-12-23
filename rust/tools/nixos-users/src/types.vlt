@@ -5,34 +5,31 @@
 
 import std::collections::BTreeMap
 
-export data User {
-  export is_normal_user Option<bool>,
-  export is_system_user Option<bool>,
-  export uid Option<u32>,
-  export group Option<String>,
-  export extra_groups Vec<String>,
-  export home Option<String>,
-  export create_home Option<bool>,
-  export description Option<String>,
-  export hashed_password Option<String>,
-}
-  deriving (Debug, Clone, PartialEq, Default)
+@derive Debug Clone PartialEq Default
+pub data User
+  pub is_normal_user  (Option bool)
+  pub is_system_user  (Option bool)
+  pub uid             (Option u32)
+  pub group           (Option String)
+  pub extra_groups    (Vec String)
+  pub home            (Option String)
+  pub create_home     (Option bool)
+  pub description     (Option String)
+  pub hashed_password (Option String)
 
-export data Group {
-  export gid Option<u32>,
-}
-  deriving (Debug, Clone, PartialEq, Default)
+@derive Debug Clone PartialEq Default
+pub data Group
+  pub gid (Option u32)
 
-export type Users = BTreeMap<String, User>
-
-export type Groups = BTreeMap<String, Group>
+pub type Users = BTreeMap String User
+pub type Groups = BTreeMap String Group
 
 -- A system user with its own primary group: the shape of every service
 -- account here (flexget, vci, vhealth, …).
-export system_user : &str -> &str -> User
+pub system_user : &str -> &str -> User
 system_user group description = User {
   is_system_user = Some true,
-  group = Some (group.to_string ()),
-  description = Some (description.to_string ()),
+  group = Some $ group.to_string (),
+  description = Some $ description.to_string (),
   ...User::default ()
 }
