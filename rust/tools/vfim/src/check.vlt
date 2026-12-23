@@ -15,150 +15,193 @@
 --                               or until the next generation
 
 import std::collections::{BTreeMap, BTreeSet}
+
 import crate::baseline::Baseline
 import crate::scan::Entry
 
 -- One path that differs from its baseline: what differs (kind, content,
 -- mode, owner), comma-separated.
-export data Change { export path String, export what String }
-  deriving (Clone, Debug, PartialEq)
+@derive Clone Debug PartialEq
+pub data Change
+  pub path String
+  pub what String
 
-export data Findings
-  { export changed Vec<Change>
-  , export added Vec<String>
-  , export removed Vec<String>
-  }
-  deriving (Clone, Debug, Default, PartialEq)
+@derive Clone Debug Default PartialEq
+pub data Findings
+  pub changed (Vec Change)
+  pub added   (Vec String)
+  pub removed (Vec String)
 
 -- Changed, added and removed paths together.
-export count : &Findings -> usize
+pub count : &Findings -> usize
 count f = f.changed.len () + f.added.len () + f.removed.len ()
 
-differences : &Entry -> &Entry -> Vec<String>
+differences : &Entry -> &Entry -> Vec String
 differences a b =
-  mut out = Vec::new () : Vec<String>
-  if a.kind != b.kind
-    out.push (.to_string "kind")
-  if a.content != b.content
-    out.push (.to_string "content")
-  if a.mode != b.mode
-    out.push (.to_string "mode")
-  if a.uid != b.uid || a.gid != b.gid
-    out.push (.to_string "owner")
+  mut out = Vec::new () : Vec String
+  | a.kind != b.kind = out.push ("kind".to_string ())
+
+  | a.content != b.content = out.push ("content".to_string ())
+
+  | a.mode != b.mode = out.push ("mode".to_string ())
+
+  | a.uid != b.uid || a.gid != b.gid = out.push ("owner".to_string ())
   out
 
 -- What `now` has that `before` did not, what it lost, and what differs.
-export diff : &[Entry] -> &[Entry] -> Findings
+pub diff : &[Entry] -> &[Entry] -> Findings
 diff before now =
-  old = before.iter () |> .map (\e -> (e.path.as_str (), e)) |> .collect : BTreeMap<&str, &Entry>
-  seen = now.iter () |> .map (\e -> e.path.as_str ()) |> .collect : BTreeSet<&str>
+  old   = (before.iter ().map (\e -> (e.path.as_str (), e))).collect () : BTreeMap (&str) (&Entry)
+  seen  = (now.iter ().map (\e -> e.path.as_str ())).collect () : BTreeSet (&str)
   mut f = Findings::default ()
-  for e in now
-    case old.get (e.path.as_str ()) of
-      None ->
-        f.added.push (e.path.clone ())
-      Some was ->
-        aspects = differences was e
-        if !(aspects.is_empty ())
-          f.changed.push (Change { path = e.path.clone (), what = aspects.join "," })
-  for e in before
-    if !(seen.contains (e.path.as_str ()))
-      f.removed.push (e.path.clone ())
+  mut it = now.into_iter ()
+  loop
+    Some e = it.next () else break
+    | old.get (e.path.as_str ()) is None     = f.added.push (e.path.clone ())
+    | old.get (e.path.as_str ()) is Some was =
+      aspects = differences was e
+      | !(aspects.is_empty ()) = f.changed.push (Change {
+        path = e.path.clone (),
+        what = aspects.join ",",
+      })
+  mut it = before.into_iter ()
+  loop
+    Some e = it.next () else break
+    | !(seen.contains (e.path.as_str ())) = f.removed.push (e.path.clone ())
   f
 
 -- What a pass settled on: its status, its findings, whether the baseline it
 -- compared with is trusted (and why not), when that baseline was taken, and
 -- the baseline to write, if any.
-export data Settled
-  { export status String
-  , export findings Findings
-  , export trusted bool
-  , export problem Option<String>
-  , export baseline_created u64
-  , export write Option<Baseline>
-  }
-  deriving (Clone, Debug, PartialEq)
+@derive Clone Debug PartialEq
+pub data Settled
+  pub status           String
+  pub findings         Findings
+  pub trusted          bool
+  pub problem          (Option String)
+  pub baseline_created u64
+  pub write            (Option Baseline)
 
 -- The system was switched while the pass ran (the generation link moved):
 -- what it saw may be half the old generation and half the new, so it is
 -- neither compared nor taken as a baseline. The next pass sees the new
 -- generation and takes the baseline then.
-export switching : Settled
-switching =
-  Settled { status = .to_string "switching", findings = Findings::default (), trusted = true, problem = None, baseline_created = 0, write = None }
+pub switching : Settled
+switching = Settled {
+  status = "switching".to_string (),
+  findings = Findings::default (),
+  trusted = true,
+  problem = None,
+  baseline_created = 0,
+  write = None,
+}
 
 taken : &str -> Baseline -> Settled
-taken status fresh =
-  Settled { status = status.to_string (), findings = Findings::default (), trusted = true, problem = None, baseline_created = fresh.created, write = Some fresh }
+taken status fresh = Settled {
+  status = status.to_string (),
+  findings = Findings::default (),
+  trusted = true,
+  problem = None,
+  baseline_created = fresh.created,
+  write = Some fresh,
+}
 
 -- The decision, for `--accept`, the baseline as loaded, this pass's entries
 -- and generation, at `now`.
-export settle : bool -> Result<Option<Baseline>, String> -> Vec<Entry> -> String -> u64 -> Settled
+pub settle : bool -> Result (Option Baseline) String -> Vec Entry -> String -> u64 -> Settled
 settle accept loaded entries generation now =
-  fresh = Baseline { created = now, generation = generation.clone (), entries = entries.clone () }
-  if accept
-    taken "accepted" fresh
-  else
-    case loaded of
-      Ok None -> taken "initialised" fresh
-      Err why -> Settled { status = .to_string "untrusted", findings = Findings::default (), trusted = false, problem = Some why, baseline_created = 0, write = None }
-      Ok (Some b) ->
-        if b.generation != generation
-          taken "rebaselined" fresh
-        else
-          Settled { status = .to_string "checked", findings = diff (&b.entries) (&entries), trusted = true, problem = None, baseline_created = b.created, write = None }
+  fresh = Baseline {
+    created = now,
+    generation = generation.clone (),
+    entries = entries.clone (),
+  }
+  | accept = taken "accepted" fresh
+  | _      =
+    | loaded is Ok None     = taken "initialised" fresh
+    | loaded is Err why     = Settled {
+      status = "untrusted".to_string (),
+      findings = Findings::default (),
+      trusted = false,
+      problem = Some why,
+      baseline_created = 0,
+      write = None,
+    }
+    | loaded is Ok (Some b) =
+      | b.generation != generation = taken "rebaselined" fresh
+      | _                          = Settled {
+        status = "checked".to_string (),
+        findings = diff (&b.entries) $ &entries,
+        trusted = true,
+        problem = None,
+        baseline_created = b.created,
+        write = None,
+      }
 
-#[cfg(test)]
+@cfg test
 file : &str -> &str -> u32 -> Entry
-file path content mode = Entry { path = path.to_string (), kind = .to_string "file", mode, uid = 0, gid = 0, content = content.to_string () }
+file path content mode = Entry {
+  path = path.to_string (),
+  kind = "file".to_string (),
+  mode,
+  uid = 0,
+  gid = 0,
+  content = content.to_string (),
+}
 
-#[cfg(test)]
+@cfg test
 base : String -> Baseline
-base generation = Baseline { created = 100, generation, entries = .to_vec ([file "/etc/a" "sha256:1" 0o644, file "/etc/b" "sha256:2" 0o644]) }
+base generation = Baseline {
+  created = 100,
+  generation,
+  entries = [file "/etc/a" "sha256:1" 0o644, file "/etc/b" "sha256:2" 0o644].to_vec (),
+}
 
 test "an unchanged tree has no findings"
-  b = base (.to_string "g1")
-  assert_eq! \-> diff (&b.entries) (&b.entries) \-> Findings::default ()
+  b = base $ "g1".to_string ()
+  assert_eq! \-> diff (&b.entries) $ &b.entries \-> Findings::default ()
 
 test "a modified, an added and a removed file are each reported"
-  b = base (.to_string "g1")
-  now = .to_vec ([file "/etc/a" "sha256:9" 0o600, file "/etc/c" "sha256:3" 0o644])
-  f = diff (&b.entries) (&now)
-  assert_eq! \-> f.changed \-> .to_vec ([Change { path = .to_string "/etc/a", what = .to_string "content,mode" }])
-  assert_eq! \-> f.added \-> .to_vec ([.to_string "/etc/c"])
-  assert_eq! \-> f.removed \-> .to_vec ([.to_string "/etc/b"])
-  assert_eq! \-> count (&f) \-> 3
+  b   = base $ "g1".to_string ()
+  now = [file "/etc/a" "sha256:9" 0o600, file "/etc/c" "sha256:3" 0o644].to_vec ()
+  f   = diff (&b.entries) $ &now
+  assert_eq! \-> f.changed \-> [Change {
+    path = "/etc/a".to_string (),
+    what = "content,mode".to_string (),
+  }].to_vec ()
+  assert_eq! \-> f.added \-> ["/etc/c".to_string ()].to_vec ()
+  assert_eq! \-> f.removed \-> ["/etc/b".to_string ()].to_vec ()
+  assert_eq! \-> count $ &f \-> 3
 
 test "an owner change is a change"
-  b = base (.to_string "g1")
+  b         = base $ "g1".to_string ()
   mut moved = b.entries.clone ()
   moved[0].uid := 1000
-  assert_eq! \-> (diff (&b.entries) (&moved)).changed[0].what \-> "owner"
+  assert_eq! \-> (diff (&b.entries) $ &moved).changed[0].what \-> "owner"
 
 test "the first pass takes the baseline"
-  s = settle false (Ok None) ((base (.to_string "g1")).entries) (.to_string "g1") 200
+  s = settle false (Ok None) (base $ "g1".to_string ()).entries ("g1".to_string ()) 200
   assert_eq! \-> (s.status.as_str (), s.trusted, s.baseline_created) \-> ("initialised", true, 200)
   assert! \-> s.write.is_some ()
 
 test "the same generation compares and keeps the baseline"
-  now = .to_vec ([file "/etc/a" "sha256:9" 0o644, file "/etc/b" "sha256:2" 0o644])
-  s = settle false (Ok (Some (base (.to_string "g1")))) now (.to_string "g1") 200
-  assert_eq! \-> (s.status.as_str (), count (&s.findings), s.baseline_created) \-> ("checked", 1, 100)
+  now = [file "/etc/a" "sha256:9" 0o644, file "/etc/b" "sha256:2" 0o644].to_vec ()
+  s   = settle false (Ok $ Some $ base $ "g1".to_string ()) now ("g1".to_string ()) 200
+  assert_eq! \-> (s.status.as_str (), count $ &s.findings, s.baseline_created) \-> ("checked", 1, 100)
   assert! \-> s.write.is_none ()
 
 test "a new generation takes a new baseline"
-  now = .to_vec ([file "/etc/a" "sha256:9" 0o644])
-  s = settle false (Ok (Some (base (.to_string "g1")))) now (.to_string "g2") 200
-  assert_eq! \-> (s.status.as_str (), count (&s.findings)) \-> ("rebaselined", 0)
-  assert_eq! \-> s.write.map (\b -> b.generation) \-> Some (.to_string "g2")
+  now = [file "/etc/a" "sha256:9" 0o644].to_vec ()
+  s   = settle false (Ok $ Some $ base $ "g1".to_string ()) now ("g2".to_string ()) 200
+  assert_eq! \-> (s.status.as_str (), count $ &s.findings) \-> ("rebaselined", 0)
+  assert_eq! \-> s.write.map (\b -> b.generation) \-> Some $ "g2".to_string ()
 
 test "an untrusted baseline is reported and kept"
-  s = settle false (Err (.to_string "bad signature")) (.to_vec ([])) (.to_string "g1") 200
+  s = settle false (Err $ "bad signature".to_string ()) ([].to_vec ()) ("g1".to_string ()) 200
   assert_eq! \-> (s.status.as_str (), s.trusted) \-> ("untrusted", false)
-  assert_eq! \-> s.problem \-> Some (.to_string "bad signature")
+  assert_eq! \-> s.problem \-> Some $ "bad signature".to_string ()
   assert! \-> s.write.is_none ()
 
 test "accepting replaces even an untrusted baseline"
-  s = settle true (Err (.to_string "bad signature")) (.to_vec ([])) (.to_string "g1") 200
+  s = settle true (Err $ "bad signature".to_string ()) ([].to_vec ()) ("g1".to_string ()) 200
   assert_eq! \-> (s.status.as_str (), s.trusted) \-> ("accepted", true)
   assert! \-> s.write.is_some ()
