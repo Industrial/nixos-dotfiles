@@ -511,7 +511,7 @@ test "pending: ascending, only newer versions; a newer database is refused"
   assert_eq! \-> versions $ (pending (m.migrations ()) 0).expect "ok" \-> [1, 2].to_vec ()
   assert_eq! \-> versions $ (pending (m.migrations ()) 1).expect "ok" \-> [2].to_vec ()
   assert! \-> ((pending (m.migrations ()) 2).expect "ok").is_empty ()
-  assert_eq! \-> (pending (m.migrations ()) 3).err \-> Some (StateError::Newer {
+  assert_eq! \-> (pending (m.migrations ()) 3).err () \-> Some (StateError::Newer {
     found = 3,
     known = 2,
   })

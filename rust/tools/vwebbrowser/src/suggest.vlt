@@ -98,13 +98,11 @@ weight bucket =
 -- Frecency: the visits per age bucket weighed, plus the bookmark bonus.
 pub frecency : &[u64] -> bool -> u64
 frecency visits bookmarked =
-  mut score  = 0 : u64
-  mut bucket = 0 : usize
-  mut it = visits.into_iter ()
+  mut score = 0 : u64
+  mut it = (visits.iter ().enumerate ()).into_iter ()
   loop
-    Some n = it.next () else break
-    score += n * weight bucket
-    bucket += 1
+    Some p = it.next () else break
+    score += p.1 * weight p.0
   | bookmarked = score + BOOKMARK_BONUS
   | _          = score
 
@@ -335,7 +333,7 @@ test "ranking: prefix matches first, then frecency, then the address; at most MA
   got     = ranked ([busy.clone (), old, hit, marked_].to_vec ()) "exa"
   assert_eq! \-> urls_of $ &got \-> ["https://exalt.test/".to_string (), "https://example.org/".to_string (), "https://exact.test/".to_string (), "https://news.test/about-exams".to_string ()].to_vec ()
   many = ((0..20).map (\i -> cand (&(format!("https://a{i}.test/"))) "" ([1].to_vec ()) false)).collect () : Vec Candidate
-  assert_eq! \-> (ranked many "a").len \-> MAX_RESULTS
+  assert_eq! \-> (ranked many "a").len () \-> MAX_RESULTS
 
 test "bookmarks join their visited address or come in unvisited"
   visits = [cand "https://a.test/" "A" ([1].to_vec ()) false].to_vec ()

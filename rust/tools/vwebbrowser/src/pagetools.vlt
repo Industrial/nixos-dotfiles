@@ -188,7 +188,7 @@ test "the source page escapes the markup, one numbered row per line"
   assert! \-> page.contains "<title>Source: https://site.test/a?b=&lt;c&gt;</title>"
   assert! \-> page.contains "<li>&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;</li>"
   assert! \-> !page.contains "<script>"
-  assert_eq! \-> (page.matches "<li>").count \-> 3
+  assert_eq! \-> (page.matches "<li>").count () \-> 3
   assert! \-> page.contains "<ol class=\"src\">"
 
 test "a source page with nothing to show says so"

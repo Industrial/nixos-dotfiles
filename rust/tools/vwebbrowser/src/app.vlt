@@ -657,7 +657,7 @@ test "blocking: a load sets the tab's filters from its site's switch before the 
     tab = t,
     enabled = true,
   }
-  assert_eq! \-> (r.sent.iter ().filter (\c -> **c == on)).count \-> 3
+  assert_eq! \-> (r.sent.iter ().filter (\c -> **c == on)).count () \-> 3
   at = (r.sent.iter ().rposition (\c -> *c == on)).expect "SetBlocking was sent"
   assert! \-> matches!(r.sent[at + 1], UiCmd::SetProgress(_, Some(_)))
 
@@ -714,7 +714,7 @@ test "cosmetic (#523): a site switched off gets nothing; the shield takes its pa
   off = with_vars ([(s "VWEBBROWSER_FILTER_DIR", dir.clone ())].to_vec ()) $ scenario $ [UiEvent::CosmeticWanted (s "site.test"), UiEvent::WindowClosed].to_vec ()
   r   = ran_on off sql
   assert_exit_success (&r.exit) (&())
-  assert_eq! \-> (r.sent.iter ().filter_map cosmetic_ids_of).count \-> 0
+  assert_eq! \-> (r.sent.iter ().filter_map cosmetic_ids_of).count () \-> 0
   assert! \-> r.sent.contains (&(UiCmd::CosmeticDone $ s "site.test"))
   events = [UiEvent::CosmeticWanted (s "site.test"), UiEvent::UriChanged t (s "https://site.test/x"), UiEvent::BlockingToggled t false, UiEvent::BlockingToggled t true, UiEvent::WindowClosed].to_vec ()
   shield = ran $ with_vars ([(s "VWEBBROWSER_FILTER_DIR", dir.clone ())].to_vec ()) $ scenario events
@@ -729,7 +729,7 @@ test "cosmetic (#523): a site switched off gets nothing; the shield takes its pa
 test "cosmetic (#523): no filter directory, no engine: a site is answered at once with nothing"
   r = ran $ scenario $ [UiEvent::CosmeticWanted (s "site.test"), UiEvent::WindowClosed].to_vec ()
   assert_exit_success (&r.exit) (&())
-  assert_eq! \-> (r.sent.iter ().filter_map cosmetic_ids_of).count \-> 0
+  assert_eq! \-> (r.sent.iter ().filter_map cosmetic_ids_of).count () \-> 0
   assert! \-> r.sent.contains (&(UiCmd::CosmeticDone $ s "site.test"))
 
 test "blocking: the shield on a page with no site is put back on, and nothing reloads"
@@ -896,7 +896,7 @@ keyed pairs =
 keymaps : &Run -> Vec (Vec crate::keymap::Binding)
 keymaps r = (r.sent.iter ().filter_map (\c ->
   | c is UiCmd::SetKeymap t = Some $ t.clone ()
-  | _                       = None ())).collect ()
+  | _                       = None)).collect ()
 
 @cfg test
 keys_for : &[crate::keymap::Binding] -> crate::keymap::Action -> Vec String
@@ -1447,8 +1447,8 @@ test "downloads: Ctrl+J opens vwb:downloads once, then selects it; the page list
     load = true,
     container = String::new (),
   }))
-  assert_eq! \-> (r.sent.iter ().filter (\c -> matches!(c, UiCmd::OpenTab { .. }))).count \-> 2
-  assert_eq! \-> (selects $ &r).last ().copied \-> Some $ tab 2
+  assert_eq! \-> (r.sent.iter ().filter (\c -> matches!(c, UiCmd::OpenTab { .. }))).count () \-> 2
+  assert_eq! \-> (selects $ &r).last ().copied () \-> Some $ tab 2
   assert! \-> r.sent.contains (&(UiCmd::Reload $ tab 2))
   answers = (r.sent.iter ().filter_map response_of).collect () : Vec (u64, String)
   assert! \-> answers[0].1.contains "<title>Downloads (1)</title>"
@@ -1626,7 +1626,7 @@ test "Ctrl+Shift+T reopens the last closed tab at its index under its parent, se
     load = true,
     container = String::new (),
   }))
-  assert_eq! \-> (selects $ &r).last ().copied \-> Some $ tab 4
+  assert_eq! \-> (selects $ &r).last ().copied () \-> Some $ tab 4
   assert_eq! \-> shape $ &(last_render $ &r) \-> [(1, 0), (4, 1), (3, 1)].to_vec ()
 
 test "a reopened tab whose parent is gone goes back to the top level at its old index"
@@ -1691,14 +1691,14 @@ test "Ctrl+H opens vwb:history; a search loads the page for its query in the tab
     load = true,
     container = String::new (),
   }))
-  assert_eq! \-> (r.sent.iter ().filter (\c -> matches!(c, UiCmd::OpenTab { .. }))).count \-> 2
+  assert_eq! \-> (r.sent.iter ().filter (\c -> matches!(c, UiCmd::OpenTab { .. }))).count () \-> 2
   assert! \-> r.sent.contains (&(UiCmd::Navigate t (searched.clone ())))
   assert! \-> r.sent.contains (&(UiCmd::Reload t))
   assert! \-> r.sql.recorded_executes ().iter ().any (\e -> e.0 == crate::history::DELETE_SQL && e.1 == vec![SqlValue::I64(3)])
   assert! \-> (query_texts $ &r).iter ().any (\q -> q.0 == crate::history::SEARCH_SQL && q.1 == vec![SqlValue::Text("%rust%".to_string())])
   answers = (r.sent.iter ().filter_map response_of).collect () : Vec (u64, String)
   assert! \-> answers[0].1.contains "<title>History: rust (0)</title>"
-  assert_eq! \-> (selects $ &r).last ().copied \-> Some t
+  assert_eq! \-> (selects $ &r).last ().copied () \-> Some t
 
 -- Clear browsing data (cleardata.vlt, #636).
 
@@ -1879,7 +1879,7 @@ test "Ctrl+D bookmarks the page and opens the popover on it; its edits and Remov
   assert! \-> (query_texts $ &r).iter ().any (\q -> q.0 == crate::bookmarks::INSERT_SQL && q.1 == vec![SqlValue::Text("https://home.example/".to_string()), SqlValue::Text("Home".to_string()), SqlValue::Null])
   assert_eq! \-> executed (&r) crate::bookmarks::RETITLE_SQL \-> [[SqlValue::I64 5, SqlValue::Text $ s "Home page"].to_vec ()].to_vec ()
   assert_eq! \-> executed (&r) crate::bookmarks::MOVE_SQL \-> [[SqlValue::I64 5, SqlValue::Null].to_vec ()].to_vec ()
-  assert_eq! \-> (executed (&r) crate::bookmarks::DELETE_SQL).len \-> 2
+  assert_eq! \-> (executed (&r) crate::bookmarks::DELETE_SQL).len () \-> 2
   assert! \-> r.sent.contains (&(UiCmd::OpenTab {
     id = tab 2,
     url = s "vwb:bookmarks",
@@ -2041,7 +2041,7 @@ test "view source: Ctrl+U opens vwb:source?tab=N under the tab, selected; its pa
     load = true,
     container = String::new (),
   }))
-  assert_eq! \-> (selects $ &r).last ().copied \-> Some $ tab 2
+  assert_eq! \-> (selects $ &r).last ().copied () \-> Some $ tab 2
   assert_eq! \-> shape $ &(last_render $ &r) \-> [(1, 0), (2, 1)].to_vec ()
   assert! \-> r.sent.contains (&(UiCmd::FetchSource {
     tab = origin,
@@ -2123,7 +2123,7 @@ test "reader view: the button opens vwb:reader?tab=N under the tab, selected; it
     load = true,
     container = String::new (),
   }))
-  assert_eq! \-> (selects $ &r).last ().copied \-> Some $ tab 2
+  assert_eq! \-> (selects $ &r).last ().copied () \-> Some $ tab 2
   assert! \-> r.sent.contains (&(UiCmd::FetchArticle {
     tab = origin,
     request = 5,
@@ -2230,7 +2230,7 @@ test "permissions: a navigation denies the waiting request, and a late answer fo
   }
   r = ran $ scenario $ [asking 1 5 ([PermissionKind::Location].to_vec ()), UiEvent::LoadStarted t (s "https://other.test/"), late, UiEvent::WindowClosed].to_vec ()
   assert_exit_success (&r.exit) (&())
-  assert_eq! \-> (asks_sent $ &r).len \-> 1
+  assert_eq! \-> (asks_sent $ &r).len () \-> 1
   assert_eq! \-> resolves $ &r \-> [(5, false)].to_vec ()
   assert! \-> !(site_json_written $ &r).contains "location"
 
@@ -2655,7 +2655,7 @@ test "user scripts (#499): a file added while running is sent by the next poll, 
     scripts = crate::userscripts::at $ Some $ dir.clone (),
     ...crate::tabs::fresh ()
   }) $ [(10, [UiEvent::WindowClosed].to_vec ())].to_vec ()
-  assert_eq! \-> (calm.sent.iter ().filter_map user_content_of).count \-> 1
+  assert_eq! \-> (calm.sent.iter ().filter_map user_content_of).count () \-> 1
   (std::fs::remove_dir_all $ &dir).ok ()
 
 -- The command palette (palette.vlt) and link hints (hints.vlt), #497.
@@ -2978,7 +2978,7 @@ test "Ctrl+N opens a window with a tree of its own; a non-last window closes wit
 test "the last window's close button ends the program, its last tab too"
   r = ran $ scenario $ [UiEvent::WindowCloseRequested (win 1)].to_vec ()
   assert_exit_success (&r.exit) (&())
-  assert_eq! \-> r.sent.last \-> Some $ &UiCmd::Quit
+  assert_eq! \-> r.sent.last () \-> Some $ &UiCmd::Quit
 
 test "a private window's tabs use the private session; nothing of it is recorded or saved"
   t      = tab 2
@@ -3416,7 +3416,7 @@ closing = [(1, [UiEvent::WindowClosed].to_vec ())].to_vec ()
 
 rust """
   #[cfg(test)]
-  const KEY_GET: &str = r#"{"type":"get","options":{"challenge":"Y2hhbGxlbmdl","allowCredentials":[{"type":"public-key","id":"Y3JlZA"}]}}"#;
+  const KEY_GET: &str = r#"{{"type":"get","options":{{"challenge":"Y2hhbGxlbmdl","allowCredentials":[{{"type":"public-key","id":"Y3JlZA"}}]}}}}"#;
 
   /// The pages' answers, in order: the request's nonce and "ok" or the error's name.
   #[cfg(test)]

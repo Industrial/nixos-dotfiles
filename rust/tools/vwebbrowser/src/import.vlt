@@ -901,7 +901,7 @@ test "the page lists the profiles with Import forms; after an import it shows wh
   assert! \-> html.contains "LibreWolf: default"
   assert! \-> html.contains "action=\"vwb-action:import/run\""
   assert! \-> html.contains "name=\"browser\" value=\"chrome\""
-  assert_eq! \-> (html.matches "<button").count \-> 4
+  assert_eq! \-> (html.matches "<button").count () \-> 4
   shown = done_ran "LibreWolf: default" (added 2 1 5)
   assert_eq! \-> shown.show \-> "vwb:import?from=LibreWolf%3A%20default&bookmarks=1&folders=2&visits=5".to_string ()
   assert! \-> !(shown.note.contains "http")

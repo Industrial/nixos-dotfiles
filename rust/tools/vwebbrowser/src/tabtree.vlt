@@ -895,7 +895,7 @@ test "random op sequences keep every invariant (seeded LCG, 64 runs of 300 ops)"
       closes += c
       invariants $ &t
       assert_eq! \-> len $ &t \-> opens - closes
-      assert_eq! \-> (depth_first $ &t).len \-> len $ &t
+      assert_eq! \-> (depth_first $ &t).len () \-> len $ &t
   ()
 
 @cfg test

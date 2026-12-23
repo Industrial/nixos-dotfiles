@@ -1316,7 +1316,7 @@ test "proxies: a container's proxy is system, none or a proxy URL with host and 
   mut it = ["", "direct", "proxy.example:1080", "ftp://proxy.example:21", "socks5://proxy.example", "socks5://:1080", "socks5://u:p@proxy.example:1080", "http://proxy.example:3128/path", "http://proxy.example:3128?x=1", "socks5h://proxy.example:1080"].into_iter ()
   loop
     Some bad = it.next () else break
-    assert! \-> (proxy_of bad).is_err \-> "{bad} accepted"
+    assert! \-> (proxy_of bad).is_err () \-> "{bad} accepted"
 
 test "proxies: `proxy` in a [[containers]] table is read; a bad one makes the settings Invalid, never a direct connection"
   file = "[[containers]]\nname = \"Tunnel\"\ncolour = \"#0a0\"\nproxy = \"socks5://127.0.0.1:1080\"\n\n[[containers]]\nname = \"Work\"\ncolour = \"#e5484d\"\n"

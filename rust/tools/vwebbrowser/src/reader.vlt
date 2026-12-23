@@ -176,7 +176,7 @@ article_page : &str -> &Article -> String
 article_page uri a =
   title = reader_title (&a.title) uri
   shown_title =
-    | a.title.trim ().is_empty = uri.to_string ()
+    | a.title.trim ().is_empty () = uri.to_string ()
     | _                        = a.title.trim ().to_string ()
   heading = el "h1" (Vec::new ()) ([text (&shown_title)].to_vec ())
   by      = ([a.byline.trim (), a.site.trim ()].to_vec ().into_iter ().filter (\s -> !s.is_empty ())).collect () : Vec (&str)

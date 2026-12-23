@@ -741,10 +741,10 @@ row id status = Download {
 test "only a web page outside a private tab can be downloaded as the page"
   assert_eq! \-> savable "https://site.test/doc.pdf" false \-> Ok (())
   assert_eq! \-> savable "HTTP://site.test/a" false \-> Ok (())
-  assert! \-> (savable "https://site.test/doc.pdf" true ()).is_err ()
-  assert! \-> (savable "vwb:downloads" false ()).is_err ()
-  assert! \-> (savable "about:blank" false ()).is_err ()
-  assert! \-> (savable "file:///etc/passwd" false ()).is_err ()
+  assert! \-> (savable "https://site.test/doc.pdf" true).is_err ()
+  assert! \-> (savable "vwb:downloads" false).is_err ()
+  assert! \-> (savable "about:blank" false).is_err ()
+  assert! \-> (savable "file:///etc/passwd" false).is_err ()
 
 test "a finished download opens only when its address waits to be opened, and stops waiting"
   wanted = set_of $ ["https://site.test/f1.bin", "https://x.test/y"].to_vec ()

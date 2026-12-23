@@ -324,7 +324,7 @@ test "the page lists visits newest first, one section per day, escaped, the sear
   newer = (html.find "<h2>2026-11-28</h2>").expect "the newer day"
   older = (html.find "<h2>2026-11-27</h2>").expect "the older day"
   assert! \-> newer < older
-  assert_eq! \-> (html.matches "<h2>").count \-> 2
+  assert_eq! \-> (html.matches "<h2>").count () \-> 2
   assert! \-> html.contains "10:05"
   assert! \-> html.contains "vwb-action:history/delete?id=3"
   assert! \-> html.contains "vwb-action:history/open?id=1"
