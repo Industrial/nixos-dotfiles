@@ -22,7 +22,7 @@ export const MAX_LISTED : usize = 600
 export shown_as : &str -> &str -> String
 shown_as cwd path =
   if path == cwd
-    .to_string "."
+    ".".to_string ()
   else
     case path.strip_prefix (&"#{cwd}/") of
       Some rel -> rel.to_string ()
@@ -55,7 +55,7 @@ held log path =
 export walker : &Policy -> &str -> bool -> Option<usize> -> Arc<Mutex<Vec<String>>> -> ignore::Walk
 walker p root hidden depth log =
   pol = p.clone ()
-  WalkBuilder::new root |> .hidden (!hidden) |> .require_git false |> .max_depth depth |> .sort_by_file_name (\a b -> a.cmp b) |> .filter_entry (move \e -> keep (&pol) (&log) e) |> .build
+  WalkBuilder::new root |> .hidden (!hidden) |> .require_git (false) |> .max_depth (depth) |> .sort_by_file_name (\a b -> a.cmp b) |> .filter_entry (move \e -> keep (&pol) (&log) e) |> .build
 
 keep : &Policy -> &Arc<Mutex<Vec<String>>> -> &DirEntry -> bool
 keep p log e =
@@ -84,7 +84,7 @@ export data Search
   deriving (Debug, Clone, PartialEq, Eq)
 
 matcher_of : &str -> Result<GlobMatcher, String>
-matcher_of g = GlobBuilder::new g |> .literal_separator true |> .build |> .map (\x -> x.compile_matcher ()) |> .map_err (\e -> "glob #{g}: #{e}")
+matcher_of g = GlobBuilder::new g |> .literal_separator (true) |> .build |> .map (\x -> x.compile_matcher ()) |> .map_err (\e -> "glob #{g}: #{e}")
 
 -- A glob without a slash matches the file name; with one, the path under the root.
 glob_hit : &GlobMatcher -> &str -> &str -> bool
@@ -98,7 +98,7 @@ glob_hit m pattern rel =
 clip : &str -> String
 clip line =
   if (line.chars () |> .count) > MAX_LINE_CHARS
-    cut = line.chars () |> .take MAX_LINE_CHARS |> .collect : String
+    cut = line.chars () |> .take (MAX_LINE_CHARS) |> .collect : String
     "#{cut}…"
   else
     line.to_string ()
@@ -107,15 +107,17 @@ clip line =
 searchable : &str -> Option<String>
 searchable path =
   case std::fs::metadata path of
-    Ok m -> if m.is_file () && m.len () <= MAX_FILE_BYTES
-      case std::fs::read path of
-        Ok bytes -> if crate::view::binary (&bytes)
-          None
-        else
-          Some (String::from_utf8_lossy (&bytes) |> .to_string)
-        Err _ -> None
-    else
-      None
+    Ok m ->
+      if m.is_file () && m.len () <= MAX_FILE_BYTES
+        case std::fs::read path of
+          Ok bytes ->
+            if crate::view::binary (&bytes)
+              None
+            else
+              Some (String::from_utf8_lossy (&bytes) |> .to_string)
+          Err _ -> None
+      else
+        None
     Err _ -> None
 
 -- Lines under `root` that match, as `path:line:text`, at most `max_results`.
@@ -125,7 +127,7 @@ search p cwd root s =
     regex::escape (&s.pattern)
   else
     s.pattern.clone ()
-  re = (RegexBuilder::new (&pat) |> .case_insensitive s.ignore_case |> .size_limit 10485760 |> .build |> .map_err (\e -> "pattern: #{e}"))?
+  re = (RegexBuilder::new (&pat) |> .case_insensitive (s.ignore_case) |> .size_limit (10485760) |> .build |> .map_err (\e -> "pattern: #{e}"))?
   inc = case &s.include of
     Some g -> Some ((matcher_of g)?)
     None -> None
@@ -145,7 +147,7 @@ search p cwd root s =
         if admitted p (&path) (e.path_is_symlink ()) is Ok open
           if searchable (&open) is Some text
             mut matched = false
-            for il in text.lines () |> .enumerate
+            for il in text.lines ().enumerate ()
               (i, line) = il
               if !full && re.is_match line
                 out.push_str (&"#{rel}:#{i + 1}:#{clip line}\n")
@@ -159,7 +161,7 @@ search p cwd root s =
   summary = if full
     "[#{hits} matches shown, the limit; there may be more: narrow the pattern or path, or raise max_results]\n"
   else if hits == 0
-    .to_string "no matches\n"
+    "no matches\n".to_string ()
   else
     "[#{hits} matches in #{files} files]\n"
   note = if skipped.is_empty ()

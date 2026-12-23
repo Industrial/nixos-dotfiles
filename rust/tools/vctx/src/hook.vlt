@@ -42,16 +42,16 @@ import crate::shell::{cd_dirs, expands, unquoted, walks, with_home, words}
 export const MAX_EXPANDED : usize = 500
 
 text_key : &str -> bool
-text_key k = .to_vec (["content", "new_text", "old_text", "new_string", "old_string", "text", "body", "description", "prompt", "message", "title", "replace", "find", "task", "summary", "reason", "note", "notes", "comment", "answer"]) |> .contains (&k)
+text_key k = ["content", "new_text", "old_text", "new_string", "old_string", "text", "body", "description", "prompt", "message", "title", "replace", "find", "task", "summary", "reason", "note", "notes", "comment", "answer"].to_vec () |> .contains (&k)
 
 url_key : &str -> bool
-url_key k = .to_vec (["url", "uri", "href", "source_url"]) |> .contains (&k)
+url_key k = ["url", "uri", "href", "source_url"].to_vec () |> .contains (&k)
 
 command_key : &str -> bool
-command_key k = .to_vec (["command", "cmd", "code", "script", "commands", "shell"]) |> .contains (&k)
+command_key k = ["command", "cmd", "code", "script", "commands", "shell"].to_vec () |> .contains (&k)
 
 path_key : &str -> bool
-path_key k = .to_vec (["path", "paths", "file", "files", "file_path", "filePath", "notebook_path", "filename", "root", "dir", "directory", "repo_path", "repoPath", "target", "source", "dest", "destination", "scriptPath", "script_path", "cwd", "workdir", "working_directory", "project", "project_root"]) |> .contains (&k)
+path_key k = ["path", "paths", "file", "files", "file_path", "filePath", "notebook_path", "filename", "root", "dir", "directory", "repo_path", "repoPath", "target", "source", "dest", "destination", "scriptPath", "script_path", "cwd", "workdir", "working_directory", "project", "project_root"].to_vec () |> .contains (&k)
 
 -- Tools that walk a tree from the path they are given.
 export walk_tool : &str -> bool
@@ -59,7 +59,7 @@ walk_tool tool =
   if tool == "Grep" || tool == "Glob" || tool == "LS"
     true
   else if tool.starts_with "mcp__"
-    tool.starts_with "mcp__roam-code__" || tool.ends_with "__ctx_call" || (.to_vec (["search", "tree", "glob", "compose", "graph", "overview", "repomap"]) |> .iter |> .any (\w -> tool.contains (*w)))
+    tool.starts_with "mcp__roam-code__" || tool.ends_with "__ctx_call" || (["search", "tree", "glob", "compose", "graph", "overview", "repomap"].to_vec () |> .iter |> .any (\w -> tool.contains (*w)))
   else
     false
 
@@ -174,7 +174,7 @@ check_command p cmd base =
 export expanded : &str -> Vec<String>
 expanded pattern =
   parts = pattern.split '/' |> .filter (\s -> !(s.is_empty ())) |> .map (\s -> s.to_string ()) |> .collect : Vec<String>
-  mut found = .to_vec ([String::new ()]) : Vec<String>
+  mut found = [String::new ()].to_vec () : Vec<String>
   for part in &parts
     mut next = Vec::new () : Vec<String>
     for prefix in &found
@@ -192,10 +192,10 @@ step : &str -> &str -> Vec<String>
 step prefix part =
   if has_glob part
     dir = if prefix.is_empty ()
-      .to_string "/"
+      "/".to_string ()
     else
       prefix.to_string ()
-    case GlobBuilder::new (&part.replace "**" "*") |> .literal_separator true |> .build of
+    case GlobBuilder::new (&part.replace "**" "*") |> .literal_separator (true) |> .build of
       Err _ -> Vec::new ()
       Ok g ->
         m = g.compile_matcher ()
@@ -206,7 +206,7 @@ step prefix part =
   else
     candidate = "#{prefix}/#{part}"
     if present (&candidate)
-      .to_vec ([candidate])
+      [candidate].to_vec ()
     else
       Vec::new ()
 
@@ -263,20 +263,22 @@ base_of p cwd input =
   root = input.get "root" |> .and_then (\v -> v.as_str ()) |> .filter (\r -> *r != ".")
   chosen = input.get "repo_path" |> .and_then (\v -> v.as_str ()) |> .or (input.get "cwd" |> .and_then (\v -> v.as_str ())) |> .or root
   case chosen of
-    Some b -> if b.is_empty ()
-      cwd.to_string ()
-    else
-      lexical (&p.home) cwd (&with_home b (&p.home))
+    Some b ->
+      if b.is_empty ()
+        cwd.to_string ()
+      else
+        lexical (&p.home) cwd (&with_home b (&p.home))
     None -> cwd.to_string ()
 
 -- The decision on one call: Ok to allow, Err with the reason to refuse.
 export judge : &Policy -> &str -> &str -> &Value -> Result<(), String>
 judge p tool cwd input =
   case input.as_object () of
-    None -> if tool.starts_with "mcp__"
-      Err (.to_string "Credential guard (vctx hook): could not parse this call's input, so it cannot be checked against the policy. Refused (fail closed).")
-    else
-      Ok (())
+    None ->
+      if tool.starts_with "mcp__"
+        Err (.to_string "Credential guard (vctx hook): could not parse this call's input, so it cannot be checked against the policy. Refused (fail closed).")
+      else
+        Ok (())
     Some obj ->
       base = base_of p cwd obj
       walk = walk_tool tool
@@ -315,7 +317,7 @@ call_of text =
         None -> Err (unreadable "it has no tool_name")
         Some t ->
           tool = t.to_string ()
-          cwd = v.get "cwd" |> .and_then (\c -> c.as_str ()) |> .unwrap_or "" |> .to_string
+          cwd = v.get "cwd" |> .and_then (\c -> c.as_str ()) |> .unwrap_or ("") |> .to_string
           input = v.get "tool_input" |> .cloned |> .unwrap_or (Value::Object (Map::new ()))
           Ok ((tool, cwd, input))
 
@@ -350,7 +352,7 @@ scratch tag =
 #[cfg(test)]
 bash : &Policy -> &str -> &str -> bool
 bash p repo cmd =
-  input = Value::Object (Map::from_iter (.to_vec ([(.to_string "command", Value::from cmd)])))
+  input = Value::Object (Map::from_iter ([(.to_string "command", Value::from cmd)].to_vec ()))
   judge p "Bash" repo (&input) |> .is_err
 
 #[cfg(test)]

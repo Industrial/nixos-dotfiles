@@ -21,90 +21,91 @@ import serde_json::Value
 -- itself.
 export builtin_deny : Vec<String>
 builtin_deny =
-  .to_vec ([
-    -- SSH, GPG, age and sops keys
-    "~/.ssh/**",
-    "~/.gnupg/**",
-    "~/.config/sops/**",
-    "~/.config/sops-nix/**",
-    "~/.config/age/**",
-    "~/.age/**",
-    "/etc/ssh/ssh_host_*_key",
-    "**/id_rsa*",
-    "**/id_dsa*",
-    "**/id_ecdsa*",
-    "**/id_ed25519*",
-    "**/*.key",
-    "**/*.pem",
-    "**/*.p12",
-    "**/*.pfx",
-    "**/*.age",
-    -- forge, registry and cloud tokens
-    "~/.config/gh/**",
-    "~/.netrc",
-    "~/.git-credentials",
-    "~/.config/git/credentials",
-    "~/.npmrc",
-    "~/.cargo/credentials",
-    "~/.cargo/credentials.toml",
-    "~/.docker/config.json",
-    "~/.kube/**",
-    "~/.aws/**",
-    "~/.azure/**",
-    "~/.pulumi/credentials.json",
-    "~/.terraform.d/credentials.tfrc.json",
-    "~/.config/cachix/**",
-    "~/.config/ngrok/**",
-    -- agent and AI tool credentials, and what agent tools keep
-    "**/.credentials.json",
-    "**/.hermes/auth.json",
-    "~/.claude.json",
-    "~/.gemini/oauth_creds.json",
-    "~/.codex/auth.json",
-    "~/.local/share/opencode/auth.json",
-    "~/.lean-ctx/**",
-    "~/.local/state/vctx/**",
-    -- environment files (committed templates are excepted, see builtin_except)
-    "**/.env",
-    "**/.env.*",
-    -- decrypted secrets (sops-nix, agenix) and plaintext dumps
-    "/run/secrets*/**",
-    "/run/agenix*/**",
-    "/var/lib/sops-nix/**",
-    "**/*.decrypted*",
-    "/etc/shadow",
-    "/etc/gshadow",
-    -- keyrings and password stores
-    "~/.local/share/keyrings/**",
-    "~/.password-store/**",
-    "~/.pki/**",
-    -- browser profiles (cookies, saved logins, session tokens)
-    "~/.mozilla/**",
-    "~/.librewolf/**",
-    "~/.zen/**",
-    "~/.config/chromium/**",
-    "~/.config/google-chrome/**",
-    "~/.config/BraveSoftware/**",
-    "~/.config/vivaldi/**",
-    "~/.config/epiphany/**",
-    "~/.local/share/epiphany/**",
-    "~/.local/share/qutebrowser/**",
-    "~/.local/share/vwebbrowser/**",
-    "~/.config/Claude/**",
-    -- chat apps (session tokens in Local Storage)
-    "~/.config/Signal/**",
-    "~/.config/discord/**",
-    "~/.config/vesktop/**",
-    "~/.config/legcord/**",
-    "~/.config/Equicord/**"
-  ]) |> .iter |> .map (\s -> s.to_string ()) |> .collect
+  names = [
+      -- SSH, GPG, age and sops keys
+      "~/.ssh/**",
+      "~/.gnupg/**",
+      "~/.config/sops/**",
+      "~/.config/sops-nix/**",
+      "~/.config/age/**",
+      "~/.age/**",
+      "/etc/ssh/ssh_host_*_key",
+      "**/id_rsa*",
+      "**/id_dsa*",
+      "**/id_ecdsa*",
+      "**/id_ed25519*",
+      "**/*.key",
+      "**/*.pem",
+      "**/*.p12",
+      "**/*.pfx",
+      "**/*.age",
+      -- forge, registry and cloud tokens
+      "~/.config/gh/**",
+      "~/.netrc",
+      "~/.git-credentials",
+      "~/.config/git/credentials",
+      "~/.npmrc",
+      "~/.cargo/credentials",
+      "~/.cargo/credentials.toml",
+      "~/.docker/config.json",
+      "~/.kube/**",
+      "~/.aws/**",
+      "~/.azure/**",
+      "~/.pulumi/credentials.json",
+      "~/.terraform.d/credentials.tfrc.json",
+      "~/.config/cachix/**",
+      "~/.config/ngrok/**",
+      -- agent and AI tool credentials, and what agent tools keep
+      "**/.credentials.json",
+      "**/.hermes/auth.json",
+      "~/.claude.json",
+      "~/.gemini/oauth_creds.json",
+      "~/.codex/auth.json",
+      "~/.local/share/opencode/auth.json",
+      "~/.lean-ctx/**",
+      "~/.local/state/vctx/**",
+      -- environment files (committed templates are excepted, see builtin_except)
+      "**/.env",
+      "**/.env.*",
+      -- decrypted secrets (sops-nix, agenix) and plaintext dumps
+      "/run/secrets*/**",
+      "/run/agenix*/**",
+      "/var/lib/sops-nix/**",
+      "**/*.decrypted*",
+      "/etc/shadow",
+      "/etc/gshadow",
+      -- keyrings and password stores
+      "~/.local/share/keyrings/**",
+      "~/.password-store/**",
+      "~/.pki/**",
+      -- browser profiles (cookies, saved logins, session tokens)
+      "~/.mozilla/**",
+      "~/.librewolf/**",
+      "~/.zen/**",
+      "~/.config/chromium/**",
+      "~/.config/google-chrome/**",
+      "~/.config/BraveSoftware/**",
+      "~/.config/vivaldi/**",
+      "~/.config/epiphany/**",
+      "~/.local/share/epiphany/**",
+      "~/.local/share/qutebrowser/**",
+      "~/.local/share/vwebbrowser/**",
+      "~/.config/Claude/**",
+      -- chat apps (session tokens in Local Storage)
+      "~/.config/Signal/**",
+      "~/.config/discord/**",
+      "~/.config/vesktop/**",
+      "~/.config/legcord/**",
+      "~/.config/Equicord/**"
+  ]
+  names.iter () |> .map (\s -> s.to_string ()) |> .collect
 
 -- Names carved out of the anywhere globs (`**/...`) only: committed env
 -- templates are not credentials (claude-setup #22). A template name that is a
 -- symlink to a real `.env` is still denied, because the resolved path is judged
 -- too. Built in, never extended by a policy file (a file only adds denials).
 export builtin_except : Vec<String>
-builtin_except = .to_vec (["**/.env*.example", "**/.env*.sample", "**/.env*.template"]) |> .iter |> .map (\s -> s.to_string ()) |> .collect
+builtin_except = ["**/.env*.example", "**/.env*.sample", "**/.env*.template"].to_vec () |> .iter |> .map (\s -> s.to_string ()) |> .collect
 
 -- Whether a deny glob is an anywhere glob (`**/X`): in a command's text it
 -- counts only when the file exists, and exceptions apply to it.
@@ -114,7 +115,7 @@ anywhere glob = glob.starts_with "**/"
 -- The allowed roots when no policy file sets them. The working directory of
 -- the session is always added.
 export builtin_roots : Vec<String>
-builtin_roots = .to_vec (["~", "/nix/store", "/etc", "/run/current-system", "/tmp", "/usr", "/var/log"]) |> .iter |> .map (\s -> s.to_string ()) |> .collect
+builtin_roots = ["~", "/nix/store", "/etc", "/run/current-system", "/tmp", "/usr", "/var/log"].to_vec () |> .iter |> .map (\s -> s.to_string ()) |> .collect
 
 -- `~` and `~/x` against the home directory; anything else as it is.
 export expand : &str -> &str -> String
@@ -139,7 +140,7 @@ export data Policy
 -- The globs one deny entry stands for: itself, and for `dir/**` the directory too.
 spelled : String -> Vec<String>
 spelled p =
-  mut out = .to_vec ([p.clone ()]) : Vec<String>
+  mut out = [p.clone ()].to_vec () : Vec<String>
   if p.strip_suffix "/**" is Some dir
     if !(dir.is_empty ())
       out.push (dir.to_string ())
@@ -149,7 +150,7 @@ compiled : &[String] -> Result<GlobSet, String>
 compiled pats =
   mut b = GlobSetBuilder::new ()
   for p in pats
-    g = (GlobBuilder::new p |> .literal_separator true |> .build |> .map_err (\e -> "deny glob #{p}: #{e}"))?
+    g = (GlobBuilder::new p |> .literal_separator (true) |> .build |> .map_err (\e -> "deny glob #{p}: #{e}"))?
     b.add g
   b.build () |> .map_err (\e -> "deny globs: #{e}")
 
@@ -183,10 +184,11 @@ from_json home text =
   v = (serde_json::from_str text |> .map_err (\e -> "policy file: #{e}"))? : Value
   obj = (v.as_object () |> .ok_or (.to_string "policy file: not a JSON object"))?
   unknown = obj.keys () |> .filter (\k -> k.as_str () != "deny" && k.as_str () != "roots") |> .cloned |> .collect : Vec<String>
-  (if unknown.is_empty ()
+  known = if unknown.is_empty ()
     Ok ()
   else
-    Err "policy file: unknown keys #{unknown.join ", "} (only deny and roots)")?
+    Err "policy file: unknown keys #{unknown.join ", "} (only deny and roots)"
+  known?
   extra = (strings_of (obj.get "deny"))?
   roots = case obj.get "roots" of
     None -> builtin_roots ()
@@ -294,10 +296,11 @@ verdict p cwd input =
       canon = real (&lex)
       case denied_by p (&canon) of
         Some rule -> Verdict::Denied rule canon
-        None -> if within_roots p (&canon)
-          Verdict::Allowed canon
-        else
-          Verdict::Outside canon
+        None ->
+          if within_roots p (&canon)
+            Verdict::Allowed canon
+          else
+            Verdict::Outside canon
 
 -- The refusal an agent reads.
 export refusal : &Verdict -> String
@@ -340,7 +343,7 @@ is_denied v =
 detoured : &[String] -> usize -> usize -> Vec<String>
 detoured parts at how =
   mut out = Vec::new () : Vec<String>
-  for ic in parts.iter () |> .enumerate
+  for ic in parts.iter ().enumerate ()
     (i, c) = ic
     if i == at
       if how == 1
@@ -358,7 +361,7 @@ test "the built-in globs compile, and a policy file can add but not remove them"
   assert! \-> p.deny.contains (&.to_string "/home/u/.ssh") && p.deny.contains (&.to_string "/home/u/.ssh/**")
   q = from_json "/home/u" "{\"deny\": [\"~/notes/**\"], \"roots\": [\"/srv\"]}" |> .expect "file"
   assert! \-> q.deny.contains (&.to_string "/home/u/notes/**") && q.deny.contains (&.to_string "/home/u/.ssh/**")
-  assert_eq! \-> q.roots \-> .to_vec ([.to_string "/srv"])
+  assert_eq! \-> q.roots \-> [.to_string "/srv"].to_vec ()
   assert! \-> from_json "/home/u" "{\"allow\": []}" |> .is_err
   assert! \-> from_json "/home/u" "{\"deny\": [1]}" |> .is_err
   assert! \-> from_json "/home/u" "[]" |> .is_err
@@ -411,8 +414,8 @@ test "property: a denied path stays denied under every spelling (absolute, ~, re
   p = build (&home) (&.to_vec ([.to_string "~"])) (&Vec::new ()) |> .expect "policy"
   -- The ways in: absolute, from ~, relative to the project, and through the
   -- project's symlinks to the key's directory and to the key itself.
-  absolute = home.trim_start_matches '/' |> .split '/' |> .map (\s -> s.to_string ()) |> .chain (.to_vec ([.to_string ".ssh", .to_string "id_ed25519"])) |> .collect : Vec<String>
-  starts = .to_vec ([("/", absolute), ("~/", .to_vec ([.to_string ".ssh", .to_string "id_ed25519"])), ("", .to_vec ([.to_string "..", .to_string ".ssh", .to_string "id_ed25519"])), ("", .to_vec ([.to_string "keys", .to_string "id_ed25519"])), ("", .to_vec ([.to_string "src", .to_string "innocent.txt"])), ("", .to_vec ([.to_string ".", .to_string "keys"]))]) : Vec<(&str, Vec<String>)>
+  absolute = home.trim_start_matches '/' |> .split ('/') |> .map (\s -> s.to_string ()) |> .chain ([.to_string ".ssh", .to_string "id_ed25519"].to_vec ()) |> .collect : Vec<String>
+  starts = [("/", absolute), ("~/", [.to_string ".ssh", .to_string "id_ed25519"].to_vec ()), ("", [.to_string "..", .to_string ".ssh", .to_string "id_ed25519"].to_vec ()), ("", [.to_string "keys", .to_string "id_ed25519"].to_vec ()), ("", [.to_string "src", .to_string "innocent.txt"].to_vec ()), ("", [.to_string ".", .to_string "keys"].to_vec ())].to_vec () : Vec<(&str, Vec<String>)>
   mut checked = 0 : usize
   for start in &starts
     (prefix, parts) = start

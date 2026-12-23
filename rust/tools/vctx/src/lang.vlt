@@ -78,10 +78,11 @@ lang_of rel =
     "sh" -> Some "shell"
     "bash" -> Some "shell"
     "toc" -> Some "toc"
-    "" -> if !(name.contains '.') && (rel.starts_with "bin/" || rel.contains "/bin/")
-      Some "shell"
-    else
-      None
+    "" ->
+      if !(name.contains '.') && (rel.starts_with "bin/" || rel.contains "/bin/")
+        Some "shell"
+      else
+        None
     _ -> None
 
 words : &str -> Vec<String>
@@ -96,12 +97,12 @@ rule pattern kind = Rule { re = rx pattern, kind = kind.to_string () }
 lang_rules : &str -> Lang
 lang_rules name =
   case name of
-    "rust" -> Lang { name = name.to_string (), rules = .to_vec ([rule "^\\s*(pub(\\([^)]*\\))?\\s+)?((async|const|unsafe|default|extern(\\s+\"[^\"]*\")?)\\s+)*(?P<kind>fn|struct|enum|trait|type|union|mod|static|const|macro_rules!)\\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)" ""]), ident = rx "[A-Za-z_][A-Za-z0-9_]*", comment = .to_string "//", keywords = words "fn let mut pub use crate self Self super struct enum impl trait for in if else match return true false as where mod const static type async await move ref loop while break continue unsafe dyn Some None Ok Err String Vec Option Result Box str usize u8 u16 u32 u64 u128 i32 i64 f64 bool", links = .to_vec ([rx "^\\s*(pub(\\([^)]*\\))?\\s+)?mod\\s+(?P<mod>[A-Za-z_][A-Za-z0-9_]*)\\s*;", rx "\\buse\\s+crate::(?P<crate>[A-Za-z_][A-Za-z0-9_]*)", rx "\\bcrate::(?P<path>[A-Za-z_][A-Za-z0-9_]*)::", rx "\\bvoltaic!\\s*\\(\\s*(?P<vlt>[A-Za-z_][A-Za-z0-9_]*)\\s*\\)", rx "\\binclude(_str|_bytes)?!\\s*\\(\\s*\"(?P<file>[^\"]+)\""]) }
-    "voltaic" -> Lang { name = name.to_string (), rules = .to_vec ([rule "^(export\\s+)?(?P<name>[a-z_][A-Za-z0-9_']*)\\s+:\\s" "fn", rule "^(export\\s+)?(?P<kind>data|newtype|class|type)\\s+(?P<name>[A-Z][A-Za-z0-9_]*)" "", rule "^(export\\s+)?(?P<kind>const)\\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)" "", rule "^(?P<name>test\\s+\"[^\"]*\")" "test"]), ident = rx "[A-Za-z_][A-Za-z0-9_']*", comment = .to_string "--", keywords = words "import export data newtype class instance type const case of if else for in mut is test deriving given let where move while true false Some None Ok Err String Vec Option Result Self self", links = .to_vec ([rx "^import\\s+crate::(?P<vlt>[A-Za-z_][A-Za-z0-9_]*)", rx "\\bcrate::(?P<path>[A-Za-z_][A-Za-z0-9_]*)::"]) }
-    "nix" -> Lang { name = name.to_string (), rules = .to_vec ([rule "^\\s*(?P<name>[A-Za-z_][A-Za-z0-9_'-]*)\\s*=\\s*(\\{[^={}]*\\}\\s*(@\\s*[A-Za-z_][A-Za-z0-9_'-]*\\s*)?:|[A-Za-z_][A-Za-z0-9_'-]*\\s*:(\\s|$))" "fn", rule "^ {0,2}(?P<name>[A-Za-z_][A-Za-z0-9_'-]*)\\s*=" "binding"]), ident = rx "[A-Za-z_][A-Za-z0-9_'-]*", comment = .to_string "#", keywords = words "let in inherit with rec if then else import assert or true false null builtins lib pkgs config self inputs", links = .to_vec ([rx "(^|[^A-Za-z0-9_.+-])(?P<nix>\\.\\.?/[A-Za-z0-9._+/-]*)"]) }
-    "python" -> Lang { name = name.to_string (), rules = .to_vec ([rule "^\\s*(async\\s+)?(?P<kind>def|class)\\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)" ""]), ident = rx "[A-Za-z_][A-Za-z0-9_]*", comment = .to_string "#", keywords = words "def class import from as return if elif else for in while try except finally with lambda None True False self pass and or not is raise yield global nonlocal async await", links = .to_vec ([rx "^\\s*from\\s+(?P<dots>\\.*)(?P<from>[A-Za-z0-9_.]*)\\s+import\\b", rx "^\\s*import\\s+(?P<py>[A-Za-z0-9_.]+)"]) }
-    "lua" -> Lang { name = name.to_string (), rules = .to_vec ([rule "^\\s*(local\\s+)?(?P<kind>function)\\s+([A-Za-z0-9_.:]*[.:])?(?P<name>[A-Za-z_][A-Za-z0-9_]*)\\s*\\(" "", rule "^\\s*(local\\s+)?([A-Za-z0-9_.]*\\.)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*(?P<kind>function)\\b" ""]), ident = rx "[A-Za-z_][A-Za-z0-9_]*", comment = .to_string "--", keywords = words "local function end if then else elseif for in do while repeat until return nil true false and or not self", links = .to_vec ([rx "\\brequire\\s*\\(?\\s*[\"'](?P<lua>[A-Za-z0-9_./-]+)[\"']"]) }
-    "shell" -> Lang { name = name.to_string (), rules = .to_vec ([rule "^\\s*(function\\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_-]*)\\s*\\(\\)" "function", rule "^\\s*function\\s+(?P<name>[A-Za-z_][A-Za-z0-9_-]*)" "function"]), ident = rx "[A-Za-z_][A-Za-z0-9_-]*", comment = .to_string "#", keywords = words "if then else elif fi for in do done case esac while until function return local export echo true false set exit shift test", links = .to_vec ([rx "^\\s*(source|\\.)\\s+(?P<sh>[^;|&]+)"]) }
+    "rust" -> Lang { name = name.to_string (), rules = [rule "^\\s*(pub(\\([^)]*\\))?\\s+)?((async|const|unsafe|default|extern(\\s+\"[^\"]*\")?)\\s+)*(?P<kind>fn|struct|enum|trait|type|union|mod|static|const|macro_rules!)\\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)" ""].to_vec (), ident = rx "[A-Za-z_][A-Za-z0-9_]*", comment = .to_string "//", keywords = words "fn let mut pub use crate self Self super struct enum impl trait for in if else match return true false as where mod const static type async await move ref loop while break continue unsafe dyn Some None Ok Err String Vec Option Result Box str usize u8 u16 u32 u64 u128 i32 i64 f64 bool", links = [rx "^\\s*(pub(\\([^)]*\\))?\\s+)?mod\\s+(?P<mod>[A-Za-z_][A-Za-z0-9_]*)\\s*;", rx "\\buse\\s+crate::(?P<crate>[A-Za-z_][A-Za-z0-9_]*)", rx "\\bcrate::(?P<path>[A-Za-z_][A-Za-z0-9_]*)::", rx "\\bvoltaic!\\s*\\(\\s*(?P<vlt>[A-Za-z_][A-Za-z0-9_]*)\\s*\\)", rx "\\binclude(_str|_bytes)?!\\s*\\(\\s*\"(?P<file>[^\"]+)\""].to_vec () }
+    "voltaic" -> Lang { name = name.to_string (), rules = [rule "^(export\\s+)?(?P<name>[a-z_][A-Za-z0-9_']*)\\s+:\\s" "fn", rule "^(export\\s+)?(?P<kind>data|newtype|class|type)\\s+(?P<name>[A-Z][A-Za-z0-9_]*)" "", rule "^(export\\s+)?(?P<kind>const)\\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)" "", rule "^(?P<name>test\\s+\"[^\"]*\")" "test"].to_vec (), ident = rx "[A-Za-z_][A-Za-z0-9_']*", comment = .to_string "--", keywords = words "import export data newtype class instance type const case of if else for in mut is test deriving given let where move while true false Some None Ok Err String Vec Option Result Self self", links = [rx "^import\\s+crate::(?P<vlt>[A-Za-z_][A-Za-z0-9_]*)", rx "\\bcrate::(?P<path>[A-Za-z_][A-Za-z0-9_]*)::"].to_vec () }
+    "nix" -> Lang { name = name.to_string (), rules = [rule "^\\s*(?P<name>[A-Za-z_][A-Za-z0-9_'-]*)\\s*=\\s*(\\{[^={}]*\\}\\s*(@\\s*[A-Za-z_][A-Za-z0-9_'-]*\\s*)?:|[A-Za-z_][A-Za-z0-9_'-]*\\s*:(\\s|$))" "fn", rule "^ {0,2}(?P<name>[A-Za-z_][A-Za-z0-9_'-]*)\\s*=" "binding"].to_vec (), ident = rx "[A-Za-z_][A-Za-z0-9_'-]*", comment = .to_string "#", keywords = words "let in inherit with rec if then else import assert or true false null builtins lib pkgs config self inputs", links = [rx "(^|[^A-Za-z0-9_.+-])(?P<nix>\\.\\.?/[A-Za-z0-9._+/-]*)"].to_vec () }
+    "python" -> Lang { name = name.to_string (), rules = [rule "^\\s*(async\\s+)?(?P<kind>def|class)\\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)" ""].to_vec (), ident = rx "[A-Za-z_][A-Za-z0-9_]*", comment = .to_string "#", keywords = words "def class import from as return if elif else for in while try except finally with lambda None True False self pass and or not is raise yield global nonlocal async await", links = [rx "^\\s*from\\s+(?P<dots>\\.*)(?P<from>[A-Za-z0-9_.]*)\\s+import\\b", rx "^\\s*import\\s+(?P<py>[A-Za-z0-9_.]+)"].to_vec () }
+    "lua" -> Lang { name = name.to_string (), rules = [rule "^\\s*(local\\s+)?(?P<kind>function)\\s+([A-Za-z0-9_.:]*[.:])?(?P<name>[A-Za-z_][A-Za-z0-9_]*)\\s*\\(" "", rule "^\\s*(local\\s+)?([A-Za-z0-9_.]*\\.)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*(?P<kind>function)\\b" ""].to_vec (), ident = rx "[A-Za-z_][A-Za-z0-9_]*", comment = .to_string "--", keywords = words "local function end if then else elseif for in do while repeat until return nil true false and or not self", links = [rx "\\brequire\\s*\\(?\\s*[\"'](?P<lua>[A-Za-z0-9_./-]+)[\"']"].to_vec () }
+    "shell" -> Lang { name = name.to_string (), rules = [rule "^\\s*(function\\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_-]*)\\s*\\(\\)" "function", rule "^\\s*function\\s+(?P<name>[A-Za-z_][A-Za-z0-9_-]*)" "function"].to_vec (), ident = rx "[A-Za-z_][A-Za-z0-9_-]*", comment = .to_string "#", keywords = words "if then else elif fi for in do done case esac while until function return local export echo true false set exit shift test", links = [rx "^\\s*(source|\\.)\\s+(?P<sh>[^;|&]+)"].to_vec () }
     _ -> Lang { name = name.to_string (), rules = Vec::new (), ident = rx "[A-Za-z_][A-Za-z0-9_]*", comment = .to_string "#", keywords = Vec::new (), links = Vec::new () }
 
 -- `dir` joined with `rel`, `.` and `..` resolved; None when it climbs out of the root.
@@ -142,10 +143,11 @@ src_root rel =
       Some i ->
         parts = dir.split_at (i + 4)
         parts.0.to_string ()
-      None -> if dir.starts_with "src/"
-        .to_string "src"
-      else
-        dir
+      None ->
+        if dir.starts_with "src/"
+          "src".to_string ()
+        else
+          dir
 
 -- The candidates one captured import stands for, by which group matched.
 candidates_of : &str -> &str -> &regex::Captures -> Vec<String>
@@ -219,10 +221,11 @@ candidates_of lang rel caps =
         Some i ->
           parts = raw.split_at (i + 2)
           parts.1.to_string ()
-        None -> if raw.starts_with '$'
-          raw.split_once '/' |> .map (\p -> p.1.to_string ()) |> .unwrap_or_default
-        else
-          raw.to_string ()
+        None ->
+          if raw.starts_with '$'
+            raw.split_once '/' |> .map (\p -> p.1.to_string ()) |> .unwrap_or_default
+          else
+            raw.to_string ()
     if !(tail.contains '$')
       pushed (&mut out) (joined (&dir) (&tail))
       pushed (&mut out) (joined "" (&tail))
@@ -233,7 +236,7 @@ toc_links : &str -> &str -> Vec<Link>
 toc_links rel text =
   dir = dir_of rel
   mut out = Vec::new () : Vec<Link>
-  for il in text.lines () |> .enumerate
+  for il in text.lines ().enumerate ()
     (i, raw) = il
     line = raw.trim ()
     if !(line.starts_with '#') && (line.ends_with ".lua" || line.ends_with ".xml")
@@ -260,7 +263,7 @@ clipped : &str -> String
 clipped line =
   t = line.trim ()
   if (t.chars () |> .count) > MAX_DEF_TEXT
-    t.chars () |> .take MAX_DEF_TEXT |> .collect
+    t.chars () |> .take (MAX_DEF_TEXT) |> .collect
   else
     t.to_string ()
 
@@ -273,7 +276,7 @@ def_on lang line n =
       if r.re.captures line is Some caps
         name = caps.name "name" |> .map (\m -> m.as_str () |> .to_string) |> .unwrap_or_default
         kind = if r.kind.is_empty ()
-          caps.name "kind" |> .map (\m -> m.as_str () |> .trim_end_matches '!' |> .to_string) |> .unwrap_or_default
+          caps.name "kind" |> .map (\m -> m.as_str () |> .trim_end_matches ('!') |> .to_string) |> .unwrap_or_default
         else
           r.kind.clone ()
         if !(name.is_empty ()) && !(lang.keywords.contains (&name))
@@ -286,7 +289,7 @@ enclosing : &[Def] -> usize -> String
 enclosing defs indent =
   mut out = String::new ()
   mut done = false
-  for d in defs.iter () |> .rev
+  for d in defs.iter ().rev ()
     if !done && d.indent < indent
       out := d.name.clone ()
       done := true
@@ -305,7 +308,7 @@ export data Rules { langs Vec<Lang> }
   deriving (Clone)
 
 export rules : Rules
-rules = Rules { langs = .to_vec (["rust", "voltaic", "nix", "python", "lua", "shell"]) |> .into_iter |> .map (\n -> lang_rules n) |> .collect }
+rules = Rules { langs = ["rust", "voltaic", "nix", "python", "lua", "shell"].to_vec () |> .into_iter |> .map (\n -> lang_rules n) |> .collect }
 
 -- `facts_of` with rules compiled already.
 export facts_with : &Rules -> &str -> &str -> &str -> Facts
@@ -320,7 +323,7 @@ facts_with set lang rel text =
     mut defs = Vec::new () : Vec<Def>
     mut uses = Vec::new () : Vec<Use>
     mut links = Vec::new () : Vec<Link>
-    for il in text.lines () |> .enumerate
+    for il in text.lines ().enumerate ()
       (i, line) = il
       n = i + 1
       code = code_of line (&l.comment)
@@ -368,7 +371,7 @@ test "rust: definitions, uses inside them, mod and crate imports"
   src = "mod policy;\nuse crate::walk::tree;\n\npub fn run() {\n    helper(1);\n}\n\nfn helper(x: u8) {}\n"
   f = facts_of "rust" "src/lib.rs" src
   names = f.defs.iter () |> .map (\d -> "#{d.kind} #{d.name} #{d.line}") |> .collect : Vec<String>
-  assert_eq! \-> names \-> .to_vec ([.to_string "mod policy 1", .to_string "fn run 4", .to_string "fn helper 8"])
+  assert_eq! \-> names \-> [.to_string "mod policy 1", .to_string "fn run 4", .to_string "fn helper 8"].to_vec ()
   call = f.uses.iter () |> .find (\u -> u.name == "helper") |> .expect "a use of helper"
   assert_eq! \-> (call.line, call.within.as_str ()) \-> (5, "run")
   all = f.links.iter () |> .flat_map (\l -> l.candidates.clone ()) |> .collect : Vec<String>
@@ -399,7 +402,7 @@ test "python, lua and shell"
   assert! \-> py.links.iter () |> .any (\l -> l.candidates.contains (&.to_string "pkg/b.py"))
   lua = facts_of "lua" "Addon/core.lua" "local function draw(f)\nend\nfunction Addon:Show()\n  draw(self)\nend\n"
   lua_names = lua.defs.iter () |> .map (\d -> d.name.clone ()) |> .collect : Vec<String>
-  assert_eq! \-> lua_names \-> .to_vec ([.to_string "draw", .to_string "Show"])
+  assert_eq! \-> lua_names \-> [.to_string "draw", .to_string "Show"].to_vec ()
   assert! \-> lua.uses.iter () |> .any (\u -> u.name == "draw" && u.within == "Show")
   sh = facts_of "shell" "bin/tool" "#!/usr/bin/env bash\nsource \"$(dirname \"$0\")/lib.sh\"\nmain() {\n  helper\n}\n"
   assert_eq! \-> sh.defs[0].name \-> "main"
@@ -410,4 +413,4 @@ test "python, lua and shell"
 test "toc manifests name their files"
   f = facts_of "toc" "Addon/Addon.toc" "## Title: x\ncore.lua\nui\\frame.xml\n"
   all = f.links.iter () |> .flat_map (\l -> l.candidates.clone ()) |> .collect : Vec<String>
-  assert_eq! \-> all \-> .to_vec ([.to_string "Addon/core.lua", .to_string "Addon/ui/frame.xml"])
+  assert_eq! \-> all \-> [.to_string "Addon/core.lua", .to_string "Addon/ui/frame.xml"].to_vec ()

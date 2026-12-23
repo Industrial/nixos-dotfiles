@@ -17,7 +17,7 @@ export const SPLIT : &str = " \t\r\n'\"`;|&<>(){}=,:"
 -- The distinct words of `text`, split on whitespace, quotes and shell punctuation.
 export words : &str -> BTreeSet<String>
 words text =
-  text.split (\c -> SPLIT.contains c) |> .filter (\w -> !(w.is_empty ())) |> .map (\w -> w.to_string ()) |> .collect
+  (text.split (\c -> SPLIT.contains c)) |> .filter (\w -> !(w.is_empty ())) |> .map (\w -> w.to_string ()) |> .collect
 
 -- `$HOME` and `${HOME}` spelled out.
 export with_home : &str -> &str -> String
@@ -27,7 +27,7 @@ with_home cmd home = cmd.replace "${HOME}" home |> .replace "$HOME" home
 -- directory would walk into it): rg, find, tar, rsync, grep -r, cp -a, ...
 export walks : &str -> bool
 walks cmd =
-  pats = .to_vec (["(?m)(^|[;&|(`\\s])(rg|ag|ack|fd|find|tar|zip|7z|rsync)(\\s|$)", "(?m)(^|[;&|(`\\s])(grep|egrep|fgrep|cp|scp)\\s+(-[[:alnum:]]*[rR][[:alnum:]]*|--recursive|--dereference-recursive)", "(?m)(^|[;&|(`\\s])cp\\s+(-[[:alnum:]]*a[[:alnum:]]*|--archive)"]) : Vec<&str>
+  pats = ["(?m)(^|[;&|(`\\s])(rg|ag|ack|fd|find|tar|zip|7z|rsync)(\\s|$)", "(?m)(^|[;&|(`\\s])(grep|egrep|fgrep|cp|scp)\\s+(-[[:alnum:]]*[rR][[:alnum:]]*|--recursive|--dereference-recursive)", "(?m)(^|[;&|(`\\s])cp\\s+(-[[:alnum:]]*a[[:alnum:]]*|--archive)"].to_vec () : Vec<&str>
   pats.iter () |> .any (\p -> Regex::new p |> .map (\r -> r.is_match cmd) |> .unwrap_or true)
 
 -- The directories the command cd's (or pushd's) into, as written.
@@ -198,14 +198,14 @@ expands word bare = (word.chars () |> .any (\c -> c.is_alphanumeric ())) || bare
 test "words split on whitespace, quotes and punctuation, each once"
   w = words "cat 'a b' \"c\";d|d && e=f"
   listed = w.into_iter () |> .collect : Vec<String>
-  assert_eq! \-> listed \-> .to_vec ([.to_string "a", .to_string "b", .to_string "c", .to_string "cat", .to_string "d", .to_string "e", .to_string "f"])
+  assert_eq! \-> listed \-> [.to_string "a", .to_string "b", .to_string "c", .to_string "cat", .to_string "d", .to_string "e", .to_string "f"].to_vec ()
 
 test "walks: tree readers and recursive copies, not plain reads"
   assert! \-> walks "rg token ~" && walks "x; find . -name a" && walks "grep -rn x ." && walks "cp -a ~/.config /tmp/x"
   assert! \-> !(walks "cat a") && !(walks "grep -n x a.txt") && !(walks "echo finder")
 
 test "cd_dirs: every cd and pushd target, unquoted"
-  assert_eq! \-> cd_dirs "cd 'secrets' && cat x; pushd /srv" \-> .to_vec ([.to_string "secrets", .to_string "/srv"])
+  assert_eq! \-> cd_dirs "cd 'secrets' && cat x; pushd /srv" \-> [.to_string "secrets", .to_string "/srv"].to_vec ()
 
 test "unquoted: quotes, escapes and here-document bodies are blanked; newlines stay"
   assert_eq! \-> unquoted "a 'x y' b" \-> "a       b"

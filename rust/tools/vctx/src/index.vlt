@@ -98,12 +98,13 @@ parsed_entry set s old =
       same = old |> .filter (\o -> o.hash == h && o.size == s.size)
       case same of
         Some o -> (Entry { mtime = s.mtime.clone (), ...o.clone () }, false)
-        None -> if crate::view::binary (&bytes)
-          (Entry { path = s.rel.clone (), size = s.size, mtime = s.mtime.clone (), hash = h, facts = empty_facts "binary" }, false)
-        else
-          text = String::from_utf8_lossy (&bytes) |> .to_string
-          lang = lang_of (&s.rel) |> .unwrap_or "other"
-          (Entry { path = s.rel.clone (), size = s.size, mtime = s.mtime.clone (), hash = h, facts = facts_with set lang (&s.rel) (&text) }, true)
+        None ->
+          if crate::view::binary (&bytes)
+            (Entry { path = s.rel.clone (), size = s.size, mtime = s.mtime.clone (), hash = h, facts = empty_facts "binary" }, false)
+          else
+            text = String::from_utf8_lossy (&bytes) |> .to_string
+            lang = lang_of (&s.rel) |> .unwrap_or "other"
+            (Entry { path = s.rel.clone (), size = s.size, mtime = s.mtime.clone (), hash = h, facts = facts_with set lang (&s.rel) (&text) }, true)
 
 -- What a build did.
 export data Built
@@ -168,14 +169,15 @@ drift p idx =
     present.insert (s.rel.clone ())
     case idx.files.get (&s.rel) of
       None -> added.push (s.rel.clone ())
-      Some o -> if o.size != s.size
-        changed.push (s.rel.clone ())
-      else if o.mtime != s.mtime
-        h = std::fs::read (&s.abs) |> .map (\b -> fnv (&b)) |> .unwrap_or 0
-        if h == o.hash
-          touched.push s
-        else
+      Some o ->
+        if o.size != s.size
           changed.push (s.rel.clone ())
+        else if o.mtime != s.mtime
+          h = std::fs::read (&s.abs) |> .map (\b -> fnv (&b)) |> .unwrap_or 0
+          if h == o.hash
+            touched.push s
+          else
+            changed.push (s.rel.clone ())
   removed = idx.files.keys () |> .filter (\k -> !(present.contains (*k))) |> .cloned |> .collect : Vec<String>
   Drift { added, changed, removed, touched, millis = start.elapsed () |> .as_millis }
 
@@ -211,7 +213,7 @@ refusal_of idx d now =
   mut all = named (&d.changed) "changed"
   all.extend (named (&d.added) "added")
   all.extend (named (&d.removed) "removed")
-  shown = all.iter () |> .take NAMED |> .cloned |> .collect : Vec<String>
+  shown = all.iter () |> .take (NAMED) |> .cloned |> .collect : Vec<String>
   more = if n > NAMED
     ", and #{n - NAMED} more"
   else
@@ -230,7 +232,7 @@ header_of idx d now =
 
 -- Storage: one line per record, tab-separated. Tabs and newlines in text become spaces.
 flat : &str -> String
-flat s = s.chars () |> .map spaced |> .collect
+flat s = s.chars () |> .map (spaced) |> .collect
 
 spaced : char -> char
 spaced c =
@@ -253,13 +255,13 @@ encode idx =
   out
 
 num_of : Option<&str> -> Result<u64, String>
-num_of s = s |> .unwrap_or "" |> .parse |> .map_err (\e -> "index store: a number: #{e}")
+num_of s = s |> .unwrap_or ("") |> .parse |> .map_err (\e -> "index store: a number: #{e}")
 
 idx_of : Option<&str> -> Result<usize, String>
-idx_of s = s |> .unwrap_or "" |> .parse |> .map_err (\e -> "index store: a line number: #{e}")
+idx_of s = s |> .unwrap_or ("") |> .parse |> .map_err (\e -> "index store: a line number: #{e}")
 
 text_of : Option<&str> -> String
-text_of s = s |> .unwrap_or "" |> .to_string
+text_of s = s |> .unwrap_or ("") |> .to_string
 
 -- Back from `encode`. A store of another format is an error, not an empty index.
 export decode : &str -> Result<Index, String>
@@ -267,10 +269,11 @@ decode text =
   mut lines = text.lines ()
   head = lines.next () |> .unwrap_or ""
   hs = head.split '\t' |> .collect : Vec<&str>
-  (if hs.len () == 3 && hs[0] == FORMAT
+  header = if hs.len () == 3 && hs[0] == FORMAT
     Ok ()
   else
-    Err (.to_string "index store: not a vctx-index 1 file"))?
+    Err (.to_string "index store: not a vctx-index 1 file")
+  header?
   root = hs[1].to_string ()
   built = (num_of (Some hs[2]))?
   mut files = BTreeMap::new () : BTreeMap<String, Entry>
@@ -361,7 +364,7 @@ definitions_of idx =
 export files_at : &Index -> &str -> Vec<String>
 files_at idx rel =
   if idx.files.contains_key rel
-    .to_vec ([rel.to_string ()])
+    [rel.to_string ()].to_vec ()
   else
     prefix = if rel.is_empty () || rel == "."
       String::new ()
@@ -391,7 +394,7 @@ symbols_of idx query kind limit =
   hits.sort ()
   total = hits.len ()
   mut out = String::new ()
-  for h in hits.iter () |> .take limit
+  for h in hits.iter ().take (limit)
     out.push_str (&h.3)
     out.push '\n'
   if total == 0
@@ -422,7 +425,7 @@ uses_of idx name limit =
     for u in &e.facts.uses
       if u.name == name
         inside = if u.within.is_empty ()
-          .to_string "(file level)"
+          "(file level)".to_string ()
         else
           u.within.clone ()
         lines.push ("  #{e.path}:#{u.line}\tin #{inside}")
@@ -431,10 +434,10 @@ uses_of idx name limit =
     out.push_str (&"no uses of #{name}\n")
   else
     out.push_str (&"callers (#{callers.len ()}: file, then the definition the use sits in):\n")
-    for c in callers.iter () |> .take limit
+    for c in callers.iter ().take (limit)
       out.push_str (&"  #{c}\n")
     out.push_str (&"uses (#{lines.len ()}):\n")
-    for l in lines.iter () |> .take limit
+    for l in lines.iter ().take (limit)
       out.push_str (l)
       out.push '\n'
     if lines.len () > limit || callers.len () > limit
@@ -484,10 +487,11 @@ scope_of lang path =
       Some i ->
         parts = path.split_at i
         parts.0.to_string ()
-      None -> if path.starts_with "src/"
-        String::new ()
-      else
-        crate::lang::dir_of path
+      None ->
+        if path.starts_with "src/"
+          String::new ()
+        else
+          crate::lang::dir_of path
     "code:#{crate_dir}"
   else
     lang.to_string ()
@@ -549,7 +553,7 @@ impact_of idx rel limit =
     if levels.is_empty ()
       out.push_str "  (nothing imports it)\n"
     mut listed = 0 : usize
-    for il in levels.iter () |> .enumerate
+    for il in levels.iter ().enumerate ()
       (i, level) = il
       for f in level
         if listed < limit
@@ -560,9 +564,9 @@ impact_of idx rel limit =
     out.push_str (&"through its names (defined only here; used elsewhere in the same crate, or for Nix, shell, Python and Lua in the same language):\n")
     if by_symbol.is_empty ()
       out.push_str "  (none)\n"
-    for su in by_symbol.iter () |> .take limit
+    for su in by_symbol.iter ().take (limit)
       (name, users) = su
-      first = users.iter () |> .take 6 |> .cloned |> .collect : Vec<String>
+      first = users.iter () |> .take (6) |> .cloned |> .collect : Vec<String>
       rest = if users.len () > 6
         ", +#{users.len () - 6} more"
       else
@@ -608,7 +612,7 @@ test "build: the files, nothing denied, and the walk's held-back paths"
   (p, root) = fixture "build"
   b = build (&p) (&root) 100 None
   keys = b.index.files.keys () |> .cloned |> .collect : Vec<String>
-  expected = .to_vec (["bin/tool", "default.nix", "nix/mod.nix", "nix/sub/default.nix", "src/app.vlt", "src/lib.rs", "src/main.rs", "src/policy.vlt", "src/tools.vlt"]) |> .into_iter |> .map (\s -> s.to_string ()) |> .collect : Vec<String>
+  expected = ["bin/tool", "default.nix", "nix/mod.nix", "nix/sub/default.nix", "src/app.vlt", "src/lib.rs", "src/main.rs", "src/policy.vlt", "src/tools.vlt"].to_vec () |> .into_iter |> .map (\s -> s.to_string ()) |> .collect : Vec<String>
   assert_eq! \-> keys \-> expected
   assert! \-> b.held.iter () |> .any (\h -> h.ends_with "/.env")
   assert_eq! \-> b.parsed \-> 9
@@ -666,7 +670,7 @@ test "drift: an edit, an added and a removed file are stale; a touch is not"
   fs::remove_file (&"#{root}/bin/tool") |> .ok
   d = drift (&p) (&idx)
   assert! \-> stale (&d)
-  assert_eq! \-> (d.changed.clone (), d.added.clone (), d.removed.clone ()) \-> (.to_vec ([.to_string "src/tools.vlt"]), .to_vec ([.to_string "src/new.vlt"]), .to_vec ([.to_string "bin/tool"]))
+  assert_eq! \-> (d.changed.clone (), d.added.clone (), d.removed.clone ()) \-> ([.to_string "src/tools.vlt"].to_vec (), [.to_string "src/new.vlt"].to_vec (), [.to_string "bin/tool"].to_vec ())
   why = refusal_of (&idx) (&d) 7300
   assert! \-> why.starts_with "refused: the code index" && why.contains "built 2h 1m ago" && why.contains "src/tools.vlt (changed)" && why.contains "stale=true" \-> "#{why}"
 
