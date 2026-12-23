@@ -2,14 +2,15 @@
 -- store path is lives in nix-store-core's `storepath`.
 
 import nix_store_core::storepath::is_hash_part
-import nix_store_core::veval::is_key_id
 import nix_store_core::vattest::is_name
+import nix_store_core::veval::is_key_id
 
 -- What a request asks for. `Veval` is a shared evaluation record (GH-243),
 -- named by its key id. `Scan` is vci's latest CVE summary of main for a
 -- fleet host (#673), named by the host. `Vattest` is vci's signed provenance
 -- record of a host built for main (#376), named `<commit>-<host>`.
-export data Route
+@derive Debug Clone PartialEq
+pub data Route
   = CacheInfo
   | NarInfo String
   | Nar String
@@ -17,63 +18,55 @@ export data Route
   | Scan String
   | Vattest String
   | Missing
-  deriving (Debug, Clone, PartialEq)
 
 -- A host name as the fleet spells them: 1 to 63 of [a-z0-9-], not starting
 -- with '-'. Nothing else can name a file.
-export is_host_name : &str -> bool
+pub is_host_name : &str -> bool
 is_host_name s =
-  allowed = s.bytes () |> .all (\b -> b.is_ascii_lowercase () || b.is_ascii_digit () || b == b'-')
+  allowed = s.bytes ().all (\b -> b.is_ascii_lowercase () || b.is_ascii_digit () || b == b'-')
   !s.is_empty () && s.len () <= 63 && !s.starts_with '-' && allowed
 
 -- The route for a request target, query string ignored. NARs are served at
 -- `nar/<store hash part>.nar`, the URL every narinfo here points to.
-export route : &str -> Route
+pub route : &str -> Route
 route target =
-  path = case target.split_once '?' of
-    Some (p, _) -> p
-    None -> target
-  nar = path.strip_prefix "/nar/" |> .and_then (\p -> p.strip_suffix ".nar") |> .filter (\h -> is_hash_part h)
-  info = path.strip_prefix "/" |> .and_then (\p -> p.strip_suffix ".narinfo") |> .filter (\h -> is_hash_part h)
-  veval = path.strip_prefix "/veval/" |> .and_then (\p -> p.strip_suffix ".veval") |> .filter (\k -> is_key_id k)
-  vattest = path.strip_prefix "/vattest/" |> .and_then (\p -> p.strip_suffix ".vattest") |> .filter (\n -> is_name n)
-  scan = path.strip_prefix "/vci/scan/main-" |> .and_then (\p -> p.strip_suffix ".json") |> .filter (\h -> is_host_name h)
-  if path == "/nix-cache-info"
-    CacheInfo
-  else if nar is Some h
-    Nar (h.to_string ())
-  else if veval is Some k
-    Veval (k.to_string ())
-  else if vattest is Some n
-    Vattest (n.to_string ())
-  else if scan is Some h
-    Scan (h.to_string ())
-  else if info is Some h
-    NarInfo (h.to_string ())
-  else
-    Missing
+  path =
+    | target.split_once '?' is Some (p, _) = p
+    | target.split_once '?' is None        = target
+  nar     = ((path.strip_prefix "/nar/").and_then (\p -> p.strip_suffix ".nar")).filter (\h -> is_hash_part h)
+  info    = ((path.strip_prefix "/").and_then (\p -> p.strip_suffix ".narinfo")).filter (\h -> is_hash_part h)
+  veval   = ((path.strip_prefix "/veval/").and_then (\p -> p.strip_suffix ".veval")).filter (\k -> is_key_id k)
+  vattest = ((path.strip_prefix "/vattest/").and_then (\p -> p.strip_suffix ".vattest")).filter (\n -> is_name n)
+  scan    = ((path.strip_prefix "/vci/scan/main-").and_then (\p -> p.strip_suffix ".json")).filter (\h -> is_host_name h)
+  | path == "/nix-cache-info" = CacheInfo
+  | nar is Some h             = Nar $ h.to_string ()
+  | veval is Some k           = Veval $ k.to_string ()
+  | vattest is Some n         = Vattest $ n.to_string ()
+  | scan is Some h            = Scan $ h.to_string ()
+  | info is Some h            = NarInfo $ h.to_string ()
+  | _                         = Missing
 
 test "the cache info route"
   assert_eq! \-> route "/nix-cache-info" \-> CacheInfo
 
 test "a narinfo route"
-  assert_eq! \-> route "/vj1c3wf9c11a0qs6p3ymfvrnsdgsdcbq.narinfo" \-> NarInfo (.to_string "vj1c3wf9c11a0qs6p3ymfvrnsdgsdcbq")
+  assert_eq! \-> route "/vj1c3wf9c11a0qs6p3ymfvrnsdgsdcbq.narinfo" \-> NarInfo $ "vj1c3wf9c11a0qs6p3ymfvrnsdgsdcbq".to_string ()
 
 test "a nar route, with a query string"
-  assert_eq! \-> route "/nar/vj1c3wf9c11a0qs6p3ymfvrnsdgsdcbq.nar?hash=x" \-> Nar (.to_string "vj1c3wf9c11a0qs6p3ymfvrnsdgsdcbq")
+  assert_eq! \-> route "/nar/vj1c3wf9c11a0qs6p3ymfvrnsdgsdcbq.nar?hash=x" \-> Nar $ "vj1c3wf9c11a0qs6p3ymfvrnsdgsdcbq".to_string ()
 
 test "a hash part with a letter base-32 never produces is refused"
   assert_eq! \-> route "/ej1c3wf9c11a0qs6p3ymfvrnsdgsdcbq.narinfo" \-> Missing
 
 test "a veval record route, by key id only"
   id = "1f733edb1b68506ea61f19f22a43e51f00b109cf81786ae68f9050be05783426"
-  assert_eq! \-> route (&"/veval/#{id}.veval") \-> Veval (id.to_string ())
+  assert_eq! \-> route $ &"/veval/{id}.veval" \-> Veval $ id.to_string ()
   assert_eq! \-> route "/veval/../../var/lib/vcache/secret-key.veval" \-> Missing
-  assert_eq! \-> route (&"/veval/#{id.to_uppercase ()}.veval") \-> Missing
-  assert_eq! \-> route (&"/veval/#{id}") \-> Missing
+  assert_eq! \-> route $ &"/veval/{id.to_uppercase ()}.veval" \-> Missing
+  assert_eq! \-> route $ &"/veval/{id}" \-> Missing
 
 test "a scan summary route, by fleet host name only"
-  assert_eq! \-> route "/vci/scan/main-mimir.json" \-> Scan (.to_string "mimir")
+  assert_eq! \-> route "/vci/scan/main-mimir.json" \-> Scan $ "mimir".to_string ()
   assert_eq! \-> route "/vci/scan/main-../../etc/passwd.json" \-> Missing
   assert_eq! \-> route "/vci/scan/main-Mimir.json" \-> Missing
   assert_eq! \-> route "/vci/scan/main-.json" \-> Missing
@@ -86,10 +79,10 @@ test "path traversal is not a route"
 
 test "a vattest record route, by commit and host only"
   name = "20456cfc2d62540970eb9c40bc34a840da517ca7-mimir"
-  assert_eq! \-> route (&"/vattest/#{name}.vattest") \-> Vattest (name.to_string ())
-  assert_eq! \-> route (&"/vattest/#{name}.vattest?x=1") \-> Vattest (name.to_string ())
+  assert_eq! \-> route $ &"/vattest/{name}.vattest" \-> Vattest $ name.to_string ()
+  assert_eq! \-> route $ &"/vattest/{name}.vattest?x=1" \-> Vattest $ name.to_string ()
   assert_eq! \-> route "/vattest/../../var/lib/vcache/secret-key.vattest" \-> Missing
   assert_eq! \-> route "/vattest/20456cfc2d62540970eb9c40bc34a840da517ca7-../x.vattest" \-> Missing
   assert_eq! \-> route "/vattest/HEAD-mimir.vattest" \-> Missing
-  assert_eq! \-> route (&"/vattest/#{name}") \-> Missing
+  assert_eq! \-> route $ &"/vattest/{name}" \-> Missing
   assert_eq! \-> route "/vattest/20456cfc2d62540970eb9c40bc34a840da517ca7.vattest" \-> Missing
