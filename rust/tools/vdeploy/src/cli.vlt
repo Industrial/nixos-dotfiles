@@ -29,323 +29,387 @@
 
 import nix_store_core::db
 
-export const USAGE : &str = "usage: vdeploy --host NAME [--mode observe|deploy] [--once] [--url URL] [--branch NAME] [--repo DIR] [--interval DURATION] [--debounce DURATION] [--tick DURATION] [--state-dir DIR] [--textfile-dir DIR] [--db FILE] [--git PROG] [--nix PROG] [--dotfiles PATH [--dotfiles-user USER] [--dotfiles-group GROUP] [--dotfiles-home DIR] [--dotfiles-submodule PATH]...] [APPLY OPTIONS] [--systemd-run PROG] [--wake-fifo PATH] [--trusted-keys KEYRING [--require-signed] [--gpgv PROG]] [--eval-cache URL --eval-cache-key KEY ... [--curl PROG] | --no-eval-cache] [--attest off|warn|enforce --attest-key KEY ... --attest-cache URL ... [--attest-wait DURATION] [--attest-every DURATION]]\n       vdeploy wake [--wait] [--timeout DURATION] [--fifo PATH] [--state-dir DIR]\n       vdeploy apply [--toplevel PATH] [--state-dir DIR] [--textfile-dir DIR] [APPLY OPTIONS]\nAPPLY OPTIONS: [--health-window DURATION] [--health-every DURATION] [--vhealth PROG] [--profile PATH] [--gcroot PATH] [--nix-env PROG] [--nix-store PROG] [--systemctl PROG] [--comin-unit UNIT] [--health-as USER [--health-group GROUP] [--setpriv PROG]]"
+pub const USAGE : &str = "usage: vdeploy --host NAME [--mode observe|deploy] [--once] [--url URL] [--branch NAME] [--repo DIR] [--interval DURATION] [--debounce DURATION] [--tick DURATION] [--state-dir DIR] [--textfile-dir DIR] [--db FILE] [--git PROG] [--nix PROG] [--dotfiles PATH [--dotfiles-user USER] [--dotfiles-group GROUP] [--dotfiles-home DIR] [--dotfiles-submodule PATH]...] [APPLY OPTIONS] [--systemd-run PROG] [--wake-fifo PATH] [--trusted-keys KEYRING [--require-signed] [--gpgv PROG]] [--eval-cache URL --eval-cache-key KEY ... [--curl PROG] | --no-eval-cache] [--attest off|warn|enforce --attest-key KEY ... --attest-cache URL ... [--attest-wait DURATION] [--attest-every DURATION]]\n       vdeploy wake [--wait] [--timeout DURATION] [--fifo PATH] [--state-dir DIR]\n       vdeploy apply [--toplevel PATH] [--state-dir DIR] [--textfile-dir DIR] [APPLY OPTIONS]\nAPPLY OPTIONS: [--health-window DURATION] [--health-every DURATION] [--vhealth PROG] [--profile PATH] [--gcroot PATH] [--nix-env PROG] [--nix-store PROG] [--systemctl PROG] [--comin-unit UNIT] [--health-as USER [--health-group GROUP] [--setpriv PROG]]"
+pub const DEFAULT_URL : &str = "https://github.com/Industrial/nixos-dotfiles.git"
 
-export const DEFAULT_URL : &str = "https://github.com/Industrial/nixos-dotfiles.git"
+@derive Clone Debug PartialEq
+pub data Options
+  pub host String
+  pub once bool
+  pub url String
+  pub branch String
+  pub repo String
+  pub interval u64
+  pub debounce u64
+  pub tick u64
+  pub state_dir (Option String)
+  pub textfile_dir (Option String)
+  pub db String
+  pub git String
+  pub nix String
+  pub dotfiles (Option String)
+  pub dotfiles_user (Option String)
+  pub dotfiles_group (Option String)
+  pub dotfiles_home (Option String)
+  pub dotfiles_submodules (Vec String)
+  pub help bool
+  pub deploy bool
+  pub apply bool
+  pub toplevel (Option String)
+  pub health_window u64
+  pub health_every u64
+  pub systemd_run String
+  pub systemctl String
+  pub nix_env String
+  pub nix_store String
+  pub profile String
+  pub gcroot String
+  pub vhealth (Option String)
+  pub comin_unit String
+  pub health_as (Option String)
+  pub health_group (Option String)
+  pub setpriv String
+  pub wake_fifo (Option String)
+  pub trusted_keys (Option String)
+  pub require_signed bool
+  pub gpgv String
+  pub eval_cache (Vec String)
+  pub eval_cache_keys (Vec String)
+  pub curl String
+  pub no_eval_cache bool
+  pub attest String
+  pub attest_keys (Vec String)
+  pub attest_caches (Vec String)
+  pub attest_wait u64
+  pub attest_every u64
 
-export data Options
-  { export host String
-  , export once bool
-  , export url String
-  , export branch String
-  , export repo String
-  , export interval u64
-  , export debounce u64
-  , export tick u64
-  , export state_dir Option<String>
-  , export textfile_dir Option<String>
-  , export db String
-  , export git String
-  , export nix String
-  , export dotfiles Option<String>
-  , export dotfiles_user Option<String>
-  , export dotfiles_group Option<String>
-  , export dotfiles_home Option<String>
-  , export dotfiles_submodules Vec<String>
-  , export help bool
-  , export deploy bool
-  , export apply bool
-  , export toplevel Option<String>
-  , export health_window u64
-  , export health_every u64
-  , export systemd_run String
-  , export systemctl String
-  , export nix_env String
-  , export nix_store String
-  , export profile String
-  , export gcroot String
-  , export vhealth Option<String>
-  , export comin_unit String
-  , export health_as Option<String>
-  , export health_group Option<String>
-  , export setpriv String
-  , export wake_fifo Option<String>
-  , export trusted_keys Option<String>
-  , export require_signed bool
-  , export gpgv String
-  , export eval_cache Vec<String>
-  , export eval_cache_keys Vec<String>
-  , export curl String
-  , export no_eval_cache bool
-  , export attest String
-  , export attest_keys Vec<String>
-  , export attest_caches Vec<String>
-  , export attest_wait u64
-  , export attest_every u64
-  }
-  deriving (Clone, Debug, PartialEq)
-
-export defaults : Options
-defaults = Options { host = String::new (), once = false, url = DEFAULT_URL.to_string (), branch = .to_string "main", repo = .to_string "/var/lib/vdeploy/repo", interval = 60, debounce = 0, tick = 5, state_dir = None, textfile_dir = None, db = db::DEFAULT_DB.to_string (), git = .to_string "git", nix = .to_string "nix", dotfiles = None, dotfiles_user = None, dotfiles_group = None, dotfiles_home = None, dotfiles_submodules = Vec::new (), help = false, deploy = false, apply = false, toplevel = None, health_window = 120, health_every = 2, systemd_run = .to_string "systemd-run", systemctl = .to_string "systemctl", nix_env = .to_string "nix-env", nix_store = .to_string "nix-store", profile = .to_string "/nix/var/nix/profiles/system", gcroot = .to_string "/nix/var/nix/gcroots/vdeploy/candidate", vhealth = None, comin_unit = .to_string "comin.service", health_as = None, health_group = None, setpriv = .to_string "setpriv", wake_fifo = None, trusted_keys = None, require_signed = false, gpgv = .to_string "gpgv", eval_cache = Vec::new (), eval_cache_keys = Vec::new (), curl = .to_string "curl", no_eval_cache = false, attest = .to_string "off", attest_keys = Vec::new (), attest_caches = Vec::new (), attest_wait = 2700, attest_every = 60 }
+pub defaults : Options
+defaults = Options {
+  host = String::new (),
+  once = false,
+  url = DEFAULT_URL.to_string (),
+  branch = "main".to_string (),
+  repo = "/var/lib/vdeploy/repo".to_string (),
+  interval = 60,
+  debounce = 0,
+  tick = 5,
+  state_dir = None,
+  textfile_dir = None,
+  db = db::DEFAULT_DB.to_string (),
+  git = "git".to_string (),
+  nix = "nix".to_string (),
+  dotfiles = None,
+  dotfiles_user = None,
+  dotfiles_group = None,
+  dotfiles_home = None,
+  dotfiles_submodules = Vec::new (),
+  help = false,
+  deploy = false,
+  apply = false,
+  toplevel = None,
+  health_window = 120,
+  health_every = 2,
+  systemd_run = "systemd-run".to_string (),
+  systemctl = "systemctl".to_string (),
+  nix_env = "nix-env".to_string (),
+  nix_store = "nix-store".to_string (),
+  profile = "/nix/var/nix/profiles/system".to_string (),
+  gcroot = "/nix/var/nix/gcroots/vdeploy/candidate".to_string (),
+  vhealth = None,
+  comin_unit = "comin.service".to_string (),
+  health_as = None,
+  health_group = None,
+  setpriv = "setpriv".to_string (),
+  wake_fifo = None,
+  trusted_keys = None,
+  require_signed = false,
+  gpgv = "gpgv".to_string (),
+  eval_cache = Vec::new (),
+  eval_cache_keys = Vec::new (),
+  curl = "curl".to_string (),
+  no_eval_cache = false,
+  attest = "off".to_string (),
+  attest_keys = Vec::new (),
+  attest_caches = Vec::new (),
+  attest_wait = 2700,
+  attest_every = 60,
+}
 
 -- A duration in seconds: bare seconds, or a number with s/m/h/d.
-export parse_duration : &str -> Option<u64>
+pub parse_duration : &str -> Option u64
 parse_duration s =
-  (digits, unit) = case s.char_indices () |> .find (\ic -> !(ic.1.is_ascii_digit ())) of
-    Some (i, _) -> s.split_at i
-    None -> (s, "")
-  n = (digits.parse () : Result<u64, std::num::ParseIntError>) |> .ok
-  scale = case unit of
-    "" -> Some 1
-    "s" -> Some 1
-    "m" -> Some 60
-    "h" -> Some 3600
-    "d" -> Some 86400
-    _ -> None
-  n |> .zip scale |> .and_then (\p -> p.0.checked_mul p.1)
+  (digits, unit) =
+    | s.char_indices ().find (\ic -> !(ic.1.is_ascii_digit ())) is Some (i, _) = s.split_at i
+    | s.char_indices ().find (\ic -> !(ic.1.is_ascii_digit ())) is None        = (s, "")
+  parsed : Result u64 std::num::ParseIntError = digits.parse ()
+  n = parsed.ok ()
+  scale =
+    | unit is ""  = Some 1
+    | unit is "s" = Some 1
+    | unit is "m" = Some 60
+    | unit is "h" = Some 3600
+    | unit is "d" = Some 86400
+    | _           = None
+  (n.zip scale).and_then (\p -> p.0.checked_mul p.1)
 
 -- `--mode`: observe (plan and log only) or deploy (switch, health check, roll back).
-export mode_of : &str -> Result<bool, String>
+pub mode_of : &str -> Result bool String
 mode_of m =
-  case m of
-    "observe" -> Ok false
-    "deploy" -> Ok true
-    other -> Err "--mode: observe or deploy, not #{other}"
+  | m is "observe" = Ok false
+  | m is "deploy"  = Ok true
+  | m is other     = Err "--mode: observe or deploy, not {other}"
 
-value : Option<&String> -> &str -> Result<String, String>
+value : Option (&String) -> &str -> Result String String
 value v flag =
-  case v of
-    Some s -> Ok (s.clone ())
-    None -> Err "#{flag} needs a value"
+  | v is Some s = Ok $ s.clone ()
+  | v is None   = Err "{flag} needs a value"
 
-positive : Option<&String> -> &str -> Result<u64, String>
+positive : Option (&String) -> &str -> Result u64 String
 positive v flag =
-  text = (value v flag)?
-  parse_duration (&text) |> .filter (\n -> *n > 0) |> .ok_or ("#{flag}: not a positive duration: #{text}")
+  text  = (value v flag)?
+  shown = "{flag}: not a positive duration: {text}"
+  ((parse_duration $ &text).filter (\n -> *n > 0)).ok_or shown
 
 -- The options in `args` (argv without the program name).
-export parse_args : &[String] -> Result<Options, String>
+pub parse_args : &[String] -> Result Options String
 parse_args args =
-  mut o = defaults ()
+  mut o  = defaults ()
   mut it = args.iter ()
-  if args.first () |> .map (\a -> a == "apply") |> .unwrap_or false
+  | (args.first ().map (\a -> a == "apply")).unwrap_or false =
     o.apply := true
     _sub = it.next ()
-  while it.next () is Some a
-    case a.as_str () of
-      "--mode" ->
-        m = (value (it.next ()) "--mode")?
-        o.deploy := (mode_of (&m))?
-      "--toplevel" ->
-        o.toplevel := Some ((value (it.next ()) "--toplevel")?)
-      "--health-window" ->
-        o.health_window := (positive (it.next ()) "--health-window")?
-      "--health-every" ->
-        o.health_every := (positive (it.next ()) "--health-every")?
-      "--systemd-run" ->
-        o.systemd_run := (value (it.next ()) "--systemd-run")?
-      "--systemctl" ->
-        o.systemctl := (value (it.next ()) "--systemctl")?
-      "--nix-env" ->
-        o.nix_env := (value (it.next ()) "--nix-env")?
-      "--nix-store" ->
-        o.nix_store := (value (it.next ()) "--nix-store")?
-      "--profile" ->
-        o.profile := (value (it.next ()) "--profile")?
-      "--gcroot" ->
-        o.gcroot := (value (it.next ()) "--gcroot")?
-      "--vhealth" ->
-        o.vhealth := Some ((value (it.next ()) "--vhealth")?)
-      "--comin-unit" ->
-        o.comin_unit := (value (it.next ()) "--comin-unit")?
-      "--health-as" ->
-        o.health_as := Some ((value (it.next ()) "--health-as")?)
-      "--setpriv" ->
-        o.setpriv := (value (it.next ()) "--setpriv")?
-      "--trusted-keys" ->
-        o.trusted_keys := Some ((value (it.next ()) "--trusted-keys")?)
-      "--require-signed" ->
-        o.require_signed := true
-      "--eval-cache" ->
-        o.eval_cache.push ((value (it.next ()) "--eval-cache")?)
-      "--eval-cache-key" ->
-        o.eval_cache_keys.push ((value (it.next ()) "--eval-cache-key")?)
-      "--attest" ->
-        m = (value (it.next ()) "--attest")?
-        o.attest := (crate::attest::mode_of (&m))?
-      "--attest-key" ->
-        o.attest_keys.push ((value (it.next ()) "--attest-key")?)
-      "--attest-cache" ->
-        o.attest_caches.push ((value (it.next ()) "--attest-cache")?)
-      "--attest-wait" ->
-        v = (value (it.next ()) "--attest-wait")?
-        o.attest_wait := (parse_duration (&v) |> .ok_or ("--attest-wait: not a duration: #{v}"))?
-      "--attest-every" ->
-        o.attest_every := (positive (it.next ()) "--attest-every")?
-      "--no-eval-cache" ->
-        o.no_eval_cache := true
-      "--curl" ->
-        o.curl := (value (it.next ()) "--curl")?
-      "--gpgv" ->
-        o.gpgv := (value (it.next ()) "--gpgv")?
-      "--wake-fifo" ->
-        o.wake_fifo := Some ((value (it.next ()) "--wake-fifo")?)
-      "--health-group" ->
-        o.health_group := Some ((value (it.next ()) "--health-group")?)
-      "--host" ->
-        o.host := (value (it.next ()) "--host")?
-      "--once" ->
-        o.once := true
-      "--url" ->
-        o.url := (value (it.next ()) "--url")?
-      "--branch" ->
-        o.branch := (value (it.next ()) "--branch")?
-      "--repo" ->
-        o.repo := (value (it.next ()) "--repo")?
-      "--interval" ->
-        o.interval := (positive (it.next ()) "--interval")?
-      "--tick" ->
-        o.tick := (positive (it.next ()) "--tick")?
-      "--debounce" ->
-        v = (value (it.next ()) "--debounce")?
-        o.debounce := (parse_duration (&v) |> .ok_or ("--debounce: not a duration: #{v}"))?
-      "--state-dir" ->
-        o.state_dir := Some ((value (it.next ()) "--state-dir")?)
-      "--textfile-dir" ->
-        o.textfile_dir := Some ((value (it.next ()) "--textfile-dir")?)
-      "--db" ->
-        o.db := (value (it.next ()) "--db")?
-      "--git" ->
-        o.git := (value (it.next ()) "--git")?
-      "--nix" ->
-        o.nix := (value (it.next ()) "--nix")?
-      "--dotfiles" ->
-        o.dotfiles := Some ((value (it.next ()) "--dotfiles")?)
-      "--dotfiles-user" ->
-        o.dotfiles_user := Some ((value (it.next ()) "--dotfiles-user")?)
-      "--dotfiles-group" ->
-        o.dotfiles_group := Some ((value (it.next ()) "--dotfiles-group")?)
-      "--dotfiles-home" ->
-        o.dotfiles_home := Some ((value (it.next ()) "--dotfiles-home")?)
-      "--dotfiles-submodule" ->
-        o.dotfiles_submodules.push ((value (it.next ()) "--dotfiles-submodule")?)
-      "-h" ->
-        o.help := true
-      "--help" ->
-        o.help := true
-      other ->
-        return Err "unknown argument: #{other}"
-  if !o.help && !o.apply && o.host.is_empty ()
-    return Err (.to_string "--host is required (the nixosConfigurations name of this host)")
-  if o.require_signed && o.trusted_keys.is_none ()
-    return Err (.to_string "--require-signed needs --trusted-keys (the keyring a head's signature is checked against)")
-  if o.attest != "off" && !o.apply && o.attest_keys.is_empty ()
-    return Err "--attest #{o.attest} needs --attest-key (vci's attestation key, in Nix's public key format)"
-  if o.attest != "off" && !o.apply && o.attest_caches.is_empty ()
-    return Err "--attest #{o.attest} needs --attest-cache (where vci's records are served)"
-  if o.toplevel.is_some () && !o.apply
-    return Err (.to_string "--toplevel is for `vdeploy apply`")
-  if o.dotfiles.is_none () && (o.dotfiles_user.is_some () || o.dotfiles_group.is_some () || o.dotfiles_home.is_some () || !(o.dotfiles_submodules.is_empty ()))
-    return Err (.to_string "--dotfiles-user, --dotfiles-group, --dotfiles-home and --dotfiles-submodule need --dotfiles")
+  loop
+    Some a = it.next () else break
+    | a.as_str () is "--mode"               =
+      m = (value (it.next ()) "--mode")?
+      o.deploy := (mode_of $ &m)?
+    | a.as_str () is "--toplevel"           =
+      o.toplevel := Some (value (it.next ()) "--toplevel")?
+    | a.as_str () is "--health-window"      =
+      o.health_window := (positive (it.next ()) "--health-window")?
+    | a.as_str () is "--health-every"       =
+      o.health_every := (positive (it.next ()) "--health-every")?
+    | a.as_str () is "--systemd-run"        =
+      o.systemd_run := (value (it.next ()) "--systemd-run")?
+    | a.as_str () is "--systemctl"          =
+      o.systemctl := (value (it.next ()) "--systemctl")?
+    | a.as_str () is "--nix-env"            =
+      o.nix_env := (value (it.next ()) "--nix-env")?
+    | a.as_str () is "--nix-store"          =
+      o.nix_store := (value (it.next ()) "--nix-store")?
+    | a.as_str () is "--profile"            =
+      o.profile := (value (it.next ()) "--profile")?
+    | a.as_str () is "--gcroot"             =
+      o.gcroot := (value (it.next ()) "--gcroot")?
+    | a.as_str () is "--vhealth"            =
+      o.vhealth := Some (value (it.next ()) "--vhealth")?
+    | a.as_str () is "--comin-unit"         =
+      o.comin_unit := (value (it.next ()) "--comin-unit")?
+    | a.as_str () is "--health-as"          =
+      o.health_as := Some (value (it.next ()) "--health-as")?
+    | a.as_str () is "--setpriv"            =
+      o.setpriv := (value (it.next ()) "--setpriv")?
+    | a.as_str () is "--trusted-keys"       =
+      o.trusted_keys := Some (value (it.next ()) "--trusted-keys")?
+    | a.as_str () is "--require-signed"     =
+      o.require_signed := true
+    | a.as_str () is "--eval-cache"         = o.eval_cache.push (value (it.next ()) "--eval-cache")?
+    | a.as_str () is "--eval-cache-key"     = o.eval_cache_keys.push (value (it.next ()) "--eval-cache-key")?
+    | a.as_str () is "--attest"             =
+      m = (value (it.next ()) "--attest")?
+      o.attest := (crate::attest::mode_of $ &m)?
+    | a.as_str () is "--attest-key"         = o.attest_keys.push (value (it.next ()) "--attest-key")?
+    | a.as_str () is "--attest-cache"       = o.attest_caches.push (value (it.next ()) "--attest-cache")?
+    | a.as_str () is "--attest-wait"        =
+      v = (value (it.next ()) "--attest-wait")?
+      o.attest_wait := ((parse_duration $ &v).ok_or "--attest-wait: not a duration: {v}")?
+    | a.as_str () is "--attest-every"       =
+      o.attest_every := (positive (it.next ()) "--attest-every")?
+    | a.as_str () is "--no-eval-cache"      =
+      o.no_eval_cache := true
+    | a.as_str () is "--curl"               =
+      o.curl := (value (it.next ()) "--curl")?
+    | a.as_str () is "--gpgv"               =
+      o.gpgv := (value (it.next ()) "--gpgv")?
+    | a.as_str () is "--wake-fifo"          =
+      o.wake_fifo := Some (value (it.next ()) "--wake-fifo")?
+    | a.as_str () is "--health-group"       =
+      o.health_group := Some (value (it.next ()) "--health-group")?
+    | a.as_str () is "--host"               =
+      o.host := (value (it.next ()) "--host")?
+    | a.as_str () is "--once"               =
+      o.once := true
+    | a.as_str () is "--url"                =
+      o.url := (value (it.next ()) "--url")?
+    | a.as_str () is "--branch"             =
+      o.branch := (value (it.next ()) "--branch")?
+    | a.as_str () is "--repo"               =
+      o.repo := (value (it.next ()) "--repo")?
+    | a.as_str () is "--interval"           =
+      o.interval := (positive (it.next ()) "--interval")?
+    | a.as_str () is "--tick"               =
+      o.tick := (positive (it.next ()) "--tick")?
+    | a.as_str () is "--debounce"           =
+      v = (value (it.next ()) "--debounce")?
+      o.debounce := ((parse_duration $ &v).ok_or "--debounce: not a duration: {v}")?
+    | a.as_str () is "--state-dir"          =
+      o.state_dir := Some (value (it.next ()) "--state-dir")?
+    | a.as_str () is "--textfile-dir"       =
+      o.textfile_dir := Some (value (it.next ()) "--textfile-dir")?
+    | a.as_str () is "--db"                 =
+      o.db := (value (it.next ()) "--db")?
+    | a.as_str () is "--git"                =
+      o.git := (value (it.next ()) "--git")?
+    | a.as_str () is "--nix"                =
+      o.nix := (value (it.next ()) "--nix")?
+    | a.as_str () is "--dotfiles"           =
+      o.dotfiles := Some (value (it.next ()) "--dotfiles")?
+    | a.as_str () is "--dotfiles-user"      =
+      o.dotfiles_user := Some (value (it.next ()) "--dotfiles-user")?
+    | a.as_str () is "--dotfiles-group"     =
+      o.dotfiles_group := Some (value (it.next ()) "--dotfiles-group")?
+    | a.as_str () is "--dotfiles-home"      =
+      o.dotfiles_home := Some (value (it.next ()) "--dotfiles-home")?
+    | a.as_str () is "--dotfiles-submodule" = o.dotfiles_submodules.push (value (it.next ()) "--dotfiles-submodule")?
+    | a.as_str () is "-h"                   =
+      o.help := true
+    | a.as_str () is "--help"               =
+      o.help := true
+    | a.as_str () is other                  =
+      return Err "unknown argument: {other}"
+  | !o.help && !o.apply && o.host.is_empty () =
+    return Err $ "--host is required (the nixosConfigurations name of this host)".to_string ()
+
+  | o.require_signed && o.trusted_keys.is_none () =
+    return Err $ "--require-signed needs --trusted-keys (the keyring a head's signature is checked against)".to_string ()
+
+  | o.attest != "off" && !o.apply && o.attest_keys.is_empty () =
+    return Err "--attest {o.attest} needs --attest-key (vci's attestation key, in Nix's public key format)"
+
+  | o.attest != "off" && !o.apply && o.attest_caches.is_empty () =
+    return Err "--attest {o.attest} needs --attest-cache (where vci's records are served)"
+
+  | o.toplevel.is_some () && !o.apply =
+    return Err $ "--toplevel is for `vdeploy apply`".to_string ()
+
+  | o.dotfiles.is_none () && (o.dotfiles_user.is_some () || o.dotfiles_group.is_some () || o.dotfiles_home.is_some () || !(o.dotfiles_submodules.is_empty ())) =
+    return Err $ "--dotfiles-user, --dotfiles-group, --dotfiles-home and --dotfiles-submodule need --dotfiles".to_string ()
   Ok o
 
 -- `vdeploy wake [--wait] [--timeout DURATION] [--fifo PATH] [--state-dir DIR]`
 -- (GH-246): the operator's command, no root needed.
-export data WakeOptions { export wait bool, export timeout u64, export fifo String, export state_dir String }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data WakeOptions
+  pub wait      bool
+  pub timeout   u64
+  pub fifo      String
+  pub state_dir String
 
-export wake_args : &[String] -> Result<WakeOptions, String>
+pub wake_args : &[String] -> Result WakeOptions String
 wake_args args =
-  mut o = WakeOptions { wait = false, timeout = 1800, fifo = crate::wake::WAKE_FIFO.to_string (), state_dir = .to_string "/var/lib/vdeploy" }
+  mut o = WakeOptions {
+    wait = false,
+    timeout = 1800,
+    fifo = crate::wake::WAKE_FIFO.to_string (),
+    state_dir = "/var/lib/vdeploy".to_string (),
+  }
   mut it = args.iter ()
-  while it.next () is Some a
-    case a.as_str () of
-      "--wait" ->
-        o.wait := true
-      "--timeout" ->
-        o.timeout := (positive (it.next ()) "--timeout")?
-      "--fifo" ->
-        o.fifo := (value (it.next ()) "--fifo")?
-      "--state-dir" ->
-        o.state_dir := (value (it.next ()) "--state-dir")?
-      other ->
-        return Err "unknown argument to `vdeploy wake`: #{other}"
+  loop
+    Some a = it.next () else break
+    | a.as_str () is "--wait"      =
+      o.wait := true
+    | a.as_str () is "--timeout"   =
+      o.timeout := (positive (it.next ()) "--timeout")?
+    | a.as_str () is "--fifo"      =
+      o.fifo := (value (it.next ()) "--fifo")?
+    | a.as_str () is "--state-dir" =
+      o.state_dir := (value (it.next ()) "--state-dir")?
+    | a.as_str () is other         =
+      return Err "unknown argument to `vdeploy wake`: {other}"
   Ok o
 
-#[cfg(test)]
-args : &[&str] -> Vec<String>
-args xs = xs.iter () |> .map (\s -> s.to_string ()) |> .collect
+@cfg test
+args : &[&str] -> Vec String
+args xs = (xs.iter ().map (\s -> s.to_string ())).collect ()
 
 test "a host is all it needs; the rest has defaults"
-  o = parse_args (&args (&["--host", "drakkar"])) |> .expect "options"
-  assert_eq! \-> o \-> Options { host = .to_string "drakkar", ...defaults () }
+  o = (parse_args $ &args (&["--host", "drakkar"])).expect "options"
+  assert_eq! \-> o \-> Options {
+    host = "drakkar".to_string (),
+    ...defaults ()
+  }
   assert_eq! \-> (o.interval, o.debounce, o.tick, o.url.as_str (), o.branch.as_str ()) \-> (60, 0, 5, DEFAULT_URL, "main")
 
 test "every option is read"
-  o = parse_args (&args (&["--host", "h", "--once", "--url", "u", "--branch", "b", "--repo", "/r", "--interval", "5m", "--debounce", "10m", "--tick", "2", "--state-dir", "/s", "--textfile-dir", "/t", "--db", "/db", "--git", "/g", "--nix", "/n", "--dotfiles", "/home/tom/.dotfiles", "--dotfiles-user", "tom", "--dotfiles-group", "users", "--dotfiles-home", "/home/tom"])) |> .expect "options"
+  o = (parse_args $ &args (&["--host", "h", "--once", "--url", "u", "--branch", "b", "--repo", "/r", "--interval", "5m", "--debounce", "10m", "--tick", "2", "--state-dir", "/s", "--textfile-dir", "/t", "--db", "/db", "--git", "/g", "--nix", "/n", "--dotfiles", "/home/tom/.dotfiles", "--dotfiles-user", "tom", "--dotfiles-group", "users", "--dotfiles-home", "/home/tom"])).expect "options"
   assert_eq! \-> (o.once, o.url.as_str (), o.branch.as_str (), o.repo.as_str (), o.interval, o.debounce, o.tick) \-> (true, "u", "b", "/r", 300, 600, 2)
-  assert_eq! \-> (o.state_dir, o.textfile_dir, o.db.as_str (), o.git.as_str (), o.nix.as_str ()) \-> (Some (.to_string "/s"), Some (.to_string "/t"), "/db", "/g", "/n")
-  assert_eq! \-> (o.dotfiles, o.dotfiles_user, o.dotfiles_group, o.dotfiles_home) \-> (Some (.to_string "/home/tom/.dotfiles"), Some (.to_string "tom"), Some (.to_string "users"), Some (.to_string "/home/tom"))
+  assert_eq! \-> (o.state_dir, o.textfile_dir, o.db.as_str (), o.git.as_str (), o.nix.as_str ()) \-> (Some $ "/s".to_string (), Some $ "/t".to_string (), "/db", "/g", "/n")
+  assert_eq! \-> (o.dotfiles, o.dotfiles_user, o.dotfiles_group, o.dotfiles_home) \-> (Some $ "/home/tom/.dotfiles".to_string (), Some $ "tom".to_string (), Some $ "users".to_string (), Some $ "/home/tom".to_string ())
 
 test "bad command lines are refused with the reason"
-  assert! \-> parse_args (&args (&[])) |> .err |> .map (\e -> e.contains "--host is required") |> .unwrap_or false
-  assert_eq! \-> parse_args (&args (&["--host", "h", "--interval", "0"])) \-> Err (.to_string "--interval: not a positive duration: 0")
-  assert_eq! \-> parse_args (&args (&["--host", "h", "--debounce", "x"])) \-> Err (.to_string "--debounce: not a duration: x")
-  assert_eq! \-> parse_args (&args (&["--host", "h", "--switch"])) \-> Err (.to_string "unknown argument: --switch")
-  assert! \-> parse_args (&args (&["--host", "h", "--dotfiles-user", "tom"])) |> .is_err
-  assert! \-> parse_args (&args (&["--host", "h", "--dotfiles-submodule", ".claude-setup"])) |> .is_err
+  assert! \-> ((parse_args $ &args (&[])).err ().map (\e -> e.contains "--host is required")).unwrap_or false
+  assert_eq! \-> parse_args $ &args (&["--host", "h", "--interval", "0"]) \-> Err $ "--interval: not a positive duration: 0".to_string ()
+  assert_eq! \-> parse_args $ &args (&["--host", "h", "--debounce", "x"]) \-> Err $ "--debounce: not a duration: x".to_string ()
+  assert_eq! \-> parse_args $ &args (&["--host", "h", "--switch"]) \-> Err $ "unknown argument: --switch".to_string ()
+  assert! \-> (parse_args $ &args (&["--host", "h", "--dotfiles-user", "tom"])).is_err ()
+  assert! \-> (parse_args $ &args (&["--host", "h", "--dotfiles-submodule", ".claude-setup"])).is_err ()
 
 test "dotfiles submodules are read in order, none by default (#758)"
-  o = parse_args (&args (&["--host", "h", "--dotfiles", "/d", "--dotfiles-submodule", ".claude-setup", "--dotfiles-submodule", "x"])) |> .expect "options"
-  assert_eq! \-> o.dotfiles_submodules \-> .to_vec ([.to_string ".claude-setup", .to_string "x"])
-  n = parse_args (&args (&["--host", "h", "--dotfiles", "/d"])) |> .expect "options"
+  o = (parse_args $ &args (&["--host", "h", "--dotfiles", "/d", "--dotfiles-submodule", ".claude-setup", "--dotfiles-submodule", "x"])).expect "options"
+  assert_eq! \-> o.dotfiles_submodules \-> [".claude-setup".to_string (), "x".to_string ()].to_vec ()
+  n = (parse_args $ &args (&["--host", "h", "--dotfiles", "/d"])).expect "options"
   assert! \-> n.dotfiles_submodules.is_empty ()
-  assert! \-> parse_args (&args (&["--help"])) |> .map (\o -> o.help) |> .unwrap_or false
+  assert! \-> ((parse_args $ &args (&["--help"])).map (\o -> o.help)).unwrap_or false
 
 test "deploy mode, and the apply subcommand with its options"
-  d = parse_args (&args (&["--host", "drakkar", "--mode", "deploy", "--health-window", "3m", "--systemd-run", "/s/systemd-run"])) |> .expect "options"
+  d = (parse_args $ &args (&["--host", "drakkar", "--mode", "deploy", "--health-window", "3m", "--systemd-run", "/s/systemd-run"])).expect "options"
   assert_eq! \-> (d.deploy, d.apply, d.health_window, d.systemd_run.as_str ()) \-> (true, false, 180, "/s/systemd-run")
-  assert_eq! \-> parse_args (&args (&["--host", "h"])) |> .map (\o -> o.deploy) \-> Ok false
-  assert_eq! \-> parse_args (&args (&["--host", "h", "--mode", "switch"])) \-> Err (.to_string "--mode: observe or deploy, not switch")
-  a = parse_args (&args (&["apply", "--toplevel", "/nix/store/x", "--state-dir", "/s", "--vhealth", "/v", "--profile", "/p", "--gcroot", "/g", "--comin-unit", "c.service"])) |> .expect "apply"
-  assert_eq! \-> (a.apply, a.toplevel.clone (), a.vhealth.clone (), a.profile.as_str (), a.gcroot.as_str (), a.comin_unit.as_str ()) \-> (true, Some (.to_string "/nix/store/x"), Some (.to_string "/v"), "/p", "/g", "c.service")
+  assert_eq! \-> (parse_args $ &args (&["--host", "h"])).map (\o -> o.deploy) \-> Ok false
+  assert_eq! \-> parse_args $ &args (&["--host", "h", "--mode", "switch"]) \-> Err $ "--mode: observe or deploy, not switch".to_string ()
+  a = (parse_args $ &args (&["apply", "--toplevel", "/nix/store/x", "--state-dir", "/s", "--vhealth", "/v", "--profile", "/p", "--gcroot", "/g", "--comin-unit", "c.service"])).expect "apply"
+  assert_eq! \-> (a.apply, a.toplevel.clone (), a.vhealth.clone (), a.profile.as_str (), a.gcroot.as_str (), a.comin_unit.as_str ()) \-> (true, Some $ "/nix/store/x".to_string (), Some $ "/v".to_string (), "/p", "/g", "c.service")
   -- No host needed to apply; a toplevel outside apply is refused.
-  assert! \-> parse_args (&args (&["apply"])) |> .is_ok
-  assert! \-> parse_args (&args (&["--host", "h", "--toplevel", "/nix/store/x"])) |> .is_err
+  assert! \-> (parse_args $ &args (&["apply"])).is_ok ()
+  assert! \-> (parse_args $ &args (&["--host", "h", "--toplevel", "/nix/store/x"])).is_err ()
 
 test "signed commits: a keyring, required or not, and never required without one (GH-221)"
-  o = parse_args (&args (&["--host", "h", "--trusted-keys", "/k.gpg", "--require-signed", "--gpgv", "/bin/gpgv"])) |> .expect "options"
-  assert_eq! \-> (o.trusted_keys, o.require_signed, o.gpgv.as_str ()) \-> (Some (.to_string "/k.gpg"), true, "/bin/gpgv")
-  assert_eq! \-> parse_args (&args (&["--host", "h"])) |> .map (\d -> (d.trusted_keys, d.require_signed)) \-> Ok ((None, false))
-  assert! \-> parse_args (&args (&["--host", "h", "--require-signed"])) |> .err |> .map (\e -> e.contains "needs --trusted-keys") |> .unwrap_or false
+  o = (parse_args $ &args (&["--host", "h", "--trusted-keys", "/k.gpg", "--require-signed", "--gpgv", "/bin/gpgv"])).expect "options"
+  assert_eq! \-> (o.trusted_keys, o.require_signed, o.gpgv.as_str ()) \-> (Some $ "/k.gpg".to_string (), true, "/bin/gpgv")
+  assert_eq! \-> (parse_args $ &args (&["--host", "h"])).map (\d -> (d.trusted_keys, d.require_signed)) \-> Ok (None, false)
+  assert! \-> ((parse_args $ &args (&["--host", "h", "--require-signed"])).err ().map (\e -> e.contains "needs --trusted-keys")).unwrap_or false
 
 test "durations"
   assert_eq! \-> (parse_duration "0", parse_duration "90", parse_duration "2m", parse_duration "1h", parse_duration "1d", parse_duration "1w") \-> (Some 0, Some 90, Some 120, Some 3600, Some 86400, None)
 
 test "vdeploy wake: defaults, every option, and refusals"
-  d = wake_args (&args (&[])) |> .expect "wake"
-  assert_eq! \-> d \-> WakeOptions { wait = false, timeout = 1800, fifo = .to_string "/run/vdeploy/wake", state_dir = .to_string "/var/lib/vdeploy" }
-  o = wake_args (&args (&["--wait", "--timeout", "5m", "--fifo", "/f", "--state-dir", "/s"])) |> .expect "wake"
+  d = (wake_args $ &args (&[])).expect "wake"
+  assert_eq! \-> d \-> WakeOptions {
+    wait = false,
+    timeout = 1800,
+    fifo = "/run/vdeploy/wake".to_string (),
+    state_dir = "/var/lib/vdeploy".to_string (),
+  }
+  o = (wake_args $ &args (&["--wait", "--timeout", "5m", "--fifo", "/f", "--state-dir", "/s"])).expect "wake"
   assert_eq! \-> (o.wait, o.timeout, o.fifo.as_str (), o.state_dir.as_str ()) \-> (true, 300, "/f", "/s")
-  assert! \-> wake_args (&args (&["--toplevel", "/x"])) |> .is_err
-  assert! \-> wake_args (&args (&["--timeout", "0"])) |> .is_err
+  assert! \-> (wake_args $ &args (&["--toplevel", "/x"])).is_err ()
+  assert! \-> (wake_args $ &args (&["--timeout", "0"])).is_err ()
   -- The daemon side: the FIFO it reads.
-  w = parse_args (&args (&["--host", "h", "--wake-fifo", "/run/vdeploy/wake"])) |> .expect "options"
-  assert_eq! \-> w.wake_fifo \-> Some (.to_string "/run/vdeploy/wake")
+  w = (parse_args $ &args (&["--host", "h", "--wake-fifo", "/run/vdeploy/wake"])).expect "options"
+  assert_eq! \-> w.wake_fifo \-> Some $ "/run/vdeploy/wake".to_string ()
 
 test "the eval cache (GH-243): caches and keys repeat; --no-eval-cache wins wherever it is"
-  o = parse_args (&args (&["--host", "mimir", "--eval-cache", "http://a:5100", "--eval-cache-key", "a-1:x", "--eval-cache", "http://b:5100", "--curl", "/c/curl"])) |> .expect "parsed"
-  assert_eq! \-> (o.eval_cache.clone (), o.eval_cache_keys.clone (), o.curl.as_str (), o.no_eval_cache) \-> (.to_vec ([.to_string "http://a:5100", .to_string "http://b:5100"]), .to_vec ([.to_string "a-1:x"]), "/c/curl", false)
-  off = parse_args (&args (&["--no-eval-cache", "--host", "mimir", "--eval-cache", "http://a:5100"])) |> .expect "parsed"
+  o = (parse_args $ &args (&["--host", "mimir", "--eval-cache", "http://a:5100", "--eval-cache-key", "a-1:x", "--eval-cache", "http://b:5100", "--curl", "/c/curl"])).expect "parsed"
+  assert_eq! \-> (o.eval_cache.clone (), o.eval_cache_keys.clone (), o.curl.as_str (), o.no_eval_cache) \-> (["http://a:5100".to_string (), "http://b:5100".to_string ()].to_vec (), ["a-1:x".to_string ()].to_vec (), "/c/curl", false)
+  off = (parse_args $ &args (&["--no-eval-cache", "--host", "mimir", "--eval-cache", "http://a:5100"])).expect "parsed"
   assert! \-> off.no_eval_cache
-  assert_eq! \-> parse_args (&args (&["--host", "h", "--eval-cache"])) \-> Err (.to_string "--eval-cache needs a value")
+  assert_eq! \-> parse_args $ &args (&["--host", "h", "--eval-cache"]) \-> Err $ "--eval-cache needs a value".to_string ()
 
 test "build provenance (#376): off by default; warn and enforce need a key and a cache"
-  d = parse_args (&args (&["--host", "h"])) |> .expect "options"
+  d = (parse_args $ &args (&["--host", "h"])).expect "options"
   assert_eq! \-> (d.attest.as_str (), d.attest_wait, d.attest_every) \-> ("off", 2700, 60)
-  o = parse_args (&args (&["--host", "h", "--attest", "enforce", "--attest-key", "vci-attest-1:x", "--attest-key", "vci-attest-2:y", "--attest-cache", "http://a:5100", "--attest-wait", "10m", "--attest-every", "30s"])) |> .expect "options"
-  assert_eq! \-> (o.attest.as_str (), o.attest_keys.len (), o.attest_caches.clone (), o.attest_wait, o.attest_every) \-> ("enforce", 2, .to_vec ([.to_string "http://a:5100"]), 600, 30)
-  assert! \-> parse_args (&args (&["--host", "h", "--attest", "warn", "--attest-cache", "http://a"])) |> .err |> .map (\e -> e.contains "needs --attest-key") |> .unwrap_or false
-  assert! \-> parse_args (&args (&["--host", "h", "--attest", "warn", "--attest-key", "k:x"])) |> .err |> .map (\e -> e.contains "needs --attest-cache") |> .unwrap_or false
-  assert! \-> parse_args (&args (&["--host", "h", "--attest", "strict"])) |> .is_err
-  assert! \-> parse_args (&args (&["--host", "h", "--attest-every", "0"])) |> .is_err
+  o = (parse_args $ &args (&["--host", "h", "--attest", "enforce", "--attest-key", "vci-attest-1:x", "--attest-key", "vci-attest-2:y", "--attest-cache", "http://a:5100", "--attest-wait", "10m", "--attest-every", "30s"])).expect "options"
+  assert_eq! \-> (o.attest.as_str (), o.attest_keys.len (), o.attest_caches.clone (), o.attest_wait, o.attest_every) \-> ("enforce", 2, ["http://a:5100".to_string ()].to_vec (), 600, 30)
+  assert! \-> ((parse_args $ &args (&["--host", "h", "--attest", "warn", "--attest-cache", "http://a"])).err ().map (\e -> e.contains "needs --attest-key")).unwrap_or false
+  assert! \-> ((parse_args $ &args (&["--host", "h", "--attest", "warn", "--attest-key", "k:x"])).err ().map (\e -> e.contains "needs --attest-cache")).unwrap_or false
+  assert! \-> (parse_args $ &args (&["--host", "h", "--attest", "strict"])).is_err ()
+  assert! \-> (parse_args $ &args (&["--host", "h", "--attest-every", "0"])).is_err ()

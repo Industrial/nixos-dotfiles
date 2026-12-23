@@ -28,23 +28,24 @@
 -- take its index lock.
 
 import std::path::Path
+
 import crate::common::{Cmd, asked, cmd, first_line, run}
 
 -- Where the checkout is, where main comes from, and whom to run git as.
-export data Dotfiles
-  { export path String
-  , export url String
-  , export branch String
-  , export user Option<String>
-  , export group Option<String>
-  , export home Option<String>
-  , export git String
-  , export submodules Vec<String>
-  }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data Dotfiles
+  pub path       String
+  pub url        String
+  pub branch     String
+  pub user       (Option String)
+  pub group      (Option String)
+  pub home       (Option String)
+  pub git        String
+  pub submodules (Vec String)
 
 -- What became of the checkout on one poll.
-export data Checkout
+@derive Debug Clone PartialEq Eq
+pub data Checkout
   = Disabled
   | Missing String
   | WrongBranch String
@@ -54,269 +55,295 @@ export data Checkout
   | Ahead String
   | Diverged String String
   | Failed String
-  deriving (Debug, Clone, PartialEq, Eq)
 
 -- Every state's metric label, in a fixed order.
-export const STATES : [&str; 9] = ["disabled", "missing", "wrong-branch", "dirty", "up-to-date", "fast-forwarded", "ahead", "diverged", "failed"]
+pub const STATES : [&str; 9] = ["disabled", "missing", "wrong-branch", "dirty", "up-to-date", "fast-forwarded", "ahead", "diverged", "failed"]
 
-export state_name : &Checkout -> &'static str
+pub state_name : &Checkout -> &'static str
 state_name c =
-  case c of
-    Checkout::Disabled -> "disabled"
-    Checkout::Missing _ -> "missing"
-    Checkout::WrongBranch _ -> "wrong-branch"
-    Checkout::Dirty _ -> "dirty"
-    Checkout::UpToDate _ -> "up-to-date"
-    Checkout::FastForwarded _ _ -> "fast-forwarded"
-    Checkout::Ahead _ -> "ahead"
-    Checkout::Diverged _ _ -> "diverged"
-    Checkout::Failed _ -> "failed"
+  | c is Checkout::Disabled          = "disabled"
+  | c is Checkout::Missing _         = "missing"
+  | c is Checkout::WrongBranch _     = "wrong-branch"
+  | c is Checkout::Dirty _           = "dirty"
+  | c is Checkout::UpToDate _        = "up-to-date"
+  | c is Checkout::FastForwarded _ _ = "fast-forwarded"
+  | c is Checkout::Ahead _           = "ahead"
+  | c is Checkout::Diverged _ _      = "diverged"
+  | c is Checkout::Failed _          = "failed"
 
 short : &str -> String
-short sha = sha.chars () |> .take 9 |> .collect
+short sha = (sha.chars ().take 9).collect ()
 
 -- One line for the journal.
-export describe : &str -> &str -> &Checkout -> String
+pub describe : &str -> &str -> &Checkout -> String
 describe path branch c =
-  case c of
-    Checkout::Disabled -> .to_string "dotfiles: not managed"
-    Checkout::Missing p -> "dotfiles: #{p} is not a git checkout, nothing to fast-forward"
-    Checkout::WrongBranch b -> "dotfiles: #{path} is on #{b}, not #{branch}: refusing to fast-forward"
-    Checkout::Dirty n -> "dotfiles: #{path} has #{n} changed tracked file(s): refusing to fast-forward"
-    Checkout::UpToDate sha -> "dotfiles: #{path} is up to date at #{short sha}"
-    Checkout::FastForwarded old new -> "dotfiles: #{path} fast-forwarded #{short old} -> #{short new}"
-    Checkout::Ahead sha -> "dotfiles: #{path} is ahead of #{branch} at #{short sha}: refusing to fast-forward"
-    Checkout::Diverged local remote -> "dotfiles: #{path} (#{short local}) has diverged from #{branch} (#{short remote}): refusing to fast-forward"
-    Checkout::Failed why -> "dotfiles: #{path}: #{why}"
+  | c is Checkout::Disabled              = "dotfiles: not managed".to_string ()
+  | c is Checkout::Missing p             = "dotfiles: {p} is not a git checkout, nothing to fast-forward"
+  | c is Checkout::WrongBranch b         = "dotfiles: {path} is on {b}, not {branch}: refusing to fast-forward"
+  | c is Checkout::Dirty n               = "dotfiles: {path} has {n} changed tracked file(s): refusing to fast-forward"
+  | c is Checkout::UpToDate sha          = "dotfiles: {path} is up to date at {short sha}"
+  | c is Checkout::FastForwarded old new = "dotfiles: {path} fast-forwarded {short old} -> {short new}"
+  | c is Checkout::Ahead sha             = "dotfiles: {path} is ahead of {branch} at {short sha}: refusing to fast-forward"
+  | c is Checkout::Diverged local remote = "dotfiles: {path} ({short local}) has diverged from {branch} ({short remote}): refusing to fast-forward"
+  | c is Checkout::Failed why            = "dotfiles: {path}: {why}"
 
 -- The git command in the checkout, as the user when one is set.
-export git_cmd : &Dotfiles -> &[&str] -> Cmd
+pub git_cmd : &Dotfiles -> &[&str] -> Cmd
 git_cmd d args =
-  mut all = Vec::new () : Vec<String>
-  if &d.user is Some u
-    all.push (.to_string "--reuid")
+  mut all = Vec::new () : Vec String
+  | &d.user is Some u =
+    all.push ("--reuid".to_string ())
     all.push (u.clone ())
-    all.push (.to_string "--regid")
-    all.push (d.group.clone () |> .unwrap_or_else (\-> .to_string "users"))
-    all.push (.to_string "--init-groups")
-    all.push (.to_string "env")
-    all.push ("HOME=#{d.home.clone ().unwrap_or_else (\-> home_of (&d.path))}")
+    all.push ("--regid".to_string ())
+    all.push (d.group.clone ().unwrap_or_else (\-> "users".to_string ()))
+    all.push ("--init-groups".to_string ())
+    all.push ("env".to_string ())
+    all.push "HOME={d.home.clone ().unwrap_or_else (\-> home_of (&d.path))}"
     all.push (d.git.clone ())
   -- The checkout may be someone's working tree: never take the index lock just to
   -- look (`git status` would otherwise refresh and rewrite the index).
-  all.push (.to_string "--no-optional-locks")
-  all.push (.to_string "-C")
+  all.push ("--no-optional-locks".to_string ())
+  all.push ("-C".to_string ())
   all.push (d.path.clone ())
-  for a in args
+  mut it = args.into_iter ()
+  loop
+    Some a = it.next () else break
     all.push (a.to_string ())
-  program = if d.user.is_some ()
-    "setpriv"
-  else
-    d.git.as_str ()
+  program =
+    | d.user.is_some () = "setpriv"
+    | _                 = d.git.as_str ()
   cmd program all
 
 -- The checkout's parent directory: `~/.dotfiles` is in the user's home.
-export home_of : &str -> String
-home_of path = Path::new path |> .parent |> .map (\p -> p.to_string_lossy () |> .to_string) |> .unwrap_or_else (\-> .to_string "/")
+pub home_of : &str -> String
+home_of path = ((Path::new path).parent ().map (\p -> p.to_string_lossy ().to_string ())).unwrap_or_else (\-> "/".to_string ())
 
-git : &Dotfiles -> &[&str] -> Result<String, String>
-git d args = run (&git_cmd d args) |> .map (\r -> r.stdout)
+git : &Dotfiles -> &[&str] -> Result String String
+git d args = (run $ &git_cmd d args).map (\r -> r.stdout)
 
 -- Fast-forward the checkout to main, whose tip is `head` (as vdeploy's own
 -- fetch saw it), or say why not.
-export fast_forward : &Dotfiles -> &str -> Checkout
+pub fast_forward : &Dotfiles -> &str -> Checkout
 fast_forward d head =
-  case attempt d head of
-    Ok c -> with_submodules d c
-    Err e -> Checkout::Failed e
+  | attempt d head is Ok c  = with_submodules d c
+  | attempt d head is Err e = Checkout::Failed e
 
 -- A checkout left at main gets its named submodules at main's pinned commits;
 -- the first one that cannot be makes the poll a failure.
 with_submodules : &Dotfiles -> Checkout -> Checkout
 with_submodules d c =
-  at_main = case &c of
-    Checkout::UpToDate _ -> true
-    Checkout::FastForwarded _ _ -> true
-    _ -> false
-  if at_main
+  at_main =
+    | &c is Checkout::UpToDate _        = true
+    | &c is Checkout::FastForwarded _ _ = true
+    | _                                 = false
+  | at_main =
     mut out = c
-    for s in &d.submodules
-      if state_name (&out) != "failed"
-        case submodule_at_pin d s of
-          Ok _ -> ()
-          Err e -> out := Checkout::Failed ("submodule #{s}: #{e}")
+    mut it = (&d.submodules).into_iter ()
+    loop
+      Some s = it.next () else break
+      | state_name (&out) != "failed" =
+        | submodule_at_pin d s is Ok _  = ()
+        | submodule_at_pin d s is Err e = out := Checkout::Failed "submodule {s}: {e}"
     out
-  else
-    c
+  | _       = c
 
 -- One submodule brought to the commit the checkout's HEAD pins.
-export submodule_at_pin : &Dotfiles -> &str -> Result<(), String>
+pub submodule_at_pin : &Dotfiles -> &str -> Result () String
 submodule_at_pin d sub =
-  spec = "HEAD:#{sub}"
-  pinned = first_line (&(git d (&["rev-parse", spec.as_str ()]))?)
-  populated = Path::new (&d.path) |> .join sub |> .join ".git" |> .exists
-  current = if populated
-    first_line (&(git d (&["-C", sub, "rev-parse", "HEAD"]))?)
-  else
-    String::new ()
-  if current == pinned
-    Ok (())
-  else
-    if populated
-      status = (git d (&["-C", sub, "status", "--porcelain", "--untracked-files=no"]))?
-      dirty = status.lines () |> .filter (\l -> !(l.trim ().is_empty ())) |> .count
-      if dirty > 0
-        return Err ("#{dirty} changed tracked file(s): refusing to move it to #{short (&pinned)}")
-    (git d (&["submodule", "update", "--init", "--checkout", "--quiet", "--", sub]))?
+  spec      = "HEAD:{sub}"
+  pinned    = first_line $ &(git d $ &["rev-parse", spec.as_str ()])?
+  populated = (((Path::new $ &d.path).join sub).join ".git").exists ()
+  current =
+    | populated = first_line $ &(git d $ &["-C", sub, "rev-parse", "HEAD"])?
+    | _         = String::new ()
+  | current == pinned = Ok (())
+  | _                 =
+    | populated =
+      status = (git d $ &["-C", sub, "status", "--porcelain", "--untracked-files=no"])?
+      dirty  = (status.lines ().filter (\l -> !(l.trim ().is_empty ()))).count ()
+      | dirty > 0 =
+        return Err "{dirty} changed tracked file(s): refusing to move it to {short (&pinned)}"
+    (git d $ &["submodule", "update", "--init", "--checkout", "--quiet", "--", sub])?
     Ok (())
 
-attempt : &Dotfiles -> &str -> Result<Checkout, String>
+attempt : &Dotfiles -> &str -> Result Checkout String
 attempt d head =
-  if !(Path::new (&d.path) |> .join ".git" |> .exists)
-    return Ok (Checkout::Missing (d.path.clone ()))
-  branch = first_line (&(git d (&["rev-parse", "--abbrev-ref", "HEAD"]))?)
-  if branch != d.branch
-    return Ok (Checkout::WrongBranch branch)
-  status = (git d (&["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"]))?
-  dirty = status.lines () |> .filter (\l -> !(l.trim ().is_empty ())) |> .count
-  if dirty > 0
-    return Ok (Checkout::Dirty dirty)
-  local = first_line (&(git d (&["rev-parse", "HEAD"]))?)
-  if local == head
-    return Ok (Checkout::UpToDate local)
-  (git d (&["fetch", "--no-recurse-submodules", "--quiet", d.url.as_str (), d.branch.as_str ()]))?
-  fetched = first_line (&(git d (&["rev-parse", "FETCH_HEAD"]))?)
-  if fetched == local
-    return Ok (Checkout::UpToDate local)
-  behind = (asked (&git_cmd d (&["merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD"])))?
-  if behind
-    (git d (&["merge", "--ff-only", "--quiet", "FETCH_HEAD"]))?
-    Ok (Checkout::FastForwarded local fetched)
-  else
-    ahead = (asked (&git_cmd d (&["merge-base", "--is-ancestor", "FETCH_HEAD", "HEAD"])))?
-    if ahead
-      Ok (Checkout::Ahead local)
-    else
-      Ok (Checkout::Diverged local fetched)
+  | !(((Path::new $ &d.path).join ".git").exists ()) =
+    return Ok $ Checkout::Missing $ d.path.clone ()
+  branch = first_line $ &(git d $ &["rev-parse", "--abbrev-ref", "HEAD"])?
+  | branch != d.branch =
+    return Ok $ Checkout::WrongBranch branch
+  status = (git d $ &["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"])?
+  dirty  = (status.lines ().filter (\l -> !(l.trim ().is_empty ()))).count ()
+  | dirty > 0 =
+    return Ok $ Checkout::Dirty dirty
+  local = first_line $ &(git d $ &["rev-parse", "HEAD"])?
+  | local == head =
+    return Ok $ Checkout::UpToDate local
+  (git d $ &["fetch", "--no-recurse-submodules", "--quiet", d.url.as_str (), d.branch.as_str ()])?
+  fetched = first_line $ &(git d $ &["rev-parse", "FETCH_HEAD"])?
+  | fetched == local =
+    return Ok $ Checkout::UpToDate local
+  behind = (asked $ &git_cmd d (&["merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD"]))?
+  | behind =
+    (git d $ &["merge", "--ff-only", "--quiet", "FETCH_HEAD"])?
+    Ok $ Checkout::FastForwarded local fetched
+  | _      =
+    ahead = (asked $ &git_cmd d (&["merge-base", "--is-ancestor", "FETCH_HEAD", "HEAD"]))?
+    | ahead = Ok $ Checkout::Ahead local
+    | _     = Ok $ Checkout::Diverged local fetched
 
 -- Tests run real git on scratch repositories.
-#[cfg(test)]
+@cfg test
 sh : &str -> &str -> String
 sh dir script =
-  mut c = cmd "sh" (crate::common::strs (&["-c", script]))
-  c.cwd := Some (dir.to_string ())
-  c.env.push ((.to_string "GIT_AUTHOR_NAME", .to_string "t"))
-  c.env.push ((.to_string "GIT_AUTHOR_EMAIL", .to_string "t@t"))
-  c.env.push ((.to_string "GIT_COMMITTER_NAME", .to_string "t"))
-  c.env.push ((.to_string "GIT_COMMITTER_EMAIL", .to_string "t@t"))
-  ran = run (&c) |> .expect "the test's shell script runs"
+  mut c = cmd "sh" (crate::common::strs $ &["-c", script])
+  c.cwd := Some $ dir.to_string ()
+  c.env.push ("GIT_AUTHOR_NAME".to_string (), "t".to_string ())
+  c.env.push ("GIT_AUTHOR_EMAIL".to_string (), "t@t".to_string ())
+  c.env.push ("GIT_COMMITTER_NAME".to_string (), "t".to_string ())
+  c.env.push ("GIT_COMMITTER_EMAIL".to_string (), "t@t".to_string ())
+  ran = (run $ &c).expect "the test's shell script runs"
   ran.stdout
 
 -- An origin with one commit and a clone of it, under a fresh directory.
-#[cfg(test)]
+@cfg test
 scratch : &str -> (String, Dotfiles)
 scratch name =
-  root = std::env::temp_dir () |> .join ("vdeploy-dotfiles-#{name}-#{std::process::id ()}") |> .to_string_lossy |> .to_string
-  std::fs::remove_dir_all (&root) |> .ok
-  std::fs::create_dir_all (&root) |> .expect "scratch root"
+  root = ((std::env::temp_dir ()).join "vdeploy-dotfiles-{name}-{std::process::id ()}").to_string_lossy ().to_string ()
+  (std::fs::remove_dir_all $ &root).ok ()
+  (std::fs::create_dir_all $ &root).expect "scratch root"
   sh (&root) "git init -q -b main origin && cd origin && echo 1 > f && git add f && git commit -qm one && cd .. && git clone -q origin checkout"
-  d = Dotfiles { path = "#{root}/checkout", url = "#{root}/origin", branch = .to_string "main", user = None, group = None, home = None, git = .to_string "git", submodules = Vec::new () }
+  d = Dotfiles {
+    path = "{root}/checkout",
+    url = "{root}/origin",
+    branch = "main".to_string (),
+    user = None,
+    group = None,
+    home = None,
+    git = "git".to_string (),
+    submodules = Vec::new (),
+  }
   (root, d)
 
-#[cfg(test)]
+@cfg test
 commit_origin : &str -> &str -> String
-commit_origin root text =
-  sh (&"#{root}/origin") (&"echo #{text} > f && git commit -qam #{text} && git rev-parse HEAD") |> .trim |> .to_string
+commit_origin root text = (sh (&"{root}/origin") $ &"echo {text} > f && git commit -qam {text} && git rev-parse HEAD").trim ().to_string ()
 
 test "a clean checkout behind main is fast-forwarded, then up to date"
   (root, d) = scratch "ff"
-  old = sh (&d.path) "git rev-parse HEAD" |> .trim |> .to_string
-  new = commit_origin (&root) "two"
-  assert_eq! \-> fast_forward (&d) (&new) \-> Checkout::FastForwarded (old) (new.clone ())
+  old       = (sh (&d.path) "git rev-parse HEAD").trim ().to_string ()
+  new       = commit_origin (&root) "two"
+  assert_eq! \-> fast_forward (&d) $ &new \-> Checkout::FastForwarded old (new.clone ())
   assert_eq! \-> sh (&d.path) "cat f" \-> "two\n"
-  assert_eq! \-> fast_forward (&d) (&new) \-> Checkout::UpToDate (new)
-  std::fs::remove_dir_all (&root) |> .ok
+  assert_eq! \-> fast_forward (&d) $ &new \-> Checkout::UpToDate new
+  (std::fs::remove_dir_all $ &root).ok ()
 
 test "a dirty checkout is refused and left alone"
   (root, d) = scratch "dirty"
-  old = sh (&d.path) "git rev-parse HEAD" |> .trim |> .to_string
-  new = commit_origin (&root) "two"
+  old       = (sh (&d.path) "git rev-parse HEAD").trim ().to_string ()
+  new       = commit_origin (&root) "two"
   sh (&d.path) "echo local > f"
-  assert_eq! \-> fast_forward (&d) (&new) \-> Checkout::Dirty 1
+  assert_eq! \-> fast_forward (&d) $ &new \-> Checkout::Dirty 1
   assert_eq! \-> sh (&d.path) "cat f" \-> "local\n"
   -- Untracked files do not block a fast-forward.
   sh (&d.path) "git checkout -q f && touch untracked"
-  assert_eq! \-> fast_forward (&d) (&new) \-> Checkout::FastForwarded (old) (new)
+  assert_eq! \-> fast_forward (&d) $ &new \-> Checkout::FastForwarded old new
   assert_eq! \-> sh (&d.path) "cat f" \-> "two\n"
-  std::fs::remove_dir_all (&root) |> .ok
+  (std::fs::remove_dir_all $ &root).ok ()
 
 test "a checkout on another branch, ahead, or diverged is refused"
   (root, d) = scratch "refuse"
   sh (&d.path) "git checkout -qb work"
-  assert_eq! \-> fast_forward (&d) "x" \-> Checkout::WrongBranch (.to_string "work")
+  assert_eq! \-> fast_forward (&d) "x" \-> Checkout::WrongBranch $ "work".to_string ()
   sh (&d.path) "git checkout -q main && echo mine > f && git commit -qam mine"
-  local = sh (&d.path) "git rev-parse HEAD" |> .trim |> .to_string
-  assert_eq! \-> fast_forward (&d) "x" \-> Checkout::Ahead (local.clone ())
+  local = (sh (&d.path) "git rev-parse HEAD").trim ().to_string ()
+  assert_eq! \-> fast_forward (&d) "x" \-> Checkout::Ahead $ local.clone ()
   remote = commit_origin (&root) "theirs"
-  assert_eq! \-> fast_forward (&d) (&remote) \-> Checkout::Diverged (local) (remote)
-  std::fs::remove_dir_all (&root) |> .ok
+  assert_eq! \-> fast_forward (&d) $ &remote \-> Checkout::Diverged local remote
+  (std::fs::remove_dir_all $ &root).ok ()
 
 test "no checkout is reported, not an error"
-  d = Dotfiles { path = .to_string "/nonexistent/vdeploy/.dotfiles", url = .to_string "u", branch = .to_string "main", user = None, group = None, home = None, git = .to_string "git", submodules = Vec::new () }
-  assert_eq! \-> fast_forward (&d) "x" \-> Checkout::Missing (.to_string "/nonexistent/vdeploy/.dotfiles")
+  d = Dotfiles {
+    path = "/nonexistent/vdeploy/.dotfiles".to_string (),
+    url = "u".to_string (),
+    branch = "main".to_string (),
+    user = None,
+    group = None,
+    home = None,
+    git = "git".to_string (),
+    submodules = Vec::new (),
+  }
+  assert_eq! \-> fast_forward (&d) "x" \-> Checkout::Missing $ "/nonexistent/vdeploy/.dotfiles".to_string ()
 
 test "as the user, git runs through setpriv with the user's home"
-  d = Dotfiles { path = .to_string "/home/tom/.dotfiles", url = .to_string "u", branch = .to_string "main", user = Some (.to_string "tom"), group = Some (.to_string "users"), home = None, git = .to_string "/bin/git", submodules = Vec::new () }
-  c = git_cmd (&d) (&["status"])
+  d = Dotfiles {
+    path = "/home/tom/.dotfiles".to_string (),
+    url = "u".to_string (),
+    branch = "main".to_string (),
+    user = Some $ "tom".to_string (),
+    group = Some $ "users".to_string (),
+    home = None,
+    git = "/bin/git".to_string (),
+    submodules = Vec::new (),
+  }
+  c = git_cmd (&d) $ &["status"]
   assert_eq! \-> c.program \-> "setpriv"
-  assert_eq! \-> c.args \-> crate::common::strs (&["--reuid", "tom", "--regid", "users", "--init-groups", "env", "HOME=/home/tom", "/bin/git", "--no-optional-locks", "-C", "/home/tom/.dotfiles", "status"])
-  assert_eq! \-> state_name (&Checkout::Dirty 3) \-> "dirty"
+  assert_eq! \-> c.args \-> crate::common::strs $ &["--reuid", "tom", "--regid", "users", "--init-groups", "env", "HOME=/home/tom", "/bin/git", "--no-optional-locks", "-C", "/home/tom/.dotfiles", "status"]
+  assert_eq! \-> state_name $ &Checkout::Dirty 3 \-> "dirty"
 
 -- An origin whose main pins a submodule `sub` (#758), and a clone that, like
 -- vdeploy's fetch, never checked the submodule out. git runs through a wrapper
 -- that allows file:// submodule URLs (git refuses them by default).
-#[cfg(test)]
+@cfg test
 with_sub : &str -> (String, Dotfiles)
 with_sub name =
   (root, d0) = scratch name
   sh (&root) "printf '#!/bin/sh\\nexec git -c protocol.file.allow=always \"$@\"\\n' > g && chmod +x g && git init -q -b main sub && cd sub && echo s1 > s && git add s && git commit -qm s1 && cd ../origin && ../g submodule add -q ../sub sub && git commit -qm pin && cd ../checkout && git pull -q --no-recurse-submodules"
-  d = Dotfiles { git = "#{root}/g", submodules = .to_vec ([.to_string "sub"]), ...d0 }
+  d = Dotfiles {
+    git = "{root}/g",
+    submodules = ["sub".to_string ()].to_vec (),
+    ...d0
+  }
   (root, d)
 
-#[cfg(test)]
+@cfg test
 bump_sub : &str -> String
-bump_sub root = sh (&root) "cd sub && echo s2 > s && git commit -qam s2 && cd ../origin/sub && ../../g pull -q && cd .. && git commit -qam bump && git rev-parse HEAD" |> .trim |> .to_string
+bump_sub root = (sh (&root) "cd sub && echo s2 > s && git commit -qam s2 && cd ../origin/sub && ../../g pull -q && cd .. && git commit -qam bump && git rev-parse HEAD").trim ().to_string ()
 
 test "#758: a named submodule is checked out at main's pin, and follows it"
   (root, d) = with_sub "sub"
-  head = sh (&d.path) "git rev-parse HEAD" |> .trim |> .to_string
-  assert! \-> !(Path::new (&d.path) |> .join "sub/s" |> .exists)
-  assert_eq! \-> fast_forward (&d) (&head) \-> Checkout::UpToDate (head.clone ())
+  head      = (sh (&d.path) "git rev-parse HEAD").trim ().to_string ()
+  assert! \-> !(((Path::new $ &d.path).join "sub/s").exists ())
+  assert_eq! \-> fast_forward (&d) $ &head \-> Checkout::UpToDate $ head.clone ()
   assert_eq! \-> sh (&d.path) "cat sub/s" \-> "s1\n"
   -- main moves the pin: the fast-forward brings the submodule along.
-  new = bump_sub (&root)
-  assert_eq! \-> fast_forward (&d) (&new) \-> Checkout::FastForwarded (head) (new.clone ())
+  new = bump_sub $ &root
+  assert_eq! \-> fast_forward (&d) $ &new \-> Checkout::FastForwarded head (new.clone ())
   assert_eq! \-> sh (&d.path) "cat sub/s" \-> "s2\n"
   -- At the pin already: nothing to do.
-  assert_eq! \-> fast_forward (&d) (&new) \-> Checkout::UpToDate (new)
-  std::fs::remove_dir_all (&root) |> .ok
+  assert_eq! \-> fast_forward (&d) $ &new \-> Checkout::UpToDate new
+  (std::fs::remove_dir_all $ &root).ok ()
 
 test "#758: a submodule with tracked changes is not moved, and the poll says why"
   (root, d) = with_sub "subdirty"
-  head = sh (&d.path) "git rev-parse HEAD" |> .trim |> .to_string
-  assert_eq! \-> fast_forward (&d) (&head) \-> Checkout::UpToDate (head)
-  new = bump_sub (&root)
+  head      = (sh (&d.path) "git rev-parse HEAD").trim ().to_string ()
+  assert_eq! \-> fast_forward (&d) $ &head \-> Checkout::UpToDate head
+  new = bump_sub $ &root
   sh (&d.path) "echo mine > sub/s"
-  got = fast_forward (&d) (&new)
-  assert_eq! \-> state_name (&got) \-> "failed"
-  assert! \-> describe "p" "main" (&got) |> .contains "submodule sub: 1 changed tracked file(s)"
+  got = fast_forward (&d) $ &new
+  assert_eq! \-> state_name $ &got \-> "failed"
+  assert! \-> (describe "p" "main" $ &got).contains "submodule sub: 1 changed tracked file(s)"
   assert_eq! \-> sh (&d.path) "cat sub/s" \-> "mine\n"
-  std::fs::remove_dir_all (&root) |> .ok
+  (std::fs::remove_dir_all $ &root).ok ()
 
 test "#758: no submodules named, none touched"
   (root, d0) = with_sub "subnone"
-  d = Dotfiles { submodules = Vec::new (), ...d0 }
-  head = sh (&d.path) "git rev-parse HEAD" |> .trim |> .to_string
-  assert_eq! \-> fast_forward (&d) (&head) \-> Checkout::UpToDate (head)
-  assert! \-> !(Path::new (&d.path) |> .join "sub/s" |> .exists)
-  std::fs::remove_dir_all (&root) |> .ok
+  d = Dotfiles {
+    submodules = Vec::new (),
+    ...d0
+  }
+  head = (sh (&d.path) "git rev-parse HEAD").trim ().to_string ()
+  assert_eq! \-> fast_forward (&d) $ &head \-> Checkout::UpToDate head
+  assert! \-> !(((Path::new $ &d.path).join "sub/s").exists ())
+  (std::fs::remove_dir_all $ &root).ok ()

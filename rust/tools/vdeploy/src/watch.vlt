@@ -19,228 +19,302 @@ import crate::dotfiles::Checkout
 -- GitHub's key). `signed` is what the commit object says (signedByGithub); what
 -- decides a deploy is the signature's check against the trusted keys, in the
 -- worker (signature.vlt, GH-221).
-export data Head { export sha String, export time u64, export signed bool }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data Head
+  pub sha    String
+  pub time   u64
+  pub signed bool
 
 -- What the poller has seen: the newest head, how many polls so far, the poll
 -- at which the head last moved, and how many times it has moved.
-export data Watch { export head Option<Head>, export polls u64, export changed_at u64, export changes u64, export woken u64 }
-  deriving (Debug, Clone, Default, PartialEq, Eq)
+@derive Debug Clone Default PartialEq Eq
+pub data Watch
+  pub head       (Option Head)
+  pub polls      u64
+  pub changed_at u64
+  pub changes    u64
+  pub woken      u64
 
 -- The watch after one more poll saw `h`.
-export observed : Watch -> Head -> Watch
+pub observed : Watch -> Head -> Watch
 observed w h =
   polls = w.polls + 1
-  moved = w.head |> .as_ref |> .map (\o -> o.sha != h.sha) |> .unwrap_or true
-  if moved
-    Watch { head = Some h, polls, changed_at = polls, changes = w.changes + 1, woken = 0 }
-  else
-    Watch { polls, ...w }
+  moved = (w.head.as_ref ().map (\o -> o.sha != h.sha)).unwrap_or true
+  | moved = Watch {
+    head = Some h,
+    polls,
+    changed_at = polls,
+    changes = w.changes + 1,
+    woken = 0,
+  }
+  | _     = Watch {
+    polls,
+    ...w
+  }
 
 -- The watch after a poll that failed: time passes, nothing moves.
-export unobserved : Watch -> Watch
-unobserved w = Watch { polls = w.polls + 1, ...w }
+pub unobserved : Watch -> Watch
+unobserved w = Watch {
+  polls = w.polls + 1,
+  ...w
+}
 
 -- The polls main has stayed still for, as the debounce counts them: interval
 -- polls only. A wake's poll (GH-246) that sees main where it was is not
 -- counted (`woken`), so no number of wakes shortens the debounce; a wake
 -- that sees main move starts the count afresh like any poll.
-export quiet_seen : &Watch -> u64
-quiet_seen w = w.polls.saturating_sub w.changed_at |> .saturating_sub w.woken
+pub quiet_seen : &Watch -> u64
+quiet_seen w = (w.polls.saturating_sub w.changed_at).saturating_sub w.woken
 
 -- The watch after a wake's poll that saw main where it was: one more poll
 -- that the debounce does not count.
-export woke_still : Watch -> Watch
-woke_still w = Watch { woken = w.woken + 1, ...w }
+pub woke_still : Watch -> Watch
+woke_still w = Watch {
+  woken = w.woken + 1,
+  ...w
+}
 
 -- What the worker does now.
-export data Decision
+@derive Debug Clone PartialEq Eq
+pub data Decision
   = Idle
   | Quiet u64
   | Plan Head u64
-  deriving (Debug, Clone, PartialEq, Eq)
 
 -- The decision for `w`, when the last head the worker took is `done` and main
 -- must be still for `quiet_polls` polls first. `Plan` carries the head and
 -- the change count it was taken at; `Quiet` the polls left to wait.
-export decide : &Watch -> Option<&str> -> u64 -> Decision
+pub decide : &Watch -> Option (&str) -> u64 -> Decision
 decide w done quiet_polls =
-  case &w.head of
-    None -> Decision::Idle
-    Some h ->
-      if done == Some (h.sha.as_str ())
-        Decision::Idle
-      else
-        still = quiet_seen w
-        if still < quiet_polls
-          Decision::Quiet (quiet_polls - still)
-        else
-          Decision::Plan (h.clone ()) w.changes
+  | &w.head is None   = Decision::Idle
+  | &w.head is Some h =
+    | done == Some (h.sha.as_str ()) = Decision::Idle
+    | _                              =
+      still = quiet_seen w
+      | still < quiet_polls = Decision::Quiet $ quiet_polls - still
+      | _                   = Decision::Plan (h.clone ()) w.changes
 
 -- A debounce in seconds as polls of `interval` seconds, rounded up: a window
 -- of 0 is none, any other is at least one poll.
-export quiet_polls_of : u64 -> u64 -> u64
+pub quiet_polls_of : u64 -> u64 -> u64
 quiet_polls_of debounce interval =
-  if debounce == 0
-    0
-  else
-    debounce.div_ceil (interval.max 1)
+  | debounce == 0 = 0
+  | _             = debounce.div_ceil (interval.max 1)
 
 -- Commits that landed between two plans and were never planned themselves.
-export skipped_between : Option<u64> -> u64 -> u64
+pub skipped_between : Option u64 -> u64 -> u64
 skipped_between last now =
-  case last of
-    None -> 0
-    Some l -> now.saturating_sub l |> .saturating_sub 1
+  | last is None   = 0
+  | last is Some l = (now.saturating_sub l).saturating_sub 1
 
 -- The agent's state, shared by the poller and the worker (one id_effect Ref).
 -- Counters are since the start of the process.
-export data Status
-  { export watch Watch
-  , export done Option<String>
-  , export done_changes Option<u64>
-  , export started u64
-  , export finished u64
-  , export failed u64
-  , export skipped u64
-  , export unverified u64
-  , export cache_hits u64
-  , export cache_misses u64
-  , export cache_fallbacks u64
-  , export cache_saved u64
-  , export last_plan Option<u64>
-  , export last_duration f64
-  , export pending bool
-  , export planned_out Option<String>
-  , export running_rev Option<String>
-  , export generation_age Option<u64>
-  , export dotfiles Option<Checkout>
-  , export last_poll Option<u64>
-  , export poll_failures u64
-  , export deploy bool
-  , export last_apply Option<String>
-  , export attest String
-  , export attest_verified u64
-  , export attest_failures u64
-  , export attest_refused u64
-  , export attest_superseded u64
-  , export attest_last_ok Option<bool>
-  , export base Totals
-  }
-  deriving (Debug, Clone, Default, PartialEq)
+@derive Debug Clone Default PartialEq
+pub data Status
+  pub watch Watch
+  pub done (Option String)
+  pub done_changes (Option u64)
+  pub started u64
+  pub finished u64
+  pub failed u64
+  pub skipped u64
+  pub unverified u64
+  pub cache_hits u64
+  pub cache_misses u64
+  pub cache_fallbacks u64
+  pub cache_saved u64
+  pub last_plan (Option u64)
+  pub last_duration f64
+  pub pending bool
+  pub planned_out (Option String)
+  pub running_rev (Option String)
+  pub generation_age (Option u64)
+  pub dotfiles (Option Checkout)
+  pub last_poll (Option u64)
+  pub poll_failures u64
+  pub deploy bool
+  pub last_apply (Option String)
+  pub attest String
+  pub attest_verified u64
+  pub attest_failures u64
+  pub attest_refused u64
+  pub attest_superseded u64
+  pub attest_last_ok (Option bool)
+  pub base Totals
 
 -- The agent's counters as Prometheus totals (GH-221). `Status` counts what this
 -- process saw; `base` is what the state directory's counters.json held when it
 -- started. The metrics are base + this run, and counters.json is rewritten with
 -- the same sums, so a restart neither resets a total nor counts anything twice:
 -- the base is read once and never added to again.
-export data Totals
-  { export polls u64
-  , export poll_failures u64
-  , export head_changes u64
-  , export started u64
-  , export finished u64
-  , export failed u64
-  , export skipped u64
-  , export unverified u64
-  , export cache_hits u64
-  , export cache_misses u64
-  , export cache_fallbacks u64
-  , export cache_saved u64
-  , export attest_verified u64
-  , export attest_failures u64
-  , export attest_refused u64
-  , export attest_superseded u64
-  }
-  deriving (Debug, Clone, Default, PartialEq, Eq)
+@derive Debug Clone Default PartialEq Eq
+pub data Totals
+  pub polls             u64
+  pub poll_failures     u64
+  pub head_changes      u64
+  pub started           u64
+  pub finished          u64
+  pub failed            u64
+  pub skipped           u64
+  pub unverified        u64
+  pub cache_hits        u64
+  pub cache_misses      u64
+  pub cache_fallbacks   u64
+  pub cache_saved       u64
+  pub attest_verified   u64
+  pub attest_failures   u64
+  pub attest_refused    u64
+  pub attest_superseded u64
 
 -- The totals now: the base plus this run.
-export totals_of : &Status -> Totals
+pub totals_of : &Status -> Totals
 totals_of st =
   b = &st.base
-  Totals { polls = b.polls + st.watch.polls, poll_failures = b.poll_failures + st.poll_failures, head_changes = b.head_changes + st.watch.changes, started = b.started + st.started, finished = b.finished + st.finished, failed = b.failed + st.failed, skipped = b.skipped + st.skipped, unverified = b.unverified + st.unverified, cache_hits = b.cache_hits + st.cache_hits, cache_misses = b.cache_misses + st.cache_misses, cache_fallbacks = b.cache_fallbacks + st.cache_fallbacks, cache_saved = b.cache_saved + st.cache_saved, attest_verified = b.attest_verified + st.attest_verified, attest_failures = b.attest_failures + st.attest_failures, attest_refused = b.attest_refused + st.attest_refused, attest_superseded = b.attest_superseded + st.attest_superseded }
+  Totals {
+    polls = b.polls + st.watch.polls,
+    poll_failures = b.poll_failures + st.poll_failures,
+    head_changes = b.head_changes + st.watch.changes,
+    started = b.started + st.started,
+    finished = b.finished + st.finished,
+    failed = b.failed + st.failed,
+    skipped = b.skipped + st.skipped,
+    unverified = b.unverified + st.unverified,
+    cache_hits = b.cache_hits + st.cache_hits,
+    cache_misses = b.cache_misses + st.cache_misses,
+    cache_fallbacks = b.cache_fallbacks + st.cache_fallbacks,
+    cache_saved = b.cache_saved + st.cache_saved,
+    attest_verified = b.attest_verified + st.attest_verified,
+    attest_failures = b.attest_failures + st.attest_failures,
+    attest_refused = b.attest_refused + st.attest_refused,
+    attest_superseded = b.attest_superseded + st.attest_superseded,
+  }
 
 -- The worker took `head` (at change count `changes`): it is done whatever
 -- the plan's outcome, so a failing commit is not retried until main moves.
 -- Returns the commits skipped since the last plan.
-export taken : Status -> String -> u64 -> (u64, Status)
+pub taken : Status -> String -> u64 -> (u64, Status)
 taken st sha changes =
   skipped = skipped_between st.done_changes changes
-  (skipped, Status { done = Some sha, done_changes = Some changes, started = st.started + 1, skipped = st.skipped + skipped, ...st })
+  (skipped, Status {
+    done = Some sha,
+    done_changes = Some changes,
+    started = st.started + 1,
+    skipped = st.skipped + skipped,
+    ...st
+  })
 
 -- The worker took `head` and refused it: its signature did not verify
 -- (GH-221). It is done, as a taken head is, so it is not checked again until
 -- main moves; it is no plan (started and finished stay), and no bad mark.
-export refused_with : Status -> String -> u64 -> (u64, Status)
+pub refused_with : Status -> String -> u64 -> (u64, Status)
 refused_with st sha changes =
   skipped = skipped_between st.done_changes changes
-  (skipped, Status { done = Some sha, done_changes = Some changes, unverified = st.unverified + 1, skipped = st.skipped + skipped, ...st })
+  (skipped, Status {
+    done = Some sha,
+    done_changes = Some changes,
+    unverified = st.unverified + 1,
+    skipped = st.skipped + skipped,
+    ...st
+  })
 
 -- A plan finished: whether it would switch, to what, how long it took.
-export finished_with : Status -> bool -> String -> u64 -> f64 -> Status
-finished_with st pending out at secs =
-  Status { finished = st.finished + 1, last_plan = Some at, last_duration = secs, pending, planned_out = Some out, ...st }
+pub finished_with : Status -> bool -> String -> u64 -> f64 -> Status
+finished_with st pending out at secs = Status {
+  finished = st.finished + 1,
+  last_plan = Some at,
+  last_duration = secs,
+  pending,
+  planned_out = Some out,
+  ...st
+}
 
 -- A plan failed.
-export failed_with : Status -> u64 -> f64 -> Status
-failed_with st at secs =
-  Status { finished = st.finished + 1, failed = st.failed + 1, last_plan = Some at, last_duration = secs, ...st }
+pub failed_with : Status -> u64 -> f64 -> Status
+failed_with st at secs = Status {
+  finished = st.finished + 1,
+  failed = st.failed + 1,
+  last_plan = Some at,
+  last_duration = secs,
+  ...st
+}
 
 -- The eval cache (GH-243): a hit saves the record's eval seconds; a miss
 -- evaluated as without the cache; a fallback is a record that was refused
 -- after it was accepted (its narinfo, or the realised path, disagreed).
-export cache_hit_with : Status -> u64 -> Status
-cache_hit_with st saved = Status { cache_hits = st.cache_hits + 1, cache_saved = st.cache_saved + saved, ...st }
+pub cache_hit_with : Status -> u64 -> Status
+cache_hit_with st saved = Status {
+  cache_hits = st.cache_hits + 1,
+  cache_saved = st.cache_saved + saved,
+  ...st
+}
 
-export cache_miss_with : Status -> Status
-cache_miss_with st = Status { cache_misses = st.cache_misses + 1, ...st }
+pub cache_miss_with : Status -> Status
+cache_miss_with st = Status {
+  cache_misses = st.cache_misses + 1,
+  ...st
+}
 
-export cache_fallback_with : Status -> Status
-cache_fallback_with st = Status { cache_fallbacks = st.cache_fallbacks + 1, ...st }
+pub cache_fallback_with : Status -> Status
+cache_fallback_with st = Status {
+  cache_fallbacks = st.cache_fallbacks + 1,
+  ...st
+}
 
 -- Build provenance (#376): a verified record, or one that was missing or
 -- invalid (a failure, whatever the mode), and whether enforce refused it.
-export attest_with : Status -> bool -> bool -> Status
-attest_with st ok refused =
-  Status { attest_verified = st.attest_verified + one ok, attest_failures = st.attest_failures + one (!ok), attest_refused = st.attest_refused + one refused, attest_last_ok = Some ok, ...st }
+pub attest_with : Status -> bool -> bool -> Status
+attest_with st ok refused = Status {
+  attest_verified = st.attest_verified + one ok,
+  attest_failures = st.attest_failures + one (!ok),
+  attest_refused = st.attest_refused + one refused,
+  attest_last_ok = Some ok,
+  ...st
+}
 
 one : bool -> u64
 one b = u64::from b
 
 -- A record waited for while main moved on (#376): no verdict on the commit,
 -- no failure; latest-wins plans the newer one.
-export attest_superseded_with : Status -> Status
-attest_superseded_with st = Status { attest_superseded = st.attest_superseded + 1, ...st }
+pub attest_superseded_with : Status -> Status
+attest_superseded_with st = Status {
+  attest_superseded = st.attest_superseded + 1,
+  ...st
+}
 
-#[cfg(test)]
+@cfg test
 head : &str -> Head
-head sha = Head { sha = sha.to_string (), time = 0, signed = false }
+head sha = Head {
+  sha = sha.to_string (),
+  time = 0,
+  signed = false,
+}
 
 test "a head that moves restarts the quiet count, one that stays does not"
-  w1 = observed (Watch::default ()) (head "a")
+  w1 = observed (Watch::default ()) $ head "a"
   assert_eq! \-> (w1.polls, w1.changed_at, w1.changes) \-> (1, 1, 1)
-  w2 = observed w1 (head "a")
+  w2 = observed w1 $ head "a"
   assert_eq! \-> (w2.polls, w2.changed_at, w2.changes) \-> (2, 1, 1)
-  w3 = observed w2 (head "b")
+  w3 = observed w2 $ head "b"
   assert_eq! \-> (w3.polls, w3.changed_at, w3.changes) \-> (3, 3, 2)
   w4 = unobserved w3
-  assert_eq! \-> (w4.polls, w4.changed_at, w4.head |> .map (\h -> h.sha)) \-> (4, 3, Some (.to_string "b"))
+  assert_eq! \-> (w4.polls, w4.changed_at, w4.head.map (\h -> h.sha)) \-> (4, 3, Some $ "b".to_string ())
 
 test "nothing seen, or the head already taken, is idle"
   assert_eq! \-> decide (&Watch::default ()) None 0 \-> Decision::Idle
-  w = observed (Watch::default ()) (head "a")
+  w = observed (Watch::default ()) $ head "a"
   assert_eq! \-> decide (&w) (Some "a") 0 \-> Decision::Idle
 
 test "without a debounce the newest head is planned at once"
-  w = observed (observed (Watch::default ()) (head "a")) (head "b")
+  w = observed (observed (Watch::default ()) $ head "a") $ head "b"
   assert_eq! \-> decide (&w) (Some "a") 0 \-> Decision::Plan (head "b") 2
 
 test "with a debounce main must stay still first"
-  w = observed (Watch::default ()) (head "a")
+  w = observed (Watch::default ()) $ head "a"
   assert_eq! \-> decide (&w) None 2 \-> Decision::Quiet 2
-  w2 = observed (observed w (head "a")) (head "a")
+  w2 = observed (observed w $ head "a") $ head "a"
   assert_eq! \-> decide (&w2) None 2 \-> Decision::Plan (head "a") 1
-  w3 = observed w2 (head "b")
+  w3 = observed w2 $ head "b"
   assert_eq! \-> decide (&w3) (Some "a") 2 \-> Decision::Quiet 2
 
 test "a debounce in seconds is whole polls, rounded up"
@@ -254,36 +328,43 @@ test "the commits between two plans are counted as skipped"
   assert_eq! \-> skipped_between None 5 \-> 0
   assert_eq! \-> skipped_between (Some 1) 2 \-> 0
   assert_eq! \-> skipped_between (Some 1) 6 \-> 4
-  (n, st) = taken (Status::default ()) (.to_string "a") 1
-  (m, st2) = taken st (.to_string "e") 5
-  assert_eq! \-> (n, m, st2.started, st2.skipped, st2.done) \-> (0, 3, 2, 3, Some (.to_string "e"))
+  (n, st)  = taken (Status::default ()) ("a".to_string ()) 1
+  (m, st2) = taken st ("e".to_string ()) 5
+  assert_eq! \-> (n, m, st2.started, st2.skipped, st2.done) \-> (0, 3, 2, 3, Some $ "e".to_string ())
 
 test "a refused head is done, counted as unverified, and is no plan (GH-221)"
-  (_, st) = taken (Status::default ()) (.to_string "a") 1
-  (n, st2) = refused_with st (.to_string "d") 4
-  assert_eq! \-> (n, st2.unverified, st2.started, st2.finished, st2.failed, st2.done.clone ()) \-> (2, 1, 1, 0, 0, Some (.to_string "d"))
-  w = observed (Watch::default ()) (head "d")
+  (_, st)  = taken (Status::default ()) ("a".to_string ()) 1
+  (n, st2) = refused_with st ("d".to_string ()) 4
+  assert_eq! \-> (n, st2.unverified, st2.started, st2.finished, st2.failed, st2.done.clone ()) \-> (2, 1, 1, 0, 0, Some $ "d".to_string ())
+  w = observed (Watch::default ()) $ head "d"
   assert_eq! \-> decide (&w) (st2.done.as_deref ()) 0 \-> Decision::Idle
-  assert_eq! \-> (totals_of (&st2)).unverified \-> 1
+  assert_eq! \-> (totals_of $ &st2).unverified \-> 1
 
 test "a finished and a failed plan are both counted as finished"
-  st = finished_with (Status::default ()) true (.to_string "/nix/store/x") 9 1.5
+  st = finished_with (Status::default ()) true ("/nix/store/x".to_string ()) 9 1.5
   assert_eq! \-> (st.finished, st.failed, st.pending, st.last_plan) \-> (1, 0, true, Some 9)
   st2 = failed_with st 10 2.0
   assert_eq! \-> (st2.finished, st2.failed, st2.pending, st2.last_plan) \-> (2, 1, true, Some 10)
 
 test "wake polls that see main where it was do not count toward the debounce (GH-246)"
-  h = Head { sha = .to_string "c1", time = 1, signed = false }
-  moved = observed (Watch::default ()) (h.clone ())
-  assert_eq! \-> quiet_seen (&moved) \-> 0
+  h = Head {
+    sha = "c1".to_string (),
+    time = 1,
+    signed = false,
+  }
+  moved = observed (Watch::default ()) $ h.clone ()
+  assert_eq! \-> quiet_seen $ &moved \-> 0
   -- Three wake polls, main still: the debounce has seen nothing.
-  woken3 = woke_still (woke_still (woke_still (observed (observed (observed moved (h.clone ())) (h.clone ())) (h.clone ()))))
-  assert_eq! \-> quiet_seen (&woken3) \-> 0
+  woken3 = woke_still $ woke_still $ woke_still $ observed (observed (observed moved $ h.clone ()) $ h.clone ()) $ h.clone ()
+  assert_eq! \-> quiet_seen $ &woken3 \-> 0
   assert_eq! \-> decide (&woken3) None 2 \-> Decision::Quiet 2
   -- Two interval polls: the debounce is met.
-  later = observed (observed woken3 (h.clone ())) (h.clone ())
-  assert_eq! \-> quiet_seen (&later) \-> 2
+  later = observed (observed woken3 $ h.clone ()) $ h.clone ()
+  assert_eq! \-> quiet_seen $ &later \-> 2
   assert_eq! \-> decide (&later) None 2 \-> Decision::Plan (h.clone ()) 1
   -- Main moving starts the count afresh, wakes and all.
-  moved_again = observed later (Head { sha = .to_string "c2", ...h.clone () })
-  assert_eq! \-> (quiet_seen (&moved_again), moved_again.woken) \-> (0, 0)
+  moved_again = observed later (Head {
+    sha = "c2".to_string (),
+    ...h.clone ()
+  })
+  assert_eq! \-> (quiet_seen $ &moved_again, moved_again.woken) \-> (0, 0)

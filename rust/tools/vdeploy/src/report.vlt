@@ -6,197 +6,204 @@
 import std::fs
 import std::io::Write
 import std::path::Path
+
 import serde_json::Value
 import vdiff::report::render_bytes
+
 import crate::dotfiles::{STATES, state_name}
 import crate::watch::{Status, Totals, totals_of}
 
 -- The metrics file node_exporter's textfile collector reads (`*.prom`).
-export const METRICS_FILE : &str = "vdeploy.prom"
+pub const METRICS_FILE : &str = "vdeploy.prom"
 
 -- The agent's totals across restarts (GH-221), in the state directory.
-export const TOTALS_FILE : &str = "counters.json"
+pub const TOTALS_FILE : &str = "counters.json"
 
 -- An empty vdiff report: what an unchanged closure shows.
-export const SAME : &str = "{\"schema\":1,\"changed\":[],\"selectionChanged\":[],\"added\":[],\"removed\":[],\"closure\":{\"pathsAdded\":0,\"pathsRemoved\":0,\"narSizeDelta\":0}}"
+pub const SAME : &str = "{{\"schema\":1,\"changed\":[],\"selectionChanged\":[],\"added\":[],\"removed\":[],\"closure\":{{\"pathsAdded\":0,\"pathsRemoved\":0,\"narSizeDelta\":0}}}}"
 
 -- One plan: the commit, what this host runs, what it would run, and the
 -- diff between them. `switch` is whether it would switch; observe mode never
 -- does. `verified`: the commit's signature verified against the trusted keys
 -- (GH-221). A `refused` record is a head that was not planned because it did
 -- not (no derivation, no output; `note` says why).
-export data Plan
-  { export host String
-  , export commit String
-  , export commit_time u64
-  , export signed bool
-  , export verified bool
-  , export refused bool
-  , export skipped u64
-  , export running_rev Option<String>
-  , export running String
-  , export drv String
-  , export out String
-  , export realised String
-  , export switch bool
-  , export diff Option<String>
-  , export note String
-  , export planned_at u64
-  , export deploy bool
-  , export attestation Attestation
-  }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data Plan
+  pub host        String
+  pub commit      String
+  pub commit_time u64
+  pub signed      bool
+  pub verified    bool
+  pub refused     bool
+  pub skipped     u64
+  pub running_rev (Option String)
+  pub running     String
+  pub drv         String
+  pub out         String
+  pub realised    String
+  pub switch      bool
+  pub diff        (Option String)
+  pub note        String
+  pub planned_at  u64
+  pub deploy      bool
+  pub attestation Attestation
 
 -- A plan's build provenance (#376): the mode it ran in, the verdict
 -- (verified, missing, invalid; skipped when off or nothing switches), why, and
 -- from a verified record its CVE summary and builder.
-export data Attestation { export mode String, export verdict String, export why String, export cve String, export builder String }
-  deriving (Debug, Clone, Default, PartialEq, Eq)
+@derive Debug Clone Default PartialEq Eq
+pub data Attestation
+  pub mode    String
+  pub verdict String
+  pub why     String
+  pub cve     String
+  pub builder String
 
 -- Nothing checked, in `mode`.
-export skipped_in : &str -> Attestation
-skipped_in mode = Attestation { mode = mode.to_string (), verdict = .to_string "skipped", why = String::new (), cve = String::new (), builder = String::new () }
+pub skipped_in : &str -> Attestation
+skipped_in mode = Attestation {
+  mode = mode.to_string (),
+  verdict = "skipped".to_string (),
+  why = String::new (),
+  cve = String::new (),
+  builder = String::new (),
+}
 
 -- Whether a refused plan was refused for its attestation (not its signature).
-export refused_for_attestation : &Plan -> bool
+pub refused_for_attestation : &Plan -> bool
 refused_for_attestation p = p.refused && (p.attestation.verdict == "missing" || p.attestation.verdict == "invalid")
 
 -- Whether a plan was left unapplied because main moved on while its build
 -- provenance was awaited (#376).
-export superseded : &Plan -> bool
+pub superseded : &Plan -> bool
 superseded p = p.attestation.verdict == "superseded"
 
 attestation_json : &Attestation -> String
 attestation_json a =
-  mode = if a.mode.is_empty ()
-    "off"
-  else
-    a.mode.as_str ()
-  verdict = if a.verdict.is_empty ()
-    "skipped"
-  else
-    a.verdict.as_str ()
-  "{\"mode\":#{quote mode},\"verdict\":#{quote verdict},\"why\":#{quote (&a.why)},\"cve\":#{quote (&a.cve)},\"builder\":#{quote (&a.builder)}}"
+  mode =
+    | a.mode.is_empty () = "off"
+    | _                  = a.mode.as_str ()
+  verdict =
+    | a.verdict.is_empty () = "skipped"
+    | _                     = a.verdict.as_str ()
+  "{{\"mode\":{quote mode},\"verdict\":{quote verdict},\"why\":{quote (&a.why)},\"cve\":{quote (&a.cve)},\"builder\":{quote (&a.builder)}}}"
 
 -- A JSON string literal.
 quote : &str -> String
-quote s = serde_json::to_string s |> .unwrap_or_else (\_ -> .to_string "\"\"")
+quote s = (serde_json::to_string s).unwrap_or_else (\_ -> "\"\"".to_string ())
 
-quote_opt : &Option<String> -> String
+quote_opt : &Option String -> String
 quote_opt o =
-  case o of
-    Some s -> quote s
-    None -> .to_string "null"
+  | o is Some s = quote s
+  | o is None   = "null".to_string ()
 
 -- The counts of a vdiff schema-1 report.
-export data Counts { export changed usize, export added usize, export removed usize, export selection usize, export paths_added u64, export paths_removed u64, export nar_delta i64 }
-  deriving (Debug, Clone, Default, PartialEq, Eq)
+@derive Debug Clone Default PartialEq Eq
+pub data Counts
+  pub changed       usize
+  pub added         usize
+  pub removed       usize
+  pub selection     usize
+  pub paths_added   u64
+  pub paths_removed u64
+  pub nar_delta     i64
 
 listed : &Value -> &str -> usize
-listed doc key = doc.get key |> .and_then (\v -> v.as_array ()) |> .map (\a -> a.len ()) |> .unwrap_or 0
+listed doc key = (((doc.get key).and_then (\v -> v.as_array ())).map (\a -> a.len ())).unwrap_or 0
 
 closure_u : &Value -> &str -> u64
-closure_u doc key = doc.get "closure" |> .and_then (\c -> c.get key) |> .and_then (\n -> n.as_u64 ()) |> .unwrap_or 0
+closure_u doc key = (((doc.get "closure").and_then (\c -> c.get key)).and_then (\n -> n.as_u64 ())).unwrap_or 0
 
 -- The counts of a report, or why it cannot be read (not JSON, another schema).
-export counts_of : &str -> Result<Counts, String>
+pub counts_of : &str -> Result Counts String
 counts_of text =
-  doc = ((serde_json::from_str text : serde_json::Result<Value>) |> .map_err (\e -> "vdiff report is not JSON: #{e}"))?
-  schema = doc.get "schema" |> .and_then (\s -> s.as_u64 ())
-  if schema != Some 1
-    Err "vdiff report schema #{schema:?}, vdeploy reads schema 1"
-  else
-    nar = doc.get "closure" |> .and_then (\c -> c.get "narSizeDelta") |> .and_then (\n -> n.as_i64 ()) |> .unwrap_or 0
-    Ok (Counts { changed = listed (&doc) "changed", added = listed (&doc) "added", removed = listed (&doc) "removed", selection = listed (&doc) "selectionChanged", paths_added = closure_u (&doc) "pathsAdded", paths_removed = closure_u (&doc) "pathsRemoved", nar_delta = nar })
+  doc    = (((serde_json::from_str text : serde_json::Result Value)).map_err (\e -> "vdiff report is not JSON: {e}"))?
+  schema = (doc.get "schema").and_then (\s -> s.as_u64 ())
+  | schema != Some 1 = Err "vdiff report schema {schema | ?}, vdeploy reads schema 1"
+  | _                =
+    nar = (((doc.get "closure").and_then (\c -> c.get "narSizeDelta")).and_then (\n -> n.as_i64 ())).unwrap_or 0
+    Ok (Counts {
+      changed = listed (&doc) "changed",
+      added = listed (&doc) "added",
+      removed = listed (&doc) "removed",
+      selection = listed (&doc) "selectionChanged",
+      paths_added = closure_u (&doc) "pathsAdded",
+      paths_removed = closure_u (&doc) "pathsRemoved",
+      nar_delta = nar,
+    })
 
 -- The counts in words, for the journal.
-export counts_line : &Counts -> String
-counts_line c = "#{c.changed} changed, #{c.added} added, #{c.removed} removed, #{c.selection} selection changed, +#{c.paths_added}/-#{c.paths_removed} paths, #{render_bytes (i128::from c.nar_delta)}"
+pub counts_line : &Counts -> String
+counts_line c = "{c.changed} changed, {c.added} added, {c.removed} removed, {c.selection} selection changed, +{c.paths_added}/-{c.paths_removed} paths, {render_bytes (i128::from c.nar_delta)}"
 
 short : &str -> String
-short sha = sha.chars () |> .take 9 |> .collect
+short sha = (sha.chars ().take 9).collect ()
 
 diff_words : &Plan -> String
 diff_words p =
-  case &p.diff of
-    Some d -> counts_of d |> .map (\c -> counts_line (&c)) |> .unwrap_or_else (\e -> e)
-    None -> "no diff (#{p.note})"
+  | &p.diff is Some d = ((counts_of d).map (\c -> counts_line $ &c)).unwrap_or_else (\e -> e)
+  | &p.diff is None   = "no diff ({p.note})"
 
 -- The plan as one journal line.
-export line_of : &Plan -> String
+pub line_of : &Plan -> String
 line_of p =
-  from = p.running_rev |> .as_deref |> .map short |> .unwrap_or_else (\-> p.running.clone ())
-  skipped = if p.skipped > 0
-    " (#{p.skipped} newer commit(s) skipped since the last plan)"
-  else
-    String::new ()
-  if superseded p
-    newer = p.attestation.why.strip_prefix "main moved to " |> .and_then (\r -> r.split ';' |> .next) |> .unwrap_or "a newer commit"
-    "vdeploy: not applying #{short (&p.commit)} on #{p.host}: superseded by #{newer} before its build provenance arrived; planning the newer commit."
-  else if refused_for_attestation p
-    "vdeploy: not deploying #{short (&p.commit)} to #{p.host}: attestation #{p.attestation.verdict}: #{p.note}. Keeping the current generation."
-  else if p.refused
-    "vdeploy: not deploying #{short (&p.commit)} to #{p.host}: its signature does not verify (#{p.note}). No bad mark; the next verified commit on main is deployed as usual."
-  else if p.switch && p.deploy
-    "vdeploy: switching #{p.host} from #{from} to #{short (&p.commit)}#{skipped}: #{p.out} (#{p.realised}); #{diff_words p}. Deploy mode: applying, with a health check."
-  else if p.switch
-    "vdeploy: would switch #{p.host} from #{from} to #{short (&p.commit)}#{skipped}: #{p.out} (#{p.realised}); #{diff_words p}. Observe mode: not switching."
-  else
-    "vdeploy: #{p.host} already runs #{p.out} (#{short (&p.commit)}#{skipped}): nothing to switch."
+  from = (p.running_rev.as_deref ().map short).unwrap_or_else (\-> p.running.clone ())
+  skipped =
+    | p.skipped > 0 = " ({p.skipped} newer commit(s) skipped since the last plan)"
+    | _             = String::new ()
+  | superseded p              =
+    newer = ((p.attestation.why.strip_prefix "main moved to ").and_then (\r -> (r.split ';').next ())).unwrap_or "a newer commit"
+    "vdeploy: not applying {short (&p.commit)} on {p.host}: superseded by {newer} before its build provenance arrived; planning the newer commit."
+  | refused_for_attestation p = "vdeploy: not deploying {short (&p.commit)} to {p.host}: attestation {p.attestation.verdict}: {p.note}. Keeping the current generation."
+  | p.refused                 = "vdeploy: not deploying {short (&p.commit)} to {p.host}: its signature does not verify ({p.note}). No bad mark; the next verified commit on main is deployed as usual."
+  | p.switch && p.deploy      = "vdeploy: switching {p.host} from {from} to {short (&p.commit)}{skipped}: {p.out} ({p.realised}); {diff_words p}. Deploy mode: applying, with a health check."
+  | p.switch                  = "vdeploy: would switch {p.host} from {from} to {short (&p.commit)}{skipped}: {p.out} ({p.realised}); {diff_words p}. Observe mode: not switching."
+  | _                         = "vdeploy: {p.host} already runs {p.out} ({short (&p.commit)}{skipped}): nothing to switch."
 
-counts_json : &Option<String> -> String
+counts_json : &Option String -> String
 counts_json d =
-  case d |> .as_deref |> .map counts_of of
-    Some (Ok c) -> "{\"changed\":#{c.changed},\"added\":#{c.added},\"removed\":#{c.removed},\"selectionChanged\":#{c.selection},\"pathsAdded\":#{c.paths_added},\"pathsRemoved\":#{c.paths_removed},\"narSizeDelta\":#{c.nar_delta}}"
-    _ -> .to_string "null"
+  | d.as_deref ().map counts_of is Some (Ok c) = "{{\"changed\":{c.changed},\"added\":{c.added},\"removed\":{c.removed},\"selectionChanged\":{c.selection},\"pathsAdded\":{c.paths_added},\"pathsRemoved\":{c.paths_removed},\"narSizeDelta\":{c.nar_delta}}}"
+  | _                                          = "null".to_string ()
 
 -- The plan as one line of JSON (schema 1). With `full`, vdiff's whole report
 -- is in it (`plan.json`); without, only its counts (`plans.jsonl`).
-export json_of : &Plan -> bool -> String
+pub json_of : &Plan -> bool -> String
 json_of p full =
-  action = if p.refused
-    "refused"
-  else if superseded p
-    "superseded"
-  else if p.switch
-    "switch"
-  else
-    "none"
-  diff = if full
-    p.diff.clone () |> .unwrap_or_else (\-> .to_string "null")
-  else
-    counts_json (&p.diff)
-  mode = if p.deploy
-    "deploy"
-  else
-    "observe"
-  "{\"schema\":1,\"mode\":\"#{mode}\",\"host\":#{quote (&p.host)},\"commit\":#{quote (&p.commit)},\"commitTime\":#{p.commit_time},\"signedByGithub\":#{p.signed},\"signatureVerified\":#{p.verified},\"skipped\":#{p.skipped},\"running\":{\"rev\":#{quote_opt (&p.running_rev)},\"toplevel\":#{quote (&p.running)}},\"drv\":#{quote (&p.drv)},\"out\":#{quote (&p.out)},\"realised\":#{quote (&p.realised)},\"action\":\"#{action}\",\"wouldRun\":#{quote (&"#{p.out}/bin/switch-to-configuration switch")},\"diff\":#{diff},\"note\":#{quote (&p.note)},\"attestation\":#{attestation_json (&p.attestation)},\"plannedAt\":#{p.planned_at}}"
+  action =
+    | p.refused    = "refused"
+    | superseded p = "superseded"
+    | p.switch     = "switch"
+    | _            = "none"
+  diff =
+    | full = p.diff.clone ().unwrap_or_else (\-> "null".to_string ())
+    | _    = counts_json $ &p.diff
+  mode =
+    | p.deploy = "deploy"
+    | _        = "observe"
+  "{{\"schema\":1,\"mode\":\"{mode}\",\"host\":{quote (&p.host)},\"commit\":{quote (&p.commit)},\"commitTime\":{p.commit_time},\"signedByGithub\":{p.signed},\"signatureVerified\":{p.verified},\"skipped\":{p.skipped},\"running\":{{\"rev\":{quote_opt (&p.running_rev)},\"toplevel\":{quote (&p.running)}}},\"drv\":{quote (&p.drv)},\"out\":{quote (&p.out)},\"realised\":{quote (&p.realised)},\"action\":\"{action}\",\"wouldRun\":{quote (&"{p.out}/bin/switch-to-configuration switch")},\"diff\":{diff},\"note\":{quote (&p.note)},\"attestation\":{attestation_json (&p.attestation)},\"plannedAt\":{p.planned_at}}}"
 
 gauge : &str -> &str -> String -> String
-gauge name help value = "# HELP #{name} #{help}\n# TYPE #{name} gauge\n#{name} #{value}\n"
+gauge name help value = "# HELP {name} {help}\n# TYPE {name} gauge\n{name} {value}\n"
 
 counter : &str -> &str -> u64 -> String
-counter name help value = "# HELP #{name} #{help}\n# TYPE #{name} counter\n#{name} #{value}\n"
+counter name help value = "# HELP {name} {help}\n# TYPE {name} counter\n{name} {value}\n"
 
 flag : bool -> String
 flag b =
-  if b
-    .to_string "1"
-  else
-    .to_string "0"
+  | b = "1".to_string ()
+  | _ = "0".to_string ()
 
 -- The textfile metrics, in the Prometheus text exposition format.
-export metrics : &Status -> String
+pub metrics : &Status -> String
 metrics st =
-  mut out = gauge "vdeploy_observe_mode" "1: vdeploy plans and logs switches, and never makes one." (flag (!st.deploy))
+  mut out = gauge "vdeploy_observe_mode" "1: vdeploy plans and logs switches, and never makes one." $ flag $ !st.deploy
   out.push_str (&gauge "vdeploy_deploy_mode" "1: vdeploy deploys this host (switch, health check, rollback); comin is retired." (flag st.deploy))
-  if st.generation_age is Some age
-    out.push_str (&gauge "vdeploy_generation_age_seconds" "Now minus the commit time of the commit the running system was built from." (age.to_string ()))
-  if st.last_poll is Some t
-    out.push_str (&gauge "vdeploy_last_poll_timestamp_seconds" "Unix time main was last fetched." (t.to_string ()))
-  if st.last_plan is Some t
-    out.push_str (&gauge "vdeploy_last_plan_timestamp_seconds" "Unix time the last plan finished." (t.to_string ()))
-  out.push_str (&gauge "vdeploy_last_plan_duration_seconds" "Wall time of the last plan (evaluate, realise, diff)." ("#{st.last_duration:.3}"))
+  | st.generation_age is Some age = out.push_str (&gauge "vdeploy_generation_age_seconds" "Now minus the commit time of the commit the running system was built from." (age.to_string ()))
+
+  | st.last_poll is Some t = out.push_str (&gauge "vdeploy_last_poll_timestamp_seconds" "Unix time main was last fetched." (t.to_string ()))
+
+  | st.last_plan is Some t = out.push_str (&gauge "vdeploy_last_plan_timestamp_seconds" "Unix time the last plan finished." (t.to_string ()))
+  out.push_str (&gauge "vdeploy_last_plan_duration_seconds" "Wall time of the last plan (evaluate, realise, diff)." "{st.last_duration | .3}")
   out.push_str (&gauge "vdeploy_switch_pending" "1 when the last plan would switch this host." (flag st.pending))
   -- Totals across restarts (counters.json, GH-221), not since this process started.
   t = totals_of st
@@ -217,221 +224,331 @@ metrics st =
   out.push_str (&counter "vdeploy_attest_refused_total" "Switches refused in enforce mode for their build provenance: the host kept its generation (#376)." t.attest_refused)
   out.push_str (&counter "vdeploy_attest_superseded_total" "Switching plans not applied because main moved on while their build provenance was awaited; the newer commit is planned next (#376)." t.attest_superseded)
   out.push_str "# HELP vdeploy_attest_mode Build-provenance checking (#376): 1 for the current mode.\n# TYPE vdeploy_attest_mode gauge\n"
-  mode = if st.attest.is_empty ()
-    "off"
-  else
-    st.attest.as_str ()
-  for m in crate::attest::MODES
-    out.push_str (&"vdeploy_attest_mode{mode=\"#{m}\"} #{flag (mode == m)}\n")
-  if st.attest_last_ok is Some ok
-    out.push_str (&gauge "vdeploy_attest_last_ok" "1 when the last switching plan's build-provenance record verified (#376)." (flag ok))
+  mode =
+    | st.attest.is_empty () = "off"
+    | _                     = st.attest.as_str ()
+  mut it = crate::attest::MODES.into_iter ()
+  loop
+    Some m = it.next () else break
+    out.push_str (&"vdeploy_attest_mode{{mode=\"{m}\"}} {flag (mode == m)}\n")
+  | st.attest_last_ok is Some ok = out.push_str (&gauge "vdeploy_attest_last_ok" "1 when the last switching plan's build-provenance record verified (#376)." (flag ok))
   out.push_str "# HELP vdeploy_dotfiles_state The user's dotfiles checkout after the last poll (1 for the current state).\n# TYPE vdeploy_dotfiles_state gauge\n"
-  current = st.dotfiles |> .as_ref |> .map (\c -> state_name c)
-  for s in STATES
-    out.push_str (&"vdeploy_dotfiles_state{state=\"#{s}\"} #{flag (current == Some s)}\n")
+  current = st.dotfiles.as_ref ().map (\c -> state_name c)
+  mut it = STATES.into_iter ()
+  loop
+    Some s = it.next () else break
+    out.push_str (&"vdeploy_dotfiles_state{{state=\"{s}\"}} {flag (current == Some s)}\n")
   out
 
 -- Replace `file` with `text`, atomically.
-export write_atomic : &Path -> &str -> std::io::Result<()>
+pub write_atomic : &Path -> &str -> std::io::Result ()
 write_atomic file text =
-  dir = file.parent () |> .unwrap_or (Path::new ".")
-  name = file.file_name () |> .map (\n -> n.to_string_lossy () |> .into_owned) |> .unwrap_or_default
-  tmp = dir.join (".#{name}.tmp")
-  mut out = (fs::File::create (&tmp))?
+  dir     = file.parent ().unwrap_or (Path::new ".")
+  name    = (file.file_name ().map (\n -> n.to_string_lossy ().into_owned ())).unwrap_or_default ()
+  tmp     = dir.join ".{name}.tmp"
+  mut out = (fs::File::create $ &tmp)?
   (out.write_all (text.as_bytes ()))?
-  (out.sync_all ())?
+  out.sync_all ()?
   fs::rename (&tmp) file
 
 -- The metrics into the textfile directory, when there is one.
-export publish_metrics : Option<String> -> &Status -> Result<(), String>
+pub publish_metrics : Option String -> &Status -> Result () String
 publish_metrics dir st =
-  case dir of
-    None -> Ok ()
-    Some d ->
-      path = Path::new (&d) |> .join METRICS_FILE
-      write_atomic (&path) (&metrics st) |> .map_err (\e -> "writing #{path.display ()}: #{e}")
+  | dir is None   = Ok ()
+  | dir is Some d =
+    path = (Path::new $ &d).join METRICS_FILE
+    (write_atomic (&path) $ &metrics st).map_err (\e -> "writing {path.display ()}: {e}")
 
 -- The totals as counters.json (schema 1).
-export totals_text : &Totals -> String
-totals_text t = "{\"schema\":1,\"polls\":#{t.polls},\"pollFailures\":#{t.poll_failures},\"headChanges\":#{t.head_changes},\"plansStarted\":#{t.started},\"plansFinished\":#{t.finished},\"plansFailed\":#{t.failed},\"commitsSkipped\":#{t.skipped},\"commitsUnverified\":#{t.unverified},\"evalCacheHits\":#{t.cache_hits},\"evalCacheMisses\":#{t.cache_misses},\"evalCacheFallbacks\":#{t.cache_fallbacks},\"evalSecondsSaved\":#{t.cache_saved},\"attestVerified\":#{t.attest_verified},\"attestFailures\":#{t.attest_failures},\"attestRefused\":#{t.attest_refused},\"attestSuperseded\":#{t.attest_superseded}}\n"
+pub totals_text : &Totals -> String
+totals_text t = "{{\"schema\":1,\"polls\":{t.polls},\"pollFailures\":{t.poll_failures},\"headChanges\":{t.head_changes},\"plansStarted\":{t.started},\"plansFinished\":{t.finished},\"plansFailed\":{t.failed},\"commitsSkipped\":{t.skipped},\"commitsUnverified\":{t.unverified},\"evalCacheHits\":{t.cache_hits},\"evalCacheMisses\":{t.cache_misses},\"evalCacheFallbacks\":{t.cache_fallbacks},\"evalSecondsSaved\":{t.cache_saved},\"attestVerified\":{t.attest_verified},\"attestFailures\":{t.attest_failures},\"attestRefused\":{t.attest_refused},\"attestSuperseded\":{t.attest_superseded}}}\n"
 
 field : &Value -> &str -> u64
-field doc key = doc.get key |> .and_then (\v -> v.as_u64 ()) |> .unwrap_or 0
+field doc key = ((doc.get key).and_then (\v -> v.as_u64 ())).unwrap_or 0
 
 -- counters.json read back, or why it cannot be.
-export totals_from : &str -> Result<Totals, String>
+pub totals_from : &str -> Result Totals String
 totals_from text =
-  doc = ((serde_json::from_str text : serde_json::Result<Value>) |> .map_err (\e -> "not JSON: #{e}"))?
-  schema = doc.get "schema" |> .and_then (\v -> v.as_u64 ())
-  if schema != Some 1
-    Err (.to_string "not schema 1")
-  else
-    Ok (Totals { polls = field (&doc) "polls", poll_failures = field (&doc) "pollFailures", head_changes = field (&doc) "headChanges", started = field (&doc) "plansStarted", finished = field (&doc) "plansFinished", failed = field (&doc) "plansFailed", skipped = field (&doc) "commitsSkipped", unverified = field (&doc) "commitsUnverified", cache_hits = field (&doc) "evalCacheHits", cache_misses = field (&doc) "evalCacheMisses", cache_fallbacks = field (&doc) "evalCacheFallbacks", cache_saved = field (&doc) "evalSecondsSaved", attest_verified = field (&doc) "attestVerified", attest_failures = field (&doc) "attestFailures", attest_refused = field (&doc) "attestRefused", attest_superseded = field (&doc) "attestSuperseded" })
+  doc    = (((serde_json::from_str text : serde_json::Result Value)).map_err (\e -> "not JSON: {e}"))?
+  schema = (doc.get "schema").and_then (\v -> v.as_u64 ())
+  | schema != Some 1 = Err $ "not schema 1".to_string ()
+  | _                = Ok (Totals {
+    polls = field (&doc) "polls",
+    poll_failures = field (&doc) "pollFailures",
+    head_changes = field (&doc) "headChanges",
+    started = field (&doc) "plansStarted",
+    finished = field (&doc) "plansFinished",
+    failed = field (&doc) "plansFailed",
+    skipped = field (&doc) "commitsSkipped",
+    unverified = field (&doc) "commitsUnverified",
+    cache_hits = field (&doc) "evalCacheHits",
+    cache_misses = field (&doc) "evalCacheMisses",
+    cache_fallbacks = field (&doc) "evalCacheFallbacks",
+    cache_saved = field (&doc) "evalSecondsSaved",
+    attest_verified = field (&doc) "attestVerified",
+    attest_failures = field (&doc) "attestFailures",
+    attest_refused = field (&doc) "attestRefused",
+    attest_superseded = field (&doc) "attestSuperseded",
+  })
 
 -- The totals a restart starts from: counters.json, or zero when there is none
 -- yet. One that cannot be read is said and counted from zero (a reset the
 -- Prometheus rate() functions already handle), never guessed at.
-export totals_in : Option<String> -> Totals
+pub totals_in : Option String -> Totals
 totals_in dir =
-  case dir of
-    None -> Totals::default ()
-    Some d ->
-      path = Path::new (&d) |> .join TOTALS_FILE
-      case fs::read_to_string (&path) of
-        Err e ->
-          if e.kind () != std::io::ErrorKind::NotFound
-            eprintln! \-> "vdeploy: reading #{path.display ()}: #{e}; the totals start from zero"
-          Totals::default ()
-        Ok text ->
-          case totals_from (&text) of
-            Ok t -> t
-            Err e ->
-              eprintln! \-> "vdeploy: #{path.display ()}: #{e}; the totals start from zero"
-              Totals::default ()
+  | dir is None   = Totals::default ()
+  | dir is Some d =
+    path = (Path::new $ &d).join TOTALS_FILE
+    | fs::read_to_string (&path) is Err e   =
+      | e.kind () != std::io::ErrorKind::NotFound = eprintln! \-> "vdeploy: reading {path.display ()}: {e}; the totals start from zero"
+      Totals::default ()
+    | fs::read_to_string (&path) is Ok text =
+      | totals_from (&text) is Ok t  = t
+      | totals_from (&text) is Err e =
+        eprintln! \-> "vdeploy: {path.display ()}: {e}; the totals start from zero"
+        Totals::default ()
 
 -- The totals into the state directory, replaced whole.
-export publish_totals : Option<String> -> &Status -> Result<(), String>
+pub publish_totals : Option String -> &Status -> Result () String
 publish_totals dir st =
-  case dir of
-    None -> Ok ()
-    Some d ->
-      path = Path::new (&d) |> .join TOTALS_FILE
-      write_atomic (&path) (&totals_text (&totals_of st)) |> .map_err (\e -> "writing #{path.display ()}: #{e}")
+  | dir is None   = Ok ()
+  | dir is Some d =
+    path = (Path::new $ &d).join TOTALS_FILE
+    (write_atomic (&path) $ &totals_text (&totals_of st)).map_err (\e -> "writing {path.display ()}: {e}")
 
 -- The plan into the state directory: `plan.json` (the latest, whole) and one
 -- line appended to `plans.jsonl` (the history, counts only).
-export publish_plan : Option<String> -> &Plan -> Result<(), String>
+pub publish_plan : Option String -> &Plan -> Result () String
 publish_plan dir p =
-  case dir of
-    None -> Ok ()
-    Some d ->
-      latest = Path::new (&d) |> .join "plan.json"
-      (write_atomic (&latest) (&"#{json_of p true}\n") |> .map_err (\e -> "writing #{latest.display ()}: #{e}"))?
-      history = Path::new (&d) |> .join "plans.jsonl"
-      mut f = (fs::OpenOptions::new () |> .create true |> .append true |> .open (&history) |> .map_err (\e -> "opening #{history.display ()}: #{e}"))?
-      f.write_all ("#{json_of p false}\n".as_bytes ()) |> .map_err (\e -> "appending to #{history.display ()}: #{e}")
+  | dir is None   = Ok ()
+  | dir is Some d =
+    latest = (Path::new $ &d).join "plan.json"
+    ((write_atomic (&latest) $ &"{json_of p true}\n").map_err (\e -> "writing {latest.display ()}: {e}"))?
+    history  = (Path::new $ &d).join "plans.jsonl"
+    mut opts = fs::OpenOptions::new ()
+    opened   = ((opts.create true).append true).open (&history)
+    mut f    = (opened.map_err (\e -> "opening {history.display ()}: {e}"))?
+    (f.write_all ("{json_of p false}\n".as_bytes ())).map_err (\e -> "appending to {history.display ()}: {e}")
 
-#[cfg(test)]
+@cfg test
 sample : Plan
-sample = Plan { host = .to_string "drakkar", commit = .to_string "0123456789abcdef", commit_time = 7, signed = true, verified = true, refused = false, skipped = 2, running_rev = Some (.to_string "fedcba9876543210"), running = .to_string "/nix/store/old", drv = .to_string "/nix/store/new.drv", out = .to_string "/nix/store/new", realised = .to_string "fetched", switch = true, deploy = false, diff = Some (.to_string "{\"schema\":1,\"changed\":[{\"name\":\"hello\"}],\"selectionChanged\":[],\"added\":[],\"removed\":[{\"name\":\"gone\"}],\"closure\":{\"pathsAdded\":3,\"pathsRemoved\":2,\"narSizeDelta\":2048}}"), note = String::new (), planned_at = 9, attestation = skipped_in "off" }
+sample = Plan {
+  host = "drakkar".to_string (),
+  commit = "0123456789abcdef".to_string (),
+  commit_time = 7,
+  signed = true,
+  verified = true,
+  refused = false,
+  skipped = 2,
+  running_rev = Some $ "fedcba9876543210".to_string (),
+  running = "/nix/store/old".to_string (),
+  drv = "/nix/store/new.drv".to_string (),
+  out = "/nix/store/new".to_string (),
+  realised = "fetched".to_string (),
+  switch = true,
+  deploy = false,
+  diff = Some $ "{{\"schema\":1,\"changed\":[{{\"name\":\"hello\"}}],\"selectionChanged\":[],\"added\":[],\"removed\":[{{\"name\":\"gone\"}}],\"closure\":{{\"pathsAdded\":3,\"pathsRemoved\":2,\"narSizeDelta\":2048}}}}".to_string (),
+  note = String::new (),
+  planned_at = 9,
+  attestation = skipped_in "off",
+}
 
 test "a plan that would switch says so, with the diff, and that it does not"
-  l = line_of (&sample ())
+  l = line_of $ &sample ()
   assert! \-> l.contains "would switch drakkar from fedcba987 to 012345678"
   assert! \-> l.contains "2 newer commit(s) skipped"
   assert! \-> l.contains "1 changed, 0 added, 1 removed" && l.contains "+3/-2 paths" && l.contains "+2.0KiB"
   assert! \-> l.contains "Observe mode: not switching."
-  same = Plan { switch = false, ...sample () }
-  assert! \-> line_of (&same) |> .contains "nothing to switch"
+  same = Plan {
+    switch = false,
+    ...sample ()
+  }
+  assert! \-> (line_of $ &same).contains "nothing to switch"
 
 test "the plan's JSON is one parseable line, whole or with counts only"
-  full = (serde_json::from_str (&json_of (&sample ()) true) : serde_json::Result<Value>) |> .expect "json"
-  assert_eq! \-> full.get "action" |> .and_then (\v -> v.as_str ()) \-> Some "switch"
-  assert_eq! \-> full.get "mode" |> .and_then (\v -> v.as_str ()) \-> Some "observe"
-  assert_eq! \-> full.get "diff" |> .and_then (\d -> d.get "schema") |> .and_then (\v -> v.as_u64 ()) \-> Some 1
-  brief = (serde_json::from_str (&json_of (&sample ()) false) : serde_json::Result<Value>) |> .expect "json"
-  assert_eq! \-> brief.get "diff" |> .and_then (\d -> d.get "pathsAdded") |> .and_then (\v -> v.as_u64 ()) \-> Some 3
-  none = Plan { diff = None, running_rev = None, ...sample () }
-  parsed = (serde_json::from_str (&json_of (&none) false) : serde_json::Result<Value>) |> .expect "json"
-  assert! \-> parsed.get "diff" |> .map (\v -> v.is_null ()) |> .unwrap_or false
-  assert! \-> !(json_of (&sample ()) true |> .contains '\n')
+  full = ((serde_json::from_str $ &json_of (&sample ()) true : serde_json::Result Value)).expect "json"
+  assert_eq! \-> (full.get "action").and_then (\v -> v.as_str ()) \-> Some "switch"
+  assert_eq! \-> (full.get "mode").and_then (\v -> v.as_str ()) \-> Some "observe"
+  assert_eq! \-> ((full.get "diff").and_then (\d -> d.get "schema")).and_then (\v -> v.as_u64 ()) \-> Some 1
+  brief = ((serde_json::from_str $ &json_of (&sample ()) false : serde_json::Result Value)).expect "json"
+  assert_eq! \-> ((brief.get "diff").and_then (\d -> d.get "pathsAdded")).and_then (\v -> v.as_u64 ()) \-> Some 3
+  none = Plan {
+    diff = None,
+    running_rev = None,
+    ...sample ()
+  }
+  parsed = ((serde_json::from_str $ &json_of (&none) false : serde_json::Result Value)).expect "json"
+  assert! \-> ((parsed.get "diff").map (\v -> v.is_null ())).unwrap_or false
+  assert! \-> !((json_of (&sample ()) true).contains '\n')
 
 test "a refused head is one line saying why, and a record with signatureVerified false (GH-221)"
-  assert_eq! \-> (serde_json::from_str (&json_of (&sample ()) false) : serde_json::Result<Value>) |> .ok |> .and_then (\v -> v.get "signatureVerified" |> .and_then (\b -> b.as_bool ())) \-> Some true
-  no = Plan { verified = false, refused = true, switch = false, drv = String::new (), out = String::new (), diff = None, note = .to_string "the commit is not signed", ...sample () }
-  l = line_of (&no)
+  assert_eq! \-> ((serde_json::from_str $ &json_of (&sample ()) false : serde_json::Result Value)).ok ().and_then (\v -> (v.get "signatureVerified").and_then (\b -> b.as_bool ())) \-> Some true
+  no = Plan {
+    verified = false,
+    refused = true,
+    switch = false,
+    drv = String::new (),
+    out = String::new (),
+    diff = None,
+    note = "the commit is not signed".to_string (),
+    ...sample ()
+  }
+  l = line_of $ &no
   assert! \-> l.contains "not deploying 012345678 to drakkar" && l.contains "(the commit is not signed)" && l.contains "No bad mark"
-  v = (serde_json::from_str (&json_of (&no) true) : serde_json::Result<Value>) |> .expect "json"
-  assert_eq! \-> (v.get "action" |> .and_then (\x -> x.as_str ()), v.get "signatureVerified" |> .and_then (\x -> x.as_bool ())) \-> (Some "refused", Some false)
-  m = metrics (&Status { unverified = 2, ...Status::default () })
+  v = ((serde_json::from_str $ &json_of (&no) true : serde_json::Result Value)).expect "json"
+  assert_eq! \-> ((v.get "action").and_then (\x -> x.as_str ()), (v.get "signatureVerified").and_then (\x -> x.as_bool ())) \-> (Some "refused", Some false)
+  m = metrics $ &Status {
+    unverified = 2,
+    ...Status::default ()
+  }
   assert! \-> m.contains "\nvdeploy_commits_unverified_total 2\n"
-  assert_eq! \-> totals_from (&totals_text (&Totals { unverified = 3, ...Totals::default () })) |> .map (\t -> t.unverified) \-> Ok 3
+  assert_eq! \-> (totals_from $ &totals_text (&Totals {
+    unverified = 3,
+    ...Totals::default ()
+  })).map (\t -> t.unverified) \-> Ok 3
   -- A counters.json from before GH-221 reads as none refused.
-  assert_eq! \-> totals_from "{\"schema\":1,\"plansStarted\":7}" |> .map (\t -> t.unverified) \-> Ok 0
+  assert_eq! \-> (totals_from "{{\"schema\":1,\"plansStarted\":7}}").map (\t -> t.unverified) \-> Ok 0
 
 test "another vdiff schema, or not JSON, is not read"
-  assert! \-> counts_of "{\"schema\":2}" |> .is_err
-  assert! \-> counts_of "nope" |> .is_err
-  assert_eq! \-> counts_of SAME \-> Ok (Counts::default ())
+  assert! \-> (counts_of "{{\"schema\":2}}").is_err ()
+  assert! \-> (counts_of "nope").is_err ()
+  assert_eq! \-> counts_of SAME \-> Ok $ Counts::default ()
 
 test "metrics carry the generation age, the counters and one dotfiles state"
-  st = Status { generation_age = Some 3600, last_poll = Some 5, started = 3, finished = 2, skipped = 4, dotfiles = Some (crate::dotfiles::Checkout::Dirty 2), ...Status::default () }
-  m = metrics (&st)
+  st = Status {
+    generation_age = Some 3600,
+    last_poll = Some 5,
+    started = 3,
+    finished = 2,
+    skipped = 4,
+    dotfiles = Some $ crate::dotfiles::Checkout::Dirty 2,
+    ...Status::default ()
+  }
+  m = metrics $ &st
   assert! \-> m.contains "\nvdeploy_generation_age_seconds 3600\n"
   assert! \-> m.contains "\nvdeploy_plans_started_total 3\n" && m.contains "\nvdeploy_plans_finished_total 2\n"
   assert! \-> m.contains "\nvdeploy_commits_skipped_total 4\n"
-  assert! \-> m.contains "vdeploy_dotfiles_state{state=\"dirty\"} 1\n" && m.contains "vdeploy_dotfiles_state{state=\"up-to-date\"} 0\n"
-  assert! \-> !(metrics (&Status::default ()) |> .contains "vdeploy_generation_age_seconds ")
+  assert! \-> m.contains "vdeploy_dotfiles_state{{state=\"dirty\"}} 1\n" && m.contains "vdeploy_dotfiles_state{{state=\"up-to-date\"}} 0\n"
+  assert! \-> !((metrics $ &Status::default ()).contains "vdeploy_generation_age_seconds ")
 
 test "publishing replaces the files whole and appends the history"
-  dir = std::env::temp_dir () |> .join ("vdeploy-publish-#{std::process::id ()}")
-  std::fs::create_dir_all (&dir) |> .expect "dir"
-  d = dir.to_string_lossy () |> .to_string
-  assert_eq! \-> publish_plan (Some (d.clone ())) (&sample ()) \-> Ok ()
-  assert_eq! \-> publish_plan (Some (d.clone ())) (&sample ()) \-> Ok ()
-  assert_eq! \-> publish_metrics (Some (d.clone ())) (&Status::default ()) \-> Ok ()
-  history = std::fs::read_to_string (dir.join "plans.jsonl") |> .expect "history"
-  assert_eq! \-> history.lines () |> .count \-> 2
-  assert! \-> std::fs::read_to_string (dir.join METRICS_FILE) |> .map (\t -> t.contains "vdeploy_observe_mode 1") |> .unwrap_or false
-  assert! \-> !(dir.join ".vdeploy.prom.tmp" |> .exists)
-  std::fs::remove_dir_all (&dir) |> .ok
+  dir = (std::env::temp_dir ()).join "vdeploy-publish-{std::process::id ()}"
+  (std::fs::create_dir_all $ &dir).expect "dir"
+  d = dir.to_string_lossy ().to_string ()
+  assert_eq! \-> publish_plan (Some $ d.clone ()) $ &sample () \-> Ok ()
+  assert_eq! \-> publish_plan (Some $ d.clone ()) $ &sample () \-> Ok ()
+  assert_eq! \-> publish_metrics (Some $ d.clone ()) $ &Status::default () \-> Ok ()
+  history = (std::fs::read_to_string $ dir.join "plans.jsonl").expect "history"
+  assert_eq! \-> history.lines ().count () \-> 2
+  assert! \-> ((std::fs::read_to_string $ dir.join METRICS_FILE).map (\t -> t.contains "vdeploy_observe_mode 1")).unwrap_or false
+  assert! \-> !((dir.join ".vdeploy.prom.tmp").exists ())
+  (std::fs::remove_dir_all $ &dir).ok ()
 
 test "a restart carries the totals over: no reset, nothing counted twice (GH-221)"
-  dir = std::env::temp_dir () |> .join ("vdeploy-totals-#{std::process::id ()}")
-  std::fs::remove_dir_all (&dir) |> .ok
-  std::fs::create_dir_all (&dir) |> .expect "dir"
-  d = Some (dir.to_string_lossy () |> .to_string)
+  dir = (std::env::temp_dir ()).join "vdeploy-totals-{std::process::id ()}"
+  (std::fs::remove_dir_all $ &dir).ok ()
+  (std::fs::create_dir_all $ &dir).expect "dir"
+  d = Some $ dir.to_string_lossy ().to_string ()
   -- No file yet: from zero.
-  assert_eq! \-> totals_in (d.clone ()) \-> Totals::default ()
+  assert_eq! \-> totals_in $ d.clone () \-> Totals::default ()
   -- The first process: 3 plans started, 2 finished, 1 failed, 4 skipped, 9 polls.
-  first = Status { started = 3, finished = 2, failed = 1, skipped = 4, poll_failures = 1, watch = crate::watch::Watch { polls = 9, changes = 5, ...crate::watch::Watch::default () }, ...Status::default () }
-  assert_eq! \-> publish_totals (d.clone ()) (&first) \-> Ok ()
+  first = Status {
+    started = 3,
+    finished = 2,
+    failed = 1,
+    skipped = 4,
+    poll_failures = 1,
+    watch = crate::watch::Watch {
+      polls = 9,
+      changes = 5,
+      ...crate::watch::Watch::default ()
+    },
+    ...Status::default ()
+  }
+  assert_eq! \-> publish_totals (d.clone ()) $ &first \-> Ok ()
   -- Written twice (every poll writes it): still the same totals, not doubled.
-  assert_eq! \-> publish_totals (d.clone ()) (&first) \-> Ok ()
-  base = totals_in (d.clone ())
+  assert_eq! \-> publish_totals (d.clone ()) $ &first \-> Ok ()
+  base = totals_in $ d.clone ()
   assert_eq! \-> (base.started, base.finished, base.failed, base.skipped, base.polls, base.head_changes, base.poll_failures) \-> (3, 2, 1, 4, 9, 5, 1)
   -- The restarted process reports the same totals before it has counted anything...
-  second = Status { base = base.clone (), ...Status::default () }
-  assert! \-> metrics (&second) |> .contains "\nvdeploy_plans_started_total 3\n"
+  second = Status {
+    base = base.clone (),
+    ...Status::default ()
+  }
+  assert! \-> (metrics $ &second).contains "\nvdeploy_plans_started_total 3\n"
   -- ...and one more plan is one more, on top.
-  later = Status { started = 1, finished = 1, ...second.clone () }
-  m = metrics (&later)
+  later = Status {
+    started = 1,
+    finished = 1,
+    ...second.clone ()
+  }
+  m = metrics $ &later
   assert! \-> m.contains "\nvdeploy_plans_started_total 4\n" && m.contains "\nvdeploy_plans_finished_total 3\n" && m.contains "\nvdeploy_polls_total 9\n"
-  assert_eq! \-> publish_totals (d.clone ()) (&later) \-> Ok ()
-  again = totals_in (d.clone ())
+  assert_eq! \-> publish_totals (d.clone ()) $ &later \-> Ok ()
+  again = totals_in $ d.clone ()
   assert_eq! \-> again.started \-> 4
-  assert! \-> !(dir.join ".counters.json.tmp" |> .exists)
-  std::fs::remove_dir_all (&dir) |> .ok
+  assert! \-> !((dir.join ".counters.json.tmp").exists ())
+  (std::fs::remove_dir_all $ &dir).ok ()
 
 test "a counters.json that cannot be read starts from zero, and says so"
-  assert! \-> totals_from "{" |> .is_err
-  assert! \-> totals_from "{\"schema\":2}" |> .is_err
-  assert_eq! \-> totals_from "{\"schema\":1,\"plansStarted\":7}" |> .map (\t -> t.started) \-> Ok 7
+  assert! \-> (totals_from "{{").is_err ()
+  assert! \-> (totals_from "{{\"schema\":2}}").is_err ()
+  assert_eq! \-> (totals_from "{{\"schema\":1,\"plansStarted\":7}}").map (\t -> t.started) \-> Ok 7
 
 test "the eval cache's counters (GH-243): in the metrics, and through counters.json across a restart"
-  st = Status { cache_hits = 2, cache_misses = 1, cache_fallbacks = 1, cache_saved = 64, ...Status::default () }
-  m = metrics (&st)
-  for line in ["vdeploy_eval_cache_hits_total 2\n", "vdeploy_eval_cache_misses_total 1\n", "vdeploy_eval_cache_fallbacks_total 1\n", "vdeploy_eval_seconds_saved_total 64\n"]
+  st = Status {
+    cache_hits = 2,
+    cache_misses = 1,
+    cache_fallbacks = 1,
+    cache_saved = 64,
+    ...Status::default ()
+  }
+  m = metrics $ &st
+  mut it = ["vdeploy_eval_cache_hits_total 2\n", "vdeploy_eval_cache_misses_total 1\n", "vdeploy_eval_cache_fallbacks_total 1\n", "vdeploy_eval_seconds_saved_total 64\n"].into_iter ()
+  loop
+    Some line = it.next () else break
     assert! \-> m.contains line
-  back = totals_from (&totals_text (&totals_of (&st))) |> .expect "round trip"
+  back = (totals_from $ &totals_text (&totals_of (&st))).expect "round trip"
   assert_eq! \-> (back.cache_hits, back.cache_misses, back.cache_fallbacks, back.cache_saved) \-> (2, 1, 1, 64)
   -- A counters.json from before GH-243 reads as zero hits.
-  old = totals_from "{\"schema\":1,\"polls\":3}" |> .expect "old file"
+  old = (totals_from "{{\"schema\":1,\"polls\":3}}").expect "old file"
   assert_eq! \-> (old.polls, old.cache_hits) \-> (3, 0)
 
 test "build provenance (#376): the plan's JSON says it, a refusal for it says so, the totals and metrics count it"
-  v = serde_json::from_str (&json_of (&sample ()) false) |> .ok : Option<Value>
-  a = v |> .as_ref |> .and_then (\d -> d.get "attestation")
-  assert_eq! \-> a |> .and_then (\x -> x.get "verdict") |> .and_then (\x -> x.as_str ()) \-> Some "skipped"
-  assert_eq! \-> a |> .and_then (\x -> x.get "mode") |> .and_then (\x -> x.as_str ()) \-> Some "off"
-  no = Plan { refused = true, note = .to_string "no cache has it", attestation = Attestation { verdict = .to_string "missing", why = .to_string "no cache has it", ...skipped_in "enforce" }, ...sample () }
-  assert_eq! \-> line_of (&no) \-> .to_string "vdeploy: not deploying 012345678 to drakkar: attestation missing: no cache has it. Keeping the current generation."
-  assert! \-> json_of (&no) false |> .contains "\"action\":\"refused\""
-  t = Totals { attest_verified = 2, attest_failures = 1, attest_refused = 1, attest_superseded = 4, ...Totals::default () }
-  assert_eq! \-> totals_from (&totals_text (&t)) \-> Ok (t.clone ())
-  st = Status { attest = .to_string "warn", attest_failures = 1, attest_last_ok = Some false, ...Status::default () }
-  m = metrics (&st)
-  for line in ["\nvdeploy_attest_mode{mode=\"warn\"} 1\n", "\nvdeploy_attest_mode{mode=\"enforce\"} 0\n", "\nvdeploy_attest_failures_total 1\n", "\nvdeploy_attest_last_ok 0\n", "\nvdeploy_attest_refused_total 0\n"]
+  v = (serde_json::from_str $ &json_of (&sample ()) false).ok () : Option Value
+  a = v.as_ref ().and_then (\d -> d.get "attestation")
+  assert_eq! \-> (a.and_then (\x -> x.get "verdict")).and_then (\x -> x.as_str ()) \-> Some "skipped"
+  assert_eq! \-> (a.and_then (\x -> x.get "mode")).and_then (\x -> x.as_str ()) \-> Some "off"
+  no = Plan {
+    refused = true,
+    note = "no cache has it".to_string (),
+    attestation = Attestation {
+      verdict = "missing".to_string (),
+      why = "no cache has it".to_string (),
+      ...skipped_in "enforce"
+    },
+    ...sample ()
+  }
+  assert_eq! \-> line_of $ &no \-> "vdeploy: not deploying 012345678 to drakkar: attestation missing: no cache has it. Keeping the current generation.".to_string ()
+  assert! \-> (json_of (&no) false).contains "\"action\":\"refused\""
+  t = Totals {
+    attest_verified = 2,
+    attest_failures = 1,
+    attest_refused = 1,
+    attest_superseded = 4,
+    ...Totals::default ()
+  }
+  assert_eq! \-> totals_from $ &totals_text (&t) \-> Ok $ t.clone ()
+  st = Status {
+    attest = "warn".to_string (),
+    attest_failures = 1,
+    attest_last_ok = Some false,
+    ...Status::default ()
+  }
+  m = metrics $ &st
+  mut it = ["\nvdeploy_attest_mode{{mode=\"warn\"}} 1\n", "\nvdeploy_attest_mode{{mode=\"enforce\"}} 0\n", "\nvdeploy_attest_failures_total 1\n", "\nvdeploy_attest_last_ok 0\n", "\nvdeploy_attest_refused_total 0\n"].into_iter ()
+  loop
+    Some line = it.next () else break
     assert! \-> m.contains line
-  assert! \-> !(metrics (&Status::default ()) |> .contains "vdeploy_attest_last_ok")
-  assert! \-> metrics (&Status::default ()) |> .contains "vdeploy_attest_mode{mode=\"off\"} 1\n"
+  assert! \-> !((metrics $ &Status::default ()).contains "vdeploy_attest_last_ok")
+  assert! \-> (metrics $ &Status::default ()).contains "vdeploy_attest_mode{{mode=\"off\"}} 1\n"

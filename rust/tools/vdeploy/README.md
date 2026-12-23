@@ -4,7 +4,7 @@ The fleet's pull-based deploy agent. In **observe mode** (GH-159, the default) i
 to comin, works out the switch comin would make, logs it, and never makes it. In **deploy
 mode** (GH-160, the take-over) it switches the host itself: every switch is health-checked
 with vhealth and rolled back when unhealthy, and comin is retired. vdeploy is written in
-Voltaic 0.2.1 (`src/*.vlt`, compiled by `build.rs`) with id_effect 0.13.0.
+Voltaic 3.1.0 (`src/*.vlt`, compiled by `build.rs`) with id_effect 0.13.0.
 
 ```
 vdeploy --host NAME [--once] [--url URL] [--branch NAME] [--repo DIR]
