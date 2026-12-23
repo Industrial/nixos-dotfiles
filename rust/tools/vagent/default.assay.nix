@@ -16,7 +16,7 @@ in
     vendorsFromCargoLock = assay.eq (pkg.cargoHash or null) null;
     standaloneWorkspace = assay.eq (manifest.workspace or null) {};
     idEffectPinned = assay.eq [manifest.dependencies.id_effect manifest.dependencies.id_effect_cli] ["=0.13.0" "=0.13.0"];
-    voltaicPinned = assay.eq [manifest.build-dependencies.voltaic-driver manifest.build-dependencies.voltaic-diag] ["=0.3.0" "=0.3.0"];
+    voltaicPinned = assay.eq [manifest.build-dependencies.voltaic-driver manifest.build-dependencies.voltaic-diag] ["=3.1.0" "=3.1.0"];
     sourceIsVoltaic =
       assay.eq (map (f: builtins.pathExists "${pkg.src}/src/${f}.vlt") ["app" "cli" "common" "plan" "world"]) [true true true true true];
     mainProgram = assay.eq pkg.meta.mainProgram "vagent";

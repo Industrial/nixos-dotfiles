@@ -8,122 +8,122 @@
 
 import crate::plan::Tools
 
-export const USAGE : &str = "usage: vagent run --slot N --branch NAME [--base REF] [--repo URL] [--command CMD] [--export] [--host-repo DIR] [--git-name NAME] [--git-email EMAIL] [--state-root DIR] [--runtime-dir DIR] [--transcripts DIR] [TOOLS]\nTOOLS: [--systemctl PROG] [--ssh PROG] [--ssh-keygen PROG] [--ssh-proxy PROG] [--git PROG] [--cp PROG]\n  run  start slot N's microVM for a session on a new branch NAME (cloned from REF, default main), attach a terminal (or run CMD), then tear it down; --export pushes the branch to agent/<session> from the host"
+pub const USAGE : &str = "usage: vagent run --slot N --branch NAME [--base REF] [--repo URL] [--command CMD] [--export] [--host-repo DIR] [--git-name NAME] [--git-email EMAIL] [--state-root DIR] [--runtime-dir DIR] [--transcripts DIR] [TOOLS]\nTOOLS: [--systemctl PROG] [--ssh PROG] [--ssh-keygen PROG] [--ssh-proxy PROG] [--git PROG] [--cp PROG]\n  run  start slot N's microVM for a session on a new branch NAME (cloned from REF, default main), attach a terminal (or run CMD), then tear it down; --export pushes the branch to agent/<session> from the host"
 
-export data Command
+@derive Debug Clone PartialEq Eq
+pub data Command
   = Help
-  | Run (Box<Options>)
-  deriving (Debug, Clone, PartialEq, Eq)
+  | Run (Box Options)
 
-export data Options
-  { export slot u32
-  , export branch String
-  , export base String
-  , export repo String
-  , export command Option<String>
-  , export export_branch bool
-  , export host_repo String
-  , export git_name Option<String>
-  , export git_email Option<String>
-  , export state_root String
-  , export runtime_dir Option<String>
-  , export transcripts Option<String>
-  , export tools Tools
-  }
-  deriving (Debug, Clone, PartialEq, Eq)
+@derive Debug Clone PartialEq Eq
+pub data Options
+  pub slot          u32
+  pub branch        String
+  pub base          String
+  pub repo          String
+  pub command       (Option String)
+  pub export_branch bool
+  pub host_repo     String
+  pub git_name      (Option String)
+  pub git_email     (Option String)
+  pub state_root    String
+  pub runtime_dir   (Option String)
+  pub transcripts   (Option String)
+  pub tools         Tools
 
-export default_tools : Tools
-default_tools = Tools { systemctl = .to_string "systemctl", ssh = .to_string "ssh", ssh_keygen = .to_string "ssh-keygen", ssh_proxy = .to_string "/run/current-system/sw/lib/systemd/systemd-ssh-proxy", git = .to_string "git", cp = .to_string "cp" }
+pub default_tools : Tools
+default_tools = Tools {
+  systemctl = "systemctl".to_string (),
+  ssh = "ssh".to_string (),
+  ssh_keygen = "ssh-keygen".to_string (),
+  ssh_proxy = "/run/current-system/sw/lib/systemd/systemd-ssh-proxy".to_string (),
+  git = "git".to_string (),
+  cp = "cp".to_string (),
+}
 
-export defaults : Options
-defaults = Options { slot = 0, branch = String::new (), base = .to_string "main", repo = .to_string "https://github.com/Industrial/nixos-dotfiles.git", command = None, export_branch = false, host_repo = .to_string ".", git_name = None, git_email = None, state_root = .to_string "/var/lib/microvm-host", runtime_dir = None, transcripts = None, tools = default_tools () }
+pub defaults : Options
+defaults = Options {
+  slot = 0,
+  branch = String::new (),
+  base = "main".to_string (),
+  repo = "https://github.com/Industrial/nixos-dotfiles.git".to_string (),
+  command = None,
+  export_branch = false,
+  host_repo = ".".to_string (),
+  git_name = None,
+  git_email = None,
+  state_root = "/var/lib/microvm-host".to_string (),
+  runtime_dir = None,
+  transcripts = None,
+  tools = default_tools (),
+}
 
-value : Option<&String> -> &str -> Result<String, String>
+value : Option (&String) -> &str -> Result String String
 value v flag =
-  case v of
-    Some s -> Ok (s.clone ())
-    None -> Err "#{flag} needs a value"
+  | v is Some s = Ok $ s.clone ()
+  | v is None   = Err "{flag} needs a value"
 
 -- The parsed command line (argv without the program name).
-export parse_args : &[String] -> Result<Command, String>
+pub parse_args : &[String] -> Result Command String
 parse_args args =
-  mut o = defaults ()
+  mut o    = defaults ()
   mut verb = false
-  mut it = args.iter ()
-  while it.next () is Some a
-    case a.as_str () of
-      "-h" ->
-        return Ok (Command::Help)
-      "--help" ->
-        return Ok (Command::Help)
-      "run" ->
-        verb := true
-      "--slot" ->
-        n = (value (it.next ()) "--slot")?
-        o.slot := (n.parse () : Result<u32, _> |> .map_err (\_ -> "--slot: #{n} is not a number"))?
-      "--branch" ->
-        o.branch := (value (it.next ()) "--branch")?
-      "--base" ->
-        o.base := (value (it.next ()) "--base")?
-      "--repo" ->
-        o.repo := (value (it.next ()) "--repo")?
-      "--command" ->
-        o.command := Some ((value (it.next ()) "--command")?)
-      "--export" ->
-        o.export_branch := true
-      "--host-repo" ->
-        o.host_repo := (value (it.next ()) "--host-repo")?
-      "--git-name" ->
-        o.git_name := Some ((value (it.next ()) "--git-name")?)
-      "--git-email" ->
-        o.git_email := Some ((value (it.next ()) "--git-email")?)
-      "--state-root" ->
-        o.state_root := (value (it.next ()) "--state-root")?
-      "--runtime-dir" ->
-        o.runtime_dir := Some ((value (it.next ()) "--runtime-dir")?)
-      "--transcripts" ->
-        o.transcripts := Some ((value (it.next ()) "--transcripts")?)
-      "--systemctl" ->
-        o.tools.systemctl := (value (it.next ()) "--systemctl")?
-      "--ssh" ->
-        o.tools.ssh := (value (it.next ()) "--ssh")?
-      "--ssh-keygen" ->
-        o.tools.ssh_keygen := (value (it.next ()) "--ssh-keygen")?
-      "--ssh-proxy" ->
-        o.tools.ssh_proxy := (value (it.next ()) "--ssh-proxy")?
-      "--git" ->
-        o.tools.git := (value (it.next ()) "--git")?
-      "--cp" ->
-        o.tools.cp := (value (it.next ()) "--cp")?
-      other ->
-        return Err "unknown argument: #{other}"
-  if !verb
-    return Err (.to_string "no command (run)")
-  if o.slot == 0
-    return Err (.to_string "--slot is required")
-  if o.branch.is_empty ()
-    return Err (.to_string "--branch is required")
-  Ok (Command::Run (Box::new o))
+  mut it   = args.iter ()
+  loop
+    Some a = it.next () else break
+    | a.as_str () is "-h"            =
+      return Ok Command::Help
+    | a.as_str () is "--help"        =
+      return Ok Command::Help
+    | a.as_str () is "run"           = verb := true
+    | a.as_str () is "--slot"        =
+      n = (value (it.next ()) "--slot")?
+      o.slot := (n.parse ().map_err (\_ -> "--slot: {n} is not a number"))?
+    | a.as_str () is "--branch"      = o.branch := (value (it.next ()) "--branch")?
+    | a.as_str () is "--base"        = o.base := (value (it.next ()) "--base")?
+    | a.as_str () is "--repo"        = o.repo := (value (it.next ()) "--repo")?
+    | a.as_str () is "--command"     = o.command := Some (value (it.next ()) "--command")?
+    | a.as_str () is "--export"      = o.export_branch := true
+    | a.as_str () is "--host-repo"   = o.host_repo := (value (it.next ()) "--host-repo")?
+    | a.as_str () is "--git-name"    = o.git_name := Some (value (it.next ()) "--git-name")?
+    | a.as_str () is "--git-email"   = o.git_email := Some (value (it.next ()) "--git-email")?
+    | a.as_str () is "--state-root"  = o.state_root := (value (it.next ()) "--state-root")?
+    | a.as_str () is "--runtime-dir" = o.runtime_dir := Some (value (it.next ()) "--runtime-dir")?
+    | a.as_str () is "--transcripts" = o.transcripts := Some (value (it.next ()) "--transcripts")?
+    | a.as_str () is "--systemctl"   = o.tools.systemctl := (value (it.next ()) "--systemctl")?
+    | a.as_str () is "--ssh"         = o.tools.ssh := (value (it.next ()) "--ssh")?
+    | a.as_str () is "--ssh-keygen"  = o.tools.ssh_keygen := (value (it.next ()) "--ssh-keygen")?
+    | a.as_str () is "--ssh-proxy"   = o.tools.ssh_proxy := (value (it.next ()) "--ssh-proxy")?
+    | a.as_str () is "--git"         = o.tools.git := (value (it.next ()) "--git")?
+    | a.as_str () is "--cp"          = o.tools.cp := (value (it.next ()) "--cp")?
+    | a.as_str () is other           =
+      return Err "unknown argument: {other}"
+  | !verb                =
+    return Err $ "no command (run)".to_string ()
+  | o.slot == 0          =
+    return Err $ "--slot is required".to_string ()
+  | o.branch.is_empty () =
+    return Err $ "--branch is required".to_string ()
+  Ok $ Command::Run $ Box::new o
 
-#[cfg(test)]
-strs : &[&str] -> Vec<String>
-strs xs = xs.iter () |> .map (\x -> x.to_string ()) |> .collect
+@cfg test
+strs : &[&str] -> Vec String
+strs xs = (xs.iter ().map (\x -> x.to_string ())).collect ()
 
 test "run with the required options, tools first"
-  parsed = parse_args (&strs (&["--ssh", "/x/ssh", "run", "--slot", "2", "--branch", "feat/a", "--export"]))
-  case parsed of
-    Ok (Command::Run o) ->
-      assert_eq! \-> o.slot \-> 2
-      assert_eq! \-> o.branch \-> "feat/a"
-      assert_eq! \-> o.base \-> "main"
-      assert_eq! \-> o.tools.ssh \-> "/x/ssh"
-      assert! \-> o.export_branch
-    other -> panic! \-> "unexpected #{other:?}"
+  parsed = parse_args $ &strs (&["--ssh", "/x/ssh", "run", "--slot", "2", "--branch", "feat/a", "--export"])
+  | parsed is Ok (Command::Run o) =
+    assert_eq! \-> o.slot \-> 2
+    assert_eq! \-> o.branch \-> "feat/a"
+    assert_eq! \-> o.base \-> "main"
+    assert_eq! \-> o.tools.ssh \-> "/x/ssh"
+    assert! \-> o.export_branch
+  | parsed is other               = panic! \-> "unexpected {other | ?}"
 
 test "missing slot, branch or verb is a usage error"
-  assert! \-> parse_args (&strs (&["run", "--branch", "a"])) |> .is_err
-  assert! \-> parse_args (&strs (&["run", "--slot", "1"])) |> .is_err
-  assert! \-> parse_args (&strs (&["--slot", "1", "--branch", "a"])) |> .is_err
-  assert! \-> parse_args (&strs (&["run", "--slot", "x", "--branch", "a"])) |> .is_err
-  assert! \-> parse_args (&strs (&["run", "--bogus"])) |> .is_err
-  assert_eq! \-> parse_args (&strs (&["--help"])) \-> Ok (Command::Help)
+  assert! \-> (parse_args $ &strs (&["run", "--branch", "a"])).is_err ()
+  assert! \-> (parse_args $ &strs (&["run", "--slot", "1"])).is_err ()
+  assert! \-> (parse_args $ &strs (&["--slot", "1", "--branch", "a"])).is_err ()
+  assert! \-> (parse_args $ &strs (&["run", "--slot", "x", "--branch", "a"])).is_err ()
+  assert! \-> (parse_args $ &strs (&["run", "--bogus"])).is_err ()
+  assert_eq! \-> parse_args $ &strs (&["--help"]) \-> Ok Command::Help
