@@ -10,111 +10,141 @@
 -- the op's first byte to the daemon's LAST or ERROR, so a NAR streamed after
 -- LAST is not in it.
 
-import serde_json::{Map, Value}
 import nix_store_core::worker::op_name
+import serde_json::{Map, Value}
+
 import crate::tap::Finished
 
 -- Who is on the other end of a client connection (SO_PEERCRED).
-export data Peer { export uid u32, export gid u32, export pid i32 }
-  deriving (Debug, Clone, Copy, PartialEq, Eq)
+@derive Debug Clone Copy PartialEq Eq
+pub data Peer
+  pub uid u32
+  pub gid u32
+  pub pid i32
 
 now_ms : u64
-now_ms =
-  std::time::SystemTime::now ().duration_since std::time::UNIX_EPOCH |> .map (\d -> u64::try_from (d.as_millis ()) |> .unwrap_or u64::MAX) |> .unwrap_or 0
+now_ms = (((std::time::SystemTime::now ()).duration_since std::time::UNIX_EPOCH).map (\d -> (u64::try_from $ d.as_millis ()).unwrap_or u64::MAX)).unwrap_or 0
 
 -- The fields every line carries.
-base : &str -> u64 -> &Peer -> Map<String, Value>
+base : &str -> u64 -> &Peer -> Map String Value
 base event conn peer =
   mut m = Map::new ()
-  m.insert (.to_string "event") (Value::from event)
-  m.insert (.to_string "conn") (Value::from conn)
-  m.insert (.to_string "uid") (Value::from peer.uid)
-  m.insert (.to_string "gid") (Value::from peer.gid)
-  m.insert (.to_string "pid") (Value::from peer.pid)
+  m.insert ("event".to_string ()) (Value::from event)
+  m.insert ("conn".to_string ()) (Value::from conn)
+  m.insert ("uid".to_string ()) (Value::from peer.uid)
+  m.insert ("gid".to_string ()) (Value::from peer.gid)
+  m.insert ("pid".to_string ()) (Value::from peer.pid)
   m
 
-line : Map<String, Value> -> String
+line : Map String Value -> String
 line fields =
   mut m = fields
-  m.insert (.to_string "ts_ms") (Value::from (now_ms ()))
-  Value::Object m |> .to_string
+  m.insert ("ts_ms".to_string ()) (Value::from $ now_ms ())
+  (Value::Object m).to_string ()
 
 -- `answered` is who answered the op: "daemon", or "native" (crate::answer).
-export op_line : u64 -> &Peer -> &Finished -> &str -> &str -> String
+pub op_line : u64 -> &Peer -> &Finished -> &str -> &str -> String
 op_line conn peer f verdict answered =
   mut m = base "op" conn peer
-  name = f.request.op |> .map op_name |> .unwrap_or_else (\-> .to_string "Unknown")
-  m.insert (.to_string "op") (Value::from name)
-  m.insert (.to_string "code") (Value::from f.request.code)
-  m.insert (.to_string "paths") (Value::from (f.request.paths.clone ()))
-  m.insert (.to_string "paths_truncated") (Value::from f.truncated)
-  m.insert (.to_string "duration_us") (Value::from (u64::try_from (f.elapsed.as_micros ()) |> .unwrap_or u64::MAX))
-  case &f.error of
-    None -> m.insert (.to_string "result") (Value::from "ok")
-    Some why ->
-      m.insert (.to_string "result") (Value::from "error")
-      m.insert (.to_string "error") (Value::from (why.as_str ()))
-  m.insert (.to_string "policy") (Value::from verdict)
-  m.insert (.to_string "answered") (Value::from answered)
+  name  = (f.request.op.map op_name).unwrap_or_else (\-> "Unknown".to_string ())
+  m.insert ("op".to_string ()) (Value::from name)
+  m.insert ("code".to_string ()) (Value::from f.request.code)
+  m.insert ("paths".to_string ()) (Value::from $ f.request.paths.clone ())
+  m.insert ("paths_truncated".to_string ()) (Value::from f.truncated)
+  m.insert ("duration_us".to_string ()) (Value::from $ (u64::try_from $ f.elapsed.as_micros ()).unwrap_or u64::MAX)
+  | &f.error is None     = m.insert ("result".to_string ()) (Value::from "ok")
+  | &f.error is Some why =
+    m.insert ("result".to_string ()) (Value::from "error")
+    m.insert ("error".to_string ()) (Value::from $ why.as_str ())
+  m.insert ("policy".to_string ()) (Value::from verdict)
+  m.insert ("answered".to_string ()) (Value::from answered)
   line m
 
-export connect_line : u64 -> &Peer -> String
-connect_line conn peer = line (base "connect" conn peer)
+pub connect_line : u64 -> &Peer -> String
+connect_line conn peer = line $ base "connect" conn peer
 
-export disconnect_line : u64 -> &Peer -> u64 -> String
+pub disconnect_line : u64 -> &Peer -> u64 -> String
 disconnect_line conn peer ops =
   mut m = base "disconnect" conn peer
-  m.insert (.to_string "ops") (Value::from ops)
+  m.insert ("ops".to_string ()) (Value::from ops)
   line m
 
-export error_line : u64 -> &Peer -> &str -> String
+pub error_line : u64 -> &Peer -> &str -> String
 error_line conn peer why =
   mut m = base "error" conn peer
-  m.insert (.to_string "error") (Value::from why)
+  m.insert ("error".to_string ()) (Value::from why)
   line m
 
-export lost_line : u64 -> &Peer -> &str -> String
+pub lost_line : u64 -> &Peer -> &str -> String
 lost_line conn peer why =
   mut m = base "tap_lost" conn peer
-  m.insert (.to_string "error") (Value::from why)
+  m.insert ("error".to_string ()) (Value::from why)
   line m
 
 -- Conformance mode found the native answer to differ from the daemon's
 -- (crate::conform supplies the op, the path and both sides).
-export conformance_line : u64 -> &Peer -> Map<String, Value> -> String
+pub conformance_line : u64 -> &Peer -> Map String Value -> String
 conformance_line conn peer fields =
   mut m = base "conformance_diff" conn peer
-  for kv in fields
+  mut it = fields.into_iter ()
+  loop
+    Some kv = it.next () else break
     (k, v) = kv
     m.insert k v
   line m
 
 -- One line to stdout, whole.
-export emit : String -> ()
+pub emit : String -> ()
 emit text =
-  println! \-> "#{text}"
+  println! \-> "{text}"
   ()
 
-#[cfg(test)]
+@cfg test
 import nix_store_core::worker::{Op, Request}
 
 test "an op line is one JSON object with the op, the uid and the paths"
-  peer = Peer { uid = 1000, gid = 100, pid = 42 }
-  f = Finished { request = Request { code = 26, op = Some Op::QueryPathInfo, paths = .to_vec ([.to_string "/nix/store/a"]) }, truncated = false, elapsed = std::time::Duration::from_micros 412, error = None }
+  peer = Peer {
+    uid = 1000,
+    gid = 100,
+    pid = 42,
+  }
+  f = Finished {
+    request = Request {
+      code = 26,
+      op = Some Op::QueryPathInfo,
+      paths = ["/nix/store/a".to_string ()].to_vec (),
+    },
+    truncated = false,
+    elapsed = std::time::Duration::from_micros 412,
+    error = None,
+  }
   text = op_line 3 (&peer) (&f) "allow" "native"
   assert! \-> !(text.contains "\n")
-  v = serde_json::from_str (&text) |> .expect "JSON" : Value
-  assert_eq! \-> v.get "op" |> .and_then (\x -> x.as_str ()) \-> Some "QueryPathInfo"
-  assert_eq! \-> v.get "uid" |> .and_then (\x -> x.as_u64 ()) \-> Some 1000
-  assert_eq! \-> v.get "duration_us" |> .and_then (\x -> x.as_u64 ()) \-> Some 412
-  assert_eq! \-> v.get "result" |> .and_then (\x -> x.as_str ()) \-> Some "ok"
-  assert_eq! \-> v.get "answered" |> .and_then (\x -> x.as_str ()) \-> Some "native"
-  assert_eq! \-> v.get "paths" |> .and_then (\x -> x.as_array ()) |> .map (\a -> a.len ()) \-> Some 1
+  v = (serde_json::from_str $ &text).expect "JSON" : Value
+  assert_eq! \-> (v.get "op").and_then (\x -> x.as_str ()) \-> Some "QueryPathInfo"
+  assert_eq! \-> (v.get "uid").and_then (\x -> x.as_u64 ()) \-> Some 1000
+  assert_eq! \-> (v.get "duration_us").and_then (\x -> x.as_u64 ()) \-> Some 412
+  assert_eq! \-> (v.get "result").and_then (\x -> x.as_str ()) \-> Some "ok"
+  assert_eq! \-> (v.get "answered").and_then (\x -> x.as_str ()) \-> Some "native"
+  assert_eq! \-> ((v.get "paths").and_then (\x -> x.as_array ())).map (\a -> a.len ()) \-> Some 1
 
 test "a failed op carries the daemon's message"
-  peer = Peer { uid = 0, gid = 0, pid = 1 }
-  f = Finished { request = Request { code = 99, op = None, paths = Vec::new () }, truncated = true, elapsed = std::time::Duration::from_micros 1, error = Some (.to_string "no") }
-  v = serde_json::from_str (&op_line 1 (&peer) (&f) "allow" "daemon") |> .expect "JSON" : Value
-  assert_eq! \-> v.get "op" |> .and_then (\x -> x.as_str ()) \-> Some "Unknown"
-  assert_eq! \-> v.get "error" |> .and_then (\x -> x.as_str ()) \-> Some "no"
-  assert_eq! \-> v.get "paths_truncated" |> .and_then (\x -> x.as_bool ()) \-> Some true
+  peer = Peer {
+    uid = 0,
+    gid = 0,
+    pid = 1,
+  }
+  f = Finished {
+    request = Request {
+      code = 99,
+      op = None,
+      paths = Vec::new (),
+    },
+    truncated = true,
+    elapsed = std::time::Duration::from_micros 1,
+    error = Some $ "no".to_string (),
+  }
+  v = (serde_json::from_str $ &op_line 1 (&peer) (&f) "allow" "daemon").expect "JSON" : Value
+  assert_eq! \-> (v.get "op").and_then (\x -> x.as_str ()) \-> Some "Unknown"
+  assert_eq! \-> (v.get "error").and_then (\x -> x.as_str ()) \-> Some "no"
+  assert_eq! \-> (v.get "paths_truncated").and_then (\x -> x.as_bool ()) \-> Some true

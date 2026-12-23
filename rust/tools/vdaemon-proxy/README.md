@@ -4,7 +4,7 @@ A worker-protocol proxy in front of nix-daemon (#157). Every client of the daemo
 goes through it: each op is logged as one JSON line, each client is connected upstream with
 its own uid and gid, so the daemon's trusted-users and allowed-users see the real client.
 Read-only ops can be answered from the store database (#183).
-Voltaic 0.3.0 (`src/*.vlt`) with id_effect 0.13.0, on nix-store-core's worker protocol and
+Voltaic 3.1.0 (`src/*.vlt`) with id_effect 0.13.0, on nix-store-core's worker protocol and
 read-only database. The NixOS side, with its sockets, fallback and probes, is
 `features/nix/vdaemon-proxy`.
 
