@@ -28,7 +28,7 @@ in
     vendorsFromCargoLock = assay.eq (pkg.cargoHash or null) null;
     standaloneWorkspace = assay.eq (manifest.workspace or null) {};
     idEffectPinned = assay.eq manifest.dependencies.id_effect "=0.13.0";
-    voltaicPinned = assay.eq [manifest.build-dependencies.voltaic-driver manifest.build-dependencies.voltaic-diag] ["=0.3.0" "=0.3.0"];
+    voltaicPinned = assay.eq [manifest.build-dependencies.voltaic-driver manifest.build-dependencies.voltaic-diag] ["=3.1.0" "=3.1.0"];
 
     # The direct dependencies are the runtime, the policy's globs, the walk, the pattern and
     # the wire: nothing that spawns processes or speaks HTTP.
