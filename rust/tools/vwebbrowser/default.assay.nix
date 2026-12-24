@@ -23,7 +23,7 @@ in
     # Voltaic and id_effect are pinned exactly: Voltaic's surface still moves
     # between minors, and two id_effect versions' types do not unify.
     voltaicPinnedExactly =
-      assay.eq [manifest.build-dependencies.voltaic-driver manifest.build-dependencies.voltaic-diag] ["=3.0.1" "=3.0.1"];
+      assay.eq [manifest.build-dependencies.voltaic-driver manifest.build-dependencies.voltaic-diag] ["=3.1.0" "=3.1.0"];
     idEffectPinnedExactly =
       assay.eq [manifest.dependencies.id_effect manifest.dependencies.id_effect_tokio manifest.dependencies.id_effect_cli manifest.dependencies.id_effect_sql.version] ["=0.13.0" "=0.13.0" "=0.13.0" "=0.13.0"];
 
