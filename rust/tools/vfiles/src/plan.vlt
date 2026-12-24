@@ -20,14 +20,15 @@
 import crate::spec::{Entry, Mode, Record}
 
 -- What is at a path now.
-export data Observed
+@derive Clone Debug PartialEq
+pub data Observed
   = Missing
   -- Its fingerprint.
   | Present String
-  deriving (Clone, Debug, PartialEq)
 
 -- What to do at a path.
-export data Action
+@derive Clone Debug PartialEq
+pub data Action
   -- Already as declared: nothing to do (and owned from now on).
   = Keep
   -- A seeded file: the user's; nothing to do, ownership unchanged.
@@ -50,189 +51,188 @@ export data Action
   | Forget
   -- Dropped from the spec but edited by hand: left alone, no longer owned.
   | Left String
-  deriving (Clone, Debug, PartialEq)
 
-export link_fingerprint : &str -> String
-link_fingerprint target = "link:#{target}"
+pub link_fingerprint : &str -> String
+link_fingerprint target = "link:{target}"
 
-export is_symlink : &Observed -> bool
+pub is_symlink : &Observed -> bool
 is_symlink o =
-  case o of
-    Observed::Present f -> f.starts_with "link:"
-    Observed::Missing -> false
+  | o is Observed::Present f = f.starts_with "link:"
+  | o is Observed::Missing   = false
 
 matches : &Observed -> &str -> bool
 matches o fp =
-  case o of
-    Observed::Present f -> f == fp
-    Observed::Missing -> false
+  | o is Observed::Present f = f == fp
+  | o is Observed::Missing   = false
 
 absent : &Observed -> Action
 absent observed =
-  case observed of
-    Observed::Missing -> Action::Keep
-    Observed::Present _ ->
-      if is_symlink observed
-        Action::Remove
-      else
-        Action::Drift (.to_string "declared absent, but a real file is there; left in place")
+  | observed is Observed::Missing   = Action::Keep
+  | observed is Observed::Present _ =
+    | is_symlink observed = Action::Remove
+    | _                   = Action::Drift $ "declared absent, but a real file is there; left in place".to_string ()
 
-seeded : Option<&String> -> Option<&Record> -> &Observed -> Action
+seeded : Option (&String) -> Option (&Record) -> &Observed -> Action
 seeded want record observed =
-  case observed of
-    Observed::Missing ->
-      if want.is_some ()
-        Action::Place
-      else
-        Action::Skip (.to_string "neither the source nor the fallback exists")
-    Observed::Present _ ->
-      if record.is_some ()
-        Action::Hold
-      else
-        Action::Unowned
+  | observed is Observed::Missing   =
+    | want.is_some () = Action::Place
+    | _               = Action::Skip $ "neither the source nor the fallback exists".to_string ()
+  | observed is Observed::Present _ =
+    | record.is_some () = Action::Hold
+    | _                 = Action::Unowned
 
-owned_against : &str -> bool -> Option<&Record> -> &Observed -> Action
+owned_against : &str -> bool -> Option (&Record) -> &Observed -> Action
 owned_against fp force record observed =
-  if matches observed fp
+  | matches observed fp =
     return Action::Keep
-  case observed of
-    Observed::Missing -> Action::Place
-    Observed::Present now ->
-      case record of
-        Some r ->
-          if force || matches observed (&r.fingerprint)
-            Action::Replace
-          else
-            Action::Drift ("edited by hand (expected #{r.fingerprint}, found #{now}); left in place")
-        None ->
-          if is_symlink observed
-            Action::Replace
-          else
-            Action::Adopt
 
-owned : Option<&String> -> bool -> Option<&Record> -> &Observed -> Action
+  | observed is Observed::Missing     = Action::Place
+  | observed is Observed::Present now =
+    | record is Some r =
+      | force || matches observed (&r.fingerprint) = Action::Replace
+      | _                                          = Action::Drift "edited by hand (expected {r.fingerprint}, found {now}); left in place"
+    | record is None   =
+      | is_symlink observed = Action::Replace
+      | _                   = Action::Adopt
+
+owned : Option (&String) -> bool -> Option (&Record) -> &Observed -> Action
 owned want force record observed =
-  case want of
-    None -> Action::Skip (.to_string "neither the source nor the fallback exists")
-    Some fp -> owned_against (fp.as_str ()) force record observed
+  | want is None    = Action::Skip $ "neither the source nor the fallback exists".to_string ()
+  | want is Some fp = owned_against (fp.as_str ()) force record observed
 
 -- The action for a declared file. `want` is the fingerprint the declared
 -- source would leave (None: neither source nor fallback exists); `record` is
 -- the manifest's, if vfiles owns the path.
-export decide : &Entry -> Option<&String> -> Option<&Record> -> &Observed -> Action
+pub decide : &Entry -> Option (&String) -> Option (&Record) -> &Observed -> Action
 decide entry want record observed =
-  case entry.mode of
-    Mode::Absent -> absent observed
-    Mode::Seed -> seeded want record observed
-    _ -> owned want entry.force record observed
+  | entry.mode is Mode::Absent = absent observed
+  | entry.mode is Mode::Seed   = seeded want record observed
+  | _                          = owned want entry.force record observed
 
 -- The action for an owned file that left the spec.
-export dropped : &Record -> &Observed -> Action
+pub dropped : &Record -> &Observed -> Action
 dropped record observed =
-  case observed of
-    Observed::Missing -> Action::Forget
-    Observed::Present now ->
-      if matches observed (&record.fingerprint)
-        Action::Remove
-      else
-        Action::Left ("edited by hand (expected #{record.fingerprint}, found #{now}); left in place, no longer owned")
+  | observed is Observed::Missing     = Action::Forget
+  | observed is Observed::Present now =
+    | matches observed $ &record.fingerprint = Action::Remove
+    | _                                      = Action::Left "edited by hand (expected {record.fingerprint}, found {now}); left in place, no longer owned"
 
 -- What the manifest records for a declared file after `action`.
-export kept_record : &Entry -> Option<&String> -> Option<&Record> -> &Action -> Option<Record>
+pub kept_record : &Entry -> Option (&String) -> Option (&Record) -> &Action -> Option Record
 kept_record entry want record action =
-  if entry.mode == Mode::Absent
+  | entry.mode == Mode::Absent =
     return None
-  fresh = want |> .map (\fp -> Record { path = entry.path.clone (), mode = entry.mode, fingerprint = fp.clone () })
-  case action of
-    Action::Keep -> fresh
-    Action::Place -> fresh
-    Action::Replace -> fresh
-    Action::Adopt -> fresh
-    Action::Hold -> record.cloned ()
-    Action::Drift _ -> record.cloned ()
-    Action::Skip _ -> record.cloned ()
-    _ -> None
+  fresh = want.map (\fp -> Record {
+    path = entry.path.clone (),
+    mode = entry.mode,
+    fingerprint = fp.clone (),
+  })
+  | action is Action::Keep    = fresh
+  | action is Action::Place   = fresh
+  | action is Action::Replace = fresh
+  | action is Action::Adopt   = fresh
+  | action is Action::Hold    = record.cloned ()
+  | action is Action::Drift _ = record.cloned ()
+  | action is Action::Skip _  = record.cloned ()
+  | _                         = None
 
-#[cfg(test)]
+@cfg test
 entry : Mode -> Entry
-entry mode = Entry { path = .to_string "/home/u/.config/x", mode, source = Some (.to_string "/nix/store/new-x"), fallback = None, user = .to_string "u", group = .to_string "users", perms = 420, immutable = false, force = false }
+entry mode = Entry {
+  path = "/home/u/.config/x".to_string (),
+  mode,
+  source = Some $ "/nix/store/new-x".to_string (),
+  fallback = None,
+  user = "u".to_string (),
+  group = "users".to_string (),
+  perms = 420,
+  immutable = false,
+  force = false,
+}
 
-#[cfg(test)]
+@cfg test
 record : &str -> Record
-record fp = Record { path = .to_string "/home/u/.config/x", mode = Mode::Link, fingerprint = fp.to_string () }
+record fp = Record {
+  path = "/home/u/.config/x".to_string (),
+  mode = Mode::Link,
+  fingerprint = fp.to_string (),
+}
 
-#[cfg(test)]
+@cfg test
 present : &str -> Observed
-present fp = Observed::Present (fp.to_string ())
+present fp = Observed::Present $ fp.to_string ()
 
 test "a declared link: placed, kept, replaced while untouched"
-  e = entry Mode::Link
+  e    = entry Mode::Link
   want = link_fingerprint "/nix/store/new-x"
-  old = record "link:/nix/store/old-x"
-  assert_eq! \-> decide (&e) (Some (&want)) None (&Observed::Missing) \-> Action::Place
-  assert_eq! \-> decide (&e) (Some (&want)) None (&present (&want)) \-> Action::Keep
-  assert_eq! \-> decide (&e) (Some (&want)) (Some (&old)) (&present "link:/nix/store/old-x") \-> Action::Replace
+  old  = record "link:/nix/store/old-x"
+  assert_eq! \-> decide (&e) (Some $ &want) None $ &Observed::Missing \-> Action::Place
+  assert_eq! \-> decide (&e) (Some $ &want) None $ &present (&want) \-> Action::Keep
+  assert_eq! \-> decide (&e) (Some $ &want) (Some $ &old) $ &present "link:/nix/store/old-x" \-> Action::Replace
 
 test "a hand edit of an owned file is drift, never overwritten"
-  e = entry Mode::Copy
-  want = .to_string "sha256:new"
+  e    = entry Mode::Copy
+  want = "sha256:new".to_string ()
   mine = record "sha256:old"
-  a = decide (&e) (Some (&want)) (Some (&mine)) (&present "sha256:edited")
-  assert! \-> is_drift (&a)
-  assert_eq! \-> kept_record (&e) (Some (&want)) (Some (&mine)) (&a) \-> Some (mine.clone ())
-  repointed = decide (&e) (Some (&want)) (Some (&mine)) (&present "link:/elsewhere")
-  assert! \-> is_drift (&repointed)
+  a    = decide (&e) (Some $ &want) (Some $ &mine) $ &present "sha256:edited"
+  assert! \-> is_drift $ &a
+  assert_eq! \-> kept_record (&e) (Some $ &want) (Some $ &mine) $ &a \-> Some $ mine.clone ()
+  repointed = decide (&e) (Some $ &want) (Some $ &mine) $ &present "link:/elsewhere"
+  assert! \-> is_drift $ &repointed
 
 test "a forced file is replaced even when its program rewrote it"
   mut e = entry Mode::Copy
   e.force := true
-  want = .to_string "sha256:generated"
+  want = "sha256:generated".to_string ()
   mine = record "sha256:generated-before"
-  assert_eq! \-> decide (&e) (Some (&want)) (Some (&mine)) (&present "sha256:rewritten-on-exit") \-> Action::Replace
-  assert_eq! \-> decide (&e) (Some (&want)) None (&present "sha256:not-ours-yet") \-> Action::Adopt
+  assert_eq! \-> decide (&e) (Some $ &want) (Some $ &mine) $ &present "sha256:rewritten-on-exit" \-> Action::Replace
+  assert_eq! \-> decide (&e) (Some $ &want) None $ &present "sha256:not-ours-yet" \-> Action::Adopt
 
 test "the first run adopts a real file with a backup, and replaces a stray link"
-  e = entry Mode::Link
+  e    = entry Mode::Link
   want = link_fingerprint "/nix/store/new-x"
-  assert_eq! \-> decide (&e) (Some (&want)) None (&present "sha256:handwritten") \-> Action::Adopt
-  assert_eq! \-> decide (&e) (Some (&want)) None (&present "dir") \-> Action::Adopt
-  assert_eq! \-> decide (&e) (Some (&want)) None (&present "link:/nix/store/legacy") \-> Action::Replace
-  assert_eq! \-> kept_record (&e) (Some (&want)) None (&Action::Adopt) |> .map (\r -> r.fingerprint) \-> Some want
+  assert_eq! \-> decide (&e) (Some $ &want) None $ &present "sha256:handwritten" \-> Action::Adopt
+  assert_eq! \-> decide (&e) (Some $ &want) None $ &present "dir" \-> Action::Adopt
+  assert_eq! \-> decide (&e) (Some $ &want) None $ &present "link:/nix/store/legacy" \-> Action::Replace
+  assert_eq! \-> (kept_record (&e) (Some $ &want) None $ &Action::Adopt).map (\r -> r.fingerprint) \-> Some want
 
 test "a missing source and fallback change nothing"
-  e = entry Mode::Link
+  e    = entry Mode::Link
   mine = record "link:/home/u/checkout/x"
-  a = decide (&e) None (Some (&mine)) (&present "link:/home/u/checkout/x")
-  assert! \-> is_skip (&a)
-  assert_eq! \-> kept_record (&e) None (Some (&mine)) (&a) \-> Some mine
+  a    = decide (&e) None (Some $ &mine) $ &present "link:/home/u/checkout/x"
+  assert! \-> is_skip $ &a
+  assert_eq! \-> kept_record (&e) None (Some $ &mine) $ &a \-> Some mine
 
 test "a seed is placed once and is the user's after"
-  e = entry Mode::Seed
-  want = .to_string "sha256:seed"
+  e    = entry Mode::Seed
+  want = "sha256:seed".to_string ()
   mine = record "sha256:seed"
-  assert_eq! \-> decide (&e) (Some (&want)) None (&Observed::Missing) \-> Action::Place
-  assert_eq! \-> decide (&e) (Some (&want)) (Some (&mine)) (&present "sha256:edited-in-the-ui") \-> Action::Hold
-  assert_eq! \-> decide (&e) (Some (&want)) None (&present "sha256:theirs") \-> Action::Unowned
-  assert_eq! \-> kept_record (&e) (Some (&want)) None (&Action::Unowned) \-> None
+  assert_eq! \-> decide (&e) (Some $ &want) None $ &Observed::Missing \-> Action::Place
+  assert_eq! \-> decide (&e) (Some $ &want) (Some $ &mine) $ &present "sha256:edited-in-the-ui" \-> Action::Hold
+  assert_eq! \-> decide (&e) (Some $ &want) None $ &present "sha256:theirs" \-> Action::Unowned
+  assert_eq! \-> kept_record (&e) (Some $ &want) None $ &Action::Unowned \-> None
 
 test "absent removes a stray link and reports a real file"
   e = entry Mode::Absent
-  assert_eq! \-> decide (&e) None None (&present "link:/nix/store/old-starship.toml") \-> Action::Remove
-  assert_eq! \-> decide (&e) None None (&Observed::Missing) \-> Action::Keep
-  assert! \-> is_drift (&decide (&e) None None (&present "sha256:mine"))
-  assert_eq! \-> kept_record (&e) None None (&Action::Remove) \-> None
+  assert_eq! \-> decide (&e) None None $ &present "link:/nix/store/old-starship.toml" \-> Action::Remove
+  assert_eq! \-> decide (&e) None None $ &Observed::Missing \-> Action::Keep
+  assert! \-> is_drift $ &decide (&e) None None (&present "sha256:mine")
+  assert_eq! \-> kept_record (&e) None None $ &Action::Remove \-> None
 
 test "a dropped file is removed while untouched, and left once edited"
   mine = record "link:/nix/store/x"
-  assert_eq! \-> dropped (&mine) (&present "link:/nix/store/x") \-> Action::Remove
-  assert_eq! \-> dropped (&mine) (&Observed::Missing) \-> Action::Forget
-  assert! \-> is_left (&dropped (&mine) (&present "sha256:edited"))
+  assert_eq! \-> dropped (&mine) $ &present "link:/nix/store/x" \-> Action::Remove
+  assert_eq! \-> dropped (&mine) $ &Observed::Missing \-> Action::Forget
+  assert! \-> is_left $ &dropped (&mine) (&present "sha256:edited")
 
-export is_drift : &Action -> bool
-is_drift a = rust """matches!(a, Action::Drift(_))"""
+pub is_drift : &Action -> bool
+is_drift a = rust
+  matches!(a, Action::Drift(_))
 
-export is_left : &Action -> bool
-is_left a = rust """matches!(a, Action::Left(_))"""
+pub is_left : &Action -> bool
+is_left a = rust
+  matches!(a, Action::Left(_))
 
-export is_skip : &Action -> bool
-is_skip a = rust """matches!(a, Action::Skip(_))"""
+pub is_skip : &Action -> bool
+is_skip a = rust
+  matches!(a, Action::Skip(_))
