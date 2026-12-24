@@ -4,7 +4,7 @@ The local rebuild (GH-241). It replaces `nixos-rebuild` and `nh`, and it is put 
 from the Layer A pieces rather than written a third time: the build goes through **vmon**,
 the diff is **vdiff**'s, and the switch is **vdeploy**'s apply transaction, linked as a
 library, with its **vhealth** check and rollback. vdeploy itself is unchanged. vswitch is
-written in Voltaic 3.0.1 (`src/*.vlt`, compiled by `build.rs`) with id_effect 0.13.0.
+written in Voltaic 3.1.0 (`src/*.vlt`, compiled by `build.rs`) with id_effect 0.13.0.
 
 ```
 vswitch switch|boot|test|build|dry [--flake DIR] [--host NAME] [--toplevel PATH]

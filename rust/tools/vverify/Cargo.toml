@@ -32,8 +32,8 @@ nix-store-core = { path = "../nix-store-core", features = ["test-support"] }
 # Voltaic as a library: build.rs compiles src/*.vlt into OUT_DIR. Pinned
 # exactly; 0.2.0 has silent miscompiles that 0.2.1 fixes.
 [build-dependencies]
-voltaic-driver = "=3.0.1"
-voltaic-diag = "=3.0.1"
+voltaic-driver = "=3.1.0"
+voltaic-diag = "=3.1.0"
 
 [lib]
 name = "vverify"

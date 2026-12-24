@@ -15,113 +15,104 @@
 -- handles carry it), so emitting a derivation reads no file.
 
 import std::collections::{BTreeMap, BTreeSet}
+
 import crate::drv::{Derivation, Output, read}
 import crate::hash::{Sha256, digest, to_base16}
 import crate::nixbase32::encode
 import crate::storepath::STORE_DIR
 
 -- A package from the pinned index: what a derivation needs to depend on it.
-export data Pkg {
-  export attr &'static str,
-  export drv &'static str,
-  export out &'static str,
-  export modulo &'static str,
-}
-  deriving (Debug, Clone, Copy, PartialEq, Eq)
+@derive Debug Clone Copy PartialEq Eq
+pub data Pkg
+  pub attr   &'static str
+  pub drv    &'static str
+  pub out    &'static str
+  pub modulo &'static str
 
 escaped : &str -> String
 escaped s =
-  body = s
-    |> .replace "\\" "\\\\"
-    |> .replace "\"" "\\\""
-    |> .replace "\n" "\\n"
-    |> .replace "\r" "\\r"
-    |> .replace "\t" "\\t"
-  "\"#{body}\""
+  body = ((((s.replace "\\" "\\\\").replace "\"" "\\\"").replace "\n" "\\n").replace "\r" "\\r").replace "\t" "\\t"
+  "\"{body}\""
 
-list : Vec<String> -> String
-list items = "[#{items.join ","}]"
+list : Vec String -> String
+list items = "[{items.join ","}]"
 
 strings : given <'a, I: IntoIterator<Item = &'a String>> I -> String
-strings xs = list (xs
-  |> .into_iter
-  |> .map (\s -> escaped s)
-  |> .collect)
+strings xs = list $ (xs.into_iter ().map (\s -> escaped s)).collect ()
 
 output_term : &str -> &Output -> String
-output_term name o = "(#{escaped name},#{escaped (&o.path)},#{escaped (&o.hash_algo)},#{escaped (&o.hash)})"
+output_term name o = "({escaped name},{escaped (&o.path)},{escaped (&o.hash_algo)},{escaped (&o.hash)})"
 
-input_term : &str -> &BTreeSet<String> -> String
-input_term path outs = "(#{escaped path},#{strings outs})"
+input_term : &str -> &BTreeSet String -> String
+input_term path outs = "({escaped path},{strings outs})"
 
 env_term : &str -> &str -> String
-env_term k v = "(#{escaped k},#{escaped v})"
+env_term k v = "({escaped k},{escaped v})"
 
 -- The ATerm text of a derivation, as libstore's `unparse` writes it.
-export aterm : &Derivation -> String
+pub aterm : &Derivation -> String
 aterm d =
-  outputs = d.outputs
-    |> .iter
-    |> .map (\kv -> output_term kv.0 kv.1)
-    |> .collect
-  inputs = d.input_drvs
-    |> .iter
-    |> .map (\kv -> input_term kv.0 kv.1)
-    |> .collect
-  env = d.env
-    |> .iter
-    |> .map (\kv -> env_term kv.0 kv.1)
-    |> .collect
-  "Derive(#{list outputs},#{list inputs},#{strings (&d.input_srcs)},#{escaped (&d.system)},#{escaped (&d.builder)},#{strings (&d.args)},#{list env})"
+  outputs = (d.outputs.iter ().map (\kv -> output_term kv.0 kv.1)).collect ()
+  inputs  = (d.input_drvs.iter ().map (\kv -> input_term kv.0 kv.1)).collect ()
+  env     = (d.env.iter ().map (\kv -> env_term kv.0 kv.1)).collect ()
+  "Derive({list outputs},{list inputs},{strings (&d.input_srcs)},{escaped (&d.system)},{escaped (&d.builder)},{strings (&d.args)},{list env})"
 
 -- libstore's `compressHash`: fold a digest onto 20 bytes by XOR.
 compressed : &Sha256 -> [u8; 20]
 compressed h =
   mut out = [0u8; 20]
-  for i in 0 .. 32
+  mut it = (0..32).into_iter ()
+  loop
+    Some i = it.next () else break
     out[i % 20] := out[i % 20] ^ h.bytes[i]
   out
 
 -- `makeStorePath`: `<type>:sha256:<base16>:/nix/store:<name>`, hashed and
 -- compressed.
-export store_path : &str -> &Sha256 -> &str -> String
+pub store_path : &str -> &Sha256 -> &str -> String
 store_path kind h name =
-  fingerprint = "#{kind}:sha256:#{to_base16 h}:#{STORE_DIR}:#{name}"
-  "#{STORE_DIR}/#{encode (&compressed (&digest (fingerprint.as_bytes ())))}-#{name}"
+  fingerprint = "{kind}:sha256:{to_base16 h}:{STORE_DIR}:{name}"
+  "{STORE_DIR}/{encode (&compressed (&digest (fingerprint.as_bytes ())))}-{name}"
 
 -- `hashDerivationModulo`, given each input `.drv`'s own modulo hash
 -- (base16). A fixed-output derivation hashes to its output's fixed hash.
-export hash_modulo : &Derivation -> &BTreeMap<String, String> -> Result<Sha256, String>
+pub hash_modulo : &Derivation -> &BTreeMap String String -> Result Sha256 String
 hash_modulo d inputs =
-  case d.outputs.get "out" of
-    Some o | !o.hash.is_empty () -> Ok (digest ("fixed:out:#{o.hash_algo}:#{o.hash}:#{o.path}".as_bytes ()))
-    _ -> masked_inputs d inputs
+  | d.outputs.get "out" is Some o && !o.hash.is_empty () = Ok $ digest $ "fixed:out:{o.hash_algo}:{o.hash}:{o.path}".as_bytes ()
+  | _                                                    = masked_inputs d inputs
 
-masked_inputs : &Derivation -> &BTreeMap<String, String> -> Result<Sha256, String>
+masked_inputs : &Derivation -> &BTreeMap String String -> Result Sha256 String
 masked_inputs d inputs =
   mut replaced = BTreeMap::new ()
-  for kv in &d.input_drvs
-    m = (inputs.get kv.0
-      |> .ok_or (format! \-> "no modulo hash for input #{kv.0}"))?
+  mut it = (&d.input_drvs).into_iter ()
+  loop
+    Some kv = it.next () else break
+    m = ((inputs.get kv.0).ok_or (format! \-> "no modulo hash for input {kv.0}"))?
     replaced.insert (m.clone ()) (kv.1.clone ())
   masked = Derivation {
     input_drvs = replaced,
     ...d.clone ()
   }
-  Ok (digest ((aterm (&masked)).as_bytes ()))
+  Ok $ digest $ (aterm $ &masked).as_bytes ()
 
 -- A derivation with every output path filled in, from one with them blank.
-export with_outputs : Derivation -> &BTreeMap<String, String> -> &str -> Result<Derivation, String>
+pub with_outputs : Derivation -> &BTreeMap String String -> &str -> Result Derivation String
 with_outputs d inputs name =
   mut blank = d
-  for o in blank.outputs.values_mut ()
+  mut it = blank.outputs.values_mut ().into_iter ()
+  loop
+    Some o = it.next () else break
     o.path := String::new ()
-  for k in blank.outputs.keys ()
+  mut it = blank.outputs.keys ().into_iter ()
+  loop
+    Some k = it.next () else break
     blank.env.insert (k.clone ()) (String::new ())
-  m = (hash_modulo (&blank) inputs)?
+  m        = (hash_modulo (&blank) inputs)?
   mut full = blank.clone ()
-  for kv in full.outputs.iter_mut ()
-    path = store_path (&"output:#{kv.0}") (&m) (&output_name name kv.0)
+  mut it = full.outputs.iter_mut ().into_iter ()
+  loop
+    Some kv = it.next () else break
+    path = store_path (&"output:{kv.0}") (&m) $ &output_name name kv.0
     kv.1.path := path.clone ()
     full.env.insert (kv.0.clone ()) path
   Ok full
@@ -129,40 +120,47 @@ with_outputs d inputs name =
 output_name : &str -> &str -> String
 output_name name output
   | output == "out" = name.to_string ()
-  | _ = "#{name}-#{output}"
+  | _               = "{name}-{output}"
 
 -- `makeTextPath` for a `.drv`: its references are its input sources and
 -- input derivations.
-export drv_path : &Derivation -> &str -> String
+pub drv_path : &Derivation -> &str -> String
 drv_path d name =
   mut refs = d.input_srcs.clone ()
-  for p in d.input_drvs.keys ()
+  mut it = d.input_drvs.keys ().into_iter ()
+  loop
+    Some p = it.next () else break
     refs.insert (p.clone ())
   mut kind = String::from "text"
-  for r in &refs
-    kind.push_str (&":#{r}")
-  store_path (&kind) (&digest ((aterm d).as_bytes ())) (&"#{name}.drv")
+  mut it = (&refs).into_iter ()
+  loop
+    Some r = it.next () else break
+    kind.push_str (&":{r}")
+  store_path (&kind) (&digest ((aterm d).as_bytes ())) $ &"{name}.drv"
 
 -- An input-addressed derivation over packages from the index: its outputs
 -- are filled in and its `.drv` path and text computed.
-export data Emitted {
-  export path String,
-  export text String,
-  export derivation Derivation,
-}
+pub data Emitted
+  pub path       String
+  pub text       String
+  pub derivation Derivation
 
-export emit : &str -> &str -> String -> Vec<String> -> Vec<(String, String)> -> &[Pkg] -> Result<Emitted, String>
+pub emit : &str -> &str -> String -> Vec String -> Vec (String, String) -> &[Pkg] -> Result Emitted String
 emit name system builder args env inputs =
   mut input_drvs = BTreeMap::new ()
-  mut modulo = BTreeMap::new ()
-  for p in inputs
+  mut modulo     = BTreeMap::new ()
+  mut it = inputs.into_iter ()
+  loop
+    Some p = it.next () else break
     input_drvs.insert (p.drv.to_string ()) (BTreeSet::from ([String::from "out"]))
     modulo.insert (p.drv.to_string ()) (p.modulo.to_string ())
   mut envs = BTreeMap::new ()
   envs.insert (String::from "builder") (builder.clone ())
   envs.insert (String::from "name") (name.to_string ())
   envs.insert (String::from "system") (system.to_string ())
-  for kv in env
+  mut it = env.into_iter ()
+  loop
+    Some kv = it.next () else break
     envs.insert kv.0 kv.1
   outputs = BTreeMap::from ([(String::from "out", Output {
     path = String::new (),
@@ -181,7 +179,7 @@ emit name system builder args env inputs =
   full = (with_outputs d (&modulo) name)?
   Ok (Emitted {
     path = drv_path (&full) name,
-    text = aterm (&full),
+    text = aterm $ &full,
     derivation = full,
   })
 
@@ -189,26 +187,27 @@ emit name system builder args env inputs =
 -- whole input closure: what a `Pkg` carries. This is the one function here
 -- that reads files; it runs when the package index is generated (once per
 -- lock bump), never while a configuration is evaluated.
-export modulo_of : &str -> &mut BTreeMap<String, String> -> Result<String, String>
+pub modulo_of : &str -> &mut BTreeMap String String -> Result String String
 modulo_of path memo =
-  case memo.get path of
-    Some m -> Ok (m.clone ())
-    None -> computed path memo
+  | memo.get path is Some m = Ok $ m.clone ()
+  | memo.get path is None   = computed path memo
 
-computed : &str -> &mut BTreeMap<String, String> -> Result<String, String>
+computed : &str -> &mut BTreeMap String String -> Result String String
 computed path memo =
-  d = (read (std::path::Path::new path))?
+  d          = (read $ std::path::Path::new path)?
   mut inputs = BTreeMap::new ()
-  for p in d.input_drvs.keys ()
+  mut it = d.input_drvs.keys ().into_iter ()
+  loop
+    Some p = it.next () else break
     m = (modulo_of p memo)?
     inputs.insert (p.clone ()) m
-  m = to_base16 (&(hash_modulo (&d) (&inputs))?)
+  m = to_base16 $ &(hash_modulo (&d) $ &inputs)?
   memo.insert (path.to_string ()) (m.clone ())
   Ok m
 
 -- A `Pkg` as a Voltaic constant, `export const BASH : Pkg = Pkg { … }`: one
 -- entry of a generated package index.
-export pkg_constant : &str -> &str -> &str -> &str -> String
+pub pkg_constant : &str -> &str -> &str -> &str -> String
 pkg_constant attr drv out modulo =
   name = attr.to_uppercase ().replace "-" "_"
-  "export const #{name} : Pkg = Pkg {\n  attr = \"#{attr}\",\n  drv = \"#{drv}\",\n  out = \"#{out}\",\n  modulo = \"#{modulo}\",\n}\n"
+  "export const {name} : Pkg = Pkg {{\n  attr = \"{attr}\",\n  drv = \"{drv}\",\n  out = \"{out}\",\n  modulo = \"{modulo}\",\n}}\n"

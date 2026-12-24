@@ -35,10 +35,11 @@ test-support = []
 serde_json = "1"
 
 # Voltaic as a library: build.rs compiles src/*.vlt into OUT_DIR. Pinned
-# exactly; 0.2.0 has silent miscompiles that 0.2.1 fixes.
+# exactly; 0.2.0 has silent miscompiles that 0.2.1 fixes. src/*.vlt is
+# Voltaic 3 source, which earlier releases cannot read.
 [build-dependencies]
-voltaic-driver = "=0.3.0"
-voltaic-diag = "=0.3.0"
+voltaic-driver = "=3.1.0"
+voltaic-diag = "=3.1.0"
 
 [lib]
 name = "nix_store_core"

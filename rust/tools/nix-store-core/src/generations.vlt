@@ -6,39 +6,36 @@
 -- Lifted from rust/tools/vgc/src/generations.vlt (GH-190) with its tests
 -- verbatim, so vgen's prune and vgc's `--delete-older-than` keep one rule.
 
-export data Generation { export number u64, export mtime i64 }
-  deriving (Debug, Clone, PartialEq)
+@derive Debug Clone PartialEq
+pub data Generation
+  pub number u64
+  pub mtime  i64
 
 -- `parseName`: the generation number of `<profile>-<N>-link`, where `-link` is
 -- its first occurrence after the dash and anything after it is ignored.
-export parse_generation : &str -> &str -> Option<u64>
+pub parse_generation : &str -> &str -> Option u64
 parse_generation profile name =
-  prefix = "#{profile}-"
-  case name.strip_prefix (prefix.as_str ()) of
-    None -> None
-    Some rest -> case rest.find "-link" of
-      None -> None
-      Some p -> digits ((rest.split_at p).0)
+  prefix = "{profile}-"
+  | name.strip_prefix (prefix.as_str ()) is None      = None
+  | name.strip_prefix (prefix.as_str ()) is Some rest =
+    | rest.find "-link" is None   = None
+    | rest.find "-link" is Some p = digits (rest.split_at p).0
 
 -- `string2Int<uint64_t>`: one or more ASCII digits, nothing else.
-digits : &str -> Option<u64>
+digits : &str -> Option u64
 digits s =
-  if s.is_empty () || !((s.chars ()).all (\c -> c.is_ascii_digit ()))
-    None
-  else
-    s.parse () |> .ok
+  | s.is_empty () || !(s.chars ().all (\c -> c.is_ascii_digit ())) = None
+  | _                                                              = s.parse ().ok ()
 
 -- `parseOlderThanTimeSpec`: `Nd` with N >= 1, as a cutoff in seconds since the
 -- epoch, given the current time.
-export cutoff_of : &str -> i64 -> Result<i64, String>
+pub cutoff_of : &str -> i64 -> Result i64 String
 cutoff_of spec now =
-  case spec.strip_suffix 'd' of
-    None -> Err "invalid number of days specifier '#{spec}', expected something like '14d'"
-    Some n ->
-      parsed = n.parse () : Result<i64, core::num::ParseIntError>
-      case parsed of
-        Ok days | days >= 1 -> Ok (now - days * 24 * 3600)
-        _ -> Err "invalid number of days specifier '#{spec}'"
+  | spec.strip_suffix 'd' is None   = Err "invalid number of days specifier '{spec}', expected something like '14d'"
+  | spec.strip_suffix 'd' is Some n =
+    parsed = n.parse () : Result i64 core::num::ParseIntError
+    | parsed is Ok days && days >= 1 = Ok $ now - days * 24 * 3600
+    | _                              = Err "invalid number of days specifier '{spec}'"
 
 -- `deleteGenerationsOlderThan`: walking from newest to oldest, find the first
 -- generation created before the cutoff and keep it (it was live at the cutoff,
@@ -47,37 +44,40 @@ cutoff_of spec now =
 -- not older than the cutoff: Nix asserts creation times are monotonic there
 -- (`assert(older(*i))`) and aborts, removing nothing more, so vgc leaves such
 -- a profile alone.
-export doomed : &[Generation] -> Option<u64> -> i64 -> Option<Vec<u64>>
+pub doomed : &[Generation] -> Option u64 -> i64 -> Option (Vec u64)
 doomed gens current cutoff =
   mut sorted = gens.to_vec ()
   sorted.sort_by_key (\g -> g.number)
-  mut out = Vec::new () : Vec<u64>
-  mut kept = false
+  mut out       = Vec::new () : Vec u64
+  mut kept      = false
   mut monotonic = true
-  for g in sorted |> .iter |> .rev
-    if kept
-      if g.mtime >= cutoff
+  mut it = sorted.iter ().rev ().into_iter ()
+  loop
+    Some g = it.next () else break
+    | kept             =
+      | g.mtime >= cutoff =
         monotonic := false
-      if current != Some g.number
-        out.push g.number
-    else if g.mtime < cutoff
+
+      | current != Some g.number = out.push g.number
+    | g.mtime < cutoff =
       kept := true
   out.sort ()
-  if monotonic
-    Some out
-  else
-    None
+  | monotonic = Some out
+  | _         = None
 
 -- `deleteOldGenerations` (`nix-collect-garbage -d`): every generation but the
 -- current one, ascending.
-export all_but : &[Generation] -> Option<u64> -> Vec<u64>
+pub all_but : &[Generation] -> Option u64 -> Vec u64
 all_but gens current =
-  mut out = (gens.iter ()).map (\g -> g.number) |> .filter (\n -> current != Some (*n)) |> .collect : Vec<u64>
+  mut out = ((gens.iter ().map (\g -> g.number)).filter (\n -> current != Some (*n))).collect () : Vec u64
   out.sort ()
   out
 
 test "delete-old keeps only the current generation"
-  gens = ((1 ..= 4).map (\n -> Generation { number = n, mtime = 0 })).collect () : Vec<Generation>
+  gens = ((1..=4).map (\n -> Generation {
+    number = n,
+    mtime = 0,
+  })).collect () : Vec Generation
   assert! \-> all_but (&gens) (Some 3) == vec![1, 2, 4]
 
 test "generation links parse like Nix's parseName"
@@ -95,13 +95,16 @@ test "time specs are whole days"
   assert! \-> (cutoff_of "xd" 0).is_err ()
 
 test "the newest pre-cutoff generation and the current one survive"
-  gens = ((1 ..= 5).map (\n -> Generation { number = n, mtime = (i64::try_from n).unwrap () * 10 })).collect () : Vec<Generation>
-  none = Vec::new () : Vec<u64>
-  assert! \-> doomed (&gens) (Some 5) 35 == Some (vec! [1, 2])
-  assert! \-> doomed (&gens) (Some 1) 35 == Some (vec! [2])
+  gens = ((1..=5).map (\n -> Generation {
+    number = n,
+    mtime = (i64::try_from n).unwrap () * 10,
+  })).collect () : Vec Generation
+  none = Vec::new () : Vec u64
+  assert! \-> doomed (&gens) (Some 5) 35 == Some (vec![1, 2])
+  assert! \-> doomed (&gens) (Some 1) 35 == Some (vec![2])
   assert! \-> doomed (&gens) (Some 5) 5 == Some none
-  assert! \-> doomed (&gens) (Some 5) 100 == Some (vec! [1, 2, 3, 4])
-  assert! \-> doomed (&gens) (Some 2) 100 == Some (vec! [1, 3, 4])
+  assert! \-> doomed (&gens) (Some 5) 100 == Some (vec![1, 2, 3, 4])
+  assert! \-> doomed (&gens) (Some 2) 100 == Some (vec![1, 3, 4])
 
 test "a touched old generation stops pruning, as Nix's assert does"
   -- Generation 2 got a fresh mtime; 1, 3 and 4 are old; 5 is current.
