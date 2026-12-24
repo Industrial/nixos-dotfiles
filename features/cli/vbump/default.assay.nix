@@ -77,11 +77,11 @@ in
     # GH-314: through GraphQL enablePullRequestAutoMerge, which refuses a clean PR, and
     # never `gh pr merge` (on a clean PR, `--auto` merges on the spot: #308).
     vbumpArmsSquashAutoMerge = assay.eq [
-      (lib.hasInfix "enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH})" forge)
-      (lib.hasInfix "arm_args node = .to_vec ([.to_string \"api\", .to_string \"graphql\"" forge)
-      (lib.hasInfix "  if l.auto_merge\n    (armed (&l) (&url))?\n" forge)
+      (lib.hasInfix "enablePullRequestAutoMerge(input: {{pullRequestId: $id, mergeMethod: SQUASH}})" forge)
+      (lib.hasInfix "arm_args node = [\"api\".to_string (), \"graphql\".to_string ()" forge)
+      (lib.hasInfix "  | l.auto_merge = (armed (&l) $ &url)?\n" forge)
     ] [true true true];
-    vbumpNeverMergesDirectly = assay.eq (lib.hasInfix "\"pr\", \"merge\"" forge || lib.hasInfix ".to_string \"merge\"" forge) false;
+    vbumpNeverMergesDirectly = assay.eq (lib.hasInfix "\"pr\", \"merge\"" forge || lib.hasInfix ".to_string \"merge\"" forge || lib.hasInfix "\"merge\".to_string" forge) false;
 
     # The token: minted per run from the vbump app, pinned by commit, only when both
     # secrets exist; the push and gh (and so the auto-merge) use it first.

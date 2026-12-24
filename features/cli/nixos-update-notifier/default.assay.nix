@@ -81,7 +81,7 @@ in
       assay.eq (lib.hasInfix "`${service.environment.NIXOS_UPDATE_LOCK_BRANCH}-<input>`" workflow) true;
     # ... and `<branch>-` is what vbump puts before each input's name (GH-200).
     lockBranchIsVbumpsPrefix =
-      assay.eq (lib.hasInfix "\"${service.environment.NIXOS_UPDATE_LOCK_BRANCH}-#{safe}\"" vbumpBody) true;
+      assay.eq (lib.hasInfix "\"${service.environment.NIXOS_UPDATE_LOCK_BRANCH}-{safe}\"" vbumpBody) true;
     # Building the closure is heavy; it must not fight interactive use.
     runsAtLowPriority = assay.eq [service.serviceConfig.Nice service.serviceConfig.IOSchedulingClass] [10 "idle"];
 
