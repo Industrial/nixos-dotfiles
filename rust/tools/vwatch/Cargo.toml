@@ -23,8 +23,8 @@ sha2 = "0.10"
 # Voltaic as a library: build.rs compiles src/*.vlt into OUT_DIR. Pinned
 # exactly (never 0.2.0: it miscompiles).
 [build-dependencies]
-voltaic-driver = "=3.0.1"
-voltaic-diag = "=3.0.1"
+voltaic-driver = "=3.1.0"
+voltaic-diag = "=3.1.0"
 
 [lib]
 name = "vwatch"
