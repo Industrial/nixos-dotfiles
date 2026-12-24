@@ -28,8 +28,8 @@ id_effect = "=0.13.0"
 # Voltaic as a library: build.rs compiles src/*.vlt into OUT_DIR. Pinned exactly;
 # never 0.2.0 (silent miscompiles).
 [build-dependencies]
-voltaic-driver = "=0.3.0"
-voltaic-diag = "=0.3.0"
+voltaic-driver = "=3.1.0"
+voltaic-diag = "=3.1.0"
 
 [lib]
 name = "modsys"
