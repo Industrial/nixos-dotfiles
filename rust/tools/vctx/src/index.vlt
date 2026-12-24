@@ -131,13 +131,13 @@ build p root now before =
     case kept of
       Some o ->
         files.insert (s.rel.clone ()) (o.clone ())
-        reused := reused + 1
+        reused := 1 + reused
       None ->
         (e, did) = parsed_entry (&set) s old
         if did
-          parsed := parsed + 1
+          parsed := 1 + parsed
         else
-          reused := reused + 1
+          reused := 1 + reused
         files.insert (s.rel.clone ()) e
         ()
   Built { index = Index { root = root.to_string (), built = now, files }, parsed, reused, held, millis = start.elapsed () |> .as_millis }
@@ -540,7 +540,7 @@ impact_of idx rel limit =
               if !(users.is_empty ())
                 by_symbol.push ((d.name.clone (), users))
             else
-              shared := shared + 1
+              shared := 1 + shared
     mut through_symbols = BTreeSet::new () : BTreeSet<String>
     for su in &by_symbol
       for u in &su.1
@@ -558,7 +558,7 @@ impact_of idx rel limit =
       for f in level
         if listed < limit
           out.push_str (&"  #{i + 1}\t#{f}\n")
-        listed := listed + 1
+        listed := 1 + listed
     if listed > limit
       out.push_str (&"  [#{listed - limit} more: raise limit]\n")
     out.push_str (&"through its names (defined only here; used elsewhere in the same crate, or for Nix, shell, Python and Lua in the same language):\n")

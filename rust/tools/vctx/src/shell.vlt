@@ -43,11 +43,12 @@ blanked cs from to =
   mut out = String::new ()
   mut k = from
   while k <= to && k < cs.len ()
+
     if cs[k] == '\n'
       out.push '\n'
     else
       out.push ' '
-    k := k + 1
+    k := 1 + k
   out
 
 kept : &[char] -> usize -> usize -> String
@@ -56,7 +57,7 @@ kept cs from to =
   mut k = from
   while k <= to && k < cs.len ()
     out.push (cs[k])
-    k := k + 1
+    k := 1 + k
   out
 
 at : &[char] -> usize -> char
@@ -82,30 +83,32 @@ unquoted text =
     c = cs[i]
     if c == '\\'
       out.push_str (&blanked (&cs) i (i + 1))
-      i := i + 2
+      i := 2 + i
     else if c == '$' && at (&cs) (i + 1) == '\''
       mut j = i + 2
       while j < n && cs[j] != '\''
+
         if cs[j] == '\\'
-          j := j + 1
-        j := j + 1
+          j := 1 + j
+        j := 1 + j
       out.push_str (&blanked (&cs) i j)
       i := j + 1
     else if c == '\''
       mut j = i + 1
       while j < n && cs[j] != '\''
-        j := j + 1
+        j := 1 + j
       out.push_str (&blanked (&cs) i j)
       i := j + 1
     else if c == '"'
       mut j = i + 1
       mut code = false
       while j < n && cs[j] != '"'
+
         if cs[j] == '\\'
-          j := j + 1
+          j := 1 + j
         else if cs[j] == '`' || (cs[j] == '$' && at (&cs) (j + 1) == '(')
           code := true
-        j := j + 1
+        j := 1 + j
       if code
         out.push_str (&kept (&cs) i j)
       else
@@ -118,7 +121,7 @@ unquoted text =
       i := end
     else if c == '\n' && !(pending.is_empty ())
       out.push '\n'
-      i := i + 1
+      i := 1 + i
       for doc in &pending
         (body, next) = heredoc_body (&cs) i doc
         out.push_str (&body)
@@ -126,7 +129,7 @@ unquoted text =
       pending.clear ()
     else
       out.push c
-      i := i + 1
+      i := 1 + i
   out
 
 -- After `<<`: `[-] [quote]WORD[quote]`, and the index just past it.
@@ -137,22 +140,22 @@ heredoc_at cs start =
   mut quoted = false
   if at cs j == '-'
     tabs := true
-    j := j + 1
+    j := 1 + j
   while at cs j == ' ' || at cs j == '\t'
-    j := j + 1
+    j := 1 + j
   q = at cs j
   if q == '\'' || q == '"' || q == '\\'
     quoted := true
-    j := j + 1
+    j := 1 + j
   mut word = String::new ()
   while j < cs.len () && (cs[j].is_ascii_alphanumeric () || cs[j] == '_' || cs[j] == '.' || cs[j] == '-')
     word.push (cs[j])
-    j := j + 1
+    j := 1 + j
   if word.is_empty ()
     None
   else
     if at cs j == '\'' || at cs j == '"'
-      j := j + 1
+      j := 1 + j
     Some ((Heredoc { word, quoted, tabs }, j))
 
 -- A here-document body from `start` through its delimiter line: blanked, or
@@ -167,8 +170,8 @@ heredoc_body cs start doc =
     mut line = String::new ()
     while i < n && cs[i] != '\n'
       line.push (cs[i])
-      i := i + 1
-    i := i + 1
+      i := 1 + i
+    i := 1 + i
     cmp = if doc.tabs
       line.trim_start_matches '\t' |> .to_string
     else
@@ -193,7 +196,9 @@ heredoc_body cs start doc =
 -- it (it stands unquoted). A quoted run of punctuation, such as the `.**` left
 -- over from markdown in a printf'd comment body, is prose (claude-setup #22).
 export expands : &str -> &BTreeSet<String> -> bool
-expands word bare = (word.chars () |> .any (\c -> c.is_alphanumeric ())) || bare.contains word
+expands word bare =
+  lettered = word.chars () |> .any (\c -> c.is_alphanumeric ())
+  lettered || bare.contains word
 
 test "words split on whitespace, quotes and punctuation, each once"
   w = words "cat 'a b' \"c\";d|d && e=f"

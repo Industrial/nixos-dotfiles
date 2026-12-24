@@ -431,7 +431,7 @@ test "property: a denied path stays denied under every spelling (absolute, ~, re
             if !(prefix.is_empty () && spelling.starts_with '/')
               v = verdict (&p) (&cwd) (&spelling)
               assert! \-> is_denied (&v) \-> "not denied: #{spelling} -> #{v:?}"
-              checked := checked + 1
+              checked := 1 + checked
   assert! \-> checked > 500
 
 test "a served path comes back resolved, so the file opened is the file checked"
