@@ -68,7 +68,7 @@ test "append writes one line per call, readable only by the owner"
   append (&file) "{{\"a\":1}}"
   append (&file) "{{\"a\":2}}"
   text = (std::fs::read_to_string $ &file).expect "log"
-  assert_eq! \-> text.lines ().count \-> 2
+  assert_eq! \-> text.lines ().count () \-> 2
   mode = ((std::fs::metadata $ &file).expect "meta").permissions ()
   assert_eq! \-> std::os::unix::fs::PermissionsExt::mode (&mode) & 511 \-> 384
 

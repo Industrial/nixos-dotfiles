@@ -60,7 +60,7 @@ test "rules keep claude-setup's spelling"
   assert_eq! \-> read_rule "~/.ssh/**" \-> "Read(~/.ssh/**)"
   assert_eq! \-> read_rule "/run/secrets*/**" \-> "Read(//run/secrets*/**)"
   assert_eq! \-> read_rule "**/.env.*" \-> "Read(//**/.env.*)"
-  assert_eq! \-> (read_rules ()).len \-> (builtin_deny ()).len ()
+  assert_eq! \-> (read_rules ()).len () \-> (builtin_deny ()).len ()
 
 test "the sandbox gets literal home and absolute locations only"
   assert_eq! \-> literal_location "~/.ssh/**" \-> Some $ "~/.ssh".to_string ()

@@ -291,9 +291,9 @@ test "tree lists the layout without denied entries"
 
 test "glob matches names, or paths when the glob has a slash, and never denied ones"
   (p, root) = project "glob"
-  (out, _)  = (glob (&p) (&root) (&root) "*.rs" true ()).expect "glob"
+  (out, _)  = (glob (&p) (&root) (&root) "*.rs" true).expect "glob"
   assert! \-> out.contains "src/main.rs\n" && out.contains "src/deep/lib.rs\n"
-  (deep, _) = (glob (&p) (&root) (&root) "src/*.rs" true ()).expect "glob"
+  (deep, _) = (glob (&p) (&root) (&root) "src/*.rs" true).expect "glob"
   assert! \-> deep.contains "src/main.rs" && !(deep.contains "lib.rs")
-  (pems, skipped) = (glob (&p) (&root) (&root) "**/*.pem" true ()).expect "glob"
+  (pems, skipped) = (glob (&p) (&root) (&root) "**/*.pem" true).expect "glob"
   assert! \-> pems.contains "no paths match" && !(skipped.is_empty ())
