@@ -88,4 +88,4 @@ test "a switch, a high load or little memory makes the step wait; unknowns do no
     max_load = Some 2.0,
     min_free = gib,
   }
-  assert! \-> (busy_of (&strict) 16 (Some 3.0) (Some $ 40 * gib) false ()).is_some ()
+  assert! \-> (busy_of (&strict) 16 (Some 3.0) (Some $ 40 * gib) false).is_some ()

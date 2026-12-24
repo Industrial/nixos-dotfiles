@@ -188,22 +188,21 @@ fetch_cmd f targets =
   args.extend (refspecs targets (&f.branch))
   cmd (&f.git) args
 
-instance Forge_ LiveForge
-  main : &Self -> Effect (Option Target) VciError HNil
-  main it =
-    f = it.clone ()
-    suspend $ move \-> lifted $ listed_main f
+main : &Self -> Effect (Option Target) VciError HNil
+main (it LiveForge) =
+  f = it.clone ()
+  suspend $ move \-> lifted $ listed_main f
 
-  pulls : &Self -> Effect (Vec Target) VciError HNil
-  pulls it =
-    f = it.clone ()
-    suspend $ move \-> lifted $ listed_pulls f
+pulls : &Self -> Effect (Vec Target) VciError HNil
+pulls (it LiveForge) =
+  f = it.clone ()
+  suspend $ move \-> lifted $ listed_pulls f
 
-  fetch : &Self -> Vec Target -> Effect () VciError HNil
-  fetch it targets =
-    f = it.clone ()
-    c = fetch_cmd (&f) $ &targets
-    (suspend $ move \-> lifted $ cloned f).flat_map (move \_ -> ((exec c).map (\_ -> ())).map_err (\e -> Forge e))
+fetch : &Self -> Vec Target -> Effect () VciError HNil
+fetch (it LiveForge) targets =
+  f = it.clone ()
+  c = fetch_cmd (&f) $ &targets
+  (suspend $ move \-> lifted $ cloned f).flat_map (move \_ -> ((exec c).map (\_ -> ())).map_err (\e -> Forge e))
 
 -- Live Nix, through the daemon (vci is an ordinary user: never trusted).
 @derive Debug Clone
@@ -221,18 +220,17 @@ timed c = suspend $ move \-> started c $ Instant::now ()
 started : Cmd -> Instant -> Effect (String, u64) (String, u64) HNil
 started c start = ((exec c).map (move \r -> (first_line $ &r.stdout, secs_since start))).map_err (move \e -> (e, secs_since start))
 
-instance Nix LiveNix
-  eval : &Self -> String -> String -> Effect (String, u64) (String, u64) HNil
-  eval it sha host =
-    attr = toplevel_attr (&it.repo) (&sha) (&host)
-    timed $ cmd (&it.nix) (nix_args $ &["eval", "--raw", attr.as_str ()])
+eval : &Self -> String -> String -> Effect (String, u64) (String, u64) HNil
+eval (it LiveNix) sha host =
+  attr = toplevel_attr (&it.repo) (&sha) (&host)
+  timed $ cmd (&it.nix) (nix_args $ &["eval", "--raw", attr.as_str ()])
 
-  build : &Self -> String -> String -> Effect (String, u64) (String, u64) HNil
-  build it drv link =
-    target = installable $ &drv
-    (fs::create_dir_all $ &it.roots).ok ()
-    path = ((Path::new $ &it.roots).join (&link)).to_string_lossy ().to_string ()
-    timed $ cmd (&it.nix) (nix_args $ &["build", "--out-link", path.as_str (), "--print-out-paths", target.as_str ()])
+build : &Self -> String -> String -> Effect (String, u64) (String, u64) HNil
+build (it LiveNix) drv link =
+  target = installable $ &drv
+  (fs::create_dir_all $ &it.roots).ok ()
+  path = ((Path::new $ &it.roots).join (&link)).to_string_lossy ().to_string ()
+  timed $ cmd (&it.nix) (nix_args $ &["build", "--out-link", path.as_str (), "--print-out-paths", target.as_str ()])
 
 -- Live Store: the out-links under `roots` (each an indirect GC root), and
 -- vdiff on the store database at `db`.
@@ -264,26 +262,25 @@ summarised db old new =
   | (resolve $ &old).and_then (\a -> (resolve $ &new).map (\b -> (a, b))) is Err _     = succeed None
   | (resolve $ &old).and_then (\a -> (resolve $ &new).map (\b -> (a, b))) is Ok (a, b) = ((both db a b).map (\pair -> Some $ counted $ diff (&pair.0) (&pair.1))).catch (\_ -> succeed None)
 
-instance Store LiveStore
-  roots : &Self -> Effect (Vec String) Never HNil
-  roots it =
-    dir = it.roots.clone ()
-    suspend $ move \-> succeed $ names_in $ &dir
+roots : &Self -> Effect (Vec String) Never HNil
+roots (it LiveStore) =
+  dir = it.roots.clone ()
+  suspend $ move \-> succeed $ names_in $ &dir
 
-  drop_root : &Self -> String -> Effect () Never HNil
-  drop_root it name =
-    link = (Path::new $ &it.roots).join (&name)
-    suspend $ move \-> dropped link name
+drop_root : &Self -> String -> Effect () Never HNil
+drop_root (it LiveStore) name =
+  link = (Path::new $ &it.roots).join (&name)
+  suspend $ move \-> dropped link name
 
-  root_target : &Self -> String -> Effect (Option String) Never HNil
-  root_target it name =
-    link = (Path::new $ &it.roots).join (&name)
-    suspend $ move \-> succeed $ (fs::canonicalize $ &link).ok ().map (\p -> p.to_string_lossy ().to_string ())
+root_target : &Self -> String -> Effect (Option String) Never HNil
+root_target (it LiveStore) name =
+  link = (Path::new $ &it.roots).join (&name)
+  suspend $ move \-> succeed $ (fs::canonicalize $ &link).ok ().map (\p -> p.to_string_lossy ().to_string ())
 
-  summary : &Self -> String -> String -> Effect (Option Summary) Never HNil
-  summary it old new =
-    db = it.db.clone ()
-    suspend $ move \-> summarised db old new
+summary : &Self -> String -> String -> Effect (Option Summary) Never HNil
+summary (it LiveStore) old new =
+  db = it.db.clone ()
+  suspend $ move \-> summarised db old new
 
 dropped : std::path::PathBuf -> String -> Effect () Never HNil
 dropped link name =
@@ -334,26 +331,25 @@ published l pending =
     file = (Path::new dir).join METRICS_FILE
     (write_atomic (&file) (&text)).map_err (\e -> Ledger "{dir}/{METRICS_FILE}: {e}")
 
-instance Ledger_ LiveLedger
-  done : &Self -> Effect (Vec String) Never HNil
-  done it =
-    dir = ((Path::new $ &it.state).join "done").to_string_lossy ().to_string ()
-    suspend $ move \-> succeed $ names_in $ &dir
+done : &Self -> Effect (Vec String) Never HNil
+done (it LiveLedger) =
+  dir = ((Path::new $ &it.state).join "done").to_string_lossy ().to_string ()
+  suspend $ move \-> succeed $ names_in $ &dir
 
-  record : &Self -> Built -> Effect () VciError HNil
-  record it b =
-    state = it.state.clone ()
-    suspend $ move \-> lifted $ appended state $ record_json $ &b
+record : &Self -> Built -> Effect () VciError HNil
+record (it LiveLedger) b =
+  state = it.state.clone ()
+  suspend $ move \-> lifted $ appended state $ record_json $ &b
 
-  finish : &Self -> String -> u64 -> Effect () VciError HNil
-  finish it sha pending =
-    l = it.clone ()
-    suspend $ move \-> lifted $ finished l sha pending
+finish : &Self -> String -> u64 -> Effect () VciError HNil
+finish (it LiveLedger) sha pending =
+  l = it.clone ()
+  suspend $ move \-> lifted $ finished l sha pending
 
-  publish : &Self -> u64 -> Effect () VciError HNil
-  publish it pending =
-    l = it.clone ()
-    suspend $ move \-> lifted $ published l pending
+publish : &Self -> u64 -> Effect () VciError HNil
+publish (it LiveLedger) pending =
+  l = it.clone ()
+  suspend $ move \-> lifted $ published l pending
 
 -- Live Status. Off (a no-op) without a token file. With one, the token is
 -- read at every post (so whatever mints it, a GitHub App's installation token
@@ -401,11 +397,10 @@ post_now s file sha host state description =
   | out.status.success () = Ok ()
   | _                     = Err "curl failed ({out.status}): {tail_lines (&String::from_utf8_lossy (&out.stderr)) 3}"
 
-instance Status LiveStatus
-  post : &Self -> String -> String -> String -> String -> Effect () Never HNil
-  post it sha host state description =
-    s = it.clone ()
-    suspend $ move \-> posted s sha host state description
+post : &Self -> String -> String -> String -> String -> Effect () Never HNil
+post (it LiveStatus) sha host state description =
+  s = it.clone ()
+  suspend $ move \-> posted s sha host state description
 
 -- Live Gate: the kernel's load and memory, and whether a switch is running.
 @derive Debug Clone
@@ -423,11 +418,10 @@ checked g =
   available = (fs::read_to_string "/proc/meminfo").ok ().and_then (\t -> available_of $ &t)
   busy_of (&g.limits) cpus load available (applying $ &g.systemctl)
 
-instance Gate LiveGate
-  busy : &Self -> Effect (Option String) Never HNil
-  busy it =
-    g = it.clone ()
-    suspend $ move \-> succeed $ checked g
+busy : &Self -> Effect (Option String) Never HNil
+busy (it LiveGate) =
+  g = it.clone ()
+  suspend $ move \-> succeed $ checked g
 
 -- ---------------------------------------------------------------- veval
 
@@ -499,21 +493,20 @@ pruned_records dir now =
     old = ((entries.filter_map (\e -> e.ok ())).filter (\e -> expired e now)).collect () : Vec fs::DirEntry
     (old.iter ().filter (\e -> (fs::remove_file $ e.path ()).is_ok ())).count ()
 
-instance Evals LiveEvals
-  key : &Self -> String -> String -> Effect (Option Key) Never HNil
-  key it sha host =
-    e = it.clone ()
-    suspend $ move \-> keyed e sha host
+key : &Self -> String -> String -> Effect (Option Key) Never HNil
+key (it LiveEvals) sha host =
+  e = it.clone ()
+  suspend $ move \-> keyed e sha host
 
-  write : &Self -> Record -> Effect () Never HNil
-  write it r =
-    dir = it.dir.clone ()
-    suspend $ move \-> wrote dir r
+write : &Self -> Record -> Effect () Never HNil
+write (it LiveEvals) r =
+  dir = it.dir.clone ()
+  suspend $ move \-> wrote dir r
 
-  prune : &Self -> Effect () Never HNil
-  prune it =
-    dir = it.dir.clone ()
-    suspend $ move \-> pruned_now dir
+prune : &Self -> Effect () Never HNil
+prune (it LiveEvals) =
+  dir = it.dir.clone ()
+  suspend $ move \-> pruned_now dir
 
 wrote : String -> Record -> Effect () Never HNil
 wrote dir r =
@@ -615,16 +608,15 @@ attest_pruned dir =
   | n > 0 = eprintln! \-> "vci: vattest: dropped {n} record(s) older than {RETAIN_SECS / 86400} days"
   succeed (())
 
-instance Attest LiveAttest
-  write : &Self -> String -> String -> String -> String -> String -> Effect () Never HNil
-  write it sha host drv out cve =
-    a = it.clone ()
-    suspend $ move \-> attest_now a sha host drv out cve
+write : &Self -> String -> String -> String -> String -> String -> Effect () Never HNil
+write (it LiveAttest) sha host drv out cve =
+  a = it.clone ()
+  suspend $ move \-> attest_now a sha host drv out cve
 
-  prune : &Self -> Effect () Never HNil
-  prune it =
-    dir = it.dir.clone ()
-    suspend $ move \-> attest_pruned dir
+prune : &Self -> Effect () Never HNil
+prune (it LiveAttest) =
+  dir = it.dir.clone ()
+  suspend $ move \-> attest_pruned dir
 
 -- ---------------------------------------------------------------- scan
 
@@ -904,11 +896,10 @@ issues_filed s host note =
       eprintln! \-> "vci: nightly: filing the issue for {host}: {e}; kept for the next note"
       succeed false
 
-instance Issues LiveIssues
-  file : &Self -> String -> String -> Effect bool Never HNil
-  file it host note =
-    s = it.clone ()
-    suspend $ move \-> issues_filed s host note
+file : &Self -> String -> String -> Effect bool Never HNil
+file (it LiveIssues) host note =
+  s = it.clone ()
+  suspend $ move \-> issues_filed s host note
 
 -- The live capabilities.
 @derive Debug Clone
@@ -1056,93 +1047,88 @@ snapshot cell = (cell.lock ().map (\v -> v.clone ())).unwrap_or_default ()
 host_of_drv : &str -> String
 host_of_drv drv = (((drv.trim_end_matches ".drv").rsplit '-').next ().unwrap_or "").to_string ()
 
-instance Forge_ Scripted
-  main : &Self -> Effect (Option Target) VciError HNil
-  main it =
-    | it.forge_down = fail $ Forge $ "scripted: the forge is down".to_string ()
-    | _             = succeed $ it.main.clone ()
+main : &Self -> Effect (Option Target) VciError HNil
+main (it Scripted) =
+  | it.forge_down = fail $ Forge $ "scripted: the forge is down".to_string ()
+  | _             = succeed $ it.main.clone ()
 
-  pulls : &Self -> Effect (Vec Target) VciError HNil
-  pulls it = succeed $ it.pulls.clone ()
+pulls : &Self -> Effect (Vec Target) VciError HNil
+pulls (it Scripted) = succeed $ it.pulls.clone ()
 
-  fetch : &Self -> Vec Target -> Effect () VciError HNil
-  fetch it targets =
-    noted (&it.log) "fetch {targets.len ()}"
-    succeed (())
+fetch : &Self -> Vec Target -> Effect () VciError HNil
+fetch (it Scripted) targets =
+  noted (&it.log) "fetch {targets.len ()}"
+  succeed (())
 
-instance Nix Scripted
-  eval : &Self -> String -> String -> Effect (String, u64) (String, u64) HNil
-  eval it sha host =
-    noted (&it.log) "eval {crate::refs::short (&sha)} {host}"
-    | it.eval_broken.contains (&host) = fail ("error: scripted evaluation failure".to_string (), 2)
-    | _                               = succeed ("/nix/store/{crate::refs::short (&sha)}-{host}.drv", 3)
+eval : &Self -> String -> String -> Effect (String, u64) (String, u64) HNil
+eval (it Scripted) sha host =
+  noted (&it.log) "eval {crate::refs::short (&sha)} {host}"
+  | it.eval_broken.contains (&host) = fail ("error: scripted evaluation failure".to_string (), 2)
+  | _                               = succeed ("/nix/store/{crate::refs::short (&sha)}-{host}.drv", 3)
 
-  build : &Self -> String -> String -> Effect (String, u64) (String, u64) HNil
-  build it drv link =
-    host = host_of_drv $ &drv
-    noted (&it.log) "build {drv} -> {link}"
-    | it.build_broken.contains (&host) = fail ("error: scripted build failure".to_string (), 5)
-    | _                                =
-      out  = (drv.trim_end_matches ".drv").to_string ()
-      name = ((Path::new $ &link).file_name ().map (\n -> n.to_string_lossy ().to_string ())).unwrap_or_default ()
-      | it.roots.lock () is Ok held =
-        mut v = held
-        v.retain (\r -> r.0 != name)
-        v.push (name, out.clone ())
-      succeed (out, 7)
-
-instance Store Scripted
-  roots : &Self -> Effect (Vec String) Never HNil
-  roots it = succeed $ ((snapshot $ &it.roots).into_iter ().map (\r -> r.0)).collect ()
-
-  drop_root : &Self -> String -> Effect () Never HNil
-  drop_root it name =
-    noted (&it.log) "drop {name}"
+build : &Self -> String -> String -> Effect (String, u64) (String, u64) HNil
+build (it Scripted) drv link =
+  host = host_of_drv $ &drv
+  noted (&it.log) "build {drv} -> {link}"
+  | it.build_broken.contains (&host) = fail ("error: scripted build failure".to_string (), 5)
+  | _                                =
+    out  = (drv.trim_end_matches ".drv").to_string ()
+    name = ((Path::new $ &link).file_name ().map (\n -> n.to_string_lossy ().to_string ())).unwrap_or_default ()
     | it.roots.lock () is Ok held =
       mut v = held
       v.retain (\r -> r.0 != name)
-    succeed (())
+      v.push (name, out.clone ())
+    succeed (out, 7)
 
-  root_target : &Self -> String -> Effect (Option String) Never HNil
-  root_target it name = succeed $ ((snapshot $ &it.roots).into_iter ().find (\r -> r.0 == name)).map (\r -> r.1)
+roots : &Self -> Effect (Vec String) Never HNil
+roots (it Scripted) = succeed $ ((snapshot $ &it.roots).into_iter ().map (\r -> r.0)).collect ()
 
-  summary : &Self -> String -> String -> Effect (Option Summary) Never HNil
-  summary it old new =
-    noted (&it.log) "diff {old} {new}"
-    succeed $ Some (Summary {
-      changed = 1,
-      added = 0,
-      removed = 0,
-      nar_delta = 1024,
-    })
+drop_root : &Self -> String -> Effect () Never HNil
+drop_root (it Scripted) name =
+  noted (&it.log) "drop {name}"
+  | it.roots.lock () is Ok held =
+    mut v = held
+    v.retain (\r -> r.0 != name)
+  succeed (())
 
-instance Ledger_ Scripted
-  done : &Self -> Effect (Vec String) Never HNil
-  done it = succeed $ snapshot $ &it.done
+root_target : &Self -> String -> Effect (Option String) Never HNil
+root_target (it Scripted) name = succeed $ ((snapshot $ &it.roots).into_iter ().find (\r -> r.0 == name)).map (\r -> r.1)
 
-  record : &Self -> Built -> Effect () VciError HNil
-  record it b =
-    | it.records.lock () is Ok held =
-      mut v = held
-      v.push b
-    succeed (())
+summary : &Self -> String -> String -> Effect (Option Summary) Never HNil
+summary (it Scripted) old new =
+  noted (&it.log) "diff {old} {new}"
+  succeed $ Some (Summary {
+    changed = 1,
+    added = 0,
+    removed = 0,
+    nar_delta = 1024,
+  })
 
-  finish : &Self -> String -> u64 -> Effect () VciError HNil
-  finish it sha pending =
-    noted (&it.log) "finish {crate::refs::short (&sha)} pending {pending}"
-    | it.done.lock () is Ok held =
-      mut v = held
-      v.push sha
-    succeed (())
+done : &Self -> Effect (Vec String) Never HNil
+done (it Scripted) = succeed $ snapshot $ &it.done
 
-  publish : &Self -> u64 -> Effect () VciError HNil
-  publish it pending =
-    noted (&it.log) "publish pending {pending}"
-    succeed (())
+record : &Self -> Built -> Effect () VciError HNil
+record (it Scripted) b =
+  | it.records.lock () is Ok held =
+    mut v = held
+    v.push b
+  succeed (())
 
-instance Gate Scripted
-  busy : &Self -> Effect (Option String) Never HNil
-  busy it = succeed $ it.busy.clone ()
+finish : &Self -> String -> u64 -> Effect () VciError HNil
+finish (it Scripted) sha pending =
+  noted (&it.log) "finish {crate::refs::short (&sha)} pending {pending}"
+  | it.done.lock () is Ok held =
+    mut v = held
+    v.push sha
+  succeed (())
+
+publish : &Self -> u64 -> Effect () VciError HNil
+publish (it Scripted) pending =
+  noted (&it.log) "publish pending {pending}"
+  succeed (())
+
+busy : &Self -> Effect (Option String) Never HNil
+busy (it Scripted) = succeed $ it.busy.clone ()
 
 -- A scripted key: the commit, a tree and lock derived from it, the host and
 -- a fixed Nix; none at all with `no_key`.
@@ -1171,24 +1157,22 @@ instance Evals Scripted
 
 -- Scripted provenance (#376): (sha, host, cve) of every record written, none
 -- with `attest_off` (no key configured).
-instance Attest Scripted
-  write : &Self -> String -> String -> String -> String -> String -> Effect () Never HNil
-  write it sha host _drv _out cve =
-    | !it.attest_off =
-      noted (&it.log) "vattest {crate::refs::short (&sha)} {host} {cve}"
-      | it.attests.lock () is Ok held =
-        mut v = held
-        v.push (sha, host, cve)
-    succeed (())
+write : &Self -> String -> String -> String -> String -> String -> Effect () Never HNil
+write (it Scripted) sha host _drv _out cve =
+  | !it.attest_off =
+    noted (&it.log) "vattest {crate::refs::short (&sha)} {host} {cve}"
+    | it.attests.lock () is Ok held =
+      mut v = held
+      v.push (sha, host, cve)
+  succeed (())
 
-  prune : &Self -> Effect () Never HNil
-  prune it = succeed (())
+prune : &Self -> Effect () Never HNil
+prune (it Scripted) = succeed (())
 
-instance Status Scripted
-  post : &Self -> String -> String -> String -> String -> Effect () Never HNil
-  post it sha host state description =
-    noted (&it.log) "status {crate::refs::short (&sha)} {host} {state}: {description}"
-    succeed (())
+post : &Self -> String -> String -> String -> String -> Effect () Never HNil
+post (it Scripted) sha host state description =
+  noted (&it.log) "status {crate::refs::short (&sha)} {host} {state}: {description}"
+  succeed (())
 
 -- A scripted scan: every host has `findings`, except a host in
 -- `scan_broken`, whose scanner fails; the KEV feed is `kev` (`kev_down`:
@@ -1246,25 +1230,24 @@ instance Scan Scripted
 
 -- Scripted issues: filed into `filed` as (host, text), or, with
 -- `issues_down`, kept in `unfiled` for the next note.
-instance Issues Scripted
-  file : &Self -> String -> String -> Effect bool Never HNil
-  file it host note =
-    earlier = (((snapshot $ &it.unfiled).into_iter ().rfind (\u -> u.0 == host)).map (\u -> u.1)).unwrap_or_default ()
-    text    = queued (&earlier) (&note)
-    | it.unfiled.lock () is Ok held =
-      mut v = held
-      v.retain (\u -> u.0 != host)
-      | it.issues_down = v.push (host.clone (), text.clone ())
+file : &Self -> String -> String -> Effect bool Never HNil
+file (it Scripted) host note =
+  earlier = (((snapshot $ &it.unfiled).into_iter ().rfind (\u -> u.0 == host)).map (\u -> u.1)).unwrap_or_default ()
+  text    = queued (&earlier) (&note)
+  | it.unfiled.lock () is Ok held =
+    mut v = held
+    v.retain (\u -> u.0 != host)
+    | it.issues_down = v.push (host.clone (), text.clone ())
 
-    | it.issues_down =
-      noted (&it.log) "issue down {host}"
-      succeed false
-    | _              =
-      noted (&it.log) "issue {host}"
-      | it.filed.lock () is Ok held =
-        mut v = held
-        v.push (host, text)
-      succeed true
+  | it.issues_down =
+    noted (&it.log) "issue down {host}"
+    succeed false
+  | _              =
+    noted (&it.log) "issue {host}"
+    | it.filed.lock () is Ok held =
+      mut v = held
+      v.push (host, text)
+    succeed true
 
 scripted_keys : &Scanned -> BTreeSet (String, String)
 scripted_keys s = (s.marks.iter ().map (\m -> crate::scan::key_of $ &m.finding)).collect ()
@@ -1333,7 +1316,7 @@ test "the ledger: records appended and read back, done markers, the metrics file
   }
   (appended (state.clone ()) $ record_json $ &b).expect "append"
   (appended (state.clone ()) $ record_json $ &b).expect "append"
-  assert_eq! \-> (records_in $ &state).len \-> 2
+  assert_eq! \-> (records_in $ &state).len () \-> 2
   (finished (l.clone ()) (b.sha.clone ()) 0).expect "finish"
   done_dir = ((Path::new $ &state).join "done").to_string_lossy ().to_string ()
   assert_eq! \-> names_in $ &done_dir \-> [b.sha.clone ()].to_vec ()
@@ -1518,7 +1501,7 @@ test "scan files: summary.json per commit, main's baseline, old commits pruned"
   again = ((fs::read_to_string $ baseline_file (&state) "mimir").ok ().and_then (\t -> baseline_of $ &t)).map (\b -> b.sha)
   assert_eq! \-> again \-> Some $ "a".repeat 40
   -- Every scan is tallied, and the metrics file carries the scan metrics.
-  assert_eq! \-> (tallies_in $ &state).len \-> 3
+  assert_eq! \-> (tallies_in $ &state).len () \-> 3
   text = (dir.join "text").to_string_lossy ().to_string ()
   (published (LiveLedger {
     state = state.clone (),
@@ -1547,7 +1530,7 @@ test "live issues: off without a token; a forge that cannot be reached keeps the
     token_file = None,
     state = state.clone (),
   }
-  assert_eq! \-> (id_effect::testing::run_test $ issues_filed off ("mimir".to_string ()) $ "note".to_string ()).into_result ().ok \-> Some false
+  assert_eq! \-> (id_effect::testing::run_test $ issues_filed off ("mimir".to_string ()) $ "note".to_string ()).into_result ().ok () \-> Some false
   assert! \-> !((unfiled_file (&state) "mimir").exists ())
   on = LiveIssues {
     token_file = Some $ token.to_string_lossy ().to_string (),
@@ -1559,7 +1542,7 @@ test "live issues: off without a token; a forge that cannot be reached keeps the
       state = state.clone (),
     }
   }
-  assert_eq! \-> (id_effect::testing::run_test $ issues_filed (on.clone ()) ("mimir".to_string ()) $ "first".to_string ()).into_result ().ok \-> Some false
+  assert_eq! \-> (id_effect::testing::run_test $ issues_filed (on.clone ()) ("mimir".to_string ()) $ "first".to_string ()).into_result ().ok () \-> Some false
   (id_effect::testing::run_test $ issues_filed on ("mimir".to_string ()) $ "second".to_string ()).into_result ().ok ()
   kept = (fs::read_to_string $ unfiled_file (&state) "mimir").unwrap_or_default ()
   assert! \-> kept.contains "first" && kept.contains "second" && !(kept.contains "t0ken")
