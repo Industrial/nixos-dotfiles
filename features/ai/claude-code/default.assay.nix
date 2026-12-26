@@ -47,6 +47,8 @@ in
     # roam-code is retired (#661): claude-code no longer brings it; features.ai.roam-code is the way back.
     noRoamCode = assay.eq (nixos.hasPackage cfg "roam-code") false;
     importsVctx = assay.eq (nixos.hasPackage cfg "vctx") true;
+    # claude-setup's Bash hook runs vrun from PATH (#946).
+    importsVrun = assay.eq (nixos.hasPackage cfg "id_vrun") true;
     # Imported features bring their whole config, not just a package.
     rootMcpHasNoRoam = assay.eq (rootServers ? roam-code) false;
     importsLeanCtxHookPin = assay.eq (cfg.systemd.user.services ? lean-ctx-hook-binary) true;

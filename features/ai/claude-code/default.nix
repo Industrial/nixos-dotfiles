@@ -23,6 +23,7 @@
     ../maestro
     ../mcp-searxng
     ../vctx
+    ../vrun
   ];
 
   environment = {

@@ -103,6 +103,13 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    # vrun, command output without the noise (#946): a package only. Pinned to a release
+    # tag, as above.
+    id_vrun = {
+      url = "github:Industrial/id_vrun/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     # Deliberately does NOT follow nixpkgs, for now. Built against the root pin, the
     # locked assay (fd6b48ca) fails to link: `ld: cannot find -lsqlite3`. Its
     # buildRustPackage declares only pkg-config, and rusqlite's libsqlite3-sys (not

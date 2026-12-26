@@ -871,6 +871,27 @@
         "type": "github"
       }
     },
+    "id_vrun": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798313118,
+        "narHash": "sha256-Ij/cUPGgcW+m6wvMmFfuYIzBiuzlRQmWn9nVAPRm5ME=",
+        "owner": "Industrial",
+        "repo": "id_vrun",
+        "rev": "60b790d8e3eb164b8200cd01e927f5736988abbe",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.1.0",
+        "repo": "id_vrun",
+        "type": "github"
+      }
+    },
     "lanzaboote": {
       "inputs": {
         "crane": "crane",
@@ -1264,6 +1285,7 @@
         "flake-utils": "flake-utils",
         "hyprland": "hyprland",
         "id_voomkiller": "id_voomkiller",
+        "id_vrun": "id_vrun",
         "lanzaboote": "lanzaboote",
         "llm-agents": "llm-agents",
         "microvm": "microvm",
