@@ -3,9 +3,7 @@
     "vctx": {
       "type": "stdio",
       "command": "vctx",
-      "args": [
-        "mcp"
-      ],
+      "args": ["mcp"],
       "description": "vctx (rust/tools/vctx, #355): policy-enforcing read, search, tree and glob, and the code index (index, symbols, uses, deps, impact; #661), from the system profile (features/ai/vctx); the default for those operations, in place of lean-ctx ctx_read/ctx_search/ctx_tree/ctx_glob and roam-code"
     },
     "mcp-debugger": {
@@ -20,11 +18,7 @@
         "--log-file",
         ".tmp/debug-mcp-server.log"
       ],
-      "autoApprove": [
-        "create_debug_session",
-        "set_breakpoint",
-        "get_variables"
-      ]
+      "autoApprove": ["create_debug_session", "set_breakpoint", "get_variables"]
     },
     "fetch": {
       "command": "mcp-server-fetch"
