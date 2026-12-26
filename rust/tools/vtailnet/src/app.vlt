@@ -195,7 +195,7 @@ program parsed =
   | parsed is Ok (Command::Help)  = succeed (())
   | parsed is Ok (Command::Run o) = run $ *o
 
--- On a fiber of the runtime's executor (as rust/tools/vagent's app.vlt):
+-- On a fiber of the runtime's executor (as Industrial/id_vagent's app.vlt):
 -- `run_main` polls its root outside the executor's context.
 supervised : Effect () TailnetError HNil -> Effect () TailnetError HNil
 supervised eff = effect!
