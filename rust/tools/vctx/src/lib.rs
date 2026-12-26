@@ -51,6 +51,7 @@ voltaic!(shell);
 voltaic!(posix);
 voltaic!(hook);
 voltaic!(rewrite);
+voltaic!(dedup);
 voltaic!(cli);
 voltaic!(render);
 voltaic!(mcp);

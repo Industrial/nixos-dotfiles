@@ -134,6 +134,9 @@ main_code =
   | first == "--version"                                  =
     println! \-> "vctx {env! \-> "CARGO_PKG_VERSION"}"
     std::process::ExitCode::SUCCESS
+  | first == "hook" && reads_event (args.get 1)           =
+    reads_hook $ &args[1]
+    std::process::ExitCode::SUCCESS
   | _                                                     =
     | home_and_cwd () is Err why =
       eprintln! \-> "vctx: {why}"
@@ -214,6 +217,19 @@ tooled srv tool words =
   | code == 2 = eprintln! \-> "{text.trim_end ()}"
   | _         = printed $ &text
   std::process::ExitCode::from code
+
+-- The events about native Reads (dedup.vlt). They answer before the policy is
+-- loaded and never fail: with no answer the Read stands as it was.
+reads_event : Option (&String) -> bool
+reads_event event = event.is_some_and (\e -> ["post-tool-use", "pre-compact", "post-compact", "session-start"].contains (&e.as_str ()))
+
+reads_hook : &str -> ()
+reads_hook event =
+  store = (env_of "XDG_CACHE_HOME").map_or_else (\-> "{(env_of "HOME").unwrap_or_default ()}/.cache/vctx/reads") (\c -> "{c}/vctx/reads")
+  text  = (std::io::read_to_string $ std::io::stdin ()).unwrap_or_default ()
+  | event != "post-tool-use"                            = crate::dedup::forget (&store) (&text)
+  | crate::dedup::answered (&store) (&text) is Some out = printed $ &out
+  ()
 
 -- `vctx hook pre-tool-use`: the payload on stdin; a refusal is printed as
 -- PreToolUse JSON and audited (the tool and the reason, which names paths, never
