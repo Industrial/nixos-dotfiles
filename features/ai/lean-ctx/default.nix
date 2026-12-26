@@ -1,4 +1,7 @@
 # lean-ctx — context engineering layer for agents.
+# RETIRED (#662): vctx serves reads and the hooks that route them, vrun compresses shell
+# output, native Edit and Write change files. This feature is the way back, off by default:
+# enable `features.ai.lean-ctx` and revert the claude-setup take-over commit.
 # Declared as the `lean-ctx` MCP server in features/ai/claude-code/.claude/mcp.json.
 #
 # ONE HOOK PATH FOR EVERY BUILD. lean-ctx refreshes the agent hooks it

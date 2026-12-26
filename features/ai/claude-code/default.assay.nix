@@ -41,7 +41,11 @@ in
     # Every MCP server .claude/mcp.json declares comes in through the imported features,
     # so enabling claude-code alone is enough for the harness to work.
     importsContext7 = assay.eq (nixos.hasPackage cfg "context7-mcp") true;
-    importsLeanCtx = assay.eq (nixos.hasPackage cfg "lean-ctx") true;
+    # lean-ctx is retired (#662): claude-code no longer brings it or its login unit;
+    # features.ai.lean-ctx is the way back.
+    noLeanCtx = assay.eq (nixos.hasPackage cfg "lean-ctx") false;
+    noLeanCtxHookPin = assay.eq (cfg.systemd.user.services ? lean-ctx-hook-binary) false;
+    rootMcpHasNoLeanCtx = assay.eq (rootServers ? lean-ctx) false;
     importsMaestro = assay.eq (nixos.hasPackage cfg "maestro") true;
     importsMcpSearxng = assay.eq (nixos.hasPackage cfg "mcp-searxng") true;
     # roam-code is retired (#661): claude-code no longer brings it; features.ai.roam-code is the way back.
@@ -49,9 +53,7 @@ in
     importsVctx = assay.eq (nixos.hasPackage cfg "vctx") true;
     # claude-setup's Bash hook runs vrun from PATH (#946).
     importsVrun = assay.eq (nixos.hasPackage cfg "id_vrun") true;
-    # Imported features bring their whole config, not just a package.
     rootMcpHasNoRoam = assay.eq (rootServers ? roam-code) false;
-    importsLeanCtxHookPin = assay.eq (cfg.systemd.user.services ? lean-ctx-hook-binary) true;
 
     # .claude/mcp.json is applied to the user scope at every login (#663; mcp-user-scope.assay.nix).
     importsMcpUserScope = assay.eq (cfg.systemd.user.services ? claude-mcp-user-scope) true;

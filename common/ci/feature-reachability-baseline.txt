@@ -144,3 +144,8 @@ features/compartments/guest-kernel
 # sets `features.ai.roam-code.enable = true;` has it back (profiles/ai.assay.nix,
 # roamCodeRollbackSwitch), with the claude-setup take-over commit reverted.
 features/ai/roam-code
+
+# lean-ctx: vctx and vrun took over (#662); claude-code no longer imports it. A host that
+# sets `features.ai.lean-ctx.enable = true;` has it back (profiles/ai.assay.nix,
+# leanCtxRollbackSwitch), with the claude-setup take-over commit reverted.
+features/ai/lean-ctx

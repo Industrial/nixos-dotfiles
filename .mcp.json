@@ -20,12 +20,6 @@
       ],
       "autoApprove": ["create_debug_session", "set_breakpoint", "get_variables"]
     },
-    "lean-ctx": {
-      "type": "stdio",
-      "command": "lean-ctx",
-      "args": [],
-      "description": "lean-ctx MCP from the system profile (features/ai/lean-ctx), not devenv, so it starts under paseo and any other non-login launcher"
-    },
     "fetch": {
       "command": "mcp-server-fetch"
     },

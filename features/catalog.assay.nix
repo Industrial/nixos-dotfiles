@@ -30,9 +30,10 @@ in
     # nh is retired by vswitch (GH-241) and is not a rollback (vswitch's lands on
     # nixos-rebuild); it stays parked so a host can still opt in.
     # ai.roam-code is the one-option rollback of vctx's code index (#661, profiles/ai.assay.nix).
+    # ai.lean-ctx is the same for vctx and vrun (#662).
     # compartments.guest-kernel is parked until a host runs compartments (#425, #419).
     # virtualisation.microvm-host is switched on by ai.agent-vm, which imports it (#353); a
     # selection-only evaluation does not see that. security.vfim is switched on the same way,
     # by the STIG control V-268153 that imports it (#375; muninn's test-host profile).
-    onlyCreativeParked = assay.eq (lib.filter (n: !builtins.elem n enabledSomewhere) names) ["ai.linger" "ai.llama-server" "ai.pi" "ai.roam-code" "cli.nh" "cli.nix-output-monitor" "cli.nix-tree" "cli.nvd" "compartments.guest-kernel" "creative.gimp" "creative.obs-studio" "creative.openpencil" "security.vfim" "virtualisation.microvm-host"];
+    onlyCreativeParked = assay.eq (lib.filter (n: !builtins.elem n enabledSomewhere) names) ["ai.lean-ctx" "ai.linger" "ai.llama-server" "ai.pi" "ai.roam-code" "cli.nh" "cli.nix-output-monitor" "cli.nix-tree" "cli.nvd" "compartments.guest-kernel" "creative.gimp" "creative.obs-studio" "creative.openpencil" "security.vfim" "virtualisation.microvm-host"];
   }

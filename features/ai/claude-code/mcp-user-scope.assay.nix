@@ -19,6 +19,8 @@ in
     # The unit runs the same tool the operator can run by hand.
     toolInstalled = assay.eq (tool != null) true;
     runsTheInstalledTool = assay.eq svc.serviceConfig.ExecStart "${tool}/bin/claude-mcp-user-scope";
+    # Retired servers are dropped once mcp.json stops declaring them (#662).
+    dropsRetiredServers = assay.eq (nixos.lib.hasInfix "for name in lean-ctx roam-code; do" tool.text) true;
     # It registers at user scope, never local or project, and only through the CLI.
     registersAtUserScope = assay.eq (map (s: nixos.lib.hasInfix s tool.text) ["claude mcp add-json -s user" "claude mcp remove -s user"]) [true true];
   }
