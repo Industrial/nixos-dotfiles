@@ -125,12 +125,8 @@
     # makes the GitHub Release and publishes (Industrial/equilibrium#13; tags unsigned,
     # owner 2026-12-22).
     {github = "Industrial/id_voomkiller";}
-    # vrun (#946): dependency pull requests only. Drop `release` once the owner has done the
-    # first crates.io publish and set up Trusted Publishing.
-    {
-      github = "Industrial/id_vrun";
-      release = false;
-    }
+    # vrun (#946), released the same way.
+    {github = "Industrial/id_vrun";}
     # This repository, as a dependee only: its root flake.nix pins the id_v* tools to
     # release tags (github:Industrial/<tool>/vX.Y.Z), and equilibrium moves those pins
     # and relocks, by pull request with auto-merge; vdeploy deploys the merge. Each
