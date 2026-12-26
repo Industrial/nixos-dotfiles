@@ -27,8 +27,11 @@
 -- did not have; without a decision Claude Code runs its normal permission flow,
 -- against the rewritten command (docs: "evaluates permission rules against the
 -- input your hook returns"). So a settings file needs Bash(vctx read:*) and so on
--- for the rewritten call to be as quiet as `cat` was. updatedInput replaces the
--- whole input, so every other field is carried over unchanged.
+-- for the rewritten call to be as quiet as `cat` was. The other side of it: a deny
+-- or ask rule written for the original, such as Bash(cat:*), no longer matches, so
+-- a rule meant to stop a read belongs in vctx's policy or on the vctx command too.
+-- updatedInput replaces the whole input, so every other field is carried over
+-- unchanged.
 
 import globset::Glob
 import serde_json::{Map, Value}
