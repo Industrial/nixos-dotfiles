@@ -9,7 +9,9 @@
 # Idempotent and quiet: a server whose user-scope entry already equals the
 # declaration is left alone, so ~/.claude.json (which running sessions also write)
 # is rewritten only when mcp.json changed. Servers registered by hand that mcp.json
-# does not name are kept.
+# does not name are kept, except the retired ones (`retired` below): those are removed
+# once mcp.json stops declaring them. A lean-ctx server left registered would write its
+# hooks back into ~/.claude/settings.json at every start (#662).
 #
 # The declaration is ~/.claude/mcp.json where ~/.claude is the claude-setup
 # checkout (drakkar), else ~/.dotfiles/.claude/mcp.json: the .claude-setup
@@ -21,6 +23,7 @@
 # Thin glue around the upstream CLI (jq + claude), so a shell application rather
 # than a Voltaic tool: it makes no decision of its own beyond "differs or not".
 {pkgs, ...}: let
+  retired = ["lean-ctx" "roam-code"];
   register = pkgs.writeShellApplication {
     name = "claude-mcp-user-scope";
     runtimeInputs = [pkgs.claude-code pkgs.jq pkgs.coreutils];
@@ -53,6 +56,15 @@
           fi
           claude mcp add-json -s user "$name" "$want" >/dev/null </dev/null
           echo "$name: registered"
+      done
+      for name in ${toString retired}; do
+          if jq -e --arg n "$name" '(.mcpServers // {}) | has($n)' "$src" >/dev/null; then
+              continue
+          fi
+          if [ -r "$state" ] && jq -e --arg n "$name" '(.mcpServers // {}) | has($n)' "$state" >/dev/null; then
+              claude mcp remove -s user "$name" >/dev/null </dev/null
+              echo "$name: retired, removed"
+          fi
       done
     '';
   };

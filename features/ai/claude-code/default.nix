@@ -12,6 +12,10 @@
 # over, and claude-setup denies roam's tools. The way back is the catalog feature
 # `features.ai.roam-code.enable = true` together with reverting the claude-setup
 # take-over commit.
+#
+# lean-ctx left the same way (#662): vctx took its reads and its hooks, vrun its shell
+# compression, native Edit and Write its writes. The way back is
+# `features.ai.lean-ctx.enable = true` together with reverting the claude-setup commit.
 {pkgs, ...}: {
   imports = [
     # Registers .claude/mcp.json's servers at user scope at login (#663).
@@ -19,7 +23,6 @@
     # The credential guard in /etc/claude-code/managed-settings.json (#758).
     ./managed-settings.nix
     ../context7
-    ../lean-ctx
     ../maestro
     ../mcp-searxng
     ../vctx

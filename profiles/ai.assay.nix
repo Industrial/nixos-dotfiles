@@ -29,6 +29,12 @@ in
     # and that switch is the one way back.
     roamCodeCatalogued = assay.eq (catalogued "ai.roam-code") true;
     roamCodeOff = assay.eq (has "ai.roam-code") false;
+    # lean-ctx likewise (#662).
+    leanCtxOff = assay.eq [(catalogued "ai.lean-ctx") (has "ai.lean-ctx")] [true false];
+    leanCtxRollbackSwitch = let
+      back = features.enabledFeatures (features.evalSelection {modules = [{profiles.ai.enable = true;} {features.ai.lean-ctx.enable = true;}];});
+    in
+      assay.eq (builtins.elem "ai.lean-ctx" back) true;
     roamCodeRollbackSwitch = let
       back = features.enabledFeatures (features.evalSelection {modules = [{profiles.ai.enable = true;} {features.ai.roam-code.enable = true;}];});
     in

@@ -10,7 +10,7 @@
 #   ./fleet/comin.nix            -> features.fleet.comin.enable
 #   ./nixos/graphics/amd.nix     -> features.nixos.graphics.amd.enable
 #
-# Features that another feature imports (claude-code's ../lean-ctx, remote-access's
+# Features that another feature imports (claude-code's ../vctx, remote-access's
 # ../network/ssh) are reached through that import and need no entry here; enabling
 # the parent enables them with mkDefault.
 #
@@ -22,6 +22,9 @@
   # ai
   ./ai/agent-vm
   ./ai/claude-code
+  # Retired by vctx and vrun (#662); off everywhere. The one way back: enable it and
+  # revert the claude-setup take-over commit.
+  ./ai/lean-ctx
   ./ai/linger
   ./ai/llama-server
   ./ai/paseo

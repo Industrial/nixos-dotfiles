@@ -13,7 +13,7 @@
 # The wrapped module's own `imports` are rewritten:
 #   - a file in the same feature directory (neovim's ./buffers.nix, gnome's
 #     ./dconf.nix) is a PART: wrapped under the parent's switch, no switch of its own;
-#   - any other feature path (claude-code's ../lean-ctx) is a DEPENDENCY: wrapped
+#   - any other feature path (claude-code's ../vctx) is a DEPENDENCY: wrapped
 #     with its own switch, which the parent turns on with mkDefault — so a host
 #     can still force it off;
 #   - anything else (inputs.*.nixosModules.*) passes through unconditionally, as

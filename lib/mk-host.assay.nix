@@ -30,6 +30,6 @@ in
     revisionFallsBackToDirtyRev = assay.eq (revisionWith {dirtyRev = "0123456-dirty";}) "0123456-dirty";
     revisionUnknownWithoutSelf = assay.eq mimir.config.system.configurationRevision "unknown";
 
-    # A dependency a feature imports (claude-code's ../lean-ctx) gets its own switch.
-    dependencySwitchDeclared = assay.eq (mimir.config.features.ai ? lean-ctx) true;
+    # A dependency a feature imports (claude-code's ../vctx) gets its own switch.
+    dependencySwitchDeclared = assay.eq (mimir.config.features.ai ? vctx) true;
   }
