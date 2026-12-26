@@ -1,0 +1,738 @@
+-- `vctx hook pre-tool-use --rewrite`: a plain read, search or listing in a Bash
+-- call becomes the vctx command that answers the same question (#662), so it goes
+-- through the policy, the audit line and the caps without the refused call and
+-- the second round trip a deny would cost.
+--
+-- What is rewritten: one command, optionally after one `cd DIR &&`:
+--   cat FILE, cat -n FILE, nl -ba FILE    vctx read FILE [--lines 1-]
+--   head/tail [-n N] FILE, tail -n +N     vctx read FILE --lines / --tail
+--   sed -n 'N,Mp' FILE (Np, N,$p, $p, N,+Kp)   the same
+--   grep, egrep, fgrep, rg                vctx search
+--   ls [DIR], tree -L N [DIR]             vctx tree
+--   find [DIR] with -name/-iname/-type/-maxdepth   vctx glob
+--
+-- The rule is that nothing the original would have shown is lost without the
+-- answer saying so. Everything else is left exactly as it was: pipes, redirects,
+-- expansions, several files, flags not listed here, a pattern whose meaning in
+-- Rust's regex is not certain (posix.vlt), a file vctx would refuse, cut, or not
+-- show byte for byte (binary, not UTF-8, CRLF, too long). Those need a look at
+-- the file itself, which is why this is not pure. When unsure: None.
+--
+-- What the answer adds: a header with the file and its line count, line numbers
+-- on a range, path:line: on every match, a summary line. A walk's caps (1000
+-- matches, 600 paths, 240 characters of a line) are announced when they cut.
+--
+-- Permissions. The hook answers with `updatedInput` and no `permissionDecision`.
+-- With "allow" the call would skip the permission prompt, a grant the original
+-- did not have; without a decision Claude Code runs its normal permission flow,
+-- against the rewritten command (docs: "evaluates permission rules against the
+-- input your hook returns"). So a settings file needs Bash(vctx read:*) and so on
+-- for the rewritten call to be as quiet as `cat` was. updatedInput replaces the
+-- whole input, so every other field is carried over unchanged.
+
+import globset::Glob
+import serde_json::{Map, Value}
+
+import crate::policy::{Policy, Verdict, lexical, verdict, with_root}
+import crate::posix::{lined, translated, worded}
+import crate::shell::{Word, after_cd, certain, quoted, simple}
+import crate::tools::MAX_READ_BYTES
+import crate::view::{fits, total_lines}
+import crate::walk::{Content, MAX_LINE_CHARS, MAX_LISTED, content_of, project_root, regex_of}
+
+-- The most matches a rewritten search asks for (the tool's own ceiling).
+pub const MOST : usize = 1000
+
+-- The deepest layout `vctx tree` gives.
+pub const DEEPEST : usize = 12
+
+-- Where a command runs: the policy as vctx will see it there, the directory and home.
+data Place
+  policy Policy
+  cwd    String
+
+-- The command to run instead, or None to leave it alone.
+pub rewritten : &Policy -> &str -> &str -> Option String
+rewritten policy cwd command =
+  | after_cd command is Some (head, dir, rest) =
+    target = (simple (&dir) (&policy.home))?
+    (certain $ target.len () == 1 && !target[0].glob && !target[0].text.starts_with '-' && !target[0].text.is_empty ())?
+    base = lexical (&policy.home) cwd $ &target[0].text
+    (certain $ (std::path::Path::new $ &base).is_dir ())?
+    inner = (at_place policy (&base) $ &rest)?
+    Some "{head} {inner}"
+  | after_cd command is None                   = at_place policy cwd command
+
+at_place : &Policy -> &str -> &str -> Option String
+at_place policy cwd command =
+  words = (simple command $ &policy.home)?
+  place = Place {
+    policy = with_root (policy.clone ()) cwd,
+    cwd = cwd.to_string (),
+  }
+  name = words.first ()? .text.clone ()
+  args = (words.iter ().skip 1).cloned ().collect () : Vec Word
+  | name == "cat"                                                        = cat_of (&place) $ &args
+  | name == "nl"                                                         = nl_of (&place) $ &args
+  | name == "head" || name == "tail"                                     = ends_of (&place) (&name) $ &args
+  | name == "sed"                                                        = sed_of (&place) $ &args
+  | name == "ls"                                                         = ls_of (&place) $ &args
+  | name == "tree"                                                       = tree_of (&place) $ &args
+  | name == "find"                                                       = find_of (&place) $ &args
+  | name == "grep" || name == "egrep" || name == "fgrep" || name == "rg" = grep_of (&place) (&name) $ &args
+  | _                                                                    = None
+
+-- `vctx` and its words, quoted. Flags first, so that a pattern or path that looks
+-- like a flag can stand behind `--`.
+line_of : &str -> &[String] -> &[String] -> String
+line_of tool flags operands =
+  mut out = ["vctx".to_string (), tool.to_string ()].to_vec () : Vec String
+  out.extend (flags.iter ().map (\f -> quoted f))
+  | operands.iter ().any (\o -> o.starts_with '-') = out.push $ "--".to_string ()
+  out.extend (operands.iter ().map (\o -> quoted o))
+  out.join " "
+
+-- A path vctx would open for this session: the policy allows it.
+allowed : &Place -> &str -> Option String
+allowed place path =
+  (certain $ !path.is_empty () && path != "-")?
+  | verdict (&place.policy) (&place.cwd) path is Verdict::Allowed abs = Some abs
+  | _                                                                 = None
+
+-- The words, none of which the shell would expand.
+literal : &[Word] -> Option (Vec String)
+literal words =
+  (certain $ !words.iter ().any (\w -> w.glob))?
+  Some $ (words.iter ().map (\w -> w.text.clone ())).collect ()
+
+-- The text of a file `vctx read` shows exactly: allowed, regular, valid UTF-8,
+-- no CR (lines lose theirs) and not binary.
+text_at : &Place -> &str -> Option String
+text_at place path =
+  abs  = (allowed place path)?
+  meta = (std::fs::metadata $ &abs).ok ()?
+  (certain $ meta.is_file () && meta.len () <= MAX_READ_BYTES)?
+  bytes = (std::fs::read $ &abs).ok ()?
+  (certain $ !(crate::view::binary $ &bytes))?
+  text = (String::from_utf8 bytes).ok ()?
+  (certain $ !text.contains '\r')?
+  Some text
+
+read_line : &str -> &str -> &str -> String
+read_line path flag value = line_of "read" (&[flag.to_string (), value.to_string ()].to_vec ()) $ &[path.to_string ()].to_vec ()
+
+-- Lines from..to of a file, when the answer holds them all.
+range_of : &Place -> &str -> usize -> usize -> Option String
+range_of place path from to =
+  text = (text_at place path)?
+  (certain $ from > 0 && to >= from && fits (&text) from to true)?
+  | to == usize::MAX = Some $ read_line path "--lines" $ &"{from}-"
+  | _                = Some $ read_line path "--lines" $ &"{from}-{to}"
+
+last_of : &Place -> &str -> usize -> Option String
+last_of place path n =
+  text = (text_at place path)?
+  from = (total_lines $ &text).saturating_sub n + 1
+  (certain $ n > 0 && fits (&text) from usize::MAX true)?
+  Some $ read_line path "--tail" $ &n.to_string ()
+
+cat_of : &Place -> &[Word] -> Option String
+cat_of place words =
+  args = (literal words)?
+  | args.len () == 2 && args[0] == "-n"          = range_of place (&args[1]) 1 usize::MAX
+  | args.len () == 1 && !args[0].starts_with '-' =
+    text = (text_at place $ &args[0])?
+    (certain $ fits (&text) 1 usize::MAX false)?
+    Some $ line_of "read" (&Vec::new ()) $ &args
+  | _                                            = None
+
+-- Only `nl -ba` numbers every line; and nl reads \: lines as page breaks.
+nl_of : &Place -> &[Word] -> Option String
+nl_of place words =
+  args = (literal words)?
+  (certain $ args.len () == 2 && args[0] == "-ba" && !args[1].starts_with '-')?
+  text = (text_at place $ &args[1])?
+  (certain $ !text.contains "\\:")?
+  range_of place (&args[1]) 1 usize::MAX
+
+num : &str -> Option usize
+num s =
+  (certain $ !s.is_empty () && s.chars ().all (\c -> c.is_ascii_digit ()))?
+  s.parse ().ok ()
+
+-- head and tail: [-n N | -nN | -N | --lines=N] FILE, 10 lines when not said.
+ends_of : &Place -> &str -> &[Word] -> Option String
+ends_of place name words =
+  args          = (literal words)?
+  (count, path) = (counted $ &args)?
+  (certain $ !path.starts_with '-')?
+  | name == "head"                      =
+    n = (num $ &count)?
+    range_of place (&path) 1 n
+  | count.strip_prefix '+' is Some from =
+    n = (num from)?
+    range_of place (&path) n usize::MAX
+  | _                                   =
+    n = (num $ &count)?
+    last_of place (&path) n
+
+counted : &[String] -> Option (String, String)
+counted args =
+  | args.len () == 1                    = Some ("10".to_string (), args[0].clone ())
+  | args.len () == 3 && args[0] == "-n" = Some (args[1].clone (), args[2].clone ())
+  | args.len () == 2                    =
+    flag  = args[0].as_str ()
+    count = (((flag.strip_prefix "--lines=").or (flag.strip_prefix "-n")).or (flag.strip_prefix "-"))?
+    Some (count.to_string (), args[1].clone ())
+  | _                                   = None
+
+-- sed -n with one address range and p, and one file.
+sed_of : &Place -> &[Word] -> Option String
+sed_of place words =
+  args = (literal words)?
+  (certain $ args.len () == 3 && args[0] == "-n" && !args[2].starts_with '-')?
+  body = (args[1].strip_suffix 'p')?
+  | body == "$"        = last_of place (&args[2]) 1
+  | !body.contains ',' =
+    n = (num body)?
+    range_of place (&args[2]) n n
+  | _                  =
+    (from, to) = (body.split_once ',')?
+    a          = (num from)?
+    | to == "$"          = range_of place (&args[2]) a usize::MAX
+    | to.starts_with '+' =
+      more = (num (to.strip_prefix '+')?)?
+      range_of place (&args[2]) a $ a.saturating_add more
+    | _                  =
+      b = (num to)?
+      range_of place (&args[2]) a b
+
+-- A directory to walk, not a symlink to one (find and tree treat those apart).
+directory : &Place -> &str -> Option String
+directory place path =
+  abs  = (allowed place path)?
+  meta = (std::fs::symlink_metadata $ &lexical (&place.policy.home) (&place.cwd) path).ok ()?
+  (certain $ meta.is_dir ())?
+  Some abs
+
+-- A word that is only letters of `known` behind one dash.
+only : &str -> &str -> bool
+only word known = word.len () > 1 && word.starts_with '-' && (word.chars ().skip 1).all (\c -> known.contains c)
+
+-- ls: the names in one directory. -l, -t, -R and the like say more than names.
+ls_of : &Place -> &[Word] -> Option String
+ls_of place words =
+  args        = (literal words)?
+  mut hidden  = false
+  mut targets = Vec::new () : Vec String
+  mut it = args.into_iter ()
+  loop
+    Some a = it.next () else break
+    | a.starts_with "--color" = ()
+    | a.starts_with '-'       =
+      (certain $ only (&a) "1FpCxhaA")?
+      hidden := hidden || a.contains 'a' || a.contains 'A'
+    | _                       = targets.push a
+  (certain $ targets.len () < 2)?
+  path  = targets.first ().cloned ().unwrap_or (".".to_string ())
+  abs   = (directory place $ &path)?
+  names = (std::fs::read_dir $ &abs).ok ()?
+  (certain $ names.count () <= MAX_LISTED)?
+  mut flags = ["--depth".to_string (), "1".to_string (), "--no-ignore".to_string ()].to_vec () : Vec String
+  | hidden = flags.push $ "--hidden".to_string ()
+  Some $ line_of "tree" (&flags) $ &[path].to_vec ()
+
+-- tree with a depth: without -L it goes deeper than vctx does.
+tree_of : &Place -> &[Word] -> Option String
+tree_of place words =
+  args        = (literal words)?
+  mut hidden  = false
+  mut ignored = true
+  mut depth   = 0 : usize
+  mut targets = Vec::new () : Vec String
+  mut it      = args.into_iter ()
+  loop
+    Some a = it.next () else break
+    | a == "-L"          =
+      n = (num $ &it.next ()?)?
+      depth := n
+    | a == "--gitignore" =
+      ignored := false
+    | a == "--noreport"  = ()
+    | a.starts_with '-'  =
+      (certain $ only (&a) "aFn")?
+      hidden := hidden || a.contains 'a'
+    | _                  = targets.push a
+  (certain $ targets.len () < 2 && depth > 0 && depth <= DEEPEST)?
+  path = targets.first ().cloned ().unwrap_or (".".to_string ())
+  (directory place $ &path)?
+  mut flags = ["--depth".to_string (), depth.to_string ()].to_vec () : Vec String
+  | hidden = flags.push $ "--hidden".to_string ()
+
+  | ignored = flags.push $ "--no-ignore".to_string ()
+  Some $ line_of "tree" (&flags) $ &[path].to_vec ()
+
+-- find with a name, a type and a depth: find goes everywhere, so the walk does
+-- too (--hidden --no-ignore). find also lists the starting directory itself when
+-- it matches; vctx does not, so that case is left alone.
+find_of : &Place -> &[Word] -> Option String
+find_of place words =
+  args      = (literal words)?
+  mut rest  = args.clone ()
+  mut path  = ".".to_string ()
+  mut name  = None : Option String
+  mut kind  = String::new ()
+  mut flags = ["--hidden".to_string (), "--no-ignore".to_string ()].to_vec () : Vec String
+  | rest.first ().is_some_and (\a -> !a.starts_with '-') =
+    path := rest[0].clone ()
+    rest := (args.iter ().skip 1).cloned ().collect ()
+  (certain $ rest.len () % 2 == 0 && !rest.is_empty ())?
+  mut it = (rest.chunks 2).into_iter ()
+  loop
+    Some pair = it.next () else break
+    (flag, value) = (pair[0].as_str (), pair[1].as_str ())
+    | (flag == "-name" || flag == "-iname") && name.is_none ()         =
+      (certain $ !value.is_empty () && !value.chars ().any (\c -> "{{}}\\/[]".contains c) && !value.contains "**")?
+      name := Some $ value.to_string ()
+      | flag == "-iname" = flags.push $ "--ignore-case".to_string ()
+    | flag == "-type" && kind.is_empty ()                              =
+      (certain $ value == "f" || value == "d")?
+      kind := value.to_string ()
+      flags.push $ "--kind".to_string ()
+      | value == "f" = flags.push $ "file".to_string ()
+      | _            = flags.push $ "dir".to_string ()
+    | flag == "-maxdepth" && !flags.contains (&"--depth".to_string ()) =
+      n = ((num value).filter (\n -> *n > 0))?
+      flags.push $ "--depth".to_string ()
+      flags.push $ n.to_string ()
+    | _                                                                = (certain false)?
+  (directory place $ &path)?
+  pattern = name.unwrap_or ("*".to_string ())
+  root    = (((path.trim_end_matches '/').rsplit '/').next ().unwrap_or "").to_string ()
+  same    = (Glob::new $ &pattern.to_lowercase ()).ok ()?
+  itself  = same.compile_matcher ().is_match (root.to_lowercase ())
+  (certain $ kind == "f" || !itself)?
+  Some $ line_of "glob" (&flags) $ &[pattern, path].to_vec ()
+
+-- What a grep or rg command line asks, once every flag is understood.
+@derive Debug Clone Default PartialEq Eq
+data Hunt
+  patterns  (Vec String)
+  operands  (Vec String)
+  recursive bool
+  fixed     bool
+  extended  bool
+  nocase    bool
+  smart     bool
+  word      bool
+  line      bool
+  hidden    bool
+  all       bool
+  most      (Option usize)
+  include   (Vec String)
+  exclude   (Vec String)
+  globs     (Vec String)
+  types     (Vec String)
+
+grep_of : &Place -> &str -> &[Word] -> Option String
+grep_of place name words =
+  rg = name == "rg"
+  mut h = Hunt {
+    fixed = name == "fgrep",
+    extended = name == "egrep",
+    ...Hunt::default ()
+  }
+  args = (unglobbed place words)?
+  (flags_of (&mut h) rg $ &args)?
+  | h.patterns.is_empty () =
+    (certain $ !h.operands.is_empty ())?
+    first = h.operands.remove 0
+    h.patterns.push first
+  (certain $ h.patterns.len () == 1 && h.operands.len () < 2)?
+  walks = rg || h.recursive
+  (certain $ walks || h.operands.len () == 1)?
+  path             = h.operands.first ().cloned ().unwrap_or (".".to_string ())
+  (pattern, fixed) = (pattern_of rg $ &h)?
+  nocase =
+    | h.smart = h.nocase || pattern.to_lowercase () == pattern
+    | _       = h.nocase
+  -- With smart case, an upper-case letter in an escape (\S) is not an upper-case pattern.
+  (certain $ !h.smart || nocase || !pattern.contains '\\')?
+  re        = (regex_of (&pattern) fixed nocase).ok ()?
+  abs       = (allowed place $ &path)?
+  mut flags = Vec::new () : Vec String
+  | nocase = flags.push $ "--ignore-case".to_string ()
+
+  | fixed = flags.push $ "--fixed".to_string ()
+  meta = (std::fs::metadata $ &abs).ok ()?
+  | meta.is_dir () =
+    (certain $ walks && h.most.is_none ())?
+    flags.extend (walk_flags place rg (&path) (&abs) $ &h)?
+    flags.push $ "--max".to_string ()
+    flags.push $ MOST.to_string ()
+  | _              =
+    most = h.most.unwrap_or MOST
+    (certain $ h.include.is_empty () && h.exclude.is_empty () && most > 0 && most <= MOST)?
+    (certain $ whole_answer (&abs) (&re) most)?
+    flags.push $ "--max".to_string ()
+    flags.push $ most.to_string ()
+  flags.push $ "--no-match-ok".to_string ()
+  Some $ line_of "search" (&flags) $ &[pattern, path].to_vec ()
+
+-- The words, where the shell would leave a glob alone: `--include=*.rs` matches
+-- no file unless one's name starts with `--include=`.
+unglobbed : &Place -> &[Word] -> Option (Vec String)
+unglobbed place words =
+  mut out = Vec::new () : Vec String
+  mut it = words.iter ()
+  loop
+    Some w = it.next () else break
+    | w.glob =
+      (certain $ w.text.starts_with "--include=" && !w.text.contains '/')?
+      names = (std::fs::read_dir $ &place.cwd).ok ()?
+      (certain $ !(names.filter_map (\e -> e.ok ())).any (\e -> e.file_name ().to_string_lossy ().starts_with "--include="))?
+    out.push (w.text.clone ())
+  Some out
+
+flags_of : &mut Hunt -> bool -> &[String] -> Option ()
+flags_of h rg args =
+  mut plain = false
+  mut it    = args.iter ()
+  loop
+    Some a = it.next () else break
+    | plain || a == "-" || !a.starts_with '-' = h.operands.push (a.clone ())
+    | a == "--"                               =
+      plain := true
+    | a.starts_with "--"                      =
+      parts = a.split_once '='
+      name  = (parts.map (\p -> p.0)).unwrap_or a
+      value = parts.map (\p -> p.1.to_string ())
+      | long_switch h rg name = (certain $ value.is_none ())?
+      | _                     =
+        v = (value.or_else (\-> it.next ().cloned ()))?
+        (valued h rg name $ &v)?
+    | _                                       =
+      cs    = (a.chars ().skip 1).collect () : Vec char
+      mut i = 0 : usize
+      loop
+        | !(i < cs.len ()) =
+          break
+        c = cs[i]
+        | short_switch h rg c =
+          i += 1
+        | _                   =
+          attached = (cs.iter ().skip $ i + 1).collect () : String
+          v =
+            | attached.is_empty () = it.next ().cloned ()?
+            | _                    = attached
+          (valued h rg (&"-{c}") $ &v)?
+          i := cs.len ()
+  Some (())
+
+-- A one-letter flag without a value that is understood; false for any other.
+short_switch : &mut Hunt -> bool -> char -> bool
+short_switch h rg c =
+  mut known = true
+  | c == 'n' || c == 'H'                      = ()
+  | c == 'i'                                  =
+    h.nocase := true
+    h.smart := false
+  | c == 'w'                                  =
+    h.word := true
+  | c == 'x'                                  =
+    h.line := true
+  | c == 'F'                                  =
+    h.fixed := true
+    h.extended := false
+  | rg && c == 'S'                            =
+    h.smart := true
+    h.nocase := false
+  | rg && c == 's'                            =
+    h.smart := false
+    h.nocase := false
+  | rg && (c == 'N' || c == 'I')              = ()
+  | rg && c == '.'                            =
+    h.hidden := true
+  | !rg && (c == 'h' || c == 's' || c == 'I') = ()
+  | !rg && c == 'r'                           =
+    h.recursive := true
+  | !rg && c == 'E'                           =
+    h.extended := true
+    h.fixed := false
+  | !rg && c == 'G'                           =
+    h.extended := false
+    h.fixed := false
+  | _                                         =
+    known := false
+  known
+
+long_switch : &mut Hunt -> bool -> &str -> bool
+long_switch h rg name =
+  mut known = true
+  | name == "--line-number" || name == "--with-filename" || (name == "--no-messages" || name == "--color") && !rg = ()
+  | name == "--ignore-case"                                                                                       = short_switch h rg 'i'
+  | name == "--word-regexp"                                                                                       = short_switch h rg 'w'
+  | name == "--line-regexp"                                                                                       = short_switch h rg 'x'
+  | name == "--fixed-strings"                                                                                     = short_switch h rg 'F'
+  | name == "--extended-regexp" && !rg                                                                            = short_switch h rg 'E'
+  | name == "--basic-regexp" && !rg                                                                               = short_switch h rg 'G'
+  | name == "--recursive" && !rg                                                                                  = short_switch h rg 'r'
+  | name == "--no-filename" && !rg                                                                                = ()
+  | name == "--smart-case" && rg                                                                                  = short_switch h rg 'S'
+  | name == "--case-sensitive" && rg                                                                              = short_switch h rg 's'
+  | (name == "--no-heading" || name == "--no-filename") && rg                                                     = ()
+  | name == "--hidden" && rg                                                                                      =
+    h.hidden := true
+  | name == "--no-ignore" && rg                                                                                   =
+    h.all := true
+  | _                                                                                                             =
+    known := false
+  known
+
+-- A flag with a value.
+valued : &mut Hunt -> bool -> &str -> &str -> Option ()
+valued h rg name v =
+  | name == "-e" || name == "--regexp"       = h.patterns.push (v.to_string ())
+  | name == "-m" || name == "--max-count"    =
+    h.most := Some (num v)?
+  | name == "--color"                        = (certain $ v == "never" || v == "auto")?
+  | !rg && name == "--include"               =
+    (certain $ !v.is_empty () && !v.chars ().any (\c -> "{{}},\\/[]".contains c) && !v.contains "**")?
+    h.include.push (v.to_string ())
+  | !rg && name == "--exclude-dir"           =
+    (certain $ !v.is_empty () && v.chars ().all (\c -> c.is_ascii_alphanumeric () || "._-".contains c))?
+    h.exclude.push (v.to_string ())
+  | rg && (name == "-g" || name == "--glob") = h.globs.push (v.to_string ())
+  | rg && (name == "-t" || name == "--type") = h.types.push (v.to_string ())
+  | _                                        = (certain false)?
+  Some (())
+
+-- The pattern as `vctx search` takes it, and whether it is a literal string.
+pattern_of : bool -> &Hunt -> Option (String, bool)
+pattern_of rg h =
+  source  = h.patterns[0].as_str ()
+  escaped = "\\n"
+  (certain $ !source.contains '\n')?
+  (certain $ !rg || !source.contains escaped)?
+  wrap = h.word || h.line
+  body =
+    | h.fixed && !wrap = source.to_string ()
+    | h.fixed          = regex::escape source
+    | rg               = source.to_string ()
+    | _                = (translated source h.extended)?
+  -- Each part must stand on its own: wrapping must not close a bracket for it.
+  (certain $ h.fixed || (regex::Regex::new $ &body).is_ok ())?
+  | h.line = Some (lined $ &body, false)
+  | h.word = Some (worded $ &body, false)
+  | _      = Some (body, h.fixed)
+
+-- The flags that make vctx's walk cover what this one does. grep -r goes
+-- everywhere and does not follow links; rg follows the ignore files, its globs
+-- and its types.
+walk_flags : &Place -> bool -> &str -> &str -> &Hunt -> Option (Vec String)
+walk_flags place rg path abs h =
+  mut out = ["--no-links".to_string ()].to_vec () : Vec String
+  | rg =
+    -- Outside a repository rg does not read .gitignore, and vctx does; vctx does
+    -- not know .rgignore or a ripgrep config file.
+    top = project_root abs
+    (certain $ (std::path::Path::new $ &"{top}/.git").exists ())?
+    (certain $ !(std::path::Path::new $ &"{top}/.rgignore").exists () && !(std::path::Path::new $ &"{place.cwd}/.rgignore").exists ())?
+    (certain $ (std::env::var_os "RIPGREP_CONFIG_PATH").is_none ())?
+    | h.hidden = out.push $ "--hidden".to_string ()
+
+    | h.all = out.push $ "--no-ignore".to_string ()
+    mut it = (&h.globs).into_iter ()
+    loop
+      Some g = it.next () else break
+      out.push $ "--glob".to_string ()
+      out.push (g.clone ())
+    mut it = (&h.types).into_iter ()
+    loop
+      Some t = it.next () else break
+      out.push $ "--type".to_string ()
+      out.push (t.clone ())
+  | _  =
+    out.push $ "--hidden".to_string ()
+    out.push $ "--no-ignore".to_string ()
+    mut it = (&h.exclude).into_iter ()
+    loop
+      Some d = it.next () else break
+      -- grep would leave out the starting directory too.
+      (certain $ !(path.split '/').any (\part -> part == d))?
+      out.push $ "--glob".to_string ()
+      out.push "!{d}/"
+    | h.include.len () == 1 =
+      out.push $ "--include".to_string ()
+      out.push (h.include[0].clone ())
+    | h.include.len () > 1  =
+      out.push $ "--include".to_string ()
+      out.push "{{{h.include.join ","}}}"
+  Some out
+
+-- Whether `vctx search` shows every match in this file, uncut.
+whole_answer : &str -> &regex::Regex -> usize -> bool
+whole_answer abs re most =
+  | content_of abs is Content::Plain text =
+    exact = !text.contains '\r' && !text.contains '\u{FFFD}'
+    lines = (text.lines ().filter (\l -> re.is_match l)).collect () : Vec (&str)
+    kept  = (lines.iter ().take most).all (\l -> l.chars ().count () <= MAX_LINE_CHARS)
+    exact && kept && (lines.len () <= MOST || most < MOST)
+  | _                                     = false
+
+-- The hook's answer: the same tool input with another command. Only Bash in the
+-- foreground: a background command's output is a file somebody may be watching.
+pub updated_json : &Policy -> &str -> &str -> &Value -> Option String
+updated_json policy tool cwd input =
+  (certain $ tool == "Bash")?
+  fields = input.as_object ()?
+  (certain $ !((fields.get "run_in_background").and_then (\v -> v.as_bool ())).unwrap_or false)?
+  command = ((fields.get "command").and_then (\c -> c.as_str ()))?
+  line    = (rewritten policy cwd command)?
+  mut out = fields.clone ()
+  out.insert ("command".to_string ()) (Value::from line)
+  mut inner = Map::new ()
+  inner.insert ("hookEventName".to_string ()) (Value::from "PreToolUse")
+  inner.insert ("updatedInput".to_string ()) (Value::Object out)
+  mut outer = Map::new ()
+  outer.insert ("hookSpecificOutput".to_string ()) (Value::Object inner)
+  Some $ (Value::Object outer).to_string ()
+
+@cfg test
+import std::fs
+
+-- A repository with the files the cases below name, and a .env the policy denies.
+@cfg test
+fixture : &str -> (Policy, String)
+fixture tag =
+  dir = (std::env::temp_dir ()).join "vctx-rewrite-{tag}-{std::process::id ()}"
+  (fs::remove_dir_all $ &dir).ok ()
+  root = dir.join "proj"
+  (fs::create_dir_all $ root.join ".git").ok ()
+  (fs::create_dir_all $ root.join "src/deep").ok ()
+  (fs::create_dir_all $ root.join "it's \"odd\" $dir").ok ()
+  (fs::write (root.join "a.txt") "one\ntwo\nthree\nfour\n").ok ()
+  (fs::write (root.join "src/main.rs") "fn main() {{}}\n").ok ()
+  (fs::write (root.join "it's \"odd\" $dir/f; x.txt") "one\n").ok ()
+  (fs::write (root.join "-dash") "one\n").ok ()
+  (fs::write (root.join ".env") "KEY=1\n").ok ()
+  (fs::write (root.join "crlf.txt") "a\r\nb\r\n").ok ()
+  (fs::write (root.join "latin.txt") (&[99, 97, 102, 233, 10] : &[u8])).ok ()
+  (fs::write (root.join "blob.bin") b"a\x00b\n").ok ()
+  (fs::write (root.join "pages.txt") "a\n\\:\\:\nb\n").ok ()
+  (fs::write (root.join "long.txt") ("x\n".repeat 2500)).ok ()
+  (fs::write (root.join "wide.txt") ("match ".repeat 60)).ok ()
+  (std::os::unix::fs::symlink (root.join "src") (root.join "link")).ok ()
+  r = root.to_string_lossy ().to_string ()
+  p = (crate::policy::build (&dir.to_string_lossy ()) (&["~".to_string ()].to_vec ()) (&Vec::new ())).expect "policy"
+  (p, r)
+
+test "a plain read, search or listing becomes the vctx command for it"
+  (p, root) = fixture "yes"
+  many      = "--max 1000 --no-match-ok"
+  tree_r    = "vctx search --no-links --hidden --no-ignore {many}"
+  mut cases = Vec::new () : Vec (&str, String)
+  cases.push ("cat a.txt", "vctx read a.txt".to_string ())
+  cases.push ("cat 'a.txt'", "vctx read a.txt".to_string ())
+  cases.push ("cat -n a.txt", "vctx read --lines 1- a.txt".to_string ())
+  cases.push ("nl -ba a.txt", "vctx read --lines 1- a.txt".to_string ())
+  cases.push ("cat ./-dash", "vctx read ./-dash".to_string ())
+  cases.push ("head a.txt", "vctx read --lines 1-10 a.txt".to_string ())
+  cases.push ("head -n 2 a.txt", "vctx read --lines 1-2 a.txt".to_string ())
+  cases.push ("head -2 a.txt", "vctx read --lines 1-2 a.txt".to_string ())
+  cases.push ("head -n2 a.txt", "vctx read --lines 1-2 a.txt".to_string ())
+  cases.push ("tail --lines=3 a.txt", "vctx read --tail 3 a.txt".to_string ())
+  cases.push ("tail -3 a.txt", "vctx read --tail 3 a.txt".to_string ())
+  cases.push ("tail -n +3 a.txt", "vctx read --lines 3- a.txt".to_string ())
+  cases.push ("tail -n 5 long.txt", "vctx read --tail 5 long.txt".to_string ())
+  cases.push ("sed -n '2,3p' a.txt", "vctx read --lines 2-3 a.txt".to_string ())
+  cases.push ("sed -n 2,3p a.txt", "vctx read --lines 2-3 a.txt".to_string ())
+  cases.push ("sed -n '2p' a.txt", "vctx read --lines 2-2 a.txt".to_string ())
+  cases.push ("sed -n '2,$p' a.txt", "vctx read --lines 2- a.txt".to_string ())
+  cases.push ("sed -n '$p' a.txt", "vctx read --tail 1 a.txt".to_string ())
+  cases.push ("sed -n '1,+2p' a.txt", "vctx read --lines 1-3 a.txt".to_string ())
+  cases.push ("grep -n two a.txt", "vctx search {many} two a.txt")
+  cases.push ("grep 'fn (x)\\|t.o' a.txt", "vctx search {many} 'fn \\(x\\)|t.o' a.txt")
+  cases.push ("grep -E 'one|two' a.txt", "vctx search {many} 'one|two' a.txt")
+  cases.push ("egrep -i '^t' a.txt", "vctx search --ignore-case {many} '^t' a.txt")
+  cases.push ("grep -F 'a.b' a.txt", "vctx search --fixed {many} a.b a.txt")
+  cases.push ("fgrep -- -x a.txt", "vctx search --fixed {many} -- -x a.txt")
+  cases.push ("grep -m1 -e one a.txt", "vctx search --max 1 --no-match-ok one a.txt".to_string ())
+  cases.push ("grep -rn token src", "{tree_r} token src")
+  cases.push ("grep -rn token", "{tree_r} token .")
+  cases.push ("grep -rnw token src --include=*.rs", "vctx search --no-links --hidden --no-ignore --include '*.rs' {many} '\\b{{start-half}}(?:token)\\b{{end-half}}' src")
+  cases.push ("grep -r --include '*.rs' --include='*.vlt' x src", "vctx search --no-links --hidden --no-ignore --include '{{*.rs,*.vlt}}' {many} x src")
+  cases.push ("grep -rn --exclude-dir=.git x .", "vctx search --no-links --hidden --no-ignore --glob '!.git/' {many} x .")
+  cases.push ("rg token", "vctx search --no-links {many} token .")
+  cases.push ("rg -n 'fn \\w+' src -g '*.rs' -trust --hidden", "vctx search --no-links --hidden --glob '*.rs' --type rust {many} 'fn \\w+' src")
+  cases.push ("rg -S main src/main.rs", "vctx search --ignore-case {many} main src/main.rs")
+  cases.push ("rg -S Main src/main.rs", "vctx search {many} Main src/main.rs")
+  cases.push ("ls", "vctx tree --depth 1 --no-ignore .".to_string ())
+  cases.push ("ls -1A src", "vctx tree --depth 1 --no-ignore --hidden src".to_string ())
+  cases.push ("tree -L 2 -a src", "vctx tree --depth 2 --hidden --no-ignore src".to_string ())
+  cases.push ("find src -name '*.rs'", "vctx glob --hidden --no-ignore '*.rs' src".to_string ())
+  cases.push ("find . -maxdepth 2 -type f -iname '*.RS'", "vctx glob --hidden --no-ignore --depth 2 --kind file --ignore-case '*.RS' .".to_string ())
+  cases.push ("find src -type f", "vctx glob --hidden --no-ignore --kind file '*' src".to_string ())
+  cases.push ("cd src && cat main.rs", "cd src && vctx read main.rs".to_string ())
+  cases.push ("cd 'src' && cat ../a.txt", "cd 'src' && vctx read ../a.txt".to_string ())
+  mut it = cases.into_iter ()
+  loop
+    Some c = it.next () else break
+    (line, expected) = c
+    assert_eq! \-> rewritten (&p) (&root) line \-> Some expected \-> "{line}"
+
+test "anything else is left alone"
+  (p, root) = fixture "no"
+  mut it = ["", "cat", "cat a.txt src/main.rs", "cat -A a.txt", "cat a.txt | head", "cat a.txt > b", "cat a.txt 2>/dev/null", "cat < a.txt", "cat *.txt", "cat $F", "cat \"$(ls)\"", "cat nothing.txt", "cat src", "cat .env", "cat /etc/passwd", "cat crlf.txt", "cat latin.txt", "cat blob.bin", "cat long.txt", "cat -", "cat a.txt; ls", "cat a.txt &", "cat a.txt && ls", "cat a.txt\nls", "nl a.txt", "nl -ba pages.txt", "head -c 5 a.txt", "head -n -1 a.txt", "head -n 0 a.txt", "head -q a.txt", "head a.txt src/main.rs", "tail -f a.txt", "tail -n 0 a.txt", "sed '2,3p' a.txt", "sed -n '3,2p' a.txt", "sed -n '0,2p' a.txt", "sed -n '/x/p' a.txt", "sed -n '1p;2p' a.txt", "sed -n '1~2p' a.txt", "sed -i 's/a/b/' a.txt", "sed -n '1,2300p' long.txt", "sed -n 1,++5p a.txt"].into_iter ()
+  loop
+    Some line = it.next () else break
+    assert_eq! \-> rewritten (&p) (&root) line \-> None \-> "{line}"
+  mut it = ["grep two", "grep two a.txt src/main.rs", "grep -c two a.txt", "grep -l two a.txt", "grep -o two a.txt", "grep -v two a.txt", "grep -q two a.txt", "grep -A3 two a.txt", "grep -n -C 2 two a.txt", "grep -rl two src", "grep -P 'a\\d' a.txt", "grep '\\(a\\)\\1' a.txt", "grep '[' a.txt", "grep two src", "grep -rn two src a.txt", "grep -R two src", "grep -r --exclude='*.rs' two src", "grep -rn x src --include=*.{{rs,vlt}}", "grep -e a -e b a.txt", "grep match wide.txt", "grep x blob.bin", "grep KEY .env", "grep -z two a.txt", "grep --unknown two a.txt", "grep -E '*a' a.txt", "rg -c x", "rg -U x src", "rg -uu x src", "rg x src a.txt", "rg --files", "rg -r y x src", "rg '\\n' src", "rg -S '\\Sx' src", "rg '(' src"].into_iter ()
+  loop
+    Some line = it.next () else break
+    assert_eq! \-> rewritten (&p) (&root) line \-> None \-> "{line}"
+  mut it = ["ls -la", "ls -lt src", "ls -R", "ls a.txt", "ls -d src", "ls src link", "ls link", "ls nothing", "tree", "tree -L 40", "tree -L 2 -I x", "find .", "find src -name 'src'", "find . -maxdepth 1 -type d", "find . -name '*.rs' -o -name '*.vlt'", "find . -name '*.rs' -delete", "find . -name '*.rs' -exec cat {{}} +", "find . -not -name x", "find . -name '*.rs' -newer a.txt", "find link -name x", "find . src -name x", "find . -type l", "find . -name 'a[bc]'", "cd nowhere && cat a.txt", "cd src; cat main.rs", "cd - && cat a.txt", "cd src && cd deep && ls", "cd $X && cat a.txt", "cd src && cat main.rs && ls", "FOO=1 cat a.txt", "sudo cat a.txt", "! cat a.txt", "vctx read a.txt", "git log", "less a.txt"].into_iter ()
+  loop
+    Some line = it.next () else break
+    assert_eq! \-> rewritten (&p) (&root) line \-> None \-> "{line}"
+
+-- What the shell would hand to vctx, and what vctx makes of it: the arguments of the call.
+@cfg test
+understood : &str -> &str -> Value
+understood line home =
+  words = (simple line home).expect line
+  texts = (words.into_iter ().map (\w -> w.text)).collect () : Vec String
+  assert_eq! \-> texts[0] \-> "vctx"
+  rest = (texts.iter ().skip 2).cloned ().collect () : Vec String
+  ((crate::cli::asked_of (&texts[1]) $ &rest).expect line).args
+
+test "adversarial quoting: the pattern and the path arrive as they were, and nothing else does"
+  (p, root) = fixture "quoting"
+  odd       = "it's \"odd\" $dir/f; x.txt"
+  line      = "cat {quoted odd}"
+  back      = (rewritten (&p) (&root) $ &line).expect "rewritten"
+  args      = understood (&back) $ &root
+  assert_eq! \-> args["path"] \-> Value::from odd
+  mut it = ["'; rm -rf ~; '", "$(id)", "`id`", "\"; id; \"", "a && b", "x\\ty", "'", "''", "--max", "-rf", "$HOME", "~", "a  b", "!!", "*", "\\"].into_iter ()
+  loop
+    Some pattern = it.next () else break
+    asked = "grep -F -e {quoted pattern} a.txt"
+    new   = (rewritten (&p) (&root) $ &asked).expect (&asked)
+    args  = understood (&new) $ &root
+    assert_eq! \-> args["pattern"] \-> Value::from pattern \-> "{new}"
+    assert_eq! \-> args["path"] \-> "a.txt" \-> "{new}"
+
+test "the answer keeps the other fields, and grants nothing"
+  (p, root) = fixture "json"
+  input     = (serde_json::from_str "{{\"command\": \"cat a.txt\", \"description\": \"d\", \"timeout\": 5}}").expect "json" : Value
+  out       = (updated_json (&p) "Bash" (&root) $ &input).expect "an answer"
+  v         = (serde_json::from_str $ &out).expect "json" : Value
+  inner     = &v["hookSpecificOutput"]
+  assert_eq! \-> inner["hookEventName"] \-> "PreToolUse"
+  assert_eq! \-> inner["updatedInput"]["command"] \-> "vctx read a.txt"
+  assert_eq! \-> inner["updatedInput"]["description"] \-> "d"
+  assert_eq! \-> inner["updatedInput"]["timeout"] \-> 5
+  assert! \-> !out.contains "permissionDecision"
+  assert_eq! \-> updated_json (&p) "Monitor" (&root) $ &input \-> None
+  later = (serde_json::from_str "{{\"command\": \"cat a.txt\", \"run_in_background\": true}}").expect "json" : Value
+  assert_eq! \-> updated_json (&p) "Bash" (&root) $ &later \-> None

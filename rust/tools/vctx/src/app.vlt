@@ -244,6 +244,8 @@ hooked policy cwd audit event rewrite =
           | from.is_empty () = cwd.to_string ()
           | _                = from
         | crate::hook::judge policy (&tool) (&base) (&input) is Ok _    =
+          | rewrite =
+            | crate::rewrite::updated_json policy (&tool) (&base) (&input) is Some out = printed $ &out
           std::process::ExitCode::SUCCESS
         | crate::hook::judge policy (&tool) (&base) (&input) is Err why =
           crate::audit::append audit (&crate::audit::line_of (crate::audit::now ()) (&"hook:{tool}") "refused" (&Vec::new ()) (&why))

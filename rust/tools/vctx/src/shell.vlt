@@ -17,7 +17,7 @@ pub const SPLIT : &str = " \t\r\n'\"`;|&<>(){{}}=,:"
 
 -- The distinct words of `text`, split on whitespace, quotes and shell punctuation.
 pub words : &str -> BTreeSet String
-words text = (((text.split (\c -> SPLIT.contains c)).filter (\w -> !(w.is_empty ()))).map (\w -> w.to_string ())).collect ()
+words text = (((text.split (\c -> SPLIT.contains c)).filter (\w -> !w.is_empty ())).map (\w -> w.to_string ())).collect ()
 
 -- `$HOME` and `${HOME}` spelled out.
 pub with_home : &str -> &str -> String
@@ -129,7 +129,7 @@ unquoted text =
       pending.push doc
       out.push_str (&kept (&cs) i (end - 1))
       i := end
-    | c == '\n' && !(pending.is_empty ())                                                                      =
+    | c == '\n' && !pending.is_empty ()                                                                        =
       out.push '\n'
       i := 1 + i
       mut it = (&pending).into_iter ()
@@ -205,9 +205,9 @@ heredoc_body cs start doc =
   last =
     | i > n = n
     | _     = i
-  | last == 0             = (String::new (), i)
-  | !(doc.quoted) && code = (kept cs start $ last - 1, i)
-  | _                     = (blanked cs start $ last - 1, i)
+  | last == 0           = (String::new (), i)
+  | !doc.quoted && code = (kept cs start $ last - 1, i)
+  | _                   = (blanked cs start $ last - 1, i)
 
 -- Whether a command word is to be glob-expanded: it holds a letter or digit
 -- (a pattern such as '.env*', handed to find), or the shell itself would expand
@@ -218,6 +218,157 @@ expands word bare =
   lettered = word.chars ().any (\c -> c.is_alphanumeric ())
   lettered || bare.contains word
 
+-- Below: reading a command exactly, for the rewrite (#662). The functions above
+-- over-approximate (more words means more is checked); these must not guess, so
+-- everything the shell would interpret and this does not makes it "not simple".
+
+-- One word as the program would receive it, and whether an unquoted glob
+-- character is in it (the shell would look for files first).
+@derive Debug Clone PartialEq Eq
+pub data Word
+  pub text String
+  pub glob bool
+
+-- The words of a simple command: literal words only, or None when the text holds
+-- anything else (a pipe, a redirect, an expansion, a comment, a second line, ...).
+-- `~/` at the start of a word is spelled out.
+pub simple : &str -> &str -> Option (Vec Word)
+simple text home =
+  cs      = text.trim ().chars ().collect () : Vec char
+  n       = cs.len ()
+  mut out = Vec::new () : Vec Word
+  mut i   = 0 : usize
+  loop
+    | !(i < n) =
+      break
+
+    | cs[i] == ' ' || cs[i] == '\t' =
+      i += 1
+    | _                             =
+      (word, next) = (word_at (&cs) i home)?
+      out.push word
+      i := next
+  Some out
+
+-- One word from `start`, and the index past it.
+word_at : &[char] -> usize -> &str -> Option (Word, usize)
+word_at cs start home =
+  n        = cs.len ()
+  mut text = String::new ()
+  mut glob = false
+  mut i    = start
+  | cs[start] == '#' = (certain false)?
+
+  | cs[start] == '~' =
+    next = at cs $ start + 1
+    (certain $ start + 1 >= n || next == '/' || next == ' ' || next == '\t')?
+    text.push_str home
+    i += 1
+  loop
+    | !(i < n && cs[i] != ' ' && cs[i] != '\t') =
+      break
+    c    = cs[i]
+    next = at cs $ i + 1
+    | c == '\''                                        =
+      len = ((cs.iter ().skip $ i + 1).position (\x -> *x == '\''))?
+      text.extend ((cs.iter ().skip $ i + 1).take len)
+      i := i + len + 2
+    | c == '"'                                         =
+      (inner, past) = (double_quoted cs $ i + 1)?
+      text.push_str (&inner)
+      i := past
+    | c == '\\'                                        =
+      (certain $ i + 1 < n && next != '\n')?
+      text.push next
+      i += 2
+    | c == '$'                                         =
+      -- A dollar the shell leaves alone: nothing after it that could be a name.
+      (certain $ i + 1 >= n || next == ' ' || next == '\t')?
+      text.push c
+      i += 1
+    | "|&;<>()`{{}}\n\r".contains c || c.is_control () = (certain false)?
+    | _                                                =
+      | c == '*' || c == '?' || c == '[' =
+        glob := true
+      text.push c
+      i += 1
+  Some (Word {
+    text,
+    glob,
+  }, i)
+
+-- The inside of "..." from just past the opening quote, and the index past the
+-- closing one. An expansion inside is not simple.
+double_quoted : &[char] -> usize -> Option (String, usize)
+double_quoted cs start =
+  mut text = String::new ()
+  mut i    = start
+  loop
+    (certain $ i < cs.len ())?
+    | cs[i] == '"' =
+      break
+    c    = cs[i]
+    next = at cs $ i + 1
+    | c == '`'                            = (certain false)?
+    | c == '$'                            =
+      (certain $ !next.is_alphanumeric () && !"_({{@*#?-$!'[".contains next)?
+      text.push c
+      i += 1
+    | c == '\\' && "$`\"\\".contains next =
+      text.push next
+      i += 2
+    | c == '\\' && next == '\n'           = (certain false)?
+    | _                                   =
+      text.push c
+      i += 1
+  Some (text, i + 1)
+
+-- For `?`: go on, or this is not something we are sure of.
+pub certain : bool -> Option ()
+certain yes =
+  | yes = Some (())
+  | _   = None
+
+-- `cd DIR && rest`: the text up to and with the &&, DIR's text, and the rest.
+-- None when the command does not start that way.
+pub after_cd : &str -> Option (String, String, String)
+after_cd text =
+  t = text.trim ()
+  (certain $ t.starts_with "cd ")?
+  cs           = t.chars ().collect () : Vec char
+  mut i        = 3 : usize
+  mut quote    = '\u{0}'
+  mut boundary = None : Option usize
+  loop
+    | !(i < cs.len () && boundary.is_none ()) =
+      break
+    c = cs[i]
+    | quote == '\'' && c != '\''          = ()
+    | c == '\\'                           =
+      i += 1
+    | quote == c                          =
+      quote := '\u{0}'
+    | quote != '\u{0}'                    = ()
+    | c == '\'' || c == '"'               =
+      quote := c
+    | c == '&' && at (&cs) (i + 1) == '&' =
+      boundary := Some i
+    i += 1
+  b    = boundary?
+  head = (cs.iter ().take $ b + 2).collect () : String
+  dir  = ((cs.iter ().skip 3).take $ b - 3).collect () : String
+  rest = (cs.iter ().skip $ b + 2).collect () : String
+  Some (head, dir, rest)
+
+-- A word spelled so the shell hands over exactly `s`.
+pub quoted : &str -> String
+quoted s =
+  plain = !s.is_empty () && s.chars ().all (\c -> c.is_ascii_alphanumeric () || "_./:=@%+,-".contains c)
+  | plain = s.to_string ()
+  | _     =
+    inner = s.replace "'" "'\\''"
+    "'{inner}'"
+
 test "words split on whitespace, quotes and punctuation, each once"
   w      = words "cat 'a b' \"c\";d|d && e=f"
   listed = w.into_iter ().collect () : Vec String
@@ -225,7 +376,7 @@ test "words split on whitespace, quotes and punctuation, each once"
 
 test "walks: tree readers and recursive copies, not plain reads"
   assert! \-> walks "rg token ~" && walks "x; find . -name a" && walks "grep -rn x ." && walks "cp -a ~/.config /tmp/x"
-  assert! \-> !(walks "cat a") && !(walks "grep -n x a.txt") && !(walks "echo finder")
+  assert! \-> !walks "cat a" && !walks "grep -n x a.txt" && !walks "echo finder"
 
 test "cd_dirs: every cd and pushd target, unquoted"
   assert_eq! \-> cd_dirs "cd 'secrets' && cat x; pushd /srv" \-> ["secrets".to_string (), "/srv".to_string ()].to_vec ()
@@ -247,3 +398,40 @@ test "expands: letters or digits, or unquoted"
   -- An unescaped backtick inside double quotes is a command substitution: code.
   code = words $ &unquoted "printf \"**x `y`.**\""
   assert! \-> expands ".**" $ &code
+
+@cfg test
+texts : &str -> Option (Vec String)
+texts line = (simple line "/h").map (\ws -> (ws.into_iter ().map (\w -> w.text)).collect ())
+
+test "simple: words as the program gets them"
+  cases = [("cat a.txt", ["cat", "a.txt"].to_vec ()), ("  cat \t a  ", ["cat", "a"].to_vec ()), ("grep 'a b' \"c d\" e\\ f", ["grep", "a b", "c d", "e f"].to_vec ()), ("grep \"it's\" x", ["grep", "it's", "x"].to_vec ()), ("a'b'\"c\"d", ["abcd"].to_vec ()), ("cat ~/x ~", ["cat", "/h/x", "/h"].to_vec ()), ("cat a~b '~/x'", ["cat", "a~b", "~/x"].to_vec ()), ("grep \"foo$\" x", ["grep", "foo$", "x"].to_vec ()), ("grep foo$ x", ["grep", "foo$", "x"].to_vec ()), ("grep \"a\\.b\\\\c\\$d\" x", ["grep", "a\\.b\\c$d", "x"].to_vec ()), ("grep '$x `y` | ; > &' f", ["grep", "$x `y` | ; > &", "f"].to_vec ()), ("grep '' x", ["grep", "", "x"].to_vec ()), ("cat a#b", ["cat", "a#b"].to_vec ())].to_vec () : Vec (&str, Vec (&str))
+  mut it = cases.into_iter ()
+  loop
+    Some c = it.next () else break
+    (line, expected) = c
+    wanted           = (expected.into_iter ().map (\s -> s.to_string ())).collect () : Vec String
+    assert_eq! \-> texts line \-> Some wanted \-> "{line}"
+
+test "simple: anything the shell would interpret is not simple"
+  mut it = ["cat a | head", "cat a > b", "cat < a", "cat a 2>/dev/null", "cat a; ls", "cat a &", "cat $x", "cat \"$x\"", "cat \"${{x}}\"", "cat $(ls)", "cat `ls`", "cat \"`ls`\"", "cat {{a,b}}", "(cat a)", "cat a # b", "cat a\nls", "cat 'a", "cat \"a", "cat a\\", "cat ~tom/x", "cat $'a'", "cat a\\\nb", "cat \"a$(b)\""].into_iter ()
+  loop
+    Some line = it.next () else break
+    assert_eq! \-> texts line \-> None \-> "{line}"
+
+test "simple: an unquoted glob is marked, a quoted one is text"
+  globs = (simple "ls *.rs '*.rs' \"a?\" a? \\*" "/h").expect "simple"
+  marks = (globs.iter ().map (\w -> w.glob)).collect () : Vec bool
+  assert_eq! \-> marks \-> [false, true, false, false, true, false].to_vec ()
+
+test "quoted: what the shell reads back is what went in"
+  mut it = ["a", "a b", "it's", "", "$x", "`id`", "a\"b", "\\", "'; rm -rf x; '", "*.rs", "~", "a\tb", "ünï", "!x", "#x", "''"].into_iter ()
+  loop
+    Some s = it.next () else break
+    line = "echo {quoted s}"
+    assert_eq! \-> texts $ &line \-> Some $ ["echo".to_string (), s.to_string ()].to_vec () \-> "{line}"
+
+test "after_cd: the directory and the rest"
+  split = after_cd "cd 'a && b' && cat x && ls"
+  assert_eq! \-> split \-> Some ("cd 'a && b' &&".to_string (), "'a && b' ".to_string (), " cat x && ls".to_string ())
+  assert_eq! \-> after_cd "cat x" \-> None
+  assert_eq! \-> after_cd "cd a; cat x" \-> None
