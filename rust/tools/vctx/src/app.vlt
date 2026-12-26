@@ -4,10 +4,18 @@
 --   vctx check PATH…    the policy's decision on each path (exit 1 if any is refused)
 --   vctx policy         the deny globs and roots in force, one per line
 --   vctx index          build or refresh the code index of the work tree here (#661)
+--   vctx read|search|tree|glob|symbols|uses|deps|impact …
+--                       the MCP tools from a shell (#662, cli.vlt)
 --   vctx export read-rules|sandbox
 --                       the built-in globs for Claude Code's settings (#660)
 --   vctx hook pre-tool-use
---                       Claude Code's PreToolUse hook on the same policy (#660)
+--                       Claude Code's PreToolUse hook on the same policy (#660);
+--                       with --rewrite, a plain read, search or listing in Bash
+--                       becomes the vctx command for it (#662, rewrite.vlt)
+--   vctx hook post-tool-use
+--                       PostToolUse on Read: an unchanged re-read is one line (dedup.vlt)
+--   vctx hook pre-compact
+--                       PreCompact: forgets the session's reads, so they come back whole
 --
 -- The policy is the built-in one, or VCTX_POLICY / $XDG_CONFIG_HOME/vctx/policy.json
 -- / ~/.config/vctx/policy.json when that exists (it adds deny globs and sets
@@ -28,10 +36,10 @@ import crate::mcp::respond
 import crate::policy::{Policy, Verdict, build, builtin_roots, from_json, refusal, verdict, with_root}
 import crate::tools::{Server, call, server_of, with_cache}
 
-pub const USAGE : &str = "usage: vctx [mcp]          the MCP server on stdio\n       vctx check PATH...  the policy's decision on each path\n       vctx policy         the deny globs and roots in force\n       vctx index          build or refresh the code index of the work tree here\n       vctx export read-rules|sandbox\n                           the built-in globs as Claude Code deny rules / sandbox entries\n       vctx hook pre-tool-use\n                           Claude Code's PreToolUse hook (JSON on stdin)"
+pub const USAGE : &str = "usage: vctx [mcp]          the MCP server on stdio\n       vctx check PATH...  the policy's decision on each path\n       vctx policy         the deny globs and roots in force\n       vctx index          build or refresh the code index of the work tree here\n       vctx export read-rules|sandbox\n                           the built-in globs as Claude Code deny rules / sandbox entries\n       vctx hook pre-tool-use [--rewrite]\n                           Claude Code's PreToolUse hook (JSON on stdin); --rewrite turns plain reads in Bash into vctx\n       vctx hook post-tool-use | pre-compact\n                           one line for an unchanged native re-read; forget the session's reads"
 
 env_of : &str -> Option String
-env_of key = (std::env::var key).ok ().filter (\v -> !(v.is_empty ()))
+env_of key = (std::env::var key).ok ().filter (\v -> !v.is_empty ())
 
 policy_file : &str -> String
 policy_file home =
@@ -49,7 +57,7 @@ loaded home cwd audit =
       text = ((std::fs::read_to_string $ &file).map_err (\e -> "{file}: {e}"))?
       (from_json home (&text))?
     | _                                        = (build home (&builtin_roots ()) (&Vec::new ()))?
-  extra = ((base.deny.clone ().into_iter ().chain ([audit.to_string ()].to_vec ())).filter (\d -> !(d.is_empty ()))).collect () : Vec String
+  extra = ((base.deny.clone ().into_iter ().chain ([audit.to_string ()].to_vec ())).filter (\d -> !d.is_empty ())).collect () : Vec String
   -- Rebuilt with the audit log added: built-ins plus the file's globs plus the log.
   again = (build home (&base.roots) (&extra))?
   Ok $ with_root again cwd
@@ -121,7 +129,7 @@ main_code =
   args  = ((std::env::args ()).skip 1).collect () : Vec String
   first = args.first ().cloned ().unwrap_or ("mcp".to_string ())
   | first == "--help" || first == "-h" || first == "help" =
-    println! \-> "{USAGE}"
+    println! \-> "{USAGE}\n{crate::cli::TOOLS}"
     std::process::ExitCode::SUCCESS
   | first == "--version"                                  =
     println! \-> "vctx {env! \-> "CARGO_PKG_VERSION"}"
@@ -148,23 +156,24 @@ server_at policy cwd audit =
 
 run : &str -> &[String] -> Policy -> String -> String -> std::process::ExitCode
 run first args policy cwd audit =
-  | first == "mcp"    =
+  | first == "mcp"            =
     -- The edge: the server on the process-wide runtime until stdin closes.
     (serve $ server_at policy cwd audit).block_on ().into_result ().ok ()
     std::process::ExitCode::SUCCESS
-  | first == "check"  =
+  | first == "check"          =
     rest = (args.iter ().skip 1).cloned ().collect () : Vec String
     std::process::ExitCode::from $ checked (&policy) (&cwd) $ &rest
-  | first == "index"  =
+  | first == "index"          =
     -- What the index tool does, from a shell (a hook, or a measurement).
     answer = call (&server_at policy cwd audit) "index" (&serde_json::Value::Object (serde_json::Map::new ()))
-    println! \-> "{answer.text}"
+    printed $ &answer.text
     | answer.error = std::process::ExitCode::from 1
     | _            = std::process::ExitCode::SUCCESS
-  | first == "policy" =
+  | crate::cli::is_tool first = tooled (&server_at policy cwd audit) first $ &((args.iter ().skip 1).cloned ().collect () : Vec String)
+  | first == "policy"         =
     listed $ &policy
     std::process::ExitCode::SUCCESS
-  | first == "export" =
+  | first == "export"         =
     what = (args.get 1).cloned ().unwrap_or_default ()
     | crate::render::rendered (&what) is Ok text =
       println! \-> "{text}"
@@ -172,10 +181,39 @@ run first args policy cwd audit =
     | crate::render::rendered (&what) is Err why =
       eprintln! \-> "{why}"
       std::process::ExitCode::from 1
-  | first == "hook"   = hooked (&policy) (&cwd) (&audit) $ (args.get 1).cloned ().unwrap_or_default ()
-  | _                 =
+  | first == "hook"           = hooked (&policy) (&cwd) (&audit) ((args.get 1).cloned ().unwrap_or_default ()) $ (args.iter ().skip 2).any (\a -> a == "--rewrite")
+  | _                         =
     eprintln! \-> "vctx: unknown command {first}\n{USAGE}"
     std::process::ExitCode::from 1
+
+-- Text as it is, ending in one newline. A reader that has gone (`| head`) is not an error.
+printed : &str -> ()
+printed text =
+  mut out = (std::io::stdout ()).lock ()
+  (out.write_all (text.as_bytes ())).ok ()
+  | !text.ends_with '\n' = (out.write_all b"\n").ok ()
+  out.flush ().ok ()
+  ()
+
+-- `vctx read …` and the rest: the MCP tool's answer and cli.vlt's exit code. 0 and 1
+-- go to stdout; 2 (a refusal, a failure, a bad command line) to stderr.
+answer_of : &Server -> &str -> &[String] -> (u8, String)
+answer_of srv tool words =
+  | crate::cli::asked_of tool words is Err why  = (2, "vctx: {why}\nusage:\n{crate::cli::TOOLS}")
+  | crate::cli::asked_of tool words is Ok asked =
+    answer = call srv tool $ &asked.args
+    code =
+      | answer.error                                           = 2
+      | tool == "search" && answer.empty && !asked.no_match_ok = 1
+      | _                                                      = 0
+    (code, answer.text)
+
+tooled : &Server -> &str -> &[String] -> std::process::ExitCode
+tooled srv tool words =
+  (code, text) = answer_of srv tool words
+  | code == 2 = eprintln! \-> "{text.trim_end ()}"
+  | _         = printed $ &text
+  std::process::ExitCode::from code
 
 -- `vctx hook pre-tool-use`: the payload on stdin; a refusal is printed as
 -- PreToolUse JSON and audited (the tool and the reason, which names paths, never
@@ -184,10 +222,12 @@ run first args policy cwd audit =
 -- cannot be read is refused too (see hook.vlt). A broken
 -- policy never reaches here: main_code exits 2, which Claude Code treats as a
 -- refusal (fail closed).
-hooked : &Policy -> &str -> &str -> String -> std::process::ExitCode
-hooked policy cwd audit event =
+-- With `rewrite` a call the guard allows may get another command (rewrite.vlt);
+-- without it an allowed call prints nothing, as before #662.
+hooked : &Policy -> &str -> &str -> String -> bool -> std::process::ExitCode
+hooked policy cwd audit event rewrite =
   | event != "pre-tool-use" =
-    eprintln! \-> "vctx hook: unknown event {event} (pre-tool-use)"
+    eprintln! \-> "vctx hook: unknown event {event} (pre-tool-use, post-tool-use, pre-compact)"
     std::process::ExitCode::from 2
   | _                       =
     | std::io::read_to_string (std::io::stdin ()) is Err e   =
@@ -203,7 +243,8 @@ hooked policy cwd audit event =
         base =
           | from.is_empty () = cwd.to_string ()
           | _                = from
-        | crate::hook::judge policy (&tool) (&base) (&input) is Ok _    = std::process::ExitCode::SUCCESS
+        | crate::hook::judge policy (&tool) (&base) (&input) is Ok _    =
+          std::process::ExitCode::SUCCESS
         | crate::hook::judge policy (&tool) (&base) (&input) is Err why =
           crate::audit::append audit (&crate::audit::line_of (crate::audit::now ()) (&"hook:{tool}") "refused" (&Vec::new ()) (&why))
           println! \-> "{crate::hook::deny_json (&why)}"
@@ -217,3 +258,31 @@ test "the loaded policy denies the audit log wherever it is, and adds the workin
   assert! \-> (crate::policy::denied_by (&p) "/var/tmp/vctx-audit.jsonl").is_some ()
   assert! \-> crate::policy::within_roots (&p) "/srv/work/x"
   assert! \-> (crate::policy::denied_by (&p) (&"{home}/.ssh/id_ed25519")).is_some ()
+
+@cfg test
+said : &Server -> &str -> &str -> (u8, String)
+said srv tool line =
+  words = (line.split_whitespace ().map (\w -> w.to_string ())).collect () : Vec String
+  answer_of srv tool $ &words
+
+test "the subcommands: exit 0 with the answer, 1 for a search without a match, 2 for a refusal or a bad call"
+  dir = (std::env::temp_dir ()).join "vctx-cli-{std::process::id ()}"
+  (std::fs::remove_dir_all $ &dir).ok ()
+  (std::fs::create_dir_all $ dir.join "proj").ok ()
+  (std::fs::write (dir.join "proj/a.txt") "alpha\nbeta\n").ok ()
+  (std::fs::write (dir.join "proj/.env") "KEY=1\n").ok ()
+  home   = dir.to_string_lossy ().to_string ()
+  audit  = "{home}/audit.jsonl"
+  policy = (loaded (&home) (&"{home}/proj") $ &audit).expect "policy"
+  srv    = server_of policy "{home}/proj" (audit.clone ())
+  assert_eq! \-> said (&srv) "read" "a.txt --lines 2-2" \-> (0, "a.txt lines 2-2 of 2\n2\tbeta\n".to_string ())
+  assert_eq! \-> said (&srv) "read" "a.txt --tail 1" \-> (0, "a.txt lines 2-2 of 2\n2\tbeta\n".to_string ())
+  assert_eq! \-> said (&srv) "search" "alpha" \-> (0, "a.txt:1:alpha\n[1 matches in 1 files]\n".to_string ())
+  assert_eq! \-> said (&srv) "search" "gamma" \-> (1, "no matches\n".to_string ())
+  assert_eq! \-> said (&srv) "search" "gamma --no-match-ok" \-> (0, "no matches\n".to_string ())
+  denied = said (&srv) "read" ".env"
+  assert! \-> denied.0 == 2 && denied.1.contains "refused by vctx policy" \-> "{denied.1}"
+  assert! \-> (said (&srv) "read" "nothing").0 == 2 && (said (&srv) "read" "").0 == 2 && (said (&srv) "search" "(").0 == 2
+  assert! \-> (said (&srv) "uses" "main").1.contains "no code index"
+  lines = (std::fs::read_to_string $ &audit).expect "audit"
+  assert! \-> lines.contains "\"decision\":\"refused\"" && lines.contains "\"decision\":\"served\"" && !lines.contains "alpha"

@@ -1,0 +1,189 @@
+-- The tools from a shell: `vctx read|search|tree|glob|symbols|uses|deps|impact`
+-- (#662). Pure: the words of a command line in, the tool call they mean out.
+-- app.vlt runs the call through the same `tools::call` the MCP server uses, so
+-- the policy, the audit line, the caps and the text are the same.
+--
+-- Exit codes: 0 answered; 1 a search that matched nothing (as grep; not with
+-- --no-match-ok); 2 a bad command line, a refusal, or a tool that failed.
+
+import serde_json::{Map, Value}
+
+pub const TOOLS : &str = "       vctx read PATH [--lines N-M | --tail N | --signatures]\n       vctx search PATTERN [PATH] [--include GLOB] [-i|--ignore-case] [-F|--fixed] [--max N]\n                   [--hidden] [--no-ignore] [--no-links] [-g|--glob GLOB]... [-t|--type TYPE]... [--no-match-ok]\n       vctx tree [PATH] [--depth N] [--hidden] [--no-ignore]\n       vctx glob PATTERN [PATH] [--kind file|dir] [--depth N] [-i|--ignore-case] [--hidden] [--no-ignore]\n       vctx symbols QUERY [--kind KIND] [--limit N] [--stale]\n       vctx uses NAME [--limit N] [--stale]\n       vctx deps PATH [--stale]\n       vctx impact PATH [--limit N] [--stale]\n                           the MCP tools from a shell; exit 1: a search matched nothing, 2: refused or failed"
+
+-- A tool call: the tool, its arguments as the MCP tool takes them, and whether
+-- a search that matches nothing is still a success.
+@derive Debug Clone PartialEq
+pub data Asked
+  pub tool        String
+  pub args        Value
+  pub no_match_ok bool
+
+-- What a flag takes, and the argument it sets.
+@derive Debug Clone Copy PartialEq Eq
+data Flag
+  = Switch (&'static str)
+  | Text (&'static str)
+  | Count (&'static str)
+  | Many (&'static str)
+  | Lines
+  | Tail
+  | Outline
+  | NoMatchOk
+
+-- The arguments a tool's positional words fill, in order; the first is needed
+-- except for tree.
+positions : &str -> Option (Vec (&'static str))
+positions "read"    = Some $ ["path"].to_vec ()
+positions "search"  = Some $ ["pattern", "path"].to_vec ()
+positions "tree"    = Some $ ["path"].to_vec ()
+positions "glob"    = Some $ ["pattern", "path"].to_vec ()
+positions "symbols" = Some $ ["query"].to_vec ()
+positions "uses"    = Some $ ["name"].to_vec ()
+positions "deps"    = Some $ ["path"].to_vec ()
+positions "impact"  = Some $ ["path"].to_vec ()
+positions _         = None
+
+pub is_tool : &str -> bool
+is_tool tool = (positions tool).is_some ()
+
+flag_of : &str -> &str -> Option Flag
+flag_of tool name =
+  walks   = tool == "search" || tool == "tree" || tool == "glob"
+  matches = tool == "search" || tool == "glob"
+  indexed = tool == "symbols" || tool == "uses" || tool == "deps" || tool == "impact"
+  | name == "--lines" && tool == "read"                       = Some Flag::Lines
+  | name == "--tail" && tool == "read"                        = Some Flag::Tail
+  | name == "--signatures" && tool == "read"                  = Some Flag::Outline
+  | name == "--hidden" && walks                               = Some $ Flag::Switch "hidden"
+  | name == "--no-ignore" && walks                            = Some $ Flag::Switch "no_ignore"
+  | (name == "--ignore-case" || name == "-i") && matches      = Some $ Flag::Switch "ignore_case"
+  | (name == "--fixed" || name == "-F") && tool == "search"   = Some $ Flag::Switch "fixed_strings"
+  | name == "--no-links" && tool == "search"                  = Some $ Flag::Switch "no_links"
+  | name == "--no-match-ok" && tool == "search"               = Some Flag::NoMatchOk
+  | name == "--include" && tool == "search"                   = Some $ Flag::Text "include"
+  | (name == "--glob" || name == "-g") && tool == "search"    = Some $ Flag::Many "globs"
+  | (name == "--type" || name == "-t") && tool == "search"    = Some $ Flag::Many "types"
+  | name == "--max" && tool == "search"                       = Some $ Flag::Count "max_results"
+  | name == "--depth" && (tool == "tree" || tool == "glob")   = Some $ Flag::Count "depth"
+  | name == "--kind" && (tool == "glob" || tool == "symbols") = Some $ Flag::Text "kind"
+  | name == "--limit" && indexed && tool != "deps"            = Some $ Flag::Count "limit"
+  | name == "--stale" && indexed                              = Some $ Flag::Switch "stale"
+  | _                                                         = None
+
+takes_value : Flag -> bool
+takes_value (Flag::Switch _) = false
+takes_value (Flag::Outline) = false
+takes_value (Flag::NoMatchOk) = false
+takes_value _ = true
+
+count_of : &str -> &str -> Result u64 String
+count_of name value =
+  parsed = value.parse () : Result u64 std::num::ParseIntError
+  | parsed is Ok n  =
+    | n == 0 = Err "{name} counts from 1"
+    | _      = Ok n
+  | parsed is Err _ = Err "{name} needs a number, not {value}"
+
+refuse : String -> Result () String
+refuse why = Err why
+
+-- Sets what one flag says.
+set : &mut Asked -> &mut Map String Value -> &str -> Flag -> &str -> Result () String
+set out args name f value =
+  | f is Flag::Switch key =
+    args.insert (key.to_string ()) (Value::Bool true)
+    Ok (())
+  | f is Flag::Text key   =
+    args.insert (key.to_string ()) (Value::from value)
+    Ok (())
+  | f is Flag::Count key  =
+    n = (count_of name value)?
+    args.insert (key.to_string ()) (Value::from n)
+    Ok (())
+  | f is Flag::Many key   =
+    mut held = ((args.get key).and_then (\v -> v.as_array ().cloned ())).unwrap_or_default ()
+    held.push $ Value::from value
+    args.insert (key.to_string ()) (Value::Array held)
+    Ok (())
+  | f is Flag::Lines      =
+    args.insert ("mode".to_string ()) (Value::from "lines:{value}")
+    Ok (())
+  | f is Flag::Tail       =
+    n = (count_of name value)?
+    args.insert ("mode".to_string ()) (Value::from "tail:{n}")
+    Ok (())
+  | f is Flag::Outline    =
+    args.insert ("mode".to_string ()) (Value::from "signatures")
+    Ok (())
+  | f is Flag::NoMatchOk  =
+    out.no_match_ok := true
+    Ok (())
+
+-- The call `vctx <tool> <words>` means, or why it means none.
+pub asked_of : &str -> &[String] -> Result Asked String
+asked_of tool words =
+  places = ((positions tool).ok_or "vctx has no tool {tool}")?
+  mut out = Asked {
+    tool = tool.to_string (),
+    args = Value::Null,
+    no_match_ok = false,
+  }
+  mut args     = Map::new () : Map String Value
+  mut operands = Vec::new () : Vec String
+  mut plain    = false
+  mut it       = words.iter ()
+  loop
+    Some word = it.next () else break
+    | plain || word == "-" || !word.starts_with '-' = operands.push (word.clone ())
+    | word == "--"                                  =
+      plain := true
+    | _                                             =
+      parts  = word.split_once '='
+      inline = (parts.filter (\_p -> word.starts_with "--")).map (\p -> p.1.to_string ())
+      name   = ((parts.filter (\_p -> word.starts_with "--")).map (\p -> p.0)).unwrap_or word
+      f      = ((flag_of tool name).ok_or "vctx {tool} has no flag {name}")?
+      | !takes_value f =
+        | inline.is_some () = (refuse "{name} takes no value")?
+        (set (&mut out) (&mut args) name f "")?
+      | _              =
+        value = ((inline.or_else (\-> it.next ().cloned ())).ok_or "{name} needs a value")?
+        (set (&mut out) (&mut args) name f $ &value)?
+  | operands.len () > places.len ()        = Err "vctx {tool} takes at most {places.len ()} arguments: {places.join ", "}"
+  | operands.is_empty () && tool != "tree" = Err "vctx {tool} needs a {places[0]}"
+  | _                                      =
+    mut it = places.into_iter ().zip operands
+    loop
+      Some kv = it.next () else break
+      (k, v) = kv
+      args.insert (k.to_string ()) (Value::from v)
+    kind = ((args.get "kind").and_then (\v -> v.as_str ())).unwrap_or "file"
+    | tool == "glob" && kind != "file" && kind != "dir" = Err "--kind is file or dir, not {kind}"
+    | _                                                 =
+      out.args := Value::Object args
+      Ok out
+
+@cfg test
+words_of : &str -> Vec String
+words_of line = (line.split_whitespace ().map (\w -> w.to_string ())).collect ()
+
+@cfg test
+json : &str -> Value
+json text = (serde_json::from_str text).expect "json"
+
+test "each subcommand is its MCP call"
+  cases = [("read", "a.rs", "{{\"path\": \"a.rs\"}}"), ("read", "a.rs --lines 3-9", "{{\"path\": \"a.rs\", \"mode\": \"lines:3-9\"}}"), ("read", "--tail=5 a.rs", "{{\"path\": \"a.rs\", \"mode\": \"tail:5\"}}"), ("read", "a.rs --signatures", "{{\"path\": \"a.rs\", \"mode\": \"signatures\"}}"), ("search", "x src --include *.rs -i --fixed --max 7", "{{\"pattern\": \"x\", \"path\": \"src\", \"include\": \"*.rs\", \"ignore_case\": true, \"fixed_strings\": true, \"max_results\": 7}}"), ("search", "-g *.rs -g !b -- -x", "{{\"pattern\": \"-x\", \"globs\": [\"*.rs\", \"!b\"]}}"), ("tree", "", "{{}}"), ("tree", "src --depth 1 --hidden --no-ignore", "{{\"path\": \"src\", \"depth\": 1, \"hidden\": true, \"no_ignore\": true}}"), ("glob", "*.nix --kind file", "{{\"pattern\": \"*.nix\", \"kind\": \"file\"}}"), ("symbols", "main --kind fn --limit 3", "{{\"query\": \"main\", \"kind\": \"fn\", \"limit\": 3}}"), ("uses", "main --stale", "{{\"name\": \"main\", \"stale\": true}}"), ("deps", "a.rs", "{{\"path\": \"a.rs\"}}"), ("impact", "src --limit 2", "{{\"path\": \"src\", \"limit\": 2}}")].to_vec () : Vec (&str, &str, &str)
+  mut it = cases.into_iter ()
+  loop
+    Some c = it.next () else break
+    (tool, line, expected) = c
+    a = (asked_of tool $ &words_of line).expect line
+    assert_eq! \-> a.args \-> json expected \-> "{tool} {line}"
+
+test "a bad command line is refused, not guessed at"
+  cases = [("read", ""), ("read", "a b"), ("read", "a --max 3"), ("read", "a --tail x"), ("read", "a --lines"), ("search", "x --max 0"), ("search", "x --hidden=yes"), ("glob", "x --kind link"), ("deps", "x --limit 3"), ("shell", "id")].to_vec () : Vec (&str, &str)
+  mut it = cases.into_iter ()
+  loop
+    Some c = it.next () else break
+    (tool, line) = c
+    assert! \-> (asked_of tool $ &words_of line).is_err () \-> "{tool} {line}"
+  assert! \-> ((asked_of "search" $ &words_of "x --no-match-ok").expect "asked").no_match_ok
