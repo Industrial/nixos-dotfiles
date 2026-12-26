@@ -13,12 +13,11 @@
 -- entry keeps it, unparsed. The store is one tab-separated text file per root.
 
 import std::collections::{BTreeMap, BTreeSet}
-import std::sync::{Arc, Mutex}
 import std::time::{Instant, UNIX_EPOCH}
 
 import crate::lang::{Def, Facts, Link, Use, facts_with, lang_of, rules}
 import crate::policy::Policy
-import crate::walk::{taken, walker}
+import crate::walk::{Left, new_log, reach, taken, walker}
 
 pub const FORMAT : &str = "vctx-index 1"
 
@@ -65,21 +64,17 @@ stamp_of m =
   nanos = ((m.modified ().ok ().and_then (\t -> (t.duration_since UNIX_EPOCH).ok ())).map (\d -> d.as_nanos ())).unwrap_or 0
   "{nanos}"
 
--- The root an index covers: the nearest directory at or above `cwd` that holds `.git`, else `cwd`.
-pub project_root : &str -> String
-project_root cwd = (((std::path::Path::new cwd).ancestors ().find (\a -> (a.join ".git").exists ())).map (\a -> a.to_string_lossy ().to_string ())).unwrap_or (cwd.to_string ())
-
 -- Where the index of `root` is stored, under `cache` (e.g. ~/.cache/vctx/index).
 pub store_of : &str -> &str -> String
 store_of cache root = "{cache}/{fnv (root.as_bytes ())}.idx"
 
 -- The files under `root` the index covers, as the policy lets a walk see them,
--- and the paths the walk held back.
-pub scan : &Policy -> &str -> (Vec Seen, Vec String)
+-- and what the walk left out (held back by the policy, or named by .vctxignore).
+pub scan : &Policy -> &str -> (Vec Seen, Left)
 scan p root =
-  log     = Arc::new $ Mutex::new $ Vec::new ()
+  log     = new_log ()
   mut out = Vec::new () : Vec Seen
-  mut it = (walker p root true None (log.clone ())).into_iter ()
+  mut it = (walker p root root (&reach true None) (log.clone ())).into_iter ().flatten ()
   loop
     Some r = it.next () else break
     | r is Ok e =
@@ -87,7 +82,7 @@ scan p root =
         path  = e.path ().to_string_lossy ().to_string ()
         rel   = ((path.strip_prefix (&"{root}/")).unwrap_or (&path)).to_string ()
         known = (lang_of $ &rel).is_some ()
-        | known && !(rel.contains '\t') && !(rel.contains '\n') =
+        | known && !rel.contains '\t' && !rel.contains '\n' =
           | e.metadata () is Ok m =
             | m.len () <= MAX_INDEX_BYTES = out.push (Seen {
               rel,
@@ -148,7 +143,7 @@ pub data Built
   pub index  Index
   pub parsed usize
   pub reused usize
-  pub held   (Vec String)
+  pub left   Left
   pub millis u128
 
 -- The index of `root` now, reusing what `before` holds for files that did not change.
@@ -156,7 +151,7 @@ pub build : &Policy -> &str -> u64 -> Option (&Index) -> Built
 build p root now before =
   start        = Instant::now ()
   set          = rules ()
-  (seen, held) = scan p root
+  (seen, left) = scan p root
   mut files    = BTreeMap::new () : BTreeMap String Entry
   mut parsed   = 0 : usize
   mut reused   = 0 : usize
@@ -184,7 +179,7 @@ build p root now before =
     },
     parsed,
     reused,
-    held,
+    left,
     millis = start.elapsed ().as_millis (),
   }
 
@@ -198,7 +193,7 @@ pub data Drift
   pub millis  u128
 
 pub stale : &Drift -> bool
-stale d = !(d.added.is_empty ()) || !(d.changed.is_empty ()) || !(d.removed.is_empty ())
+stale d = !d.added.is_empty () || !d.changed.is_empty () || !d.removed.is_empty ()
 
 -- The work tree against the index: walked again, a file's bytes hashed only
 -- when its size or mtime moved.
@@ -221,7 +216,7 @@ drift p idx =
         h = ((std::fs::read $ &s.abs).map (\b -> fnv $ &b)).unwrap_or 0
         | h == o.hash = touched.push s
         | _           = changed.push (s.rel.clone ())
-  removed = (idx.files.keys ().filter (\k -> !(present.contains (*k)))).cloned ().collect () : Vec String
+  removed = (idx.files.keys ().filter (\k -> !present.contains (*k))).cloned ().collect () : Vec String
   Drift {
     added,
     changed,
@@ -268,14 +263,21 @@ refusal_of idx d now =
     | _         = String::new ()
   "refused: the code index of {idx.root} is stale. It was built {age_of (now.saturating_sub idx.built)} ago, and {n} files differ from the work tree since: {shown.join ", "}{more}. Run the index tool to bring it up to date (incremental: only changed files are parsed again), or pass stale=true to be answered from the old index anyway."
 
--- The line every answer starts with: what the index is and how old.
+-- The age in its largest unit: "3m", "2h", "4d".
+pub short_age : u64 -> String
+short_age secs =
+  | secs < 60    = "{secs}s"
+  | secs < 3600  = "{secs / 60}m"
+  | secs < 86400 = "{secs / 3600}h"
+  | _            = "{secs / 86400}d"
+
+-- The line every answer starts with. A current index needs a few words; one
+-- answered from although stale says what that means.
 pub header_of : &Index -> &Drift -> u64 -> String
 header_of idx d now =
-  defs = (idx.files.values ().map (\e -> e.facts.defs.len ())).sum () : usize
-  state =
-    | stale d = "STALE, answering anyway because stale=true: {d.added.len () + d.changed.len () + d.removed.len ()} files differ from the work tree"
-    | _       = "fresh: matches the work tree (checked in {d.millis} ms)"
-  "[code index {idx.root}: {idx.files.len ()} files, {defs} definitions, built {age_of (now.saturating_sub idx.built)} ago; {state}]\n"
+  age = now.saturating_sub idx.built
+  | stale d = "[code index {idx.root}: built {age_of age} ago; STALE, answering anyway because stale=true: {d.added.len () + d.changed.len () + d.removed.len ()} files differ from the work tree]\n"
+  | _       = "[index {short_age age} old, current]\n"
 
 -- Storage: one line per record, tab-separated. Tabs and newlines in text become spaces.
 flat : &str -> String
@@ -548,13 +550,13 @@ deps_of idx rel =
         mut it1 = s.into_iter ()
         loop
           Some x = it1.next () else break
-          | !(inside.contains x) = imports.insert (x.clone ())
+          | !inside.contains x = imports.insert (x.clone ())
 
       | back.get t is Some s =
         mut it1 = s.into_iter ()
         loop
           Some x = it1.next () else break
-          | !(inside.contains x) = importers.insert (x.clone ())
+          | !inside.contains x = importers.insert (x.clone ())
     mut out =
       | targets.len () == 1 = "{rel}\n"
       | _                   = "{rel}/ ({targets.len ()} files)\n"
@@ -600,7 +602,7 @@ impact_of idx rel limit =
     mut frontier = targets.clone ()
     mut levels   = Vec::new () : Vec (Vec String)
     loop
-      | !!(frontier.is_empty ()) =
+      | !!frontier.is_empty () =
         break
       mut next = Vec::new () : Vec String
       mut it = (&frontier).into_iter ()
@@ -612,7 +614,7 @@ impact_of idx rel limit =
             Some x = it1.next () else break
             | reached.insert (x.clone ()) = next.push (x.clone ())
       next.sort ()
-      | !(next.is_empty ()) = levels.push (next.clone ())
+      | !next.is_empty () = levels.push (next.clone ())
       frontier := next
     defs          = definitions_of idx
     inside        = targets.iter ().cloned ().collect () : BTreeSet String
@@ -634,8 +636,8 @@ impact_of idx rel limit =
               mut it2 = idx.files.values ().into_iter ()
               loop
                 Some other = it2.next () else break
-                | !(inside.contains (&other.path)) && scope_of (&other.facts.lang) (&other.path) == scope && other.facts.uses.iter ().any (\u -> u.name == d.name) = users.insert (other.path.clone ())
-              | !(users.is_empty ()) = by_symbol.push (d.name.clone (), users)
+                | !inside.contains (&other.path) && scope_of (&other.facts.lang) (&other.path) == scope && other.facts.uses.iter ().any (\u -> u.name == d.name) = users.insert (other.path.clone ())
+              | !users.is_empty () = by_symbol.push (d.name.clone (), users)
             | _                                            =
               shared := 1 + shared
     mut through_symbols = BTreeSet::new () : BTreeSet String
@@ -682,6 +684,9 @@ impact_of idx rel limit =
 @cfg test
 import std::fs
 
+@cfg test
+import crate::walk::project_root
+
 -- A small project: Rust including Voltaic modules, a Nix module tree, a shell
 -- script, and a .env the policy denies. The expectations in the tests below are
 -- the hand-made list: worked out by reading these files, not by the index.
@@ -715,7 +720,7 @@ test "build: the files, nothing denied, and the walk's held-back paths"
   keys      = b.index.files.keys ().cloned ().collect () : Vec String
   expected  = (["bin/tool", "default.nix", "nix/mod.nix", "nix/sub/default.nix", "src/app.vlt", "src/lib.rs", "src/main.rs", "src/policy.vlt", "src/tools.vlt"].to_vec ().into_iter ().map (\s -> s.to_string ())).collect () : Vec String
   assert_eq! \-> keys \-> expected
-  assert! \-> b.held.iter ().any (\h -> h.ends_with "/.env")
+  assert! \-> b.left.held.iter ().any (\h -> h.ends_with "/.env")
   assert_eq! \-> b.parsed \-> 9
   again = build (&p) (&root) 200 $ Some $ &b.index
   assert_eq! \-> (again.parsed, again.reused) \-> (0, 9)

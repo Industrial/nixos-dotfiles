@@ -40,6 +40,14 @@ in
     sourceSearchSees = assay.eq (map names ["serde_json::{Map, Value}" "no-such-token-in-vctx"]) [true false];
     allSourceIsVoltaic = assay.eq (builtins.sort builtins.lessThan sources) (builtins.sort builtins.lessThan (vlt ++ ["lib.rs" "main.rs"]));
 
+    # This repository's .vctxignore keeps the game's generated data out of search, glob and
+    # the code index, and names a directory that exists.
+    ignoresGeneratedGameData = let
+      dir = "features/games/wow-forever/WTF/";
+      rules = lib.splitString "\n" (builtins.readFile ../../../.vctxignore);
+    in
+      assay.eq [(builtins.elem dir rules) (builtins.pathExists (../../.. + "/${dir}"))] [true true];
+
     mainProgram = assay.eq pkg.meta.mainProgram "vctx";
     linuxOnly =
       assay.eq [(builtins.all (lib.hasSuffix "-linux") pkg.meta.platforms) (builtins.elem "x86_64-linux" pkg.meta.platforms)] [true true];

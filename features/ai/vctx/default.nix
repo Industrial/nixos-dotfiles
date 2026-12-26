@@ -25,6 +25,14 @@
 # and credential-paths.txt). That hook runs `vctx` from PATH, so this package must be
 # live on a host before a claude-setup that calls it is.
 #
+# From a shell (#662): `vctx read|search|tree|glob|symbols|uses|deps|impact` are the
+# MCP tools, same policy, audit line and caps. Three hooks take over what lean-ctx's
+# hooks did for reads, once claude-setup calls them: `vctx hook pre-tool-use --rewrite`
+# (a plain cat, sed -n, grep, ls, ... in Bash becomes the vctx command for it; without
+# the flag the hook only guards), `vctx hook post-tool-use` on Read (an unchanged
+# re-read is one line) and `vctx hook pre-compact` (forgets those reads).
+# `.vctxignore` at a repository's root names what search, glob and the index leave out.
+#
 # Imported by features/ai/claude-code, like the other MCP servers its harness
 # declares. The rollback for the take-over lives in claude-setup (revert its
 # take-over commit); this package stays installed either way.

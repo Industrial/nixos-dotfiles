@@ -1,0 +1,290 @@
+-- grep's regular expressions as Rust's (#662). A rewritten grep must match the
+-- lines grep would have matched, so a pattern is translated token by token from
+-- POSIX basic (`grep`) or extended (`grep -E`) syntax with GNU's additions, and
+-- anything whose meaning is not certain (back-references, stacked quantifiers,
+-- equivalence classes, stray escapes, ...) is no translation at all: the caller
+-- then leaves the command alone. Pure: text in, text out.
+--
+-- What differs between the dialects, and is handled here:
+--   - basic: + ? | ( ) { } are literal, their backslashed forms are operators;
+--     * is literal where there is nothing to repeat; ^ and $ are anchors only
+--     at the ends of an expression;
+--   - brackets: a backslash is an ordinary character, ] first is literal, and
+--     && ~~ -- and a nested [ mean nothing special;
+--   - \< and \> are word starts and ends;
+--   - `a+?` is an optional a+, not a lazy one.
+
+import crate::shell::certain
+
+@derive Debug Clone PartialEq Eq
+data Tok
+  = Lit char
+  | Raw String
+  | Assert String
+  | Open
+  | Close
+  | Alt
+  | Rep String
+  | Bol
+  | Eol
+
+-- The Rust regex that matches the lines `grep` (extended: `grep -E`) matches,
+-- or None when that is not certain.
+pub translated : &str -> bool -> Option String
+translated pattern extended =
+  cs = pattern.chars ().collect () : Vec char
+  | pattern.contains '\n' = None
+  | _                     = (tokens (&cs) extended).and_then (\toks -> rendered $ &toks)
+
+at : &[char] -> usize -> char
+at cs i = (cs.get i).copied ().unwrap_or '\u{0}'
+
+-- Whether an expression (or a branch of one) starts here: nothing before it but
+-- an opening parenthesis or a |.
+starts : &[Tok] -> bool
+starts toks = toks.last ().is_none_or (\t -> *t == Tok::Open || *t == Tok::Alt)
+
+tokens : &[char] -> bool -> Option (Vec Tok)
+tokens cs extended =
+  mut out = Vec::new () : Vec Tok
+  mut i   = 0 : usize
+  loop
+    | !(i < cs.len ()) =
+      break
+    c       = cs[i]
+    escaped = c == '\\'
+    | escaped && 1 + i >= cs.len () = (certain false)?
+    n  = at cs $ i + 1
+    op = operator c n escaped extended
+    size =
+      | escaped = 2
+      | _       = 1
+    | c == '['               =
+      (set, next) = (bracket cs $ i + 1)?
+      out.push $ Tok::Raw set
+      i := next
+    | op == '{'              =
+      (rep, next) = (interval cs (i + size) extended)?
+      out.push $ Tok::Rep rep
+      i := next
+    | op == '('              =
+      out.push Tok::Open
+      i += size
+    | op == ')'              =
+      out.push Tok::Close
+      i += size
+    | op == '|'              =
+      out.push Tok::Alt
+      i += size
+    | op == '+' || op == '?' =
+      out.push $ Tok::Rep $ op.to_string ()
+      i += size
+    | escaped                =
+      out.push (escape_of n)?
+      i += 2
+    | c == '*'               =
+      bare = !extended && (starts (&out) || out.last () == Some (&Tok::Bol))
+      | bare = out.push $ Tok::Lit c
+      | _    = out.push $ Tok::Rep $ c.to_string ()
+      i += 1
+    | c == '^'               =
+      | extended || starts (&out) = out.push Tok::Bol
+      | _                         = out.push $ Tok::Lit c
+      i += 1
+    | c == '$'               =
+      last = i + 1 == cs.len () || n == '\\' && (at cs (i + 2) == ')' || at cs (i + 2) == '|')
+      | extended || last = out.push Tok::Eol
+      | _                = out.push $ Tok::Lit c
+      i += 1
+    | c == '.'               =
+      out.push $ Tok::Raw $ ".".to_string ()
+      i += 1
+    | _                      =
+      out.push $ Tok::Lit c
+      i += 1
+  Some out
+
+-- The operator written here ('\0' for none): bare in extended syntax,
+-- backslashed in basic.
+operator : char -> char -> bool -> bool -> char
+operator c n escaped extended =
+  special = "+?|(){{" : &str
+  | extended && !escaped && special.contains c = c
+  | !extended && escaped && special.contains n = n
+  | _                                          = '\u{0}'
+
+-- A backslashed character that is not an operator.
+escape_of : char -> Option Tok
+escape_of n =
+  | "wWsS".contains n         = Some $ Tok::Raw "\\{n}"
+  | "bB".contains n           = Some $ Tok::Assert "\\{n}"
+  | n == '<'                  = Some $ Tok::Assert $ "\\b{{start}}".to_string ()
+  | n == '>'                  = Some $ Tok::Assert $ "\\b{{end}}".to_string ()
+  | n == '`' || n == '\''     = None
+  | n.is_ascii_punctuation () = Some $ Tok::Lit n
+  | _                         = None
+
+-- A repeat count from just past its brace: `n}`, `n,}`, `n,m}` or `,m}` (basic:
+-- closed by \}), as Rust writes it, and the index past it.
+interval : &[char] -> usize -> bool -> Option (String, usize)
+interval cs start extended =
+  mut j    = start
+  mut body = String::new ()
+  loop
+    | !(at cs j == ',' || (at cs j).is_ascii_digit ()) =
+      break
+    body.push (at cs j)
+    j += 1
+  closed =
+    | extended = at cs j == '}'
+    | _        = at cs j == '\\' && at cs (j + 1) == '}'
+  size =
+    | extended = 1
+    | _        = 2
+  | !closed || body.is_empty () || body == "," || (body.matches ',').count () > 1 = None
+  | body.starts_with ','                                                          = Some ("{{0{body}}}", j + size)
+  | _                                                                             = Some ("{{{body}}}", j + size)
+
+-- A character inside a Rust class.
+classed : char -> String
+classed c =
+  | "\\[]^-&~".contains c = "\\{c}"
+  | _                     = c.to_string ()
+
+-- A named class inside brackets. The locale is UTF-8 here, so letters are not
+-- only ASCII ones.
+named_class : &str -> Option (&'static str)
+named_class "alpha"  = Some "\\p{{Alphabetic}}"
+named_class "alnum"  = Some "\\p{{Alphabetic}}\\p{{Nd}}"
+named_class "upper"  = Some "\\p{{Uppercase}}"
+named_class "lower"  = Some "\\p{{Lowercase}}"
+named_class "digit"  = Some "0-9"
+named_class "xdigit" = Some "0-9A-Fa-f"
+named_class "space"  = Some "\\s"
+named_class "blank"  = Some " \\t"
+named_class _        = None
+
+-- A bracket expression from just past its [, and the index past its ].
+bracket : &[char] -> usize -> Option (String, usize)
+bracket cs start =
+  mut out = "[".to_string ()
+  mut j   = start
+  | at cs j == '^' =
+    out.push '^'
+    j += 1
+  first    = j
+  mut done = false
+  loop
+    | done           =
+      break
+    | j >= cs.len () = (certain false)?
+    c = cs[j]
+    n = at cs $ j + 1
+    | c == ']' && j > first                             =
+      done := true
+      j += 1
+    | c == '[' && (n == '.' || n == '=')                = (certain false)?
+    | c == '[' && n == ':'                              =
+      rest = ((cs.iter ().skip $ j + 2).take_while (\x -> x.is_ascii_lowercase ())).collect () : String
+      past = j + 2 + rest.len ()
+      | !(at cs past == ':' && at cs (past + 1) == ']') = (certain false)?
+      out.push_str (named_class $ &rest)?
+      j := past + 2
+    | n == '-' && 2 + j < cs.len () && cs[j + 2] != ']' =
+      to = cs[j + 2]
+      | to == '[' || to < c = (certain false)?
+      out.push_str (&"{classed c}-{classed to}")
+      j += 3
+    | _                                                 =
+      out.push_str (&classed c)
+      j += 1
+  out.push ']'
+  Some (out, j)
+
+-- The tokens as a Rust regex. A quantifier must repeat a character, a class or a
+-- group; anything else (`*` first, `a**`, `^+`) has no agreed meaning.
+rendered : &[Tok] -> Option String
+rendered toks =
+  mut out  = String::new ()
+  mut atom = false
+  mut it = toks.into_iter ()
+  loop
+    Some t = it.next () else break
+    | t is Tok::Lit c    =
+      spelled = c.to_string ()
+      out.push_str (&regex::escape (&spelled))
+      atom := true
+    | t is Tok::Raw s    =
+      out.push_str s
+      atom := true
+    | t is Tok::Close    =
+      out.push ')'
+      atom := true
+    | t is Tok::Rep s    =
+      | !atom = (certain false)?
+      out.push_str s
+      atom := false
+    | t is Tok::Assert s =
+      out.push_str s
+      atom := false
+    | t is Tok::Open     =
+      out.push_str "(?:"
+      atom := false
+    | t is Tok::Alt      =
+      out.push '|'
+      atom := false
+    | t is Tok::Bol      =
+      out.push '^'
+      atom := false
+    | t is Tok::Eol      =
+      out.push '$'
+      atom := false
+  Some out
+
+-- `-w`: a match with no word character on either side. `-x`: the whole line.
+pub worded : &str -> String
+worded pattern = "\\b{{start-half}}(?:{pattern})\\b{{end-half}}"
+
+pub lined : &str -> String
+lined pattern = "^(?:{pattern})$"
+
+test "basic syntax: operators are the backslashed ones"
+  cases = [("a+b", "a\\+b"), ("a\\+b", "a+b"), ("fn (x)", "fn \\(x\\)"), ("\\(ab\\)*", "(?:ab)*"), ("a\\|b", "a|b"), ("a|b", "a\\|b"), ("*x", "\\*x"), ("^*x", "^\\*x"), ("\\(*x\\)", "(?:\\*x)"), ("a^b", "a\\^b"), ("a$b", "a\\$b"), ("a$\\|b", "a$|b"), ("x\\{{2,3\\}}", "x{{2,3}}"), ("x\\{{,3\\}}", "x{{0,3}}"), ("a{{2}}", "a\\{{2\\}}"), ("\\<if\\>", "\\b{{start}}if\\b{{end}}"), ("\\.vlt$", "\\.vlt$"), ("a.*b", "a.*b"), ("x\\?", "x?")].to_vec () : Vec (&str, &str)
+  mut it = cases.into_iter ()
+  loop
+    Some c = it.next () else break
+    (from, to) = c
+    assert_eq! \-> translated from false \-> Some $ to.to_string () \-> "{from}"
+
+test "extended syntax"
+  cases = [("a+|b?", "a+|b?"), ("(ab){{2}}", "(?:ab){{2}}"), ("\\(x\\)", "\\(x\\)"), ("a\\|b", "a\\|b"), ("^(pub )?fn", "^(?:pub )?fn"), ("\\$x", "\\$x"), ("\\w+\\s", "\\w+\\s")].to_vec () : Vec (&str, &str)
+  mut it = cases.into_iter ()
+  loop
+    Some c = it.next () else break
+    (from, to) = c
+    assert_eq! \-> translated from true \-> Some $ to.to_string () \-> "{from}"
+
+test "brackets: a backslash is itself, ] first is literal, classes are named"
+  cases = [("[a-z_]", "[a-z_]"), ("[]x]", "[\\]x]"), ("[^]x]", "[^\\]x]"), ("[\\d]", "[\\\\d]"), ("[a&&b]", "[a\\&\\&b]"), ("[x-]", "[x\\-]"), ("[[:space:]]*", "[\\s]*"), ("[^[:digit:]a]", "[^0-9a]"), ("[[]", "[\\[]")].to_vec () : Vec (&str, &str)
+  mut it = cases.into_iter ()
+  loop
+    Some c = it.next () else break
+    (from, to) = c
+    assert_eq! \-> translated from false \-> Some $ to.to_string () \-> "{from}"
+    assert! \-> (regex::Regex::new to).is_ok () \-> "{to}"
+
+test "what has no certain meaning is not translated"
+  mut it = ["\\(a\\)\\1", "a\\d", "a\\n", "a\\", "[abc", "[[.x.]]", "[[=a=]]", "[z-a]", "a\\{{x\\}}", "a**", "\\+a", "a\nb", "[[:word:]]", "\\`a"].into_iter ()
+  loop
+    Some bad = it.next () else break
+    assert_eq! \-> translated bad false \-> None \-> "{bad}"
+  mut it = ["*a", "a+?", "a**", "(+a)", "^*", "a{{", "a{{x}}", "a{{1,2,3}}", "(a)\\1", "|*"].into_iter ()
+  loop
+    Some bad = it.next () else break
+    assert_eq! \-> translated bad true \-> None \-> "{bad}"
+
+test "-w and -x wrap the whole pattern"
+  w = (regex::Regex::new $ &worded "ab|c").expect "regex"
+  assert! \-> w.is_match "x ab-" && w.is_match "c" && !w.is_match "abc" && !w.is_match "_c_"
+  x = (regex::Regex::new $ &lined "ab|c").expect "regex"
+  assert! \-> x.is_match "ab" && x.is_match "c" && !x.is_match "abc"

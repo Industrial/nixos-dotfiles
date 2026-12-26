@@ -4,10 +4,19 @@
 -- policy about every entry: a denied directory is not entered, a denied file
 -- is not opened, and a symlink is judged by where it points. What was held
 -- back is returned beside the answer, for the audit line.
+--
+-- A repository can also name what no agent wants to search: `.vctxignore` at its
+-- root, in gitignore syntax, for files git must keep but nobody reads (generated
+-- data). `search`, `glob` and the code index leave those out and say so in the
+-- answer. A path named inside such a directory is still walked, and `tree` lists
+-- everything.
 
 import std::sync::{Arc, Mutex}
 
 import globset::{GlobBuilder, GlobMatcher}
+import ignore::gitignore::{Gitignore, GitignoreBuilder}
+import ignore::overrides::OverrideBuilder
+import ignore::types::TypesBuilder
 import ignore::{DirEntry, WalkBuilder}
 import regex::RegexBuilder
 
@@ -22,6 +31,9 @@ pub const MAX_LINE_CHARS : usize = 240
 -- Lines a tree or glob answer lists at most.
 pub const MAX_LISTED : usize = 600
 
+-- The repository's own list of what search, glob and the index leave out.
+pub const IGNORE_FILE : &str = ".vctxignore"
+
 -- A path as the agent sees it: relative to the working directory when inside it.
 pub shown_as : &str -> &str -> String
 shown_as cwd path =
@@ -29,6 +41,11 @@ shown_as cwd path =
   | _           =
     | path.strip_prefix (&"{cwd}/") is Some rel = rel.to_string ()
     | path.strip_prefix (&"{cwd}/") is None     = path.to_string ()
+
+-- The repository a path is in: the nearest directory at or above it that holds
+-- `.git`, else the path itself.
+pub project_root : &str -> String
+project_root cwd = (((std::path::Path::new cwd).ancestors ().find (\a -> (a.join ".git").exists ())).map (\a -> a.to_string_lossy ().to_string ())).unwrap_or (cwd.to_string ())
 
 -- Whether an entry passes the policy: its own path, and a symlink's target too.
 -- The path to open, or the refused path.
@@ -41,31 +58,170 @@ admitted p path link =
     | _                                  = Ok target
   | _                             = Ok $ path.to_string ()
 
-held : &Arc (Mutex (Vec String)) -> String -> ()
+-- What a walk covers. The defaults (`reach`) are ripgrep's; the rest is there
+-- so a rewritten grep, find or ls (rewrite.vlt) covers exactly what the
+-- original did. `all`: no ignore file applies, neither .gitignore nor
+-- .vctxignore. `links`: a symlink to a file is searched. `globs` and `types` are
+-- ripgrep's -g and -t.
+@derive Debug Clone PartialEq Eq
+pub data Reach
+  pub hidden bool
+  pub all    bool
+  pub links  bool
+  pub depth  (Option usize)
+  pub globs  (Vec String)
+  pub types  (Vec String)
+
+pub reach : bool -> Option usize -> Reach
+reach hidden depth = Reach {
+  hidden,
+  all = false,
+  links = true,
+  depth,
+  globs = Vec::new (),
+  types = Vec::new (),
+}
+
+-- What a walk left out: paths the policy held back, entries .vctxignore names,
+-- and whether a .git was passed over.
+@derive Debug Clone Default PartialEq Eq
+pub data Left
+  pub held    (Vec String)
+  pub ignored (Vec String)
+  pub git     bool
+
+pub new_log : Arc (Mutex Left)
+new_log = Arc::new $ Mutex::new $ Left::default ()
+
+pub taken : &Arc (Mutex Left) -> Left
+taken log = (log.lock ().map (\v -> v.clone ())).unwrap_or_default ()
+
+held : &Arc (Mutex Left) -> String -> ()
 held log path =
   | log.lock () is Ok locked =
     mut v = locked
-    | v.len () < 200 = v.push path
+    | v.held.len () < 200 = v.held.push path
   ()
 
--- The walk under `root`, pruning denied directories and recording them in `log`.
-pub walker : &Policy -> &str -> bool -> Option usize -> Arc (Mutex (Vec String)) -> ignore::Walk
-walker p root hidden depth log =
-  pol = p.clone ()
-  ((((((WalkBuilder::new root).hidden (!hidden)).require_git false).max_depth depth).sort_by_file_name (\a b -> a.cmp b)).filter_entry (move \e -> keep (&pol) (&log) e)).build ()
+left_ignored : &Arc (Mutex Left) -> String -> ()
+left_ignored log path =
+  | log.lock () is Ok locked =
+    mut v = locked
+    | v.ignored.len () < 200 = v.ignored.push path
+  ()
 
-keep : &Policy -> &Arc (Mutex (Vec String)) -> &DirEntry -> bool
-keep p log e =
-  path = e.path ().to_string_lossy ().to_string ()
-  | e.file_name () == ".git" = false
+passed_git : &Arc (Mutex Left) -> ()
+passed_git log =
+  | log.lock () is Ok locked =
+    mut v = locked
+    v.git := true
+  ()
+
+-- The rules of the .vctxignore at the root of the repository `root` is in, if it has one.
+ignore_rules : &str -> Option Gitignore
+ignore_rules root =
+  top  = project_root root
+  file = "{top}/{IGNORE_FILE}"
+  | (std::path::Path::new $ &file).is_file () =
+    mut b = GitignoreBuilder::new $ &top
+    b.add (&file)
+    b.build ().ok ()
+  | _                                         = None
+
+-- The walk under `root`, pruning denied directories and recording them in `log`.
+-- `base` is where ripgrep globs are taken from. .vctxignore applies unless the
+-- reach is `all`.
+pub walker : &Policy -> &str -> &str -> &Reach -> Arc (Mutex Left) -> Result ignore::Walk String
+walker p base root r log =
+  rules =
+    | r.all = None
+    | _     = ignore_rules root
+  walker_with p base root r rules log
+
+walker_with : &Policy -> &str -> &str -> &Reach -> Option Gitignore -> Arc (Mutex Left) -> Result ignore::Walk String
+walker_with p base root r rules log =
+  pol   = p.clone ()
+  mut b = WalkBuilder::new root
+  b.hidden (!r.hidden)
+  b.require_git false
+  b.max_depth r.depth
+  | r.all =
+    b.ignore false
+    b.git_ignore false
+    b.git_global false
+    b.git_exclude false
+    b.parents false
+
+  | !r.globs.is_empty () =
+    built = (overrides_of base $ &r.globs)?
+    b.overrides built
+
+  | !r.types.is_empty () =
+    built = (types_of $ &r.types)?
+    b.types built
+  b.sort_by_file_name (\x y -> x.cmp y)
+  b.filter_entry (move \e -> keep (&pol) (&rules) (&log) e)
+  Ok $ b.build ()
+
+overrides_of : &str -> &[String] -> Result ignore::overrides::Override String
+overrides_of base globs =
+  mut o = OverrideBuilder::new base
+  mut it = globs.into_iter ()
+  loop
+    Some g = it.next () else break
+    ((o.add g).map_err (\e -> "glob {g}: {e}"))?
+  o.build ().map_err (\e -> "glob: {e}")
+
+types_of : &[String] -> Result ignore::types::Types String
+types_of names =
+  mut t = TypesBuilder::new ()
+  t.add_defaults ()
+  mut it = names.into_iter ()
+  loop
+    Some name = it.next () else break
+    t.select name
+  t.build ().map_err (\e -> "type: {e}")
+
+keep : &Policy -> &Option Gitignore -> &Arc (Mutex Left) -> &DirEntry -> bool
+keep p rules log e =
+  path    = e.path ().to_string_lossy ().to_string ()
+  dir     = (e.file_type ().map (\t -> t.is_dir ())).unwrap_or false
+  ignored = (rules.as_ref ().map (\g -> (g.matched (e.path ()) dir).is_ignore ())).unwrap_or false
+  | e.file_name () == ".git" =
+    passed_git log
+    false
+  | ignored                  =
+    left_ignored log path
+    false
   | _                        =
     | admitted p (&path) (e.path_is_symlink ()) is Ok _        = true
     | admitted p (&path) (e.path_is_symlink ()) is Err refused =
       held log refused
       false
 
-pub taken : &Arc (Mutex (Vec String)) -> Vec String
-taken log = (log.lock ().map (\v -> v.clone ())).unwrap_or_default ()
+-- What the answer says was left out ("" when nothing was). The .git line only
+-- for a walk asked to cover everything.
+pub left_note : &str -> &Left -> bool -> String
+left_note cwd l all =
+  mut out = String::new ()
+  | !l.ignored.is_empty () =
+    names = ((l.ignored.iter ().take 3).map (\p -> shown_as cwd p)).collect () : Vec String
+    more =
+      | l.ignored.len () > 3 = " and {l.ignored.len () - 3} more"
+      | _                    = String::new ()
+    out.push_str (&"[left out by {IGNORE_FILE}: {names.join ", "}{more}; name a path inside to cover it]\n")
+
+  | all && l.git = out.push_str "[.git left out]\n"
+
+  | !l.held.is_empty () = out.push_str (&"[{l.held.len ()} paths held back by the vctx policy]\n")
+  out
+
+-- The answer of a walk: the text, what was held back, and how many hits it holds.
+@derive Debug Clone PartialEq Eq
+pub data Found
+  pub text String
+  pub held (Vec String)
+  pub hits usize
 
 -- What `search` was asked.
 @derive Debug Clone PartialEq Eq
@@ -75,10 +231,10 @@ pub data Search
   pub max_results usize
   pub ignore_case bool
   pub fixed       bool
-  pub hidden      bool
+  pub reach       Reach
 
-matcher_of : &str -> Result GlobMatcher String
-matcher_of g = (((GlobBuilder::new g).literal_separator true).build ().map (\x -> x.compile_matcher ())).map_err (\e -> "glob {g}: {e}")
+matcher_of : &str -> bool -> Result GlobMatcher String
+matcher_of g nocase = ((((GlobBuilder::new g).literal_separator true).case_insensitive nocase).build ().map (\x -> x.compile_matcher ())).map_err (\e -> "glob {g}: {e}")
 
 -- A glob without a slash matches the file name; with one, the path under the root.
 glob_hit : &GlobMatcher -> &str -> &str -> bool
@@ -95,34 +251,50 @@ clip line =
     "{cut}…"
   | _                                       = line.to_string ()
 
--- The file's text, if it is one we search: a regular file, small enough, not binary.
-searchable : &str -> Option String
-searchable path =
+-- What a file is to a search: its text when it is a regular file, small enough
+-- and not binary.
+@derive Debug Clone PartialEq Eq
+pub data Content
+  = Plain String
+  | Binary
+  | Large
+  | Unreadable
+
+pub content_of : &str -> Content
+content_of path =
   | std::fs::metadata path is Ok m  =
-    | m.is_file () && m.len () <= MAX_FILE_BYTES =
+    | !m.is_file ()             = Content::Unreadable
+    | m.len () > MAX_FILE_BYTES = Content::Large
+    | _                         =
       | std::fs::read path is Ok bytes =
-        | crate::view::binary $ &bytes = None
-        | _                            = Some $ (String::from_utf8_lossy $ &bytes).to_string ()
-      | std::fs::read path is Err _    = None
-    | _                                          = None
-  | std::fs::metadata path is Err _ = None
+        | crate::view::binary $ &bytes = Content::Binary
+        | _                            = Content::Plain $ (String::from_utf8_lossy $ &bytes).to_string ()
+      | std::fs::read path is Err _    = Content::Unreadable
+  | std::fs::metadata path is Err _ = Content::Unreadable
+
+-- The regex a search runs.
+pub regex_of : &str -> bool -> bool -> Result regex::Regex String
+regex_of pattern fixed nocase =
+  pat =
+    | fixed = regex::escape pattern
+    | _     = pattern.to_string ()
+  (((RegexBuilder::new $ &pat).case_insensitive nocase).size_limit 10485760).build ().map_err (\e -> "pattern: {e}")
 
 -- Lines under `root` that match, as `path:line:text`, at most `max_results`.
-pub search : &Policy -> &str -> &str -> &Search -> Result (String, Vec String) String
+pub search : &Policy -> &str -> &str -> &Search -> Result Found String
 search p cwd root s =
-  pat =
-    | s.fixed = regex::escape $ &s.pattern
-    | _       = s.pattern.clone ()
-  re = ((((RegexBuilder::new $ &pat).case_insensitive s.ignore_case).size_limit 10485760).build ().map_err (\e -> "pattern: {e}"))?
+  re = (regex_of (&s.pattern) s.fixed s.ignore_case)?
   inc =
-    | &s.include is Some g = Some (matcher_of g)?
+    | &s.include is Some g = Some (matcher_of g false)?
     | &s.include is None   = None
-  log       = Arc::new $ Mutex::new $ Vec::new ()
-  mut out   = String::new ()
-  mut hits  = 0 : usize
-  mut files = 0 : usize
-  mut full  = false
-  mut it = (walker p root s.hidden None $ log.clone ()).into_iter ()
+  log        = new_log ()
+  mut out    = String::new ()
+  mut hits   = 0 : usize
+  mut files  = 0 : usize
+  mut large  = 0 : usize
+  mut binary = 0 : usize
+  mut full   = false
+  mut it = (walker p cwd root (&s.reach) $ log.clone ())?
   loop
     Some r = it.next () else break
     | r is Ok e =
@@ -131,9 +303,14 @@ search p cwd root s =
       wanted =
         | &inc is Some m = glob_hit m (s.include.as_deref ().unwrap_or "") $ &rel
         | &inc is None   = true
-      | wanted && !full && !((e.file_type ().map (\t -> t.is_dir ())).unwrap_or true) =
+      link = e.path_is_symlink () && e.depth () > 0
+      | wanted && (s.reach.links || !link) && !(e.file_type ().map (\t -> t.is_dir ())).unwrap_or true =
         | admitted p (&path) (e.path_is_symlink ()) is Ok open =
-          | searchable (&open) is Some text =
+          content = content_of $ &open
+          | content == Content::Large  = large += 1
+          | content == Content::Binary = binary += 1
+
+          | &content is Content::Plain text =
             mut matched = false
             mut it1 = text.lines ().enumerate ().into_iter ()
             loop
@@ -147,27 +324,38 @@ search p cwd root s =
                   full := true
             | matched =
               files += 1
-  skipped = taken $ &log
+
+    | full =
+      break
+  left = taken $ &log
   summary =
     | full      = "[{hits} matches shown, the limit; there may be more: narrow the pattern or path, or raise max_results]\n"
     | hits == 0 = "no matches\n".to_string ()
     | _         = "[{hits} matches in {files} files]\n"
-  note =
-    | skipped.is_empty () = String::new ()
-    | _                   = "[{skipped.len ()} paths held back by the vctx policy]\n"
-  Ok ("{out}{summary}{note}", skipped)
+  sizes =
+    | large > 0 = "[{large} files over {MAX_FILE_BYTES} bytes not searched]\n"
+    | _         = String::new ()
+  binaries =
+    | binary > 0 && s.reach.all = "[{binary} binary files not searched]\n"
+    | _                         = String::new ()
+  Ok $ Found {
+    text = "{out}{summary}{sizes}{binaries}{left_note cwd (&left) s.reach.all}",
+    held = left.held,
+    hits,
+  }
 
--- The layout under `root`, `depth` levels deep, directories marked with `/`.
-pub tree : &Policy -> &str -> &str -> usize -> bool -> (String, Vec String)
-tree p cwd root depth hidden =
-  log        = Arc::new $ Mutex::new $ Vec::new ()
+-- The layout under `root`, directories marked with `/`. .vctxignore does not
+-- apply: a layout says what is there.
+pub tree : &Policy -> &str -> &str -> &Reach -> Result Found String
+tree p cwd root r =
+  log        = new_log ()
   mut out    = "{shown_as cwd root}/\n"
   mut listed = 0 : usize
   mut more   = 0 : usize
-  mut it = (walker p root hidden (Some depth) $ log.clone ()).into_iter ()
+  mut it = (walker_with p cwd root r None $ log.clone ())?
   loop
-    Some r = it.next () else break
-    | r is Ok e =
+    Some entry = it.next () else break
+    | entry is Ok e =
       | e.depth () > 0 =
         | listed < MAX_LISTED =
           name = e.file_name ().to_string_lossy ().to_string ()
@@ -182,23 +370,45 @@ tree p cwd root depth hidden =
         | _                   =
           more += 1
   | more > 0 = out.push_str (&"[{more} more entries not listed: ask for a subdirectory or a smaller depth]\n")
-  skipped = taken $ &log
-  | !(skipped.is_empty ()) = out.push_str (&"[{skipped.len ()} paths held back by the vctx policy]\n")
-  (out, skipped)
+  left = taken $ &log
+  out.push_str (&left_note cwd (&left) r.all)
+  Ok $ Found {
+    text = out,
+    held = left.held,
+    hits = listed,
+  }
+
+-- What `glob` was asked, beside the pattern: only "file"s, only "dir"s, or ("") both.
+@derive Debug Clone PartialEq Eq
+pub data Pick
+  pub kind        String
+  pub ignore_case bool
+
+pub any_kind : Pick
+any_kind = Pick {
+  kind = String::new (),
+  ignore_case = false,
+}
+
+of_kind : &str -> &DirEntry -> bool
+of_kind kind e =
+  | kind == "file" = (e.file_type ().map (\t -> t.is_file ())).unwrap_or false
+  | kind == "dir"  = (e.file_type ().map (\t -> t.is_dir ())).unwrap_or false
+  | _              = true
 
 -- Paths under `root` that match `pattern`.
-pub glob : &Policy -> &str -> &str -> &str -> bool -> Result (String, Vec String) String
-glob p cwd root pattern hidden =
-  m          = (matcher_of pattern)?
-  log        = Arc::new $ Mutex::new $ Vec::new ()
+pub glob : &Policy -> &str -> &str -> &str -> &Pick -> &Reach -> Result Found String
+glob p cwd root pattern pick r =
+  m          = (matcher_of pattern pick.ignore_case)?
+  log        = new_log ()
   mut out    = String::new ()
   mut listed = 0 : usize
   mut more   = 0 : usize
-  mut it = (walker p root hidden None $ log.clone ()).into_iter ()
+  mut it = (walker p cwd root r $ log.clone ())?
   loop
-    Some r = it.next () else break
-    | r is Ok e =
-      | e.depth () > 0 =
+    Some entry = it.next () else break
+    | entry is Ok e =
+      | e.depth () > 0 && of_kind (&pick.kind) (&e) =
         path  = e.path ().to_string_lossy ().to_string ()
         under = ((path.strip_prefix (&"{root}/")).unwrap_or (&path)).to_string ()
         | glob_hit (&m) pattern $ &under =
@@ -210,9 +420,13 @@ glob p cwd root pattern hidden =
   | listed == 0 = out.push_str "no paths match\n"
 
   | more > 0 = out.push_str (&"[{more} more paths not listed]\n")
-  skipped = taken $ &log
-  | !(skipped.is_empty ()) = out.push_str (&"[{skipped.len ()} paths held back by the vctx policy]\n")
-  Ok (out, skipped)
+  left = taken $ &log
+  out.push_str (&left_note cwd (&left) r.all)
+  Ok $ Found {
+    text = out,
+    held = left.held,
+    hits = listed,
+  }
 
 @cfg test
 import std::fs
@@ -243,17 +457,27 @@ asked pattern = Search {
   max_results = 100,
   ignore_case = false,
   fixed = false,
-  hidden = true,
+  reach = reach true None,
+}
+
+@cfg test
+everything : Reach
+everything = Reach {
+  all = true,
+  links = false,
+  ...reach true None
 }
 
 test "search finds code, never a denied file, and not through a symlink to one"
-  (p, root)      = project "search"
-  (out, skipped) = (search (&p) (&root) (&root) $ &asked "token").expect "search"
+  (p, root) = project "search"
+  found     = (search (&p) (&root) (&root) $ &asked "token").expect "search"
+  out       = found.text.clone ()
   assert! \-> out.contains "src/main.rs:2:    let token = 1;" && out.contains "src/deep/lib.rs:1:pub fn token() {{}}"
-  assert! \-> !(out.contains "hunter2") && !(out.contains "PEM")
-  assert! \-> skipped.iter ().any (\s -> s.ends_with "/.env")
-  assert! \-> skipped.iter ().any (\s -> s.ends_with "/src/config.txt")
+  assert! \-> !out.contains "hunter2" && !out.contains "PEM"
+  assert! \-> found.held.iter ().any (\s -> s.ends_with "/.env")
+  assert! \-> found.held.iter ().any (\s -> s.ends_with "/src/config.txt")
   assert! \-> out.contains "held back by the vctx policy"
+  assert_eq! \-> found.hits \-> 2
 
 test "search: include, fixed strings, case and the result cap"
   (p, root) = project "opts"
@@ -261,39 +485,106 @@ test "search: include, fixed strings, case and the result cap"
     include = Some $ "lib.rs".to_string (),
     ...asked "token"
   }
-  (o1, _) = (search (&p) (&root) (&root) $ &only).expect "search"
-  assert! \-> o1.contains "lib.rs" && !(o1.contains "main.rs")
-  (o2, _) = (search (&p) (&root) (&root) $ &Search {
+  o1 = (search (&p) (&root) (&root) $ &only).expect "search"
+  assert! \-> o1.text.contains "lib.rs" && !o1.text.contains "main.rs"
+  o2 = (search (&p) (&root) (&root) $ &Search {
     fixed = true,
     ...asked "token()"
   }).expect "search"
-  assert! \-> o2.contains "lib.rs:1:"
-  (o3, _) = (search (&p) (&root) (&root) $ &Search {
+  assert! \-> o2.text.contains "lib.rs:1:"
+  o3 = (search (&p) (&root) (&root) $ &Search {
     ignore_case = true,
     ...asked "TOKEN"
   }).expect "search"
-  assert! \-> o3.contains "main.rs"
-  (o4, _) = (search (&p) (&root) (&root) $ &Search {
+  assert! \-> o3.text.contains "main.rs"
+  o4 = (search (&p) (&root) (&root) $ &Search {
     max_results = 1,
     ...asked "token"
   }).expect "search"
-  assert! \-> o4.contains "the limit"
+  assert! \-> o4.text.contains "the limit" && o4.hits == 1
   assert! \-> (search (&p) (&root) (&root) $ &asked "(").is_err ()
 
 test "tree lists the layout without denied entries"
-  (p, root)      = project "tree"
-  (out, skipped) = tree (&p) (&root) (&root) 3 true
+  (p, root) = project "tree"
+  found     = (tree (&p) (&root) (&root) $ &reach true (Some 3)).expect "tree"
+  out       = found.text.clone ()
   assert! \-> out.contains "  src/\n" && out.contains "    main.rs\n" && out.contains "      lib.rs\n"
-  assert! \-> !(out.contains ".env") && !(out.contains "server.pem") && !(out.contains "config.txt")
-  assert! \-> skipped.len () >= 3
-  (shallow, _) = tree (&p) (&root) (&root) 1 true
-  assert! \-> !(shallow.contains "main.rs")
+  assert! \-> !out.contains ".env" && !out.contains "server.pem" && !out.contains "config.txt"
+  assert! \-> found.held.len () >= 3
+  shallow = (tree (&p) (&root) (&root) $ &reach true (Some 1)).expect "tree"
+  assert! \-> !shallow.text.contains "main.rs"
 
 test "glob matches names, or paths when the glob has a slash, and never denied ones"
   (p, root) = project "glob"
-  (out, _)  = (glob (&p) (&root) (&root) "*.rs" true).expect "glob"
-  assert! \-> out.contains "src/main.rs\n" && out.contains "src/deep/lib.rs\n"
-  (deep, _) = (glob (&p) (&root) (&root) "src/*.rs" true).expect "glob"
-  assert! \-> deep.contains "src/main.rs" && !(deep.contains "lib.rs")
-  (pems, skipped) = (glob (&p) (&root) (&root) "**/*.pem" true).expect "glob"
-  assert! \-> pems.contains "no paths match" && !(skipped.is_empty ())
+  out       = (glob (&p) (&root) (&root) "*.rs" (&any_kind ()) $ &reach true None).expect "glob"
+  assert! \-> out.text.contains "src/main.rs\n" && out.text.contains "src/deep/lib.rs\n"
+  deep = (glob (&p) (&root) (&root) "src/*.rs" (&any_kind ()) $ &reach true None).expect "glob"
+  assert! \-> deep.text.contains "src/main.rs" && !deep.text.contains "lib.rs"
+  pems = (glob (&p) (&root) (&root) "**/*.pem" (&any_kind ()) $ &reach true None).expect "glob"
+  assert! \-> pems.text.contains "no paths match" && !pems.held.is_empty ()
+  dirs = Pick {
+    kind = "dir".to_string (),
+    ignore_case = true,
+  }
+  d = (glob (&p) (&root) (&root) "D*" (&dirs) $ &reach true None).expect "glob"
+  assert_eq! \-> d.text.lines ().next () \-> Some "src/deep"
+  assert_eq! \-> d.hits \-> 1
+
+test ".vctxignore: left out of search and glob, and said so; a path inside, tree and `all` still cover it"
+  (p, root) = project "ignore"
+  (fs::create_dir_all $ &"{root}/.git").ok ()
+  (fs::create_dir_all $ &"{root}/data/gen/sub").ok ()
+  (fs::write (&"{root}/data/gen/sub/big.lua") "token\n").ok ()
+  (fs::write (&"{root}/.vctxignore") "# generated\ndata/gen/\n").ok ()
+  s    = (search (&p) (&root) (&root) $ &asked "token").expect "search"
+  note = "[left out by .vctxignore: data/gen; name a path inside to cover it]\n"
+  assert! \-> !s.text.contains "big.lua" && s.text.contains note \-> "{s.text}"
+  g = (glob (&p) (&root) (&root) "*.lua" (&any_kind ()) $ &reach true None).expect "glob"
+  assert! \-> g.text.contains "no paths match" && g.text.contains note \-> "{g.text}"
+  inside = (search (&p) (&root) (&"{root}/data/gen") $ &asked "token").expect "search"
+  assert! \-> inside.text.contains "data/gen/sub/big.lua:1:token" && !inside.text.contains "left out" \-> "{inside.text}"
+  t = (tree (&p) (&root) (&root) $ &reach false (Some 4)).expect "tree"
+  assert! \-> t.text.contains "big.lua"
+  all = (search (&p) (&root) (&root) $ &Search {
+    reach = everything (),
+    ...asked "token"
+  }).expect "search"
+  assert! \-> all.text.contains "big.lua" && all.text.contains "[.git left out]" \-> "{all.text}"
+
+test "reach: `all` sees what .gitignore hides; ripgrep globs and types; binary files are counted"
+  (p, root) = project "reach"
+  (fs::write (&"{root}/.gitignore") "out/\n").ok ()
+  (fs::create_dir_all $ &"{root}/out").ok ()
+  (fs::write (&"{root}/out/log.txt") "token\n").ok ()
+  (fs::write (&"{root}/out/blob") "token\u{0}").ok ()
+  plain = (search (&p) (&root) (&root) $ &asked "token").expect "search"
+  assert! \-> !plain.text.contains "out/log.txt" && !plain.text.contains "binary"
+  all = (search (&p) (&root) (&root) $ &Search {
+    reach = everything (),
+    ...asked "token"
+  }).expect "search"
+  assert! \-> all.text.contains "out/log.txt:1:token" && all.text.contains "[1 binary files not searched]" \-> "{all.text}"
+  globbed = (search (&p) (&root) (&root) $ &Search {
+    reach = Reach {
+      globs = ["!main.rs".to_string ()].to_vec (),
+      ...reach false None
+    },
+    ...asked "token"
+  }).expect "search"
+  assert! \-> globbed.text.contains "lib.rs" && !globbed.text.contains "main.rs" \-> "{globbed.text}"
+  typed = Search {
+    reach = Reach {
+      types = ["py".to_string ()].to_vec (),
+      ...reach false None
+    },
+    ...asked "token"
+  }
+  assert_eq! \-> ((search (&p) (&root) (&root) $ &typed).expect "search").hits \-> 0
+  bad = Search {
+    reach = Reach {
+      types = ["nosuchtype".to_string ()].to_vec (),
+      ...reach false None
+    },
+    ...asked "token"
+  }
+  assert! \-> (search (&p) (&root) (&root) $ &bad).is_err ()

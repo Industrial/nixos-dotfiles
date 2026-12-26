@@ -1,0 +1,201 @@
+-- `vctx hook post-tool-use`: a native Read that returns exactly what the same
+-- Read returned before, in the same conversation, answers with one line instead
+-- of the text again (#662; it takes over lean-ctx's `hook read-dedup`).
+--
+-- The hook runs after the Read did, so Claude Code has already recorded the file
+-- as read: a later Edit works as before. Only what the model is shown changes
+-- (`updatedToolOutput`, the Read result with its content replaced).
+--
+-- A stub is only right while the first text is still in the context:
+--   - state is kept per session and per agent: a subagent's read is not the main
+--     conversation's, and they share a session id;
+--   - `vctx hook pre-compact` (also: post-compact, session-start) forgets the
+--     session, so after a compaction the text comes back;
+--   - a context can lose text no hook reports (a rewind, old results cleared), so
+--     the Read right after a stub always gets the text.
+--
+-- What is compared is the result itself, not the file, so an edit in between, or
+-- another range, is another answer. State: one small file per (agent, input)
+-- under ~/.cache/vctx/reads/<session>, holding a hash and a length; never text or
+-- paths. Anything unexpected means no output at all: the full text stands.
+
+import serde_json::{Map, Value}
+
+import crate::index::fnv
+
+-- Results shorter than this are not worth replacing (the stub is about 130 bytes).
+pub const MIN_BYTES : usize = 400
+
+-- Sessions untouched for this long are forgotten.
+pub const KEEP_SECS : u64 = 604800
+
+-- The directory a session's state is in; None when the payload names no session.
+session_dir : &str -> &Value -> Option String
+session_dir store payload =
+  id = (((payload.get "session_id").and_then (\s -> s.as_str ())).filter (\s -> !s.is_empty ()))?
+  Some "{store}/{fnv (id.as_bytes ())}"
+
+-- The hook's answer to one PostToolUse payload: the JSON to print, or None to
+-- leave the result as it is. Records what was shown under `store`.
+pub answered : &str -> &str -> Option String
+answered store text =
+  payload  = (serde_json::from_str text : Result Value serde_json::Error).ok ()?
+  tool     = ((payload.get "tool_name").and_then (\t -> t.as_str ()))?
+  response = ((payload.get "tool_response").and_then (\r -> r.as_object ()))?
+  kind     = ((response.get "type").and_then (\t -> t.as_str ()))?
+  file     = ((response.get "file").and_then (\f -> f.as_object ()))?
+  content  = ((file.get "content").and_then (\c -> c.as_str ()))?
+  input    = (payload.get "tool_input")?
+  dir      = (session_dir store $ &payload)?
+  | tool != "Read" || kind != "text" || content.len () < MIN_BYTES = None
+  | _                                                              =
+    agent  = ((payload.get "agent_id").and_then (\a -> a.as_str ())).unwrap_or ""
+    key    = "{agent}\n{input}"
+    slot   = "{dir}/{fnv (key.as_bytes ())}"
+    stamp  = "{fnv (content.as_bytes ())}:{content.len ()}"
+    before = (std::fs::read_to_string $ &slot).unwrap_or_default ()
+    | before == "text {stamp}" =
+      -- Only say "unchanged" once that is on record: else the next Read could be a stub again.
+      (record store (&dir) (&slot) $ &"stub {stamp}")?
+      Some $ stub_json response file $ content.lines ().count ()
+    | _                        =
+      record store (&dir) (&slot) $ &"text {stamp}"
+      None
+
+-- The Read result with its text replaced, as PostToolUse JSON.
+stub_json : &Map String Value -> &Map String Value -> usize -> String
+stub_json response file lines =
+  mut f = file.clone ()
+  f.insert ("content".to_string ()) (Value::from "[unchanged: the same {lines} lines you already read in this session, not repeated. To see the text again, repeat this Read.]")
+  f.insert ("numLines".to_string ()) (Value::from 1)
+  mut r = response.clone ()
+  r.insert ("file".to_string ()) (Value::Object f)
+  mut inner = Map::new ()
+  inner.insert ("hookEventName".to_string ()) (Value::from "PostToolUse")
+  inner.insert ("updatedToolOutput".to_string ()) (Value::Object r)
+  mut outer = Map::new ()
+  outer.insert ("hookSpecificOutput".to_string ()) (Value::Object inner)
+  (Value::Object outer).to_string ()
+
+-- Writes one slot (to a temporary file, then renamed: hooks run in parallel).
+record : &str -> &str -> &str -> &str -> Option ()
+record store dir slot line =
+  | !(std::path::Path::new dir).is_dir () =
+    (std::fs::create_dir_all dir).ok ()
+    pruned store
+  tmp = "{slot}.{std::process::id ()}.tmp"
+  (std::fs::write (&tmp) line).ok ()?
+  (std::fs::rename (&tmp) slot).ok ()
+
+-- Drops the state of sessions not touched for KEEP_SECS.
+pruned : &str -> ()
+pruned store =
+  | std::fs::read_dir store is Ok entries =
+    mut it = entries.into_iter ().flatten ()
+    loop
+      Some e = it.next () else break
+      idle = ((e.metadata ().ok ().and_then (\m -> m.modified ().ok ())).and_then (\t -> t.elapsed ().ok ())).map_or 0 (\d -> d.as_secs ())
+      | idle > KEEP_SECS = (std::fs::remove_dir_all $ e.path ()).ok ()
+  ()
+
+-- Forgets a session: its next Reads are shown in full.
+pub forget : &str -> &str -> ()
+forget store text =
+  payload = (serde_json::from_str text : Result Value serde_json::Error).unwrap_or Value::Null
+  | session_dir store (&payload) is Some dir = (std::fs::remove_dir_all dir).ok ()
+  ()
+
+@cfg test
+store_for : &str -> String
+store_for tag =
+  dir = (std::env::temp_dir ()).join "vctx-dedup-{tag}-{std::process::id ()}"
+  (std::fs::remove_dir_all $ &dir).ok ()
+  dir.to_string_lossy ().to_string ()
+
+@cfg test
+read_of : &str -> &str -> &str -> &str -> String
+read_of session agent input content =
+  mut file = Map::new ()
+  file.insert ("filePath".to_string ()) (Value::from "/r/a.rs")
+  file.insert ("content".to_string ()) (Value::from content)
+  file.insert ("numLines".to_string ()) (Value::from 90)
+  file.insert ("startLine".to_string ()) (Value::from 1)
+  file.insert ("totalLines".to_string ()) (Value::from 90)
+  mut response = Map::new ()
+  response.insert ("type".to_string ()) (Value::from "text")
+  response.insert ("file".to_string ()) (Value::Object file)
+  mut m = Map::new ()
+  m.insert ("tool_name".to_string ()) (Value::from "Read")
+  m.insert ("session_id".to_string ()) (Value::from session)
+  | !agent.is_empty () = m.insert ("agent_id".to_string ()) (Value::from agent)
+  m.insert ("tool_input".to_string ()) ((serde_json::from_str input).expect "input")
+  m.insert ("tool_response".to_string ()) (Value::Object response)
+  (Value::Object m).to_string ()
+
+@cfg test
+const WHOLE : &str = "{{\"file_path\": \"/r/a.rs\"}}"
+
+test "an unchanged re-read is one line, in the shape of a Read result; the one after it is the text"
+  store = store_for "stub"
+  body  = "let x = 1;\n".repeat 90
+  first = read_of "s1" "" WHOLE $ &body
+  assert_eq! \-> answered (&store) $ &first \-> None
+  out  = (answered (&store) $ &first).expect "a stub"
+  v    = (serde_json::from_str $ &out).expect "json" : Value
+  file = &v["hookSpecificOutput"]["updatedToolOutput"]["file"]
+  assert_eq! \-> v["hookSpecificOutput"]["hookEventName"] \-> "PostToolUse"
+  assert_eq! \-> v["hookSpecificOutput"]["updatedToolOutput"]["type"] \-> "text"
+  assert_eq! \-> file["filePath"] \-> "/r/a.rs"
+  assert_eq! \-> file["totalLines"] \-> 90
+  assert! \-> (file["content"].as_str ().unwrap_or "").contains "unchanged: the same 90 lines"
+  assert! \-> !out.contains "let x"
+  assert_eq! \-> answered (&store) $ &first \-> None
+  assert! \-> (answered (&store) $ &first).is_some ()
+
+test "another text, range, session or agent is not a re-read"
+  store = store_for "keys"
+  body  = "let x = 1;\n".repeat 90
+  assert! \-> (answered (&store) $ &read_of "s1" "" WHOLE (&body)).is_none ()
+  assert! \-> (answered (&store) $ &read_of "s1" "" WHOLE (&"{body}y")).is_none ()
+  assert! \-> (answered (&store) $ &read_of "s1" "" WHOLE (&body)).is_none ()
+  assert! \-> (answered (&store) $ &read_of "s1" "" "{{\"file_path\": \"/r/a.rs\", \"offset\": 5}}" (&body)).is_none ()
+  assert! \-> (answered (&store) $ &read_of "s2" "" WHOLE (&body)).is_none ()
+  assert! \-> (answered (&store) $ &read_of "s1" "a1" WHOLE (&body)).is_none ()
+  assert! \-> (answered (&store) $ &read_of "s1" "a1" WHOLE (&body)).is_some ()
+
+test "a compaction forgets the session, and only that one"
+  store = store_for "compact"
+  body  = "let x = 1;\n".repeat 90
+  answered (&store) $ &read_of "s1" "" WHOLE (&body)
+  answered (&store) $ &read_of "s2" "" WHOLE (&body)
+  forget (&store) "{{\"session_id\": \"s1\", \"hook_event_name\": \"PreCompact\", \"trigger\": \"auto\"}}"
+  assert! \-> (answered (&store) $ &read_of "s1" "" WHOLE (&body)).is_none ()
+  assert! \-> (answered (&store) $ &read_of "s2" "" WHOLE (&body)).is_some ()
+
+test "it fails open: anything unexpected, a short text, or a store that cannot be written"
+  store = store_for "open"
+  body  = "let x = 1;\n".repeat 90
+  mut it = ["", "not json", "{{}}", "[1]", "{{\"tool_name\": \"Read\"}}", "{{\"tool_name\": \"Read\", \"session_id\": \"s\", \"tool_input\": {{}}, \"tool_response\": \"error text\"}}"].into_iter ()
+  loop
+    Some bad = it.next () else break
+    assert_eq! \-> answered (&store) bad \-> None
+    forget (&store) bad
+  short = read_of "s1" "" WHOLE "one line\n"
+  answered (&store) $ &short
+  assert_eq! \-> answered (&store) $ &short \-> None
+  blocked = "{store}-file"
+  (std::fs::write (&blocked) "x").ok ()
+  long = read_of "s1" "" WHOLE $ &body
+  answered (&blocked) $ &long
+  assert_eq! \-> answered (&blocked) $ &long \-> None
+
+test "the state holds hashes, no text and no paths"
+  store = store_for "state"
+  body  = "let secret_text = 1;\n".repeat 90
+  answered (&store) $ &read_of "session-x" "" WHOLE (&body)
+  dir   = (((std::fs::read_dir $ &store).expect "store").next ().expect "one session").expect "entry"
+  slot  = (((std::fs::read_dir $ dir.path ()).expect "session").next ().expect "one slot").expect "entry"
+  held  = (std::fs::read_to_string $ slot.path ()).expect "slot"
+  names = "{dir.path ().display ()} {slot.path ().display ()}"
+  assert! \-> held.starts_with "text " && held.len () < 60 \-> "{held}"
+  assert! \-> !held.contains "secret" && !names.contains "a.rs" && !names.contains "session-x"
