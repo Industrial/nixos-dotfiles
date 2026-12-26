@@ -9,10 +9,10 @@ import std::time::UNIX_EPOCH
 
 import serde_json::{Map, Value}
 
-import crate::index::{Index, build, deps_of, drift, header_of, impact_of, load, project_root, refusal_of, save, settled, stale, store_of, symbols_of, uses_of}
+import crate::index::{Index, build, deps_of, drift, header_of, impact_of, load, refusal_of, save, settled, stale, store_of, symbols_of, uses_of}
 import crate::policy::{Policy, Verdict, refusal, verdict}
-import crate::view::{Mode, binary, full_of, lines_of, parse_mode, signatures_of, total_lines}
-import crate::walk::{Search, glob, search, shown_as, tree}
+import crate::view::{Mode, binary, full_of, lines_of, parse_mode, signatures_of, tail_of, total_lines}
+import crate::walk::{Found, Pick, Reach, Search, glob, left_note, project_root, reach, search, shown_as, tree}
 
 -- Files larger than this are not read at all (a range of a huge log is a job
 -- for a pager, not an agent's context).
@@ -54,22 +54,26 @@ with_cache srv cache = Server {
   ...srv
 }
 
--- A tool's answer: the text the agent reads, and whether it is an error.
+-- A tool's answer: the text the agent reads, whether it is an error, and whether
+-- it is the answer of a search that found nothing (an exit code, on the command line).
 @derive Debug Clone PartialEq Eq
 pub data Answer
   pub text  String
   pub error bool
+  pub empty bool
 
 ok_answer : String -> Answer
 ok_answer text = Answer {
   text,
   error = false,
+  empty = false,
 }
 
 err_answer : String -> Answer
 err_answer text = Answer {
   text,
   error = true,
+  empty = false,
 }
 
 str_arg : &Value -> &str -> Option String
@@ -163,15 +167,46 @@ read_served srv path mode fresh =
             | already_seen srv path (fingerprint $ &m) && !fresh = ok_answer "{label}: unchanged since you read it whole in this session ({total_lines (&text)} lines). Pass fresh=true to get the text again."
             | _                                                  = ok_answer $ full_of (&label) (&text)
           | mode is Mode::Lines a b  = ok_answer $ lines_of (&label) (&text) a b
+          | mode is Mode::Tail n     = ok_answer $ tail_of (&label) (&text) n
           | mode is Mode::Signatures =
             | signatures_of (&label) (&text) is Ok o    = ok_answer o
             | signatures_of (&label) (&text) is Err why = err_answer why
+
+strs_arg : &Value -> &str -> Vec String
+strs_arg args key =
+  items = ((args.get key).and_then (\v -> v.as_array ().cloned ())).unwrap_or_default ()
+  (items.iter ().filter_map (\x -> x.as_str ().map (\s -> s.to_string ()))).collect ()
+
+-- What a walk is to cover. `no_ignore`, `no_links`, `globs`, `types` and glob's
+-- `depth` and `kind` are the command line's (cli.vlt): the MCP schemas do not
+-- offer them, the defaults are what an agent wants.
+reach_arg : &Value -> Reach
+reach_arg args = Reach {
+  all = bool_arg args "no_ignore",
+  links = !bool_arg args "no_links",
+  globs = strs_arg args "globs",
+  types = strs_arg args "types",
+  ...reach (bool_arg args "hidden") (int_arg args "depth")
+}
+
+-- The answer of a walk that ran, or why it could not; audited.
+walk_answer : &Server -> &str -> &str -> Result Found String -> Answer
+walk_answer srv tool root result =
+  | result is Err why  = err_answer why
+  | result is Ok found =
+    empty = found.hits == 0
+    walked srv tool root found.held
+    Answer {
+      text = found.text,
+      error = false,
+      empty,
+    }
 
 -- A walk's audit: the root served, and the paths it held back as refused.
 walked : &Server -> &str -> &str -> Vec String -> ()
 walked srv tool root skipped =
   logged srv tool "served" ([root.to_string ()].to_vec ()) ""
-  | !(skipped.is_empty ()) = logged srv tool "refused" skipped "held back from a walk by the policy"
+  | !skipped.is_empty () = logged srv tool "refused" skipped "held back from a walk by the policy"
   ()
 
 capped : Option usize -> usize -> usize -> usize
@@ -194,22 +229,23 @@ search_tool srv args =
         max_results = capped (int_arg args "max_results") 100 1000,
         ignore_case = bool_arg args "ignore_case",
         fixed = bool_arg args "fixed_strings",
-        hidden = bool_arg args "hidden",
+        reach = Reach {
+          depth = None,
+          ...reach_arg args
+        },
       }
-      | search (&srv.policy) (&srv.cwd) (&root) (&s) is Err why  = err_answer why
-      | search (&srv.policy) (&srv.cwd) (&root) (&s) is Ok found =
-        (text, skipped) = found
-        walked srv "search" (&root) skipped
-        ok_answer text
+      walk_answer srv "search" (&root) $ search (&srv.policy) (&srv.cwd) (&root) $ &s
 
 tree_tool : &Server -> &Value -> Answer
 tree_tool srv args =
   | judged srv "tree" (&path_of args) is Err refused = refused
   | judged srv "tree" (&path_of args) is Ok root     =
-    hidden          = bool_arg args "hidden" || bool_arg args "show_hidden"
-    (text, skipped) = tree (&srv.policy) (&srv.cwd) (&root) (capped (int_arg args "depth") 3 12) hidden
-    walked srv "tree" (&root) skipped
-    ok_answer text
+    r = Reach {
+      hidden = bool_arg args "hidden" || bool_arg args "show_hidden",
+      depth = Some $ capped (int_arg args "depth") 3 12,
+      ...reach_arg args
+    }
+    walk_answer srv "tree" (&root) $ tree (&srv.policy) (&srv.cwd) (&root) $ &r
 
 glob_tool : &Server -> &Value -> Answer
 glob_tool srv args =
@@ -217,11 +253,11 @@ glob_tool srv args =
   | str_arg args "pattern" is Some pattern =
     | judged srv "glob" (&path_of args) is Err refused = refused
     | judged srv "glob" (&path_of args) is Ok root     =
-      | glob (&srv.policy) (&srv.cwd) (&root) (&pattern) (bool_arg args "hidden") is Err why  = err_answer why
-      | glob (&srv.policy) (&srv.cwd) (&root) (&pattern) (bool_arg args "hidden") is Ok found =
-        (text, skipped) = found
-        walked srv "glob" (&root) skipped
-        ok_answer text
+      pick = Pick {
+        kind = (str_arg args "kind").unwrap_or_default (),
+        ignore_case = bool_arg args "ignore_case",
+      }
+      walk_answer srv "glob" (&root) $ glob (&srv.policy) (&srv.cwd) (&root) (&pattern) (&pick) $ &reach_arg args
 
 -- JSON helpers for the definitions.
 obj : Vec (&str, Value) -> Value
@@ -288,7 +324,7 @@ in_root srv tool args =
   | rel is None   = Err $ err_answer "{input} is outside the indexed work tree {srv.root}"
 
 needed : &Value -> &str -> &str -> Result String Answer
-needed args key tool = ((str_arg args key).filter (\s -> !(s.is_empty ()))).ok_or (err_answer "{tool} needs a {key}")
+needed args key tool = ((str_arg args key).filter (\s -> !s.is_empty ())).ok_or (err_answer "{tool} needs a {key}")
 
 asked : &Server -> &str -> &Value -> Result (Ask, Vec String) Answer
 asked srv tool args =
@@ -332,14 +368,12 @@ index_tool srv =
     links = (b.index.files.values ().map (\e -> e.facts.links.len ())).sum () : usize
     saved = save (&store) (&b.index)
     logged srv "index" "served" ([srv.root.clone ()].to_vec ()) ""
-    | !(b.held.is_empty ()) = logged srv "index" "refused" (b.held.clone ()) "held back from the code index by the policy"
+    | !b.left.held.is_empty () = logged srv "index" "refused" (b.left.held.clone ()) "held back from the code index by the policy"
     kept =
       | &saved is Ok bytes = "store {store} ({bytes} bytes)"
       | &saved is Err why  = "not stored: {why}"
-    note =
-      | b.held.is_empty () = String::new ()
-      | _                  = "\n[{b.held.len ()} paths held back by the vctx policy]"
-    text = "indexed {srv.root}: {files} files ({b.parsed} parsed, {b.reused} unchanged), {defs} definitions, {uses} uses, {links} imports in {b.millis} ms; {kept}{note}"
+    note = left_note (&srv.root) (&b.left) false
+    text = "indexed {srv.root}: {files} files ({b.parsed} parsed, {b.reused} unchanged), {defs} definitions, {uses} uses, {links} imports in {b.millis} ms; {kept}\n{note}"
     held.replace b.index
     ok_answer text
 
@@ -366,10 +400,10 @@ query_tool srv tool args =
         d       = drift (&srv.policy) (&idx)
         current = settled idx (&d)
         answer =
-          | stale (&d) && !(bool_arg args "stale") =
+          | stale (&d) && !bool_arg args "stale" =
             logged srv tool "refused" audited "stale code index"
             err_answer $ refusal_of (&current) (&d) now
-          | _                                      =
+          | _                                    =
             logged srv tool "served" audited ""
             ok_answer "{header_of (&current) (&d) now}{answered (&current) (&ask)}"
         held.replace current
@@ -378,10 +412,10 @@ query_tool srv tool args =
 -- The tools as `tools/list` describes them.
 pub definitions : Vec Value
 definitions =
-  read_def   = tool_def "read" "Read a file. mode: full (default; the whole text, cut at 2000 lines; an unchanged file read whole earlier in this session answers in one line unless fresh=true), lines:N-M (a numbered range; lines:N one line, lines:N- to the end), signatures (a numbered outline of the declarations, for Rust, Voltaic, Nix, Python, TS/JS, Go, Lua, shell, nushell, Elixir, Gleam, Markdown, TOML, YAML). Relative paths are taken from the session's working directory. Credentials and keys are refused by policy." ([described "path" "string" "the file", described "mode" "string" "full | lines:N-M | signatures", described "fresh" "boolean" "send the text even if unchanged since the last full read"].to_vec ()) $ ["path"].to_vec ()
-  search_def = tool_def "search" "Search file contents with a regular expression (Rust regex syntax), like ripgrep: .gitignore respected, hidden files skipped unless hidden=true, binary and denied files never read. Answers path:line:text, at most max_results (default 100)." ([described "pattern" "string" "the regular expression", described "path" "string" "directory or file to search (default: the working directory)", described "include" "string" "only files matching this glob (a glob without / matches the file name)", described "max_results" "integer" "most matching lines (default 100, at most 1000)", described "ignore_case" "boolean" "case-insensitive", described "fixed_strings" "boolean" "the pattern is a literal string", described "hidden" "boolean" "include hidden files"].to_vec ()) $ ["pattern"].to_vec ()
+  read_def   = tool_def "read" "Read a file. mode: full (default; the whole text, cut at 2000 lines; an unchanged file read whole earlier in this session answers in one line unless fresh=true), lines:N-M (a numbered range; lines:N one line, lines:N- to the end), tail:N (the last N lines), signatures (a numbered outline of the declarations, for Rust, Voltaic, Nix, Python, TS/JS, Go, Lua, shell, nushell, Elixir, Gleam, Markdown, TOML, YAML). Relative paths are taken from the session's working directory. Credentials and keys are refused by policy." ([described "path" "string" "the file", described "mode" "string" "full | lines:N-M | tail:N | signatures", described "fresh" "boolean" "send the text even if unchanged since the last full read"].to_vec ()) $ ["path"].to_vec ()
+  search_def = tool_def "search" "Search file contents with a regular expression (Rust regex syntax), like ripgrep: .gitignore and .vctxignore respected, hidden files skipped unless hidden=true, binary and denied files never read. Answers path:line:text, at most max_results (default 100)." ([described "pattern" "string" "the regular expression", described "path" "string" "directory or file to search (default: the working directory)", described "include" "string" "only files matching this glob (a glob without / matches the file name)", described "max_results" "integer" "most matching lines (default 100, at most 1000)", described "ignore_case" "boolean" "case-insensitive", described "fixed_strings" "boolean" "the pattern is a literal string", described "hidden" "boolean" "include hidden files"].to_vec ()) $ ["pattern"].to_vec ()
   tree_def   = tool_def "tree" "The layout of a directory, depth levels deep (default 3), directories marked with /. .gitignore respected; denied entries left out." ([described "path" "string" "the directory (default: the working directory)", described "depth" "integer" "levels (default 3, at most 12)", prop "hidden" "boolean", prop "show_hidden" "boolean"].to_vec ()) $ Vec::new ()
-  glob_def   = tool_def "glob" "Paths under a directory matching a glob: *.rs matches file names anywhere, src/**/*.rs matches paths under the directory. .gitignore respected; denied paths left out." ([described "pattern" "string" "the glob", described "path" "string" "the directory (default: the working directory)", prop "hidden" "boolean"].to_vec ()) $ ["pattern"].to_vec ()
+  glob_def   = tool_def "glob" "Paths under a directory matching a glob: *.rs matches file names anywhere, src/**/*.rs matches paths under the directory. .gitignore and .vctxignore respected; denied paths left out." ([described "pattern" "string" "the glob", described "path" "string" "the directory (default: the working directory)", prop "hidden" "boolean"].to_vec ()) $ ["pattern"].to_vec ()
   [read_def, search_def, tree_def, glob_def, index_def (), symbols_def (), uses_def (), deps_def (), impact_def ()].to_vec ()
 
 @cfg test
@@ -426,7 +460,7 @@ test "every tool refuses a denied path, says why, and audits it"
     (tool, json) = a
     answer       = call (&srv) tool $ &args_of json
     assert! \-> answer.error && answer.text.contains "refused by vctx policy" \-> "{tool} {json}: {answer.text}"
-    assert! \-> !(answer.text.contains "PRIVATE") && !(answer.text.contains "gho_") && !(answer.text.contains "sk-1")
+    assert! \-> !answer.text.contains "PRIVATE" && !answer.text.contains "gho_" && !answer.text.contains "sk-1"
   lines = audit_lines $ &srv
   assert_eq! \-> lines.len () \-> attempts.len ()
   assert! \-> lines.iter ().all (\l -> l["decision"] == "refused")
@@ -435,12 +469,12 @@ test "every tool refuses a denied path, says why, and audits it"
 test "walks hold denied files back and audit them; contents never leak"
   (srv, home) = scratch "walks"
   found       = call (&srv) "search" $ &args_of "{{\"pattern\": \"KEY|token|run\", \"path\": \"~\", \"hidden\": true}}"
-  assert! \-> !(found.error) && found.text.contains "src/main.rs:2:" \-> "{found.text}"
-  assert! \-> !(found.text.contains "sk-1") && !(found.text.contains "gho_") && !(found.text.contains "PRIVATE")
+  assert! \-> !found.error && found.text.contains "src/main.rs:2:" \-> "{found.text}"
+  assert! \-> !found.text.contains "sk-1" && !found.text.contains "gho_" && !found.text.contains "PRIVATE"
   listed = call (&srv) "tree" $ &args_of "{{\"path\": \"~\", \"hidden\": true}}"
-  assert! \-> !(listed.text.contains ".ssh") && !(listed.text.contains ".env") && listed.text.contains "main.rs"
+  assert! \-> !listed.text.contains ".ssh" && !listed.text.contains ".env" && listed.text.contains "main.rs"
   globbed = call (&srv) "glob" $ &args_of "{{\"pattern\": \"*\", \"path\": \"~\", \"hidden\": true}}"
-  assert! \-> !(globbed.text.contains "id_ed25519") && !(globbed.text.contains "hosts.yml") && globbed.text.contains "main.rs"
+  assert! \-> !globbed.text.contains "id_ed25519" && !globbed.text.contains "hosts.yml" && globbed.text.contains "main.rs"
   refused = ((audit_lines $ &srv).into_iter ().filter (\l -> l["decision"] == "refused")).collect () : Vec Value
   assert_eq! \-> refused.len () \-> 3
   assert! \-> refused.iter ().all (\l -> (l["paths"].as_array ().map (\a -> a.iter ().any (\p -> (p.as_str ().unwrap_or "").contains (&"{home}/.ssh")))).unwrap_or false)
@@ -451,7 +485,7 @@ test "read: full, a cached re-read, fresh, a range and the outline"
   whole    = "src/main.rs (5 lines)\nfn main() {{\n    run();\n}}\n\nfn run() {{}}\n"
   assert_eq! \-> first.text \-> whole
   again = call (&srv) "read" $ &args_of "{{\"path\": \"src/main.rs\", \"mode\": \"full\"}}"
-  assert! \-> again.text.contains "unchanged since you read it whole" && !(again.error)
+  assert! \-> again.text.contains "unchanged since you read it whole" && !again.error
   forced = call (&srv) "read" $ &args_of "{{\"path\": \"src/main.rs\", \"fresh\": true}}"
   assert! \-> forced.text.contains "fn run() {{}}"
   range     = call (&srv) "read" $ &args_of "{{\"path\": \"./src/../src/main.rs\", \"mode\": \"lines:2-3\"}}"
@@ -488,9 +522,9 @@ test "the code index over MCP tools: no index is refused, then index, then fresh
   none     = call (&srv) "uses" $ &args_of "{{\"name\": \"verdict\"}}"
   assert! \-> none.error && none.text.contains "no code index" \-> "{none.text}"
   built = call (&srv) "index" $ &args_of "{{}}"
-  assert! \-> !(built.error) && built.text.contains "9 files (9 parsed, 0 unchanged)" && built.text.contains "1 paths held back" \-> "{built.text}"
+  assert! \-> !built.error && built.text.contains "9 files (9 parsed, 0 unchanged)" && built.text.contains "1 paths held back" \-> "{built.text}"
   who = call (&srv) "uses" $ &args_of "{{\"name\": \"verdict\"}}"
-  assert! \-> !(who.error) && who.text.starts_with "[code index " && who.text.contains "fresh: matches the work tree" && who.text.contains "src/tools.vlt\tjudged" \-> "{who.text}"
+  assert! \-> !who.error && who.text.starts_with "[index " && who.text.contains "s old, current]\n" && who.text.contains "src/tools.vlt\tjudged" \-> "{who.text}"
   reach = call (&srv) "impact" $ &args_of "{{\"path\": \"src/policy.vlt\"}}"
   assert! \-> reach.text.contains "  2\tsrc/app.vlt" \-> "{reach.text}"
   dir = call (&srv) "deps" $ &args_of "{{\"path\": \"nix\"}}"
@@ -500,7 +534,7 @@ test "the code index over MCP tools: no index is refused, then index, then fresh
   -- A second server (a new session) loads the store instead of starting empty.
   (p2, root2) = (srv.policy.clone (), srv.cwd.clone ())
   later = with_cache (server_of p2 root2 $ srv.audit.clone ()) $ srv.cache.clone ()
-  assert! \-> !((call (&later) "uses" $ &args_of "{{\"name\": \"verdict\"}}").error)
+  assert! \-> !(call (&later) "uses" $ &args_of "{{\"name\": \"verdict\"}}").error
   again = call (&later) "index" $ &args_of "{{}}"
   assert! \-> again.text.contains "(0 parsed, 9 unchanged)" \-> "{again.text}"
 
@@ -516,11 +550,11 @@ test "an edited file makes the index stale: refused, unless stale=true; index br
     a = call (&srv) tool $ &args_of "{{\"query\": \"verdict\", \"path\": \"src/policy.vlt\"}}"
     assert! \-> a.error && a.text.contains "is stale" \-> "{tool}: {a.text}"
   old = call (&srv) "uses" $ &args_of "{{\"name\": \"verdict\", \"stale\": true}}"
-  assert! \-> !(old.error) && old.text.contains "STALE, answering anyway" && old.text.contains "src/tools.vlt\tjudged" \-> "{old.text}"
+  assert! \-> !old.error && old.text.contains "STALE, answering anyway" && old.text.contains "src/tools.vlt\tjudged" \-> "{old.text}"
   refreshed = call (&srv) "index" $ &args_of "{{}}"
   assert! \-> refreshed.text.contains "(1 parsed, 8 unchanged)" \-> "{refreshed.text}"
   now = call (&srv) "uses" $ &args_of "{{\"name\": \"verdict\"}}"
-  assert! \-> !(now.error) && !(now.text.contains "src/tools.vlt\tjudged") && now.text.contains "fresh" \-> "{now.text}"
+  assert! \-> !now.error && !now.text.contains "src/tools.vlt\tjudged" && now.text.contains "old, current]" \-> "{now.text}"
   stale_lines = ((audit_lines $ &srv).into_iter ().filter (\l -> l["note"] == "stale code index")).count ()
   assert_eq! \-> stale_lines \-> 4
 
@@ -538,9 +572,9 @@ test "the index goes through the policy: a denied file is never indexed, a denie
   built = call (&srv) "index" $ &args_of "{{}}"
   assert! \-> built.text.contains "9 files" \-> "{built.text}"
   who = call (&srv) "uses" $ &args_of "{{\"name\": \"verdict\"}}"
-  assert! \-> !(who.text.contains "private") && !(who.text.contains ".pem") && !(who.text.contains ".env") \-> "{who.text}"
+  assert! \-> !who.text.contains "private" && !who.text.contains ".pem" && !who.text.contains ".env" \-> "{who.text}"
   -- Still fresh: a denied file does not count as an added one.
-  assert! \-> who.text.contains "fresh" \-> "{who.text}"
+  assert! \-> who.text.contains "old, current]" \-> "{who.text}"
   sym = call (&srv) "symbols" $ &args_of "{{\"query\": \"token\"}}"
   assert! \-> sym.text.contains "no definitions match" \-> "{sym.text}"
   denied = call (&srv) "impact" $ &args_of "{{\"path\": \".env\"}}"
