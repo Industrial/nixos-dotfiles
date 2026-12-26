@@ -105,23 +105,34 @@ ci_inputs() {
 # A crate with a ci-inputs file links system libraries (GTK, WebKitGTK, …) through
 # pkg-config. `nix shell` runs no setup hooks, so it gives pkg-config no search path, and
 # a .pc file's Requires (gtk4 → pango, cairo, glib, …) live in other packages' dev outputs.
-# The legs run in a mkShell instead, from the same registry nixpkgs as `nix shell
-# nixpkgs#cargo`: its setup hooks walk the propagated inputs into pkg-config's path, and
+# The legs run in a mkShell instead, from the same locked nixpkgs as the other crates: its
+# setup hooks walk the propagated inputs into pkg-config's path, and
 # its cc wrapper puts their library directories in the test binaries' rpath.
-DEV_SHELL_EXPR='{ tools, inputs }:
+DEV_SHELL_EXPR='{ tools, inputs, nixpkgs }:
   let
-    pkgs = (builtins.getFlake "flake:nixpkgs").legacyPackages.${builtins.currentSystem};
+    pkgs = (builtins.getFlake nixpkgs).legacyPackages.${builtins.currentSystem};
     attrs = s: map (a: pkgs.lib.getAttrFromPath (pkgs.lib.splitString "." a) pkgs)
       (builtins.filter (a: a != "") (pkgs.lib.splitString " " s));
   in pkgs.mkShell { nativeBuildInputs = attrs tools; buildInputs = attrs inputs; }'
 
+# The flake's nixpkgs, as flake.lock pins it.
+locked_nixpkgs() {
+  jq -er '.nodes[.nodes.root.inputs.nixpkgs].locked | "github:\(.owner)/\(.repo)/\(.rev)"' flake.lock
+}
+
 # in_dev_shell <inputs> <tools> <script> <crate dir>
 in_dev_shell() {
-  nix develop --impure --argstr inputs "$1" --argstr tools "$2" --expr "$DEV_SHELL_EXPR" \
+  local nixpkgs
+  nixpkgs="$(locked_nixpkgs)" || return 1
+  nix develop --impure --argstr nixpkgs "$nixpkgs" --argstr inputs "$1" --argstr tools "$2" --expr "$DEV_SHELL_EXPR" \
     -c bash -c "$3" _ "$4"
 }
 
-# Same toolchain as the workspace jobs. --locked: a Cargo.lock that no longer matches
+# The flake's own toolchain, the one the packages are built with (--inputs-from .). The
+# registry's nixpkgs moved under us: on 2026-12-26 it went from Rust 1.99.1 to 1.100.1,
+# whose unreachable_code lint failed crates nobody had touched. A new Rust now arrives
+# with a flake.lock bump, in that pull request.
+# --locked: a Cargo.lock that no longer matches
 # Cargo.toml is a failure, not something to rewrite on the runner.
 clippy() {
   local dir inputs
@@ -132,7 +143,7 @@ clippy() {
       'cd "$1" && cargo clippy --locked --all-targets -- -D warnings' "$dir"
     return
   fi
-  nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#clippy \
+  nix shell --inputs-from . nixpkgs#cargo nixpkgs#rustc nixpkgs#clippy \
     -c bash -c 'cd "$1" && cargo clippy --locked --all-targets -- -D warnings' _ "$dir"
 }
 
@@ -144,7 +155,7 @@ test_crate() {
     in_dev_shell "$inputs" "cargo rustc" 'cd "$1" && cargo test --locked' "$dir"
     return
   fi
-  nix shell nixpkgs#cargo nixpkgs#rustc -c bash -c 'cd "$1" && cargo test --locked' _ "$dir"
+  nix shell --inputs-from . nixpkgs#cargo nixpkgs#rustc -c bash -c 'cd "$1" && cargo test --locked' _ "$dir"
 }
 
 # Regenerate Cargo.nix from a copy of the crate (what a path: input sees) with the flake's
