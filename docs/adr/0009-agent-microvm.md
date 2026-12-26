@@ -222,7 +222,8 @@ mergeable, and the synthesis forbids KSM across compartments anyway.
 
 ### 10. The launcher is Voltaic + id_effect
 
-`rust/tools/vagent` (Voltaic 0.3.0, id_effect 0.13.0, flat `src/*.vlt`, `build.rs`).
+`vagent`, from [Industrial/id_vagent](https://github.com/Industrial/id_vagent) since 2026-12-26 (it was
+`rust/tools/vagent`; Voltaic 3.1.0, id_effect 0.13.0, flat `src/*.vlt`, `build.rs`).
 `vagent run --slot <n> --branch <name> [--base main]` writes the session inputs, starts the slot's
 units, waits for readiness, attaches the terminal over vsock, and on exit copies the transcripts,
 optionally exports the branch, and stops the slot. Acquire and release are one bracket, so a

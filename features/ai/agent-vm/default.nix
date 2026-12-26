@@ -2,7 +2,7 @@
 #
 # `slots` declared VMs, agent-1 .. agent-N, each on microvm-host (its own uid, sandboxed VMM and
 # virtiofsd), each with its own egress proxy. A session is `vagent run --slot N --branch B`:
-# see rust/tools/vagent. Per slot n:
+# see Industrial/id_vagent. Per slot n:
 #
 #   user        agent-vm-n, uid 8100+n; its virtiofsd shows it to the guest as `agent` (1000)
 #   state       /var/lib/microvm-host/agent-n: sockets (vsock notify.vsock, api.sock, work.sock),
@@ -32,7 +32,7 @@
   ...
 }: let
   cfg = config.features.ai.agent-vm;
-  vagentPkg = pkgs.callPackage ../../../rust/tools/vagent/default.nix {};
+  vagentPkg = inputs.id_vagent.packages.${pkgs.stdenv.hostPlatform.system}.default;
   # The host's absolute tools first; the operator's own options after.
   vagent = pkgs.writeShellScriptBin "vagent" ''
     exec ${vagentPkg}/bin/vagent ${lib.escapeShellArgs [

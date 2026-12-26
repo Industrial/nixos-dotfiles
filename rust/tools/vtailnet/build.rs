@@ -1,5 +1,5 @@
 //! Compile `src/*.vlt` into `OUT_DIR` with Voltaic as a library, so the Nix
-//! build needs no `voltaic` binary. Same shape as rust/tools/vagent/build.rs.
+//! build needs no `voltaic` binary. Same shape as Industrial/id_vagent's build.rs.
 
 fn main() {
     let out = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR for a build script");
