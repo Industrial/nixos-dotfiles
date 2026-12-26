@@ -110,14 +110,14 @@ ci_inputs() {
 # its cc wrapper puts their library directories in the test binaries' rpath.
 DEV_SHELL_EXPR='{ tools, inputs, nixpkgs }:
   let
-    pkgs = (builtins.getFlake nixpkgs).legacyPackages.${builtins.currentSystem};
+    pkgs = (builtins.getFlake "github:${nixpkgs}").legacyPackages.${builtins.currentSystem};
     attrs = s: map (a: pkgs.lib.getAttrFromPath (pkgs.lib.splitString "." a) pkgs)
       (builtins.filter (a: a != "") (pkgs.lib.splitString " " s));
   in pkgs.mkShell { nativeBuildInputs = attrs tools; buildInputs = attrs inputs; }'
 
-# The flake's nixpkgs, as flake.lock pins it.
+# The flake's nixpkgs as flake.lock pins it: owner/repo/rev on GitHub.
 locked_nixpkgs() {
-  jq -er '.nodes[.nodes.root.inputs.nixpkgs].locked | "github:\(.owner)/\(.repo)/\(.rev)"' flake.lock
+  jq -er '.nodes[.nodes.root.inputs.nixpkgs].locked | "\(.owner)/\(.repo)/\(.rev)"' flake.lock
 }
 
 # in_dev_shell <inputs> <tools> <script> <crate dir>
