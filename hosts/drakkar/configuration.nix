@@ -125,6 +125,8 @@
     # makes the GitHub Release and publishes (Industrial/equilibrium#13; tags unsigned,
     # owner 2026-12-22).
     {github = "Industrial/id_voomkiller";}
+    # vagent (#649): released with CARGO_REGISTRY_TOKEN until Trusted Publishing is set up.
+    {github = "Industrial/id_vagent";}
     # vrun (#946), released the same way.
     {github = "Industrial/id_vrun";}
     # This repository, as a dependee only: its root flake.nix pins the id_v* tools to

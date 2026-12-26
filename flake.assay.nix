@@ -55,6 +55,7 @@ in
     noPathInputs = assay.eq (builtins.filter (n: builtins.isString (inputs.${n}.url or null) && lib.hasPrefix "path:" inputs.${n}.url) (builtins.attrNames inputs)) [];
     idVoomkillerIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_voomkiller/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_voomkiller.url != null) inputs.id_voomkiller.inputs.nixpkgs.follows] [true "nixpkgs"];
     idVrunIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vrun/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vrun.url != null) inputs.id_vrun.inputs.nixpkgs.follows] [true "nixpkgs"];
+    idVagentIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vagent/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vagent.url != null) inputs.id_vagent.inputs.nixpkgs.follows] [true "nixpkgs"];
     notifierIsNotAFlakeInput = assay.eq [(inputs ? nixos-update-notifier-src) (lock.nodes ? nixos-update-notifier-src)] [false false];
     # Deliberately NOT following nixpkgs: its FOD hash and interpreter pin are fixed against
     # its own nixpkgs (see the comment in flake.nix).

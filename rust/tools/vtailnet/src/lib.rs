@@ -12,7 +12,7 @@
 //! check), `apply` (the guarded apply and the rollback), `cli` and `app`.
 
 // Lints on the *shape* of Voltaic's emitted Rust, not on decisions in the
-// source (the same set as rust/tools/vagent).
+// source (the same set as Industrial/id_vagent).
 #![allow(
     clippy::match_like_matches_macro,
     clippy::assign_op_pattern,
