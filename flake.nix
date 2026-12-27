@@ -124,6 +124,11 @@
       url = "github:Industrial/id_vpilot/v0.4.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Atlas, the operator's graph browser (features/ai/atlas). Tag-pinned; equilibrium moves it.
+    id_vatlas = {
+      url = "github:Industrial/id_vatlas/v0.2.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
 
     # Deliberately does NOT follow nixpkgs, for now. Built against the root pin, the
     # locked assay (fd6b48ca) fails to link: `ld: cannot find -lsqlite3`. Its

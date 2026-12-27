@@ -133,6 +133,7 @@
     # desktop app, released the same way.
     {github = "Industrial/id_vgateway";}
     {github = "Industrial/id_vpilot";}
+    {github = "Industrial/id_vatlas";}
     # This repository, as a dependee only: its root flake.nix pins the id_v* tools to
     # release tags (github:Industrial/<tool>/vX.Y.Z), and equilibrium moves those pins
     # and relocks, by pull request with auto-merge; vdeploy deploys the merge. Each
@@ -183,6 +184,8 @@
   # vpilot: the operator's session daemon, for the CLI and Atlas (host or agent-vm slots).
   # Rollback: `features.ai.vpilot.enable = lib.mkForce false;`.
   features.ai.vpilot.enable = true;
+  # Atlas, the window onto vpilot's graph (#402 follow-up). Rollback: `features.ai.atlas.enable = lib.mkForce false;`.
+  features.ai.atlas.enable = true;
   features.ai.agent-vm = {
     enable = true;
     operators = ["tom"];
