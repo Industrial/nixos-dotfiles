@@ -247,9 +247,28 @@ The way back to a host session is plain `claude` on the host, which this ADR lea
 - Rollback: `features.ai.agent-vm.enable = lib.mkForce false;` on the host; the feature is off
   everywhere by default.
 
+## Amendment 1 (2026-12-27): the gateway holds the Anthropic credential
+
+Decision 7's target is built. `features.ai.agent-vm.gateway` runs one `vgateway`
+(Industrial/id_vgateway, #402) per slot on `10.233.<n>.1:3129`, as its own system user
+`vgateway`, sandboxed like the proxy (public addresses only). vagent (0.2.0) makes a random
+bearer per session: the guest gets it as `CLAUDE_CODE_OAUTH_TOKEN` (with
+`ANTHROPIC_BASE_URL` pointing at its gateway), the gateway reads the same value from the
+slot's `session/llm.token`, and teardown empties that file. The gateway swaps the bearer for
+the operator's credential, a `claude setup-token` token from sops-nix handed over with
+`LoadCredential`, redacts known secret patterns from request bodies, enforces a per-session
+request and output-token budget, and writes one audit line per request to
+`/var/log/vgateway/agent-<n>.jsonl` (0750, unreadable by the operator's session). With the
+gateway on, `api.anthropic.com` leaves the proxy's allowlist, so model traffic has one way
+out. The guest-login exception of decision 7 ends on every host that enables the gateway.
+
+The VM test (`checks.agent-vm`) checks it from inside a guest: the session's bearer works and
+reaches the upstream as the operator's credential, another bearer is refused, the credential is
+nowhere in the guest, and the host's audit log has both requests and no secret.
+
 ## Follow-ups
 
-- #402: the credential-injecting gateway, which ends the Anthropic exception in decision 7.
+- #402: the credential-injecting gateway, which ends the Anthropic exception in decision 7 (built: Amendment 1).
 - #354: App tokens for API calls from a guest.
 - vcache on a bridge address for guests on drakkar.
 - A ruleset for `agent/*` and a CI rule that secret-bearing workflows do not run there.

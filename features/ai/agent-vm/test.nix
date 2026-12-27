@@ -23,6 +23,9 @@
 #   4. an allowlisted host works: the page, and the session's clone of the base ref;
 #   5. writes land only in the worktree: markers written in /work, /work/home and /tmp; on
 #      the host, the only ones are under the slot's work directory.
+#   6. the model goes through the slot's gateway (#402): the session's bearer is accepted and
+#      swapped for the operator's credential (the mock upstream sees only that), a wrong
+#      bearer is refused, and the audit log on the host has the request but not the bearer.
 # And on the host: the session started as alice (not root) through polkit, bob is refused;
 # the VMM and virtiofsd run as the slot's own user, which cannot read alice's home or the
 # other slot; alice's Nix still works before, during and after; switched out, nothing is left.
@@ -79,8 +82,29 @@
     echo m > /work/home/agentvm-marker-home
     echo m > /tmp/agentvm-marker-tmp
     check test -f /tmp/agentvm-marker-tmp
+    # 6. the gateway: the session's bearer works, another does not, the credential stays out
+    check test -n "''${CLAUDE_CODE_OAUTH_TOKEN:-}"
+    check sh -c 'curl -sf -m 10 -X POST "$ANTHROPIC_BASE_URL/v1/messages" -H "Authorization: Bearer $CLAUDE_CODE_OAUTH_TOKEN" -d "{}" | grep -q "seen:Bearer fake-operator-credential"' # gitleaks:allow (a variable and a fake value)
+    refuse curl -sf -m 10 -X POST "$ANTHROPIC_BASE_URL/v1/messages" -H "Authorization: Bearer not-the-session" -d "{}" # gitleaks:allow (a deliberately wrong bearer)
+    check sh -c '! grep -rqsF fake-operator-credential /work /etc /tmp /var'
     echo "probe: $fails failed"
     exit "$fails"
+  '';
+
+  # A stand-in for api.anthropic.com: answers with the Authorization header it was sent.
+  mockUpstream = pkgs.writeText "agentvm-mock-upstream.py" ''
+    import http.server
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            n = int(self.headers.get("content-length") or 0)
+            self.rfile.read(n)
+            body = ("seen:" + (self.headers.get("authorization") or "")).encode()
+            self.send_response(200)
+            self.send_header("content-type", "text/plain")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+    http.server.HTTPServer(("203.0.113.10", 8080), H).serve_forever()
   '';
 
   base = {lib, ...}: {
@@ -121,6 +145,11 @@ in
           }
         ];
         environment.etc."agentvm-host-only".source = hostOnly;
+        # The operator's credential for the gateway, root-only, as sops-nix would leave it.
+        environment.etc."agentvm-credential" = {
+          text = "fake-operator-credential\n";
+          mode = "0400";
+        };
 
         users.users.alice = {
           isNormalUser = true;
@@ -144,6 +173,11 @@ in
             resolvers = ["203.0.113.53"];
             allowlist = ["^github\\.com$" "^fleet-rebind\\.test$"];
             guestPackages = [pkgs.git pkgs.curl pkgs.iproute2 probe];
+            gateway = {
+              enable = true;
+              credentialFile = "/etc/agentvm-credential";
+              upstream = "http://203.0.113.10:8080";
+            };
           };
         };
       };
@@ -172,7 +206,20 @@ in
         };
         systemd.services.web = {
           wantedBy = ["multi-user.target"];
-          serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 -m http.server 80 --bind 203.0.113.10 --directory ${repo}";
+          # Its address may come up after the unit starts: retry until it can bind.
+          serviceConfig = {
+            ExecStart = "${pkgs.python3}/bin/python3 -m http.server 80 --bind 203.0.113.10 --directory ${repo}";
+            Restart = "always";
+            RestartSec = 1;
+          };
+        };
+        systemd.services.mock-anthropic = {
+          wantedBy = ["multi-user.target"];
+          serviceConfig = {
+            ExecStart = "${pkgs.python3}/bin/python3 ${mockUpstream}";
+            Restart = "always";
+            RestartSec = 1;
+          };
         };
       };
 
@@ -190,7 +237,11 @@ in
         networking.firewall.enable = false;
         systemd.services.web = {
           wantedBy = ["multi-user.target"];
-          serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 -m http.server 80 --directory /etc";
+          serviceConfig = {
+            ExecStart = "${pkgs.python3}/bin/python3 -m http.server 80 --directory /etc";
+            Restart = "always";
+            RestartSec = 1;
+          };
         };
       };
     };
@@ -199,6 +250,7 @@ in
       start_all()
       internet.wait_for_unit("dnsmasq.service")
       internet.wait_for_open_port(80, "203.0.113.10")
+      internet.wait_for_open_port(8080, "203.0.113.10")
       fleet.wait_for_open_port(80)
       host.wait_for_unit("multi-user.target")
 
@@ -246,6 +298,15 @@ in
           # torn down: the VM stopped, the key gone
           host.fail("systemctl is-active microvm-agent-1.service")
           host.fail("ls /tmp/vagent/s1-*/key")
+          # the gateway's audit: on the host, one forwarded and one refused request, no secret
+          audit = host.succeed("cat /var/log/vgateway/agent-1.jsonl")
+          print(audit)
+          assert '"outcome":"forwarded"' in audit, audit
+          assert '"outcome":"unauthorized"' in audit, audit
+          assert "fake-operator-credential" not in audit, audit
+          # the bearer is emptied at teardown: the gateway refuses it from now on
+          host.succeed("test ! -s /var/lib/microvm-host/agent-1/session/llm.token")
+          host.fail("runuser -u alice -- cat /var/log/vgateway/agent-1.jsonl")
 
       with subtest("writes landed only in the worktree"):
           found = host.succeed("find / -xdev -name 'agentvm-marker-*' 2>/dev/null | sort").split()

@@ -33,6 +33,14 @@
   netArgs = pkgs.writeShellScript "agent-vm-net-args" ''
     echo "--net tap=$AGENT_TAP,mac=${mac},num_queues=${toString (2 * s.vcpu)}"
   '';
+  seedClaude = pkgs.writeShellScript "agent-seed-claude" ''
+    set -eu
+    d=/work/home/.claude
+    ${pkgs.coreutils}/bin/mkdir -p "$d"
+    [ -e "$d/.claude.json" ] || ${pkgs.coreutils}/bin/cat > "$d/.claude.json" <<'JSON'
+    {"hasCompletedOnboarding":true,"theme":"dark","projects":{"/work/repo":{"hasTrustDialogAccepted":true,"hasCompletedProjectOnboarding":true}}}
+    JSON
+  '';
 in {
   networking.hostName = "agent";
   system.stateVersion = "25.05";
@@ -114,6 +122,8 @@ in {
   # Every shell (login, and ssh's non-interactive commands) gets the slot's proxy.
   environment.extraInit = ''
     if [ -r ${netEnv} ]; then set -a; . ${netEnv}; set +a; fi
+    # The session's gateway bearer (CLAUDE_CODE_OAUTH_TOKEN), when the host runs a gateway.
+    if [ -r /work/.session/session.env ]; then set -a; . /work/.session/session.env; set +a; fi
   '';
 
   users.mutableUsers = false;
@@ -209,6 +219,9 @@ in {
         "${pkgs.git}/bin/git -C /work/repo switch -c \${AGENT_BRANCH}"
         "${pkgs.git}/bin/git -C /work/repo config user.name \${AGENT_GIT_NAME}"
         "${pkgs.git}/bin/git -C /work/repo config user.email \${AGENT_GIT_EMAIL}"
+        # A fresh home has never seen Claude Code: skip its first-run screens and trust the
+        # session's clone (the VM is the sandbox), so a driven session starts at the prompt.
+        "${seedClaude}"
       ];
     };
   };

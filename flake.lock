@@ -871,6 +871,27 @@
         "type": "github"
       }
     },
+    "id_vgateway": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798345139,
+        "narHash": "sha256-XrDJK9HCIjOYtTvxjejmULFaYKC98Qz0udNHGLBlCgw=",
+        "owner": "Industrial",
+        "repo": "id_vgateway",
+        "rev": "0a012955e7e1fa33a6153fa7d9b9677c27c1077a",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.1.0",
+        "repo": "id_vgateway",
+        "type": "github"
+      }
+    },
     "id_voomkiller": {
       "inputs": {
         "nixpkgs": [
@@ -1306,6 +1327,7 @@
         "flake-utils": "flake-utils",
         "hyprland": "hyprland",
         "id_vagent": "id_vagent",
+        "id_vgateway": "id_vgateway",
         "id_voomkiller": "id_voomkiller",
         "id_vrun": "id_vrun",
         "lanzaboote": "lanzaboote",
