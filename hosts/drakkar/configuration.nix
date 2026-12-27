@@ -129,6 +129,10 @@
     {github = "Industrial/id_vagent";}
     # vrun (#946), released the same way.
     {github = "Industrial/id_vrun";}
+    # The agent cockpit's parts (#402, Atlas): the VMs' LLM gateway, the session daemon and the
+    # desktop app, released the same way.
+    {github = "Industrial/id_vgateway";}
+    {github = "Industrial/id_vpilot";}
     # This repository, as a dependee only: its root flake.nix pins the id_v* tools to
     # release tags (github:Industrial/<tool>/vX.Y.Z), and equilibrium moves those pins
     # and relocks, by pull request with auto-merge; vdeploy deploys the merge. Each
@@ -176,6 +180,9 @@
   # available (74 % used), no OOM kill, vcache unchanged; a third would cross 80 % on a busy
   # day (19 GiB available on 2026-12-01). N stays 2. The way back to a host session is plain
   # `claude`. Rollback: `features.ai.agent-vm.enable = lib.mkForce false;`.
+  # vpilot: the operator's session daemon, for the CLI and Atlas (host or agent-vm slots).
+  # Rollback: `features.ai.vpilot.enable = lib.mkForce false;`.
+  features.ai.vpilot.enable = true;
   features.ai.agent-vm = {
     enable = true;
     operators = ["tom"];
