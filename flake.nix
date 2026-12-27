@@ -121,7 +121,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vpilot = {
-      url = "github:Industrial/id_vpilot/v0.3.0";
+      url = "github:Industrial/id_vpilot/v0.4.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
