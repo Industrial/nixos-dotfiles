@@ -121,7 +121,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vpilot = {
-      url = "github:Industrial/id_vpilot/v0.5.0";
+      url = "github:Industrial/id_vpilot/v0.5.1";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # Atlas, the operator's graph browser (features/ai/atlas). Tag-pinned; equilibrium moves it.
