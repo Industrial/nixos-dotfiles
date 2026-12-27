@@ -878,16 +878,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1798345139,
-        "narHash": "sha256-XrDJK9HCIjOYtTvxjejmULFaYKC98Qz0udNHGLBlCgw=",
+        "lastModified": 1798375092,
+        "narHash": "sha256-67PxM43dtDHwVuygBvG7Rx7cER8CsmKOa23hIv8Zqqs=",
         "owner": "Industrial",
         "repo": "id_vgateway",
-        "rev": "0a012955e7e1fa33a6153fa7d9b9677c27c1077a",
+        "rev": "fdd1018085a598d0faab828923a17f2c2cdb42d1",
         "type": "github"
       },
       "original": {
         "owner": "Industrial",
-        "ref": "v0.1.0",
+        "ref": "v0.2.0",
         "repo": "id_vgateway",
         "type": "github"
       }
@@ -920,16 +920,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1798356890,
-        "narHash": "sha256-YkyRnAn9cEIjeFsP6F3Hh/IPEboza6/4SeFE6j6m2SM=",
+        "lastModified": 1798375622,
+        "narHash": "sha256-tzgZ81aHJVl94mPrgSiqbhth4UuYL8fGL9XZJYJ60ss=",
         "owner": "Industrial",
         "repo": "id_vpilot",
-        "rev": "ee28e7f84e75d592329e84cba8bc33de9e89310e",
+        "rev": "abb7e1d5b112271451ffabcb376bee5f37364b86",
         "type": "github"
       },
       "original": {
         "owner": "Industrial",
-        "ref": "v0.3.0",
+        "ref": "v0.4.0",
         "repo": "id_vpilot",
         "type": "github"
       }
