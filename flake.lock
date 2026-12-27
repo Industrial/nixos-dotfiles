@@ -941,16 +941,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1798391759,
-        "narHash": "sha256-njmDsZvkKzOhXoNEVOTT0ZpDcjg7UcslCZYkzaCwqMU=",
+        "lastModified": 1798393929,
+        "narHash": "sha256-i47IImces+AraGTGd1Jz1Ymhe55eJqZ9C4X6ZrDCmqI=",
         "owner": "Industrial",
         "repo": "id_vpilot",
-        "rev": "171a9f123b0bc9fe9db060be5c1e5e52554fc605",
+        "rev": "ed61a16b58740d0c05c90d4df3eb20e7d57b8606",
         "type": "github"
       },
       "original": {
         "owner": "Industrial",
-        "ref": "v0.6.1",
+        "ref": "v0.6.2",
         "repo": "id_vpilot",
         "type": "github"
       }
