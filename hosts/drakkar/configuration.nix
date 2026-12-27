@@ -189,5 +189,23 @@
     slots = 2;
     memory = 4096;
     vcpu = 4;
+    # The VMs' model traffic goes through vgateway (#402, ADR-0009 Amendment 1): the guests
+    # get a per-session bearer, never the operator's login. The credential is a
+    # `claude setup-token` token in this host's sops file. Rollback: `gateway.enable = false`
+    # (guests then log in for themselves, decision 7's exception).
+    #
+    # Until the token is in secrets/hosts/drakkar.json (needs-human, #402) the gateway runs
+    # with a placeholder: the whole path is live (bearer, audit, upstream), and Anthropic
+    # answers 401. Then: credentialFile = config.sops.secrets.anthropic-oauth-token.path, with
+    # sops.secrets.anthropic-oauth-token = {sopsFile = ../../secrets/hosts/drakkar.json;
+    # mode = "0400";}.
+    gateway = {
+      enable = true;
+      credentialFile = "/etc/vgateway/placeholder-credential";
+    };
+  };
+  environment.etc."vgateway/placeholder-credential" = {
+    text = "placeholder-until-the-operator-token-is-in-sops\n";
+    mode = "0400";
   };
 }
