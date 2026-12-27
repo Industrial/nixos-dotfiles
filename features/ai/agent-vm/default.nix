@@ -14,6 +14,11 @@
 #               host names; its unit may not reach private, tailnet, link-local or loopback
 #               addresses, and it resolves through public resolvers, never MagicDNS or the LAN
 #   vsock       hybrid (a Unix socket per VM): readiness (Type=notify) and ssh to the guest
+#   gateway     (gateway.enable) agent-vm-gateway-n: vgateway on 10.233.<n>.1:3129, the guest's
+#               ANTHROPIC_BASE_URL. It accepts only the session's bearer (session/llm.token,
+#               made by vagent per session), swaps in the operator's credential, which never
+#               enters a guest (ADR-0009 decision 7, #402), and writes an audit line per request
+#               to /var/log/vgateway. api.anthropic.com leaves the proxy's allowlist then.
 #
 # Every slot runs the same guest system (./guest.nix); the slot is the host side. Each start
 # empties work/ and deletes session.img (as the slot's user), writes the slot's address and
@@ -33,6 +38,7 @@
 }: let
   cfg = config.features.ai.agent-vm;
   vagentPkg = inputs.id_vagent.packages.${pkgs.stdenv.hostPlatform.system}.default;
+  gw = cfg.gateway;
   # The host's absolute tools first; the operator's own options after.
   vagent = pkgs.writeShellScriptBin "vagent" ''
     exec ${vagentPkg}/bin/vagent ${lib.escapeShellArgs [
@@ -85,15 +91,18 @@
     p = params n;
     proxy = "http://${p.hostIp}:${toString cfg.proxyPort}";
   in
-    pkgs.writeText "agent-vm-net-${toString n}.env" ''
-      AGENT_GUEST_IP=${p.guestIp}
-      http_proxy=${proxy}
-      https_proxy=${proxy}
-      HTTP_PROXY=${proxy}
-      HTTPS_PROXY=${proxy}
-      no_proxy=127.0.0.1,localhost
-      NO_PROXY=127.0.0.1,localhost
-    '';
+    pkgs.writeText "agent-vm-net-${toString n}.env" (''
+        AGENT_GUEST_IP=${p.guestIp}
+        http_proxy=${proxy}
+        https_proxy=${proxy}
+        HTTP_PROXY=${proxy}
+        HTTPS_PROXY=${proxy}
+        no_proxy=127.0.0.1,localhost${lib.optionalString gw.enable ",${p.hostIp}"}
+        NO_PROXY=127.0.0.1,localhost${lib.optionalString gw.enable ",${p.hostIp}"}
+      ''
+      + lib.optionalString gw.enable ''
+        ANTHROPIC_BASE_URL=http://${p.hostIp}:${toString gw.port}
+      '');
 
   # Private, tailnet, link-local, loopback, multicast: never a proxy destination.
   denied = [
@@ -112,10 +121,21 @@
     "ff00::/8"
   ];
 
-  filterFile = pkgs.writeText "agent-vm-allowlist" (lib.concatMapStrings (h: h + "\n") cfg.allowlist);
+  # With the gateway, model traffic has one way out: the gateway, not the proxy.
+  allowed = lib.filter (h: !(gw.enable && h == "^api\\.anthropic\\.com$")) cfg.allowlist;
+  filterFile = pkgs.writeText "agent-vm-allowlist" (lib.concatMapStrings (h: h + "\n") allowed);
   resolvConf = pkgs.writeText "agent-vm-resolv.conf" (lib.concatMapStrings (r: "nameserver ${r}\n") cfg.resolvers);
   hostsFile = pkgs.writeText "agent-vm-hosts" "127.0.0.1 localhost\n";
   nsswitch = pkgs.writeText "agent-vm-nsswitch.conf" "hosts: files dns\n";
+
+  copyInputs = pkgs.writeShellScript "agent-vm-copy-inputs" ''
+    set -eu
+    for f in "$1"/*; do
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      case "''${f##*/}" in llm.token | *.vagent-tmp) continue ;; esac
+      ${pkgs.coreutils}/bin/cp --no-dereference "$f" "$2"/
+    done
+  '';
 
   proxyConf = n:
     pkgs.writeText "agent-vm-proxy-${toString n}.conf" ''
@@ -181,10 +201,14 @@ in {
         "^(.+\\.)?githubusercontent\\.com$"
         "^cache\\.nixos\\.org$"
         "^nix-community\\.cachix\\.org$"
+        # The flake registry (`nixpkgs#…` refs).
+        "^channels\\.nixos\\.org$"
         "^api\\.anthropic\\.com$"
         "^statsig\\.anthropic\\.com$"
         "^console\\.anthropic\\.com$"
         "^claude\\.ai$"
+        # Claude Code's own service checks at start-up (it quits when they fail).
+        "^platform\\.claude\\.com$"
         "^crates\\.io$"
         "^(index|static)\\.crates\\.io$"
         "^registry\\.npmjs\\.org$"
@@ -201,6 +225,40 @@ in {
       type = lib.types.listOf lib.types.package;
       default = with pkgs; [git gh curl jq ripgrep fd claude-code nix-output-monitor];
       description = "What the guest's agent has on PATH.";
+    };
+    gateway = {
+      enable = lib.mkEnableOption "the host-side LLM gateway per slot (vgateway, #402)";
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = inputs.id_vgateway.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        defaultText = lib.literalExpression "inputs.id_vgateway.packages.\${system}.default";
+      };
+      port = lib.mkOption {
+        type = lib.types.port;
+        default = 3129;
+      };
+      credentialFile = lib.mkOption {
+        type = lib.types.str;
+        example = lib.literalExpression "config.sops.secrets.anthropic-oauth-token.path";
+        description = ''
+          The operator's Claude credential (a `claude setup-token` OAuth token), as a file only
+          root reads; systemd hands it to each gateway with LoadCredential.
+        '';
+      };
+      upstream = lib.mkOption {
+        type = lib.types.str;
+        default = "https://api.anthropic.com";
+      };
+      budgetRequests = lib.mkOption {
+        type = lib.types.int;
+        default = 4000;
+        description = "Model requests per session before the gateway refuses (429).";
+      };
+      budgetOutputTokens = lib.mkOption {
+        type = lib.types.int;
+        default = 4000000;
+        description = "Output tokens per session before the gateway refuses (429).";
+      };
     };
     guestModules = lib.mkOption {
       type = lib.types.listOf lib.types.deferredModule;
@@ -252,7 +310,8 @@ in {
             "${pkgs.coreutils}/bin/rm -f ${st}/session.img"
             "${pkgs.coreutils}/bin/mkdir -p ${p.workDir}/.session ${p.workDir}/home"
             "${pkgs.coreutils}/bin/cp ${netEnvOf n} ${p.workDir}/.session/net.env"
-            "-${pkgs.coreutils}/bin/cp --no-dereference ${st}/session/authorized_keys ${st}/session/session.env ${p.workDir}/.session/"
+            # Every input but the gateway's copy of the bearer (the guest has it in session.env).
+            "-${copyInputs} ${st}/session ${p.workDir}/.session"
           ];
           memoryMax = "${toString (cfg.memory + 1024)}M";
           cpuQuota = "${toString (cfg.vcpu * 100)}%";
@@ -260,10 +319,25 @@ in {
       slotNumbers);
     };
 
-    systemd.tmpfiles.rules = map (n: "d ${stateOf n}/session 2770 agent-vm-${toString n} agent-vm - -") slotNumbers;
+    systemd.tmpfiles.rules = lib.concatMap (n:
+      ["d ${stateOf n}/session 2770 agent-vm-${toString n} agent-vm - -"]
+      ++ lib.optionals gw.enable [
+        "a+ ${stateOf n} - - - - group:vgateway:--x"
+        # The default entry makes every file vagent writes there readable to the gateway.
+        "a+ ${stateOf n}/session - - - - group:vgateway:r-x,default:group:vgateway:r--"
+      ])
+    slotNumbers;
 
-    # Only the slot's own proxy, only from its own tap.
-    networking.firewall.interfaces = lib.listToAttrs (map (n: lib.nameValuePair (params n).tap {allowedTCPPorts = [cfg.proxyPort];}) slotNumbers);
+    # Only the slot's own proxy (and gateway), only from its own tap.
+    networking.firewall.interfaces = lib.listToAttrs (map (n: lib.nameValuePair (params n).tap {allowedTCPPorts = [cfg.proxyPort] ++ lib.optional gw.enable gw.port;}) slotNumbers);
+
+    # Not in agent-vm (that group may start and stop slots): it reads session/llm.token through
+    # ACLs on the slot's state and session directories only (see tmpfiles below).
+    users.users.vgateway = lib.mkIf gw.enable {
+      isSystemUser = true;
+      group = "vgateway";
+    };
+    users.groups.vgateway = lib.mkIf gw.enable {};
     # No forwarding to or from any slot, whatever else the host routes.
     networking.firewall.extraCommands = lib.mkIf (!config.networking.nftables.enable) ''
       iptables -w -I FORWARD -i agvm+ -j DROP
@@ -280,44 +354,108 @@ in {
       '';
     };
 
-    systemd.services = lib.listToAttrs (map (n: let
-      p = params n;
-      unit = "microvm-${p.name}";
-    in
-      lib.nameValuePair "agent-vm-proxy-${toString n}" {
-        description = "agent slot ${toString n}: egress proxy (allowlist)";
-        bindsTo = ["${unit}-tap.service"];
-        after = ["${unit}-tap.service"];
-        requiredBy = ["${unit}.service"];
-        before = ["${unit}.service"];
-        partOf = ["${unit}.service"];
-        serviceConfig = {
-          ExecStart = "${pkgs.tinyproxy}/bin/tinyproxy -d -c ${proxyConf n}";
-          DynamicUser = true;
-          NoNewPrivileges = true;
-          ProtectSystem = "strict";
-          ProtectHome = true;
-          PrivateTmp = true;
-          PrivateDevices = true;
-          ProtectKernelTunables = true;
-          ProtectKernelModules = true;
-          ProtectControlGroups = true;
-          RestrictNamespaces = true;
-          LockPersonality = true;
-          CapabilityBoundingSet = "";
-          RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX"];
-          SystemCallFilter = ["@system-service"];
-          # The guest's own address may talk to it; the public resolvers may answer it; no
-          # other private address is reachable, whatever a name resolves to.
-          IPAddressAllow = ["${p.guestIp}/32" "${p.hostIp}/32"] ++ cfg.resolvers;
-          IPAddressDeny = denied;
-          BindReadOnlyPaths = ["${resolvConf}:/etc/resolv.conf" "${hostsFile}:/etc/hosts" "${nsswitch}:/etc/nsswitch.conf"];
-          InaccessiblePaths = ["-/run/nscd" "-/var/run/nscd"];
-          MemoryMax = "64M";
-          TasksMax = 128;
-          Restart = "on-failure";
-        };
-      })
-    slotNumbers);
+    systemd.services = lib.mkMerge [
+      (lib.mkIf gw.enable (lib.listToAttrs (map (n: let
+        p = params n;
+        unit = "microvm-${p.name}";
+      in
+        lib.nameValuePair "agent-vm-gateway-${toString n}" {
+          description = "agent slot ${toString n}: LLM gateway (vgateway)";
+          bindsTo = ["${unit}-tap.service"];
+          after = ["${unit}-tap.service"];
+          requiredBy = ["${unit}.service"];
+          before = ["${unit}.service"];
+          partOf = ["${unit}.service"];
+          serviceConfig = {
+            ExecStart = lib.escapeShellArgs [
+              "${gw.package}/bin/vgateway"
+              "serve"
+              "--listen"
+              "${p.hostIp}:${toString gw.port}"
+              "--slot"
+              (toString n)
+              "--session-token-file"
+              "${stateOf n}/session/llm.token"
+              "--credential-file"
+              "%d/anthropic-oauth-token"
+              "--upstream"
+              gw.upstream
+              "--audit-log"
+              "/var/log/vgateway/agent-${toString n}.jsonl"
+              "--budget-requests"
+              (toString gw.budgetRequests)
+              "--budget-output-tokens"
+              (toString gw.budgetOutputTokens)
+            ];
+            User = "vgateway";
+            Group = "vgateway";
+            LoadCredential = ["anthropic-oauth-token:${gw.credentialFile}"];
+            LogsDirectory = "vgateway";
+            LogsDirectoryMode = "0750";
+            ReadOnlyPaths = ["${stateOf n}/session"];
+            NoNewPrivileges = true;
+            ProtectSystem = "strict";
+            ProtectHome = true;
+            PrivateTmp = true;
+            PrivateDevices = true;
+            ProtectKernelTunables = true;
+            ProtectKernelModules = true;
+            ProtectControlGroups = true;
+            RestrictNamespaces = true;
+            LockPersonality = true;
+            CapabilityBoundingSet = "";
+            RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX"];
+            SystemCallFilter = ["@system-service"];
+            # Like the proxy: the guest may call it, it may call public addresses only.
+            IPAddressAllow = ["${p.guestIp}/32" "${p.hostIp}/32"] ++ cfg.resolvers;
+            IPAddressDeny = denied;
+            BindReadOnlyPaths = ["${resolvConf}:/etc/resolv.conf" "${hostsFile}:/etc/hosts" "${nsswitch}:/etc/nsswitch.conf"];
+            InaccessiblePaths = ["-/run/nscd" "-/var/run/nscd"];
+            MemoryMax = "256M";
+            TasksMax = 256;
+            Restart = "on-failure";
+          };
+        })
+      slotNumbers)))
+      (lib.listToAttrs (map (n: let
+        p = params n;
+        unit = "microvm-${p.name}";
+      in
+        lib.nameValuePair "agent-vm-proxy-${toString n}" {
+          description = "agent slot ${toString n}: egress proxy (allowlist)";
+          bindsTo = ["${unit}-tap.service"];
+          after = ["${unit}-tap.service"];
+          requiredBy = ["${unit}.service"];
+          before = ["${unit}.service"];
+          partOf = ["${unit}.service"];
+          serviceConfig = {
+            ExecStart = "${pkgs.tinyproxy}/bin/tinyproxy -d -c ${proxyConf n}";
+            DynamicUser = true;
+            NoNewPrivileges = true;
+            ProtectSystem = "strict";
+            ProtectHome = true;
+            PrivateTmp = true;
+            PrivateDevices = true;
+            ProtectKernelTunables = true;
+            ProtectKernelModules = true;
+            ProtectControlGroups = true;
+            RestrictNamespaces = true;
+            LockPersonality = true;
+            CapabilityBoundingSet = "";
+            RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX"];
+            SystemCallFilter = ["@system-service"];
+            # The guest's own address may talk to it; the public resolvers may answer it; no
+            # other private address is reachable, whatever a name resolves to.
+            IPAddressAllow = ["${p.guestIp}/32" "${p.hostIp}/32"] ++ cfg.resolvers;
+            IPAddressDeny = denied;
+            BindReadOnlyPaths = ["${resolvConf}:/etc/resolv.conf" "${hostsFile}:/etc/hosts" "${nsswitch}:/etc/nsswitch.conf"];
+            InaccessiblePaths = ["-/run/nscd" "-/var/run/nscd"];
+            MemoryMax = "64M";
+            TasksMax = 128;
+            Restart = "on-failure";
+          };
+        })
+      slotNumbers))
+    ];
   };
 }

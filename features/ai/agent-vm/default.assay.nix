@@ -23,6 +23,27 @@ let
   fs = cfg.systemd.services.microvm-agent-1-fs-work.serviceConfig;
   proxy = cfg.systemd.services.agent-vm-proxy-1.serviceConfig;
   shareSources = map (s: s.source) guest.microvm.shares;
+
+  # With the gateway (#402): a stand-in package, a credential path that is never read here.
+  cfgGw = nixos.eval {
+    modules = [
+      ./default.nix
+      ({pkgs, ...}: {
+        features.ai.agent-vm = {
+          slots = 2;
+          operators = ["tom"];
+          guestPackages = [];
+          gateway = {
+            enable = true;
+            package = pkgs.writeShellScriptBin "vgateway" "";
+            credentialFile = "/nonexistent/anthropic-oauth-token";
+          };
+        };
+      })
+    ];
+  };
+  gwUnit = cfgGw.systemd.services.agent-vm-gateway-1;
+  gw = gwUnit.serviceConfig;
 in
   assay.suite "ai-agent-vm" {
     slotsAreDeclared = assay.eq (builtins.attrNames cfg.features.virtualisation.microvm-host.vms) ["agent-1" "agent-2"];
@@ -60,4 +81,27 @@ in
     proxyAllowsOnlyItsGuest = assay.eq (builtins.head proxy.IPAddressAllow) "10.233.1.2/32";
     proxyResolvesPublicly = assay.eq (lib.hasSuffix ":/etc/resolv.conf" (builtins.head proxy.BindReadOnlyPaths)) true;
     firewallOnlyProxyPort = assay.eq cfg.networking.firewall.interfaces.agvm1.allowedTCPPorts [3128];
+
+    # The gateway is off unless asked for, and then one per slot, bound to its slot.
+    noGatewayByDefault = assay.eq (cfg.systemd.services ? agent-vm-gateway-1) false;
+    gatewayPerSlot = assay.eq (map (n: cfgGw.systemd.services ? "agent-vm-gateway-${n}") ["1" "2"]) [true true];
+    gatewayListensOnSlotHost = assay.eq (lib.hasInfix "--listen 10.233.1.1:3129" gw.ExecStart) true;
+    gatewayReadsSlotBearer = assay.eq (lib.hasInfix "--session-token-file /var/lib/microvm-host/agent-1/session/llm.token" gw.ExecStart) true;
+    # The credential reaches the gateway through systemd, never through the guest's share.
+    gatewayCredentialViaSystemd = assay.eq [gw.LoadCredential (lib.hasInfix "%d/anthropic-oauth-token" gw.ExecStart)] [["anthropic-oauth-token:/nonexistent/anthropic-oauth-token"] true];
+    # Its own user, not in agent-vm (which may start slots); it reads the bearer by ACL.
+    gatewayOwnUser = assay.eq [gw.User cfgGw.users.users.vgateway.isSystemUser cfgGw.users.users.vgateway.extraGroups cfgGw.users.groups.agent-vm.members] ["vgateway" true [] ["tom"]];
+    gatewayReadsByAcl = assay.eq (builtins.elem "a+ /var/lib/microvm-host/agent-1/session - - - - group:vgateway:r-x,default:group:vgateway:r--" cfgGw.systemd.tmpfiles.rules) true;
+    gatewaySandboxed = assay.eq [gw.ProtectSystem gw.ProtectHome gw.NoNewPrivileges gw.CapabilityBoundingSet] ["strict" true true ""];
+    gatewayDeniesFleet = assay.eq (map (r: builtins.elem r gw.IPAddressDeny) ["100.64.0.0/10" "192.168.0.0/16" "10.0.0.0/8" "127.0.0.0/8"]) [true true true true];
+    gatewayOnlyItsGuest = assay.eq (builtins.head gw.IPAddressAllow) "10.233.1.2/32";
+    gatewayStartsWithTheSlot = assay.eq [gwUnit.requiredBy gwUnit.bindsTo] [["microvm-agent-1.service"] ["microvm-agent-1-tap.service"]];
+    firewallProxyAndGateway = assay.eq cfgGw.networking.firewall.interfaces.agvm1.allowedTCPPorts [3128 3129];
+    # Every session input reaches the guest but the gateway's copy of the bearer.
+    inputsCopiedButBearer = assay.eq (lib.hasInfix "agent-vm-copy-inputs" (builtins.concatStringsSep " " vmm.ExecStartPre)) true;
+    # Every ExecStartPre is one command line (no text glued onto a store path).
+    gatewayStartLinesAreSingle = assay.eq (builtins.any (l: lib.hasInfix "\n" l) cfgGw.systemd.services.microvm-agent-1.serviceConfig.ExecStartPre) false;
+    # A driven session starts at the prompt: the guest seeds Claude Code's first-run state.
+    guestSeedsClaude = assay.eq (lib.hasInfix "agent-seed-claude" (builtins.concatStringsSep " " guest.systemd.services.agent-session.serviceConfig.ExecStartPost)) true;
+    guestSourcesSessionEnv = assay.eq (lib.hasInfix "/work/.session/session.env" guest.environment.extraInit) true;
   }
