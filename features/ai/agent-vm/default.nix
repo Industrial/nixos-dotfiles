@@ -39,6 +39,8 @@
   cfg = config.features.ai.agent-vm;
   vagentPkg = inputs.id_vagent.packages.${pkgs.stdenv.hostPlatform.system}.default;
   gw = cfg.gateway;
+  # The gateways run as the operator and read their live Claude Code login (#402).
+  byUser = gw.credentialUser != null;
   # The host's absolute tools first; the operator's own options after.
   vagent = pkgs.writeShellScriptBin "vagent" ''
     exec ${vagentPkg}/bin/vagent ${lib.escapeShellArgs [
@@ -230,7 +232,7 @@ in {
       enable = lib.mkEnableOption "the host-side LLM gateway per slot (vgateway, #402)";
       package = lib.mkOption {
         type = lib.types.package;
-        default = inputs.id_vgateway.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        inherit (inputs.id_vgateway.packages.${pkgs.stdenv.hostPlatform.system}) default;
         defaultText = lib.literalExpression "inputs.id_vgateway.packages.\${system}.default";
       };
       port = lib.mkOption {
@@ -241,8 +243,22 @@ in {
         type = lib.types.str;
         example = lib.literalExpression "config.sops.secrets.anthropic-oauth-token.path";
         description = ''
-          The operator's Claude credential (a `claude setup-token` OAuth token), as a file only
-          root reads; systemd hands it to each gateway with LoadCredential.
+          The operator's Claude credential. Without `credentialUser`: a `claude setup-token`
+          token in a file only root reads, which systemd hands to each gateway with
+          LoadCredential. With `credentialUser`: that user's Claude Code login file, which the
+          gateway reads for every request (so account switches apply at once) and never
+          refreshes; the user's own `claude` keeps it fresh.
+        '';
+      };
+      credentialUser = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "alice";
+        description = ''
+          Run the gateways as this user, the owner of `credentialFile` (their Claude Code
+          login), instead of the vgateway system user. Their home is hidden from the unit but
+          for the login file's directory, read-only. The user must be in agent-vm (as the
+          operator who runs vagent is) to read the slot's session token.
         '';
       };
       upstream = lib.mkOption {
@@ -274,6 +290,12 @@ in {
   };
 
   config = {
+    assertions = [
+      {
+        assertion = !(gw.enable && byUser) || builtins.elem gw.credentialUser cfg.operators;
+        message = "features.ai.agent-vm.gateway.credentialUser must be one of the operators (it reads the slots' session tokens through agent-vm).";
+      }
+    ];
     environment.systemPackages = [vagent];
 
     features.virtualisation.microvm-host = {
@@ -321,7 +343,7 @@ in {
 
     systemd.tmpfiles.rules = lib.concatMap (n:
       ["d ${stateOf n}/session 2770 agent-vm-${toString n} agent-vm - -"]
-      ++ lib.optionals gw.enable [
+      ++ lib.optionals (gw.enable && !byUser) [
         "a+ ${stateOf n} - - - - group:vgateway:--x"
         # The default entry makes every file vagent writes there readable to the gateway.
         "a+ ${stateOf n}/session - - - - group:vgateway:r-x,default:group:vgateway:r--"
@@ -333,11 +355,11 @@ in {
 
     # Not in agent-vm (that group may start and stop slots): it reads session/llm.token through
     # ACLs on the slot's state and session directories only (see tmpfiles below).
-    users.users.vgateway = lib.mkIf gw.enable {
+    users.users.vgateway = lib.mkIf (gw.enable && !byUser) {
       isSystemUser = true;
       group = "vgateway";
     };
-    users.groups.vgateway = lib.mkIf gw.enable {};
+    users.groups.vgateway = lib.mkIf (gw.enable && !byUser) {};
     # No forwarding to or from any slot, whatever else the host routes.
     networking.firewall.extraCommands = lib.mkIf (!config.networking.nftables.enable) ''
       iptables -w -I FORWARD -i agvm+ -j DROP
@@ -377,7 +399,11 @@ in {
               "--session-token-file"
               "${stateOf n}/session/llm.token"
               "--credential-file"
-              "%d/anthropic-oauth-token"
+              (
+                if byUser
+                then gw.credentialFile
+                else "%d/anthropic-oauth-token"
+              )
               "--upstream"
               gw.upstream
               "--audit-log"
@@ -387,15 +413,24 @@ in {
               "--budget-output-tokens"
               (toString gw.budgetOutputTokens)
             ];
-            User = "vgateway";
-            Group = "vgateway";
-            LoadCredential = ["anthropic-oauth-token:${gw.credentialFile}"];
+            # With credentialUser: that user (systemd adds their groups, agent-vm among them),
+            # the home hidden but for the login's directory. Otherwise the vgateway user and a
+            # root-only token handed over by LoadCredential.
+            User =
+              if byUser
+              then gw.credentialUser
+              else "vgateway";
+            Group = lib.mkIf (!byUser) "vgateway";
+            LoadCredential = lib.mkIf (!byUser) ["anthropic-oauth-token:${gw.credentialFile}"];
             LogsDirectory = "vgateway";
             LogsDirectoryMode = "0750";
             ReadOnlyPaths = ["${stateOf n}/session"];
             NoNewPrivileges = true;
             ProtectSystem = "strict";
-            ProtectHome = true;
+            ProtectHome =
+              if byUser
+              then "tmpfs"
+              else true;
             PrivateTmp = true;
             PrivateDevices = true;
             ProtectKernelTunables = true;
@@ -409,7 +444,11 @@ in {
             # Like the proxy: the guest may call it, it may call public addresses only.
             IPAddressAllow = ["${p.guestIp}/32" "${p.hostIp}/32"] ++ cfg.resolvers;
             IPAddressDeny = denied;
-            BindReadOnlyPaths = ["${resolvConf}:/etc/resolv.conf" "${hostsFile}:/etc/hosts" "${nsswitch}:/etc/nsswitch.conf"];
+            # The login's directory, not the file: Claude Code may replace the file on refresh,
+            # which a bind of the file itself would not follow.
+            BindReadOnlyPaths =
+              ["${resolvConf}:/etc/resolv.conf" "${hostsFile}:/etc/hosts" "${nsswitch}:/etc/nsswitch.conf"]
+              ++ lib.optional byUser (builtins.dirOf gw.credentialFile);
             InaccessiblePaths = ["-/run/nscd" "-/var/run/nscd"];
             MemoryMax = "256M";
             TasksMax = 256;

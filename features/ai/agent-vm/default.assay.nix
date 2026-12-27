@@ -44,6 +44,27 @@ let
   };
   gwUnit = cfgGw.systemd.services.agent-vm-gateway-1;
   gw = gwUnit.serviceConfig;
+
+  # The gateway as the operator, on their live Claude Code login (a stand-in path here).
+  cfgLogin = nixos.eval {
+    modules = [
+      ./default.nix
+      ({pkgs, ...}: {
+        features.ai.agent-vm = {
+          slots = 1;
+          operators = ["tom"];
+          guestPackages = [];
+          gateway = {
+            enable = true;
+            package = pkgs.writeShellScriptBin "vgateway" "";
+            credentialUser = "tom";
+            credentialFile = "/home/tom/.claude/login-stand-in.json";
+          };
+        };
+      })
+    ];
+  };
+  lg = cfgLogin.systemd.services.agent-vm-gateway-1.serviceConfig;
 in
   assay.suite "ai-agent-vm" {
     slotsAreDeclared = assay.eq (builtins.attrNames cfg.features.virtualisation.microvm-host.vms) ["agent-1" "agent-2"];
@@ -104,4 +125,13 @@ in
     # A driven session starts at the prompt: the guest seeds Claude Code's first-run state.
     guestSeedsClaude = assay.eq (lib.hasInfix "agent-seed-claude" (builtins.concatStringsSep " " guest.systemd.services.agent-session.serviceConfig.ExecStartPost)) true;
     guestSourcesSessionEnv = assay.eq (lib.hasInfix "/work/.session/session.env" guest.environment.extraInit) true;
+
+    # credentialUser: the gateway is the operator, reads their login file directly (no
+    # LoadCredential), sees only that file's directory of their home, read-only.
+    loginGatewayIsTheOperator = assay.eq [lg.User (lg ? Group) (lg ? LoadCredential)] ["tom" false false];
+    loginGatewayReadsTheFile = assay.eq (lib.hasInfix "--credential-file /home/tom/.claude/login-stand-in.json" lg.ExecStart) true;
+    loginGatewaySeesOnlyItsDir = assay.eq [lg.ProtectHome (builtins.elem "/home/tom/.claude" lg.BindReadOnlyPaths)] ["tmpfs" true];
+    loginGatewayStillSandboxed = assay.eq [lg.ProtectSystem lg.NoNewPrivileges lg.CapabilityBoundingSet (builtins.elem "10.0.0.0/8" lg.IPAddressDeny)] ["strict" true "" true];
+    # No vgateway user and no ACLs then: the operator reads the bearer through agent-vm.
+    loginGatewayNoSystemUser = assay.eq [(cfgLogin.users.users ? vgateway) (builtins.any (lib.hasInfix "group:vgateway") cfgLogin.systemd.tmpfiles.rules)] [false false];
   }
