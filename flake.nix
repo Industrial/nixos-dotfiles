@@ -117,7 +117,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vgateway = {
-      url = "github:Industrial/id_vgateway/v0.1.0";
+      url = "github:Industrial/id_vgateway/v0.2.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vpilot = {
