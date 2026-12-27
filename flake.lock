@@ -871,6 +871,27 @@
         "type": "github"
       }
     },
+    "id_vatlas": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798379207,
+        "narHash": "sha256-x4wLrrTBs39O2nXqzg5Oqe4MTPif2msXoom6aOTyPjM=",
+        "owner": "Industrial",
+        "repo": "id_vatlas",
+        "rev": "95dc2c1bd24f42b38609e47dee86a732c08cc613",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.2.0",
+        "repo": "id_vatlas",
+        "type": "github"
+      }
+    },
     "id_vgateway": {
       "inputs": {
         "nixpkgs": [
@@ -1348,6 +1369,7 @@
         "flake-utils": "flake-utils",
         "hyprland": "hyprland",
         "id_vagent": "id_vagent",
+        "id_vatlas": "id_vatlas",
         "id_vgateway": "id_vgateway",
         "id_voomkiller": "id_voomkiller",
         "id_vpilot": "id_vpilot",
