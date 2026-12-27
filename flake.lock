@@ -913,6 +913,27 @@
         "type": "github"
       }
     },
+    "id_vpilot": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798348970,
+        "narHash": "sha256-WeX6hb563hR0LBNzQ2l8p9QDhVduHuygZJ3T61Gd3PY=",
+        "owner": "Industrial",
+        "repo": "id_vpilot",
+        "rev": "af2c24088c5e98811802c72712824a0db6233c4d",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.2.0",
+        "repo": "id_vpilot",
+        "type": "github"
+      }
+    },
     "id_vrun": {
       "inputs": {
         "nixpkgs": [
@@ -1329,6 +1350,7 @@
         "id_vagent": "id_vagent",
         "id_vgateway": "id_vgateway",
         "id_voomkiller": "id_voomkiller",
+        "id_vpilot": "id_vpilot",
         "id_vrun": "id_vrun",
         "lanzaboote": "lanzaboote",
         "llm-agents": "llm-agents",

@@ -32,6 +32,7 @@
   # Retired by vctx's code index (#661); off everywhere. The one way back: enable it
   # and revert the claude-setup take-over commit.
   ./ai/roam-code
+  ./ai/vpilot
 
   # cli
   ./cli/assay
