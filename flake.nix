@@ -113,7 +113,7 @@
     # vagent, one microVM per agent session (ADR-0009): a package only; the slots stay in
     # features/ai/agent-vm. Pinned to a release tag, as above.
     id_vagent = {
-      url = "github:Industrial/id_vagent/v0.1.0";
+      url = "github:Industrial/id_vagent/v0.2.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
