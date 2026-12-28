@@ -129,7 +129,7 @@
     {github = "Industrial/id_vagent";}
     # vrun (#946), released the same way.
     {github = "Industrial/id_vrun";}
-    # The agent cockpit's parts (#402, Atlas): the VMs' LLM gateway, the session daemon and the
+    # The agent cockpit's parts (#402, vatlas): the VMs' LLM gateway, the session daemon and the
     # desktop app, released the same way.
     {github = "Industrial/id_vgateway";}
     {github = "Industrial/id_vpilot";}
@@ -181,11 +181,11 @@
   # available (74 % used), no OOM kill, vcache unchanged; a third would cross 80 % on a busy
   # day (19 GiB available on 2026-12-01). N stays 2. The way back to a host session is plain
   # `claude`. Rollback: `features.ai.agent-vm.enable = lib.mkForce false;`.
-  # vpilot: the operator's session daemon, for the CLI and Atlas (host or agent-vm slots).
+  # vpilot: the operator's session daemon, for the CLI and vatlas (host or agent-vm slots).
   # Rollback: `features.ai.vpilot.enable = lib.mkForce false;`.
   features.ai.vpilot.enable = true;
-  # Atlas, the window onto vpilot's graph (#402 follow-up). Rollback: `features.ai.atlas.enable = lib.mkForce false;`.
-  features.ai.atlas.enable = true;
+  # vatlas, the window onto vpilot's graph (#402 follow-up). Rollback: `features.ai.vatlas.enable = lib.mkForce false;`.
+  features.ai.vatlas.enable = true;
   # agents.slice: agent work on drakkar (builds, tests, sessions started in it) never takes
   # more than 20G together, and never swaps. Rollback: delete this line.
   features.ai.agents-slice.enable = true;

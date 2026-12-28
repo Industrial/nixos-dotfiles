@@ -67,8 +67,8 @@ in
       assay.eq [(has "ai.vpilot") (has "ai.claude-code") (builtins.elem "mimir" fleet.meshHosts) fleet.hosts.mimir.tailscaleIp] [true true true "100.103.79.41"];
     # Host sessions (vpilot's children) are capped in agents.slice, away from the traders.
     hostSessionsInAgentsSlice = assay.eq [(has "ai.agents-slice") cfg.features.ai.agents-slice.memoryMax cfg.systemd.user.services.vpilot.serviceConfig.Slice] [true "8G" "agents.slice"];
-    # No Atlas window and no paseo on the trading host: only what the stack needs.
-    noAtlasNoPaseo = assay.eq [(has "ai.atlas") (has "ai.paseo") cfg.profiles.ai.enable] [false false false];
+    # No vatlas window and no paseo on the trading host: only what the stack needs.
+    noAtlasNoPaseo = assay.eq [(has "ai.vatlas") (has "ai.paseo") cfg.profiles.ai.enable] [false false false];
     # /etc on the overlay, mutable, state carried across (GH-185).
     etcOnTheOverlay = assay.eq (has "nixos.etc-overlay") true;
     # Rollback: lib.mkForce false turns it off; that generation carries the state back out
