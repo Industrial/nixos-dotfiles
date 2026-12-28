@@ -129,6 +129,11 @@
       url = "github:Industrial/id_vatlas/v0.10.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # The rust/tools crates moved to their own repositories (#1032). Tag-pinned; equilibrium moves them.
+    id_vtailnet = {
+      url = "github:Industrial/id_vtailnet/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
 
     # Deliberately does NOT follow nixpkgs, for now. Built against the root pin, the
     # locked assay (fd6b48ca) fails to link: `ld: cannot find -lsqlite3`. Its

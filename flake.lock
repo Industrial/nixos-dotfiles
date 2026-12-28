@@ -980,6 +980,27 @@
         "type": "github"
       }
     },
+    "id_vtailnet": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798494529,
+        "narHash": "sha256-lb1RZpfCrezeExpHhjowTTWjhe38BMwG+ydKELAVBhk=",
+        "owner": "Industrial",
+        "repo": "id_vtailnet",
+        "rev": "b1ee89e0089f240a9c43c67d145747f877d4afa2",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.1.0",
+        "repo": "id_vtailnet",
+        "type": "github"
+      }
+    },
     "lanzaboote": {
       "inputs": {
         "crane": "crane",
@@ -1378,6 +1399,7 @@
         "id_voomkiller": "id_voomkiller",
         "id_vpilot": "id_vpilot",
         "id_vrun": "id_vrun",
+        "id_vtailnet": "id_vtailnet",
         "lanzaboote": "lanzaboote",
         "llm-agents": "llm-agents",
         "microvm": "microvm",
