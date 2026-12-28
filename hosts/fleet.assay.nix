@@ -20,22 +20,25 @@ let
   #   22/tcp    sshd — services.openssh.openFirewall defaults to true
   #   5353/udp  mDNS
   # Note what is NOT here: mimir's NFS (111, 2049, 20048) is opened on tailscale0 only.
-  #   3128/tcp  muninn and drakkar only: each agent slot's egress proxy, on that slot's own
-  #             tap and nowhere else (features/ai/agent-vm, #353); 3129/tcp muninn and drakkar: their
+  #   3128/tcp  muninn, drakkar and mimir only: each agent slot's egress proxy, on that slot's own
+  #             tap and nowhere else (features/ai/agent-vm, #353); 3129/tcp the same three: their
   #             LLM gateway (vgateway, #402), the same way
   publicTCP =
     onAll [22]
     // {
       muninn = [22 3128 3129];
       drakkar = [22 3128 3129];
+      mimir = [22 3128 3129];
     };
   publicUDP = onAll [5353];
   # mimir's NFS; drakkar's vcache (features/nix/vcache, fleet.cachePort); the agent slots
-  # (3 on muninn, 2 on drakkar).
+  # (3 on muninn, 2 on drakkar, 2 on mimir).
   tailnetTCP =
     onAll {}
     // {
-      mimir.tailscale0 = [111 2049 20048];
+      mimir =
+        {tailscale0 = [111 2049 20048];}
+        // lib.genAttrs ["agvm1" "agvm2"] (_: [3128 3129]);
       drakkar =
         {tailscale0 = [(import ../common/fleet.nix).cachePort];}
         // lib.genAttrs ["agvm1" "agvm2"] (_: [3128 3129]);
@@ -145,7 +148,7 @@ in
       // {
         muninn = ["canary" "grafana-admin-password" "grafana-secret-key" "nix-store-signing-key" "operator-password-hash" "vpilot-mesh-cookie" "vpilot-mesh-key"];
         drakkar = ["canary" "nix-store-signing-key" "operator-password-hash" "vbump-app-key" "vci-attest-key" "vpilot-mesh-cookie" "vpilot-mesh-key"];
-        mimir = ["canary" "grafana-admin-password" "grafana-secret-key" "nix-store-signing-key" "ntfy-alertmanager-password-hash" "ntfy-alertmanager-token" "ntfy-subscriber-password-hash" "operator-password-hash"];
+        mimir = ["canary" "grafana-admin-password" "grafana-secret-key" "nix-store-signing-key" "ntfy-alertmanager-password-hash" "ntfy-alertmanager-token" "ntfy-subscriber-password-hash" "operator-password-hash" "vpilot-mesh-cookie" "vpilot-mesh-key"];
       });
     # #342 AC: neither the operator nor @wheel is a trusted user, host by host (muninn,
     # drakkar, mimir); huginn is out of scope and keeps the default until it returns.

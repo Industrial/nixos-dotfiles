@@ -383,6 +383,7 @@ let
       hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPmAI+mn8+U+riF4SepsIDiBWVclRkyCiIPlfwWFlJny";
       ageRecipient = "age1sqw3582hsmkspeltykj0wc3xarc4x87vy6fyga9vfplyxhxu4gxs5lqn25";
       storeKey = "mimir-store-1:/vIJYP5NsYaCA28n2Zj2x7tErQmn0j6KMqkNQb+W/CM=";
+      meshId = "435dab339a62a221aff9ce98e8801f1580ef94bc23d0cb357180cacaa286f376";
       exposure = with allow; [
         ssh
         nodeExporter
@@ -395,6 +396,21 @@ let
         grafana
         prometheus
         rpcbind
+        vpilotMesh
+        {
+          proto = "tcp";
+          port = 3128;
+          bind = "lan";
+          owner = "features/ai/agent-vm";
+          reason = "each agent VM's allowlisting proxy, on its host-side bridge address only";
+        }
+        {
+          proto = "tcp";
+          port = 3129;
+          bind = "lan";
+          owner = "features/ai/agent-vm";
+          reason = "each agent VM's LLM gateway (vgateway, #402), on its host-side bridge address only";
+        }
         {
           proto = "any";
           port = 2049;

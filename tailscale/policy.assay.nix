@@ -76,10 +76,21 @@ in
     scrapePortsMatchTheExporters = assay.eq (lib.elem "${toString comin.services.comin.exporter.port},${toString exporter.services.prometheus.exporters.node.port}" (dstPorts "drakkar")) true;
     vcachePortIsTheFleetPort = assay.eq (lib.elem (toString fleet.cachePort) (dstPorts "drakkar")) true;
     # vpilot's mesh: drakkar reaches muninn's vpilot (Atlas' fleet), over both families, on
-    # the port features/ai/vpilot listens on; a host off the mesh (mimir) is not a target.
+    # the port features/ai/vpilot listens on; a host off the mesh (huginn) is not a target.
     meshDrakkarToMuninn = assay.eq (map (d: ev.accepts policy "drakkar" d) ["muninn:${toString fleet.meshPort}" "muninn-v6:${toString fleet.meshPort}"]) [true true];
+    # mimir is on the mesh too: drakkar and muninn reach it, and it reaches them, both families.
+    meshToAndFromMimir = let
+      p = toString fleet.meshPort;
+    in
+      assay.eq (map (pair: ev.accepts policy (builtins.elemAt pair 0) (builtins.elemAt pair 1)) [
+        ["drakkar" "mimir:${p}"]
+        ["drakkar" "mimir-v6:${p}"]
+        ["muninn" "mimir:${p}"]
+        ["mimir" "drakkar:${p}"]
+        ["mimir" "muninn-v6:${p}"]
+      ]) [true true true true true];
     meshPortIsTheVpilotPort = assay.eq (lib.hasSuffix ":${toString fleet.meshPort}" vpilotOnMuninn.services.id_vpilot.mesh.listen) true;
-    meshNotToOffMeshHosts = assay.eq (ev.accepts policy "drakkar" "mimir:${toString fleet.meshPort}") false;
+    meshNotToOffMeshHosts = assay.eq (ev.accepts policy "drakkar" "huginn:${toString fleet.meshPort}") false;
 
     # The rollback is the allow-all policy (see its header), so restoring it cannot lock out.
     rollbackAllowsEverything = assay.eq (lib.hasInfix ''{"action": "accept", "src": ["*"], "dst": ["*:*"]}'' (builtins.readFile ./rollback.hujson)) true;
