@@ -126,7 +126,7 @@
   # Claude Code on the host: `claude` for tom's login, and the credential guard in managed
   # settings for every session vpilot starts here. Rollback: delete this line.
   features.ai.claude-code.enable = true;
-  # vpilot, the operator's session daemon, on the mesh (meshId in common/fleet.nix), so Atlas
+  # vpilot, the operator's session daemon, on the mesh (meshId in common/fleet.nix), so vatlas
   # and `vpilot --remote mimir` on drakkar see and steer mimir's sessions.
   # Rollback: delete this line (the mesh alone: drop mimir's meshId).
   features.ai.vpilot.enable = true;

@@ -75,7 +75,7 @@ in
     nfsPortsMatchTheServer = assay.eq (dstPorts "mimir" != [] && lib.elem (lib.concatMapStringsSep "," toString nfs.networking.firewall.interfaces.tailscale0.allowedTCPPorts) (dstPorts "mimir")) true;
     scrapePortsMatchTheExporters = assay.eq (lib.elem "${toString comin.services.comin.exporter.port},${toString exporter.services.prometheus.exporters.node.port}" (dstPorts "drakkar")) true;
     vcachePortIsTheFleetPort = assay.eq (lib.elem (toString fleet.cachePort) (dstPorts "drakkar")) true;
-    # vpilot's mesh: drakkar reaches muninn's vpilot (Atlas' fleet), over both families, on
+    # vpilot's mesh: drakkar reaches muninn's vpilot (vatlas' fleet), over both families, on
     # the port features/ai/vpilot listens on; a host off the mesh (huginn) is not a target.
     meshDrakkarToMuninn = assay.eq (map (d: ev.accepts policy "drakkar" d) ["muninn:${toString fleet.meshPort}" "muninn-v6:${toString fleet.meshPort}"]) [true true];
     # mimir is on the mesh too: drakkar and muninn reach it, and it reaches them, both families.

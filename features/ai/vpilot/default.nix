@@ -1,7 +1,7 @@
 # vpilot (Industrial/id_vpilot): a user daemon that drives the operator's real, interactive
 # Claude Code sessions, on the host or (with `vpilot start --slot N`) in an agent microVM
 # through vagent (../agent-vm), and serves them on `$XDG_RUNTIME_DIR/vpilot/api.sock`
-# (0600) to the CLI and to Atlas. It adds no model calls, MCP servers, tools or prompt text
+# (0600) to the CLI and to vatlas. It adds no model calls, MCP servers, tools or prompt text
 # to a session: input goes in through the terminal, events come out of hooks and the
 # transcript. Session facts (sessions, turns, tool calls, permission requests) are appended
 # to ~/.local/state/vpilot/facts.jsonl.
@@ -19,7 +19,7 @@
 #   - acts (start, send, answer, stop ...) only signed by an operator key: fleet.nix's
 #     operatorKey values. Every other pinned peer only reads.
 # The mesh directory is vpilot's default, ~/.local/state/vpilot/mesh, so the clients on the
-# host (`vpilot --remote HOST`, Atlas) dial as the same pinned node with no flags. Before
+# host (`vpilot --remote HOST`, vatlas) dial as the same pinned node with no flags. Before
 # each start the unit links the four files there (node.key and cookie from /run/secrets,
 # owner the operator, 0400; node.crt and peers from the store).
 #

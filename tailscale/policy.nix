@@ -127,7 +127,7 @@
         port = ports.ntfy;
       }
       {
-        why = "vpilot's mesh: operator hosts on the mesh reach every mesh host's vpilot (Atlas, `vpilot --remote`); mutual TLS with pinned certificates behind it";
+        why = "vpilot's mesh: operator hosts on the mesh reach every mesh host's vpilot (vatlas, `vpilot --remote`); mutual TLS with pinned certificates behind it";
         from = filter (n: elem n mesh) operators;
         to = mesh;
         port = ports.mesh;

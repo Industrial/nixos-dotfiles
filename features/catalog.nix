@@ -34,7 +34,7 @@
   # and revert the claude-setup take-over commit.
   ./ai/roam-code
   ./ai/vpilot
-  ./ai/atlas
+  ./ai/vatlas
 
   # cli
   ./cli/assay

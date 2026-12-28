@@ -116,7 +116,7 @@
   features.ai.agent-vm.gateway.enable = true;
   features.ai.agent-vm.gateway.credentialUser = "tom";
   features.ai.agent-vm.gateway.credentialFile = "/home/tom/.claude/.credentials.json";
-  # vpilot, the operator's session daemon, as on drakkar: here mainly for the mesh, so Atlas
+  # vpilot, the operator's session daemon, as on drakkar: here mainly for the mesh, so vatlas
   # and `vpilot --remote muninn` on drakkar see and steer muninn's sessions (meshId in
   # common/fleet.nix). Sessions need tom's Claude Code login on muninn.
   # Rollback: delete this line.
