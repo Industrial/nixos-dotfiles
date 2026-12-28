@@ -134,6 +134,8 @@
     {github = "Industrial/id_vgateway";}
     {github = "Industrial/id_vpilot";}
     {github = "Industrial/id_vatlas";}
+    # The BDD runner and change language (id_vbdd): vatlas' and vpilot's spec trees run on it.
+    {github = "Industrial/id_vbdd";}
     # This repository, as a dependee only: its root flake.nix pins the id_v* tools to
     # release tags (github:Industrial/<tool>/vX.Y.Z), and equilibrium moves those pins
     # and relocks, by pull request with auto-merge; vdeploy deploys the merge. Each
