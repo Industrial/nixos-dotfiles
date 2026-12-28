@@ -31,7 +31,9 @@
 #
 # Options: enable; package (the flake input's packages.<system>.default); user; interval
 # ("30m"); repos (github, ignore, release, manifests, split); agent (command,
-# maxAttempts, concurrency, timeout); app.appId ("5886494", vbump-nixos-dotfiles),
+# maxAttempts, concurrency (1), timeout); memoryMax ("8G", the unit's cgroup cap over
+# the agent sessions and their builds); limits (observe, jobs, git, maxWait; unset keys
+# keep equilibrium's defaults); app.appId ("5886494", vbump-nixos-dotfiles),
 # app.installationRepo ("Industrial/equilibrium"), app.privateKeyFile (null; set by
 # features/security/sops where the host's file has `vbump-app-key`), app.every ("30m").
 #
@@ -120,18 +122,30 @@
     "Your task is in the file {brief_file}. Read it first and follow it."
   ];
 
-  configValue = {
-    inherit (cfg) interval;
-    cache = cacheDir;
-    github.token_file = tokenFile;
-    agent = {
-      inherit (cfg.agent) command concurrency timeout;
-      max_attempts = cfg.agent.maxAttempts;
-      max_files = cfg.agent.maxFiles;
-      max_lines = cfg.agent.maxLines;
-    };
-    repo = map repoOf cfg.repos;
+  configValue =
+    {
+      inherit (cfg) interval;
+      cache = cacheDir;
+      github.token_file = tokenFile;
+      agent = {
+        inherit (cfg.agent) command concurrency timeout;
+        max_attempts = cfg.agent.maxAttempts;
+        max_files = cfg.agent.maxFiles;
+        max_lines = cfg.agent.maxLines;
+      };
+      repo = map repoOf cfg.repos;
+    }
+    // lib.optionalAttrs (limitsValue != {}) {limits = limitsValue;};
+  # [limits]: only the keys set, so equilibrium's own defaults (observe 8, jobs 4, git 4,
+  # max_wait 15m) hold for the rest.
+  limitsValue = lib.filterAttrs (_: v: v != null) {
+    inherit (cfg.limits) observe jobs git;
+    max_wait = cfg.limits.maxWait;
   };
+  # MemoryHigh one unit under MemoryMax: the kernel reclaims and throttles there before the
+  # OOM killer acts at the cap.
+  memoryParts = builtins.match "([0-9]+)([KMGT])" cfg.memoryMax;
+  memoryHigh = "${toString (lib.toInt (builtins.head memoryParts) - 1)}${builtins.elemAt memoryParts 1}";
   configFile = toml.generate "equilibrium.toml" configValue;
 
   minter = [
@@ -238,6 +252,37 @@ in {
       default = [];
       description = "The repositories kept on each other's latest releases (`[[repo]]`).";
     };
+    memoryMax = mkOption {
+      type = types.strMatching "([2-9]|[1-9][0-9]+)[KMGT]";
+      default = "8G";
+      description = ''
+        The unit's memory cap (systemd MemoryMax), over equilibrium, its agent sessions and
+        their builds together; MemoryHigh is one unit below it, and no swap past it. The
+        host's budget is one build agent at a time under 8G.
+      '';
+    };
+    limits = {
+      observe = mkOption {
+        type = types.nullOr (types.ints.between 1 256);
+        default = null;
+        description = "Repositories observed at once (`[limits] observe`); null keeps equilibrium's default (8).";
+      };
+      jobs = mkOption {
+        type = types.nullOr (types.ints.between 1 256);
+        default = null;
+        description = "Dependees acted on at once (`[limits] jobs`); null keeps equilibrium's default (4).";
+      };
+      git = mkOption {
+        type = types.nullOr (types.ints.between 1 256);
+        default = null;
+        description = "git processes at once (`[limits] git`); null keeps equilibrium's default (4).";
+      };
+      maxWait = mkOption {
+        type = types.nullOr duration;
+        default = null;
+        description = "The longest one rate-limit wait before a pass gives up (`[limits] max_wait`); null keeps equilibrium's default (15m).";
+      };
+    };
     agent = {
       command = mkOption {
         type = types.listOf types.str;
@@ -267,7 +312,8 @@ in {
       };
       concurrency = mkOption {
         type = types.ints.between 1 64;
-        default = 3;
+        # Each session runs builds; the host's budget is one build agent at a time.
+        default = 1;
         description = "Agent sessions at once, across all repositories: at most this many fixes start per pass, oldest pull request first; the rest wait their turn (equilibrium notes them as queued).";
       };
       timeout = mkOption {
@@ -412,6 +458,11 @@ in {
           # A desktop shares the host: agent sessions and builds yield to it.
           Nice = 10;
           IOSchedulingClass = "idle";
+          # The cap covers the agent sessions and their builds (one cgroup): a runaway
+          # pass is OOM-killed inside it, never the desktop; Restart brings it back.
+          MemoryMax = cfg.memoryMax;
+          MemoryHigh = memoryHigh;
+          MemorySwapMax = "0";
           # The operator's home stays writable (Claude Code, gh, cargo keep state there).
           ProtectSystem = "full";
           PrivateTmp = true;
