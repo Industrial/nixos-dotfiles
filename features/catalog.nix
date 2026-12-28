@@ -21,6 +21,7 @@
 [
   # ai
   ./ai/agent-vm
+  ./ai/agents-slice
   ./ai/claude-code
   # Retired by vctx and vrun (#662); off everywhere. The one way back: enable it and
   # revert the claude-setup take-over commit.

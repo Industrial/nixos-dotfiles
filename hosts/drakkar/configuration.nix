@@ -186,6 +186,9 @@
   features.ai.vpilot.enable = true;
   # Atlas, the window onto vpilot's graph (#402 follow-up). Rollback: `features.ai.atlas.enable = lib.mkForce false;`.
   features.ai.atlas.enable = true;
+  # agents.slice: agent work on drakkar (builds, tests, sessions started in it) never takes
+  # more than 20G together, and never swaps. Rollback: delete this line.
+  features.ai.agents-slice.enable = true;
   features.ai.agent-vm = {
     enable = true;
     operators = ["tom"];
