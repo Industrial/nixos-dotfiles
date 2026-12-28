@@ -1629,11 +1629,11 @@
     "vwebbrowser-easylist": {
       "flake": false,
       "locked": {
-        "lastModified": 1797851719,
-        "narHash": "sha256-8YitvO/UcJFS1Ft/dKiefTHeq11+kFhfJ73xITVpPeo=",
+        "lastModified": 1798459858,
+        "narHash": "sha256-RyT5ZMClDARdVkSrMaYgQfd9nYpaa6u+QF1PWVl237s=",
         "owner": "easylist",
         "repo": "easylist",
-        "rev": "9eee39a6fd736e44781487020b5217fb95bc2c99",
+        "rev": "9ad5d0fde46d4106bb77d7e940b61335124442ce",
         "type": "github"
       },
       "original": {
