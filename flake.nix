@@ -126,7 +126,7 @@
     };
     # vatlas, the operator's graph browser (features/ai/vatlas). Tag-pinned; equilibrium moves it.
     id_vatlas = {
-      url = "github:Industrial/id_vatlas/v0.9.3";
+      url = "github:Industrial/id_vatlas/v0.10.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
