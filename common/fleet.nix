@@ -515,6 +515,13 @@ let
           owner = "features/ai/agent-vm";
           reason = "each agent VM's allowlisting proxy, on its host-side bridge address only";
         }
+        {
+          proto = "tcp";
+          port = 3129;
+          bind = "lan";
+          owner = "features/ai/agent-vm";
+          reason = "each agent VM's LLM gateway (vgateway, #402), on its host-side bridge address only";
+        }
       ];
     };
   };
