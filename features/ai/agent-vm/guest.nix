@@ -41,6 +41,24 @@
     {"hasCompletedOnboarding":true,"theme":"dark","projects":{"/work/repo":{"hasTrustDialogAccepted":true,"hasCompletedProjectOnboarding":true}}}
     JSON
   '';
+  # Claude Code saves a project's local choices (the MCP dialog's answers, "always allow"
+  # rules) in <repo>/.claude/settings.local.json (#1021). A clone may have `.claude` as a link
+  # into a submodule it has not checked out (this repository's own: .claude ->
+  # .claude-setup/.claude, and the guest clones without submodules): the link dangles, Claude
+  # cannot create the file and warns that "MCP server choices could not be saved". Make the
+  # link's target, an empty directory the agent owns, when it lies inside the clone. The
+  # submodule itself stays out: its hooks call host tools the guest does not have.
+  claudeDir = pkgs.writeShellScript "agent-claude-dir" ''
+    set -eu
+    r=''${1:-/work/repo}
+    if [ -L "$r/.claude" ] && [ ! -e "$r/.claude" ]; then
+      t=$(${pkgs.coreutils}/bin/realpath -m -- "$r/.claude")
+      case "$t" in
+      "$r"/?*) ${pkgs.coreutils}/bin/mkdir -p -- "$t" ;;
+      *) echo "agent-claude-dir: $r/.claude points outside the clone ($t); left alone" >&2 ;;
+      esac
+    fi
+  '';
 in {
   networking.hostName = "agent";
   system.stateVersion = "25.05";
@@ -124,6 +142,17 @@ in {
     if [ -r ${netEnv} ]; then set -a; . ${netEnv}; set +a; fi
     # The session's gateway bearer (CLAUDE_CODE_OAUTH_TOKEN), when the host runs a gateway.
     if [ -r /work/.session/session.env ]; then set -a; . /work/.session/session.env; set +a; fi
+    # The bearer is only good at the slot's gateway (net.env's ANTHROPIC_BASE_URL, set only
+    # when the host runs one). vagent writes it either way; without a gateway nothing accepts
+    # it, and Claude Code, which prefers CLAUDE_CODE_OAUTH_TOKEN to any login, sends it to
+    # api.anthropic.com and is refused: "Remote managed settings failed to load
+    # (authentication rejected (401))" (#1021). The guest then logs in for itself (ADR-0009
+    # decision 7's exception). With a gateway, the non-default ANTHROPIC_BASE_URL is what
+    # turns Claude Code's remote managed settings fetch off: it is Claude Code's documented
+    # switch (code.claude.com/docs/en/server-managed-settings, "Platform availability"; it has
+    # no setting of its own), and the guest's bearer could not fetch an organisation's policy
+    # anyway.
+    if [ -z "''${ANTHROPIC_BASE_URL-}" ]; then unset CLAUDE_CODE_OAUTH_TOKEN; fi
   '';
 
   users.mutableUsers = false;
@@ -222,6 +251,8 @@ in {
         # A fresh home has never seen Claude Code: skip its first-run screens and trust the
         # session's clone (the VM is the sandbox), so a driven session starts at the prompt.
         "${seedClaude}"
+        # A writable .claude/ in the clone, for settings.local.json (see claudeDir).
+        "${claudeDir} /work/repo"
       ];
     };
   };
