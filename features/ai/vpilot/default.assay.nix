@@ -30,7 +30,8 @@ in
     # On the mesh: the tailnet address and the fleet's mesh port, nothing wider.
     listensOnTheTailnet = assay.eq muninn.services.id_vpilot.mesh.listen "${fleet.hosts.muninn.tailscaleIp}:${toString fleet.meshPort}";
     meshArgsInTheUnit = assay.eq (lib.all (s: lib.hasInfix s mUnit.serviceConfig.ExecStart) ["--mesh-listen" "--mesh-dir %h/.local/state/vpilot/mesh" "--operators"]) true;
-    operatorsAreTheFleetKeys = assay.eq muninn.services.id_vpilot.mesh.operators fleet.operatorKeys;
+    operatorsAreTheOnlineFleetKeys = assay.eq muninn.services.id_vpilot.mesh.operators fleet.meshOperatorKeys;
+    offlineHostsAreNotOperators = assay.eq (builtins.elem fleet.hosts.huginn.operatorKey muninn.services.id_vpilot.mesh.operators) false;
     secretsAreTheOperators = assay.eq (map (k: {inherit (muninn.sops.secrets.${k}) owner mode;}) ["vpilot-mesh-key" "vpilot-mesh-cookie"]) [
       {
         owner = "tom";

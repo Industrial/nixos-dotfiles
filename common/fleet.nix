@@ -604,6 +604,10 @@ in {
 
   operatorKeys = builtins.filter (k: k != null) (map (name: hosts.${name}.operatorKey) (builtins.attrNames hosts));
 
+  # Keys trusted to act on agent sessions over the vpilot mesh: online hosts only (huginn is
+  # online = false and stays out; decided 2026-12-28).
+  meshOperatorKeys = builtins.filter (k: k != null) (map (name: hosts.${name}.operatorKey) (builtins.filter isOnline (builtins.attrNames hosts)));
+
   # Hosts that hold sops secrets (#340): those with an ageRecipient, alphabetical.
   sopsHosts = builtins.filter (name: hosts.${name} ? ageRecipient) (builtins.attrNames hosts);
 

@@ -76,7 +76,7 @@ in {
     mesh = lib.mkIf meshOn {
       listen = "${fleet.hosts.${host}.tailscaleIp}:${toString fleet.meshPort}";
       dir = "%h/.local/state/vpilot/mesh";
-      operators = fleet.operatorKeys;
+      operators = fleet.meshOperatorKeys;
     };
   };
 
