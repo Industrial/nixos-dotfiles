@@ -112,6 +112,10 @@
   features.ai.agent-vm.slots = 3;
   features.ai.agent-vm.memory = 4096;
   features.ai.agent-vm.vcpu = 4;
+  # Guests get a per-session bearer from vgateway, which uses tom's live login (as on drakkar).
+  features.ai.agent-vm.gateway.enable = true;
+  features.ai.agent-vm.gateway.credentialUser = "tom";
+  features.ai.agent-vm.gateway.credentialFile = "/home/tom/.claude/.credentials.json";
   # vpilot, the operator's session daemon, as on drakkar: here mainly for the mesh, so Atlas
   # and `vpilot --remote muninn` on drakkar see and steer muninn's sessions (meshId in
   # common/fleet.nix). Sessions need tom's Claude Code login on muninn.
