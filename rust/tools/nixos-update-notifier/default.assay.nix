@@ -9,7 +9,7 @@ let
   inherit (nixos) lib;
   pkgs = nixos.flakeInputs.nixpkgs.legacyPackages.x86_64-linux;
 
-  pkg = pkgs.callPackage ./default.nix {};
+  pkg = pkgs.callPackage ./default.nix {vdiff = nixos.flakeInputs.id_vdiff.packages.x86_64-linux.default;};
   crate = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package;
 in
   assay.suite "nixos-update-notifier" {
@@ -27,7 +27,7 @@ in
       [pkgs.nix pkgs.git pkgs.coreutils pkgs.util-linux pkgs.curl])
     true;
     # vdiff lists the package changes (GH-207), from its absolute store path: the fleet's own
-    # rust/tools/vdiff, not whatever `vdiff` is on the caller's PATH.
+    # id_vdiff, not whatever `vdiff` is on the caller's PATH.
     pointsAtVdiffsStorePath =
       assay.eq (lib.hasInfix (builtins.unsafeDiscardStringContext "--set-default NIXOS_UPDATE_VDIFF ${lib.getExe pkg.passthru.vdiff}") pkg.postInstall) true;
     vdiffIsTheCrate = assay.eq [pkg.passthru.vdiff.pname pkg.passthru.vdiff.meta.mainProgram] ["vdiff" "vdiff"];

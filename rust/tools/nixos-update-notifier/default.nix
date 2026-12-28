@@ -1,12 +1,12 @@
 # Make nixos-update-notifier available as a Nix package (buildRustPackage), called
 # with callPackage from features/cli/nixos-update-notifier like the other crates.
 #
-# vdiff (rust/tools/vdiff) lists the package changes (`vdiff --json`, GH-207). The
+# vdiff (Industrial/id_vdiff, passed in by the feature) lists the package changes
+# (`vdiff --json`, GH-207). The
 # wrapper points NIXOS_UPDATE_VDIFF at its absolute store path; `--differ nix`
 # (NIXOS_UPDATE_DIFFER=nix) is the rollback to `nix store diff-closures`.
 {
   lib,
-  callPackage,
   rustPlatform,
   pkg-config,
   makeWrapper,
@@ -15,7 +15,7 @@
   coreutils,
   util-linux,
   curl,
-  vdiff ? callPackage ../vdiff/default.nix {},
+  vdiff,
 }:
 rustPlatform.buildRustPackage {
   pname = "nixos-update-notifier";

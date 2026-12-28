@@ -28,11 +28,17 @@ let
   notifier = builtins.head notifiers;
 
   # Stubbed pkgs: which package file the feature calls, and with what.
-  stub = {callPackage = path: args: {inherit path args;};};
+  stub = {
+    callPackage = path: args: {inherit path args;};
+    stdenv.hostPlatform.system = "x86_64-linux";
+  };
+  # vdiff comes from Industrial/id_vdiff's flake input.
+  vdiffInput = {id_vdiff.packages.x86_64-linux.default = "id_vdiff";};
   stubbed =
     (import ./default.nix {
       pkgs = stub;
       inherit lib settings;
+      inputs = vdiffInput;
       config.features.cli.nixos-update-notifier.differ = "vdiff";
     }).config.environment.systemPackages;
 
@@ -45,7 +51,7 @@ in
     installsTheNotifier = assay.eq (nixos.hasPackage cfg "nixos-update-notifier") true;
     # Built from the crate in this checkout with callPackage, not from a flake input.
     installsTheCrate = assay.eq (map (p: p.path) stubbed) [../../../rust/tools/nixos-update-notifier/default.nix];
-    noOverrides = assay.eq (map (p: p.args) stubbed) [{}];
+    onlyVdiffIsPassed = assay.eq (map (p: p.args) stubbed) [{vdiff = "id_vdiff";}];
     installedOnce = assay.eq (builtins.length notifiers) 1;
 
     # vdiff took over from `nix store diff-closures` (GH-207): the default differ, run from its
@@ -53,7 +59,7 @@ in
     diffsWithVdiffByDefault = assay.eq service.environment.NIXOS_UPDATE_DIFFER "vdiff";
     vdiffIsAnAbsoluteStorePath =
       assay.eq (lib.hasInfix (builtins.unsafeDiscardStringContext "--set-default NIXOS_UPDATE_VDIFF ${lib.getExe notifier.passthru.vdiff}") notifier.postInstall) true;
-    vdiffIsTheFleetsVdiff = assay.eq notifier.passthru.vdiff.pname "vdiff";
+    vdiffIsTheFleetsVdiff = assay.eq notifier.passthru.vdiff.outPath nixos.flakeInputs.id_vdiff.packages.x86_64-linux.default.outPath;
     # One option rolls back to Nix's own differ.
     nixDifferIsTheRollback =
       assay.eq rolledBack.systemd.user.services.nixos-update-notifier.environment.NIXOS_UPDATE_DIFFER "nix";
