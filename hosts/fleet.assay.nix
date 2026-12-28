@@ -31,8 +31,9 @@ let
       mimir = [22 3128 3129];
     };
   publicUDP = onAll [5353];
-  # mimir's NFS; drakkar's vcache (features/nix/vcache, fleet.cachePort); the agent slots
-  # (3 on muninn, 2 on drakkar, 2 on mimir).
+  # mimir's NFS and drakkar's vcache (features/nix/vcache, fleet.cachePort) on tailscale0;
+  # 3128/3129 on each agent slot's agvm tap (3 slots on muninn, 2 on drakkar, 2 on mimir). The
+  # taps are untrusted, so those same ports also appear in publicTCP above.
   tailnetTCP =
     onAll {}
     // {
