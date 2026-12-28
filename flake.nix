@@ -113,7 +113,7 @@
     # vagent, one microVM per agent session (ADR-0009): a package only; the slots stay in
     # features/ai/agent-vm. Pinned to a release tag, as above.
     id_vagent = {
-      url = "github:Industrial/id_vagent/v0.2.0";
+      url = "github:Industrial/id_vagent/v0.2.1";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vgateway = {
@@ -121,10 +121,10 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vpilot = {
-      url = "github:Industrial/id_vpilot/v0.8.3";
+      url = "github:Industrial/id_vpilot/v0.8.4";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # Atlas, the operator's graph browser (features/ai/atlas). Tag-pinned; equilibrium moves it.
+    # vatlas, the operator's graph browser (features/ai/vatlas). Tag-pinned; equilibrium moves it.
     id_vatlas = {
       url = "github:Industrial/id_vatlas/v0.9.3";
       inputs.nixpkgs.follows = "nixpkgs";
