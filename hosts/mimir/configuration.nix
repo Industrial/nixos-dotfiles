@@ -97,4 +97,38 @@
   # gate: etc-overlay-live-switch-mimir). The STIG audit rules reload on the switch, so their
   # /etc watches follow the mount. Rollback: lib.mkForce false copies the state back out.
   features.nixos.etc-overlay.enable = true;
+
+  # The agent stack, as on drakkar and muninn (ADR-0009, #353, #402). mimir is the trading
+  # host: the `trader` user services run as tom in user@1000 and must keep their CPU and RAM,
+  # so the agents get fixed, small caps. mimir has 64 GB, ~52 GB available on 2026-12-28 with
+  # the traders running, and 16 threads. Two slots of 4 GiB and 4 vCPU (unit caps 5 GiB and
+  # 400 % each) take at most 10 GiB and half the threads; a slot holds ~4.3 GiB of host RAM
+  # while it runs (#649), so two at once leave ~43 GB. Slots start only on `vagent run`, and a
+  # switch never restarts a running one. The way back to a host session is plain `claude`.
+  # Rollback: `features.ai.agent-vm.enable = lib.mkForce false;`.
+  # (Dotted, not an attribute set: bin/ci/feature-reachability reads `….enable = true`.)
+  features.ai.agent-vm.enable = true;
+  features.ai.agent-vm.operators = ["tom"];
+  features.ai.agent-vm.slots = 2;
+  features.ai.agent-vm.memory = 4096;
+  features.ai.agent-vm.vcpu = 4;
+  # Guests get a per-session bearer from vgateway, which uses tom's live login (as on drakkar).
+  # tom logs in on mimir once with `claude`; until then a gateway answers 5xx and the slots
+  # still boot. Rollback: `features.ai.agent-vm.gateway.enable = lib.mkForce false;`.
+  features.ai.agent-vm.gateway.enable = true;
+  features.ai.agent-vm.gateway.credentialUser = "tom";
+  features.ai.agent-vm.gateway.credentialFile = "/home/tom/.claude/.credentials.json";
+  # Claude Code on the host: `claude` for tom's login, and the credential guard in managed
+  # settings for every session vpilot starts here. Rollback: delete this line.
+  features.ai.claude-code.enable = true;
+  # vpilot, the operator's session daemon, on the mesh (meshId in common/fleet.nix), so Atlas
+  # and `vpilot --remote mimir` on drakkar see and steer mimir's sessions.
+  # Rollback: delete this line (the mesh alone: drop mimir's meshId).
+  features.ai.vpilot.enable = true;
+  # Host sessions are vpilot's children: they run in agents.slice, capped at 8G together and
+  # never swapping, so an agent's build OOMs inside the slice, never the traders beside it in
+  # user@1000. Rollback: delete these two lines.
+  features.ai.agents-slice.enable = true;
+  features.ai.agents-slice.memoryMax = "8G";
+  systemd.user.services.vpilot.serviceConfig.Slice = "agents.slice";
 }
