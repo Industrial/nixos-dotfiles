@@ -136,6 +136,8 @@
     {github = "Industrial/id_vatlas";}
     # The BDD runner and change language (id_vbdd): vatlas' and vpilot's spec trees run on it.
     {github = "Industrial/id_vbdd";}
+    # The coverage gate of every id_v* repo (#1032): .vlt line coverage from llvm-cov.
+    {github = "Industrial/id_vcov";}
     # This repository, as a dependee only: its root flake.nix pins the id_v* tools to
     # release tags (github:Industrial/<tool>/vX.Y.Z), and equilibrium moves those pins
     # and relocks, by pull request with auto-merge; vdeploy deploys the merge. Each
