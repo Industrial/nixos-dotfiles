@@ -117,9 +117,9 @@
   # the traders' uplink (not restarted since boot). Rollback: delete this line.
   features.virtualisation.microvm-host.tapsUnmanagedBy = "udev";
   # Guests get a per-session bearer from vgateway, which uses tom's live login (as on drakkar).
-  # tom logs in on mimir once with `claude`. The gateway binds the login's directory, so a slot
-  # boots only once ~/.claude exists (created empty on 2026-12-28); without the login the model
-  # calls fail. Rollback: `features.ai.agent-vm.gateway.enable = lib.mkForce false;`.
+  # tom logs in on mimir once with `claude`. The gateway's bind of the login's directory is
+  # optional (#1029), so slots boot without it; until the login exists the model calls fail
+  # (the gateway answers 5xx). Rollback: `features.ai.agent-vm.gateway.enable = lib.mkForce false;`.
   features.ai.agent-vm.gateway.enable = true;
   features.ai.agent-vm.gateway.credentialUser = "tom";
   features.ai.agent-vm.gateway.credentialFile = "/home/tom/.claude/.credentials.json";
