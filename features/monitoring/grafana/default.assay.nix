@@ -49,10 +49,15 @@ let
   postureDash = builtins.fromJSON (builtins.readFile ./dashboards/posture.json);
   postureTargets = builtins.concatMap (p: p.targets or []) (builtins.filter (p: p.type != "row") postureDash.panels);
   postureMetrics = lib.unique (builtins.concatMap (t: metricsIn t.expr) postureTargets);
-  # What the exporters write: their sources (node_exporter's own names are its).
+  # What the exporters write: their sources (node_exporter's own names are its), in
+  # rust/tools or, once a tool has its own repository (#1032), in its id_<tool> input.
   tools = ["vexporter" "vci" "vdeploy" "vhealth" "vverify" "vcache" "vposture"];
   sources = builtins.concatMap (tool: let
-    dir = ../../../rust/tools + "/${tool}/src";
+    local = ../../../rust/tools + "/${tool}";
+    dir =
+      if builtins.pathExists local
+      then local + "/src"
+      else nixos.flakeInputs."id_${tool}".outPath + "/src";
   in
     map (f: builtins.readFile (dir + "/${f}")) (builtins.filter (lib.hasSuffix ".vlt") (builtins.attrNames (builtins.readDir dir))))
   tools;

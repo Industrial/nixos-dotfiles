@@ -1,4 +1,4 @@
-# vposture (rust/tools/vposture, GH-347, GH-351): the host's security scorecard, as
+# vposture (Industrial/id_vposture, #1032, GH-347, GH-351): the host's security scorecard, as
 # node_exporter's textfile vposture.prom and both halves' cards in vposture.json, every
 # `interval`.
 #
@@ -30,7 +30,7 @@
   ...
 }: let
   cfg = config.features.monitoring.vposture;
-  vposture = pkgs.callPackage ../../../rust/tools/vposture/default.nix {};
+  vposture = import ../../../lib/id-v.nix pkgs "id_vposture";
   posture = import ../../../lib/posture.nix {inherit lib;};
   textfileDir = "/var/lib/prometheus-node-exporter-text";
   inherit (config.networking) hostName;

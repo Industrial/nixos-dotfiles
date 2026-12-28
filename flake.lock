@@ -917,6 +917,27 @@
         "type": "github"
       }
     },
+    "id_vhealth": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798495232,
+        "narHash": "sha256-MUnjUiPyT5mM7carwg6rKY1bAqWV0zWg0cvVGCeDv/8=",
+        "owner": "Industrial",
+        "repo": "id_vhealth",
+        "rev": "67525dd191a1dccbdfb7802f9083b94a10f04aa7",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.1.0",
+        "repo": "id_vhealth",
+        "type": "github"
+      }
+    },
     "id_voomkiller": {
       "inputs": {
         "nixpkgs": [
@@ -959,6 +980,27 @@
         "type": "github"
       }
     },
+    "id_vposture": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798495243,
+        "narHash": "sha256-0Ty/L8vBp2kRp9PaVVewiiuolSUwXo+riOMZoEawIoI=",
+        "owner": "Industrial",
+        "repo": "id_vposture",
+        "rev": "da2ecd2491e9f3d0fe31d4844b446daad8ec0d88",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.1.0",
+        "repo": "id_vposture",
+        "type": "github"
+      }
+    },
     "id_vrun": {
       "inputs": {
         "nixpkgs": [
@@ -998,6 +1040,27 @@
         "owner": "Industrial",
         "ref": "v0.1.0",
         "repo": "id_vtailnet",
+        "type": "github"
+      }
+    },
+    "id_vwatch": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798495255,
+        "narHash": "sha256-rB37apDvANr/EtmyBRC8wBrqc/esfoO9i3gfa0b6TLU=",
+        "owner": "Industrial",
+        "repo": "id_vwatch",
+        "rev": "07437b9e10bc87c99189d14115f5cb37d3adba0e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.1.0",
+        "repo": "id_vwatch",
         "type": "github"
       }
     },
@@ -1396,10 +1459,13 @@
         "id_vagent": "id_vagent",
         "id_vatlas": "id_vatlas",
         "id_vgateway": "id_vgateway",
+        "id_vhealth": "id_vhealth",
         "id_voomkiller": "id_voomkiller",
         "id_vpilot": "id_vpilot",
+        "id_vposture": "id_vposture",
         "id_vrun": "id_vrun",
         "id_vtailnet": "id_vtailnet",
+        "id_vwatch": "id_vwatch",
         "lanzaboote": "lanzaboote",
         "llm-agents": "llm-agents",
         "microvm": "microvm",

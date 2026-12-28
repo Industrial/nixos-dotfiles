@@ -1,4 +1,4 @@
-# vhealth (rust/tools/vhealth): service health from probes, not from systemd state. A unit
+# vhealth (Industrial/id_vhealth, #1032): service health from probes, not from systemd state. A unit
 # can be `active` with its port closed, unchanged units are not restarted by a switch, and
 # OCI containers can report inactive while serving; a probe asks the service itself.
 #
@@ -55,7 +55,7 @@
   restricted =
     lib.attrByPath ["features" "nixos" "users" "enable"] false config
     || cfg.restrictedNixUsers;
-  vhealth = pkgs.callPackage ../../../rust/tools/vhealth/default.nix {};
+  vhealth = import ../../../lib/id-v.nix pkgs "id_vhealth";
   textfileDir = "/var/lib/prometheus-node-exporter-text";
 
   # The fields each type needs.
@@ -68,7 +68,7 @@
   };
   missing = p: builtins.filter (f: p.${f} == null || p.${f} == []) required.${p.type};
 
-  # The JSON document rust/tools/vhealth/src/config.vlt parses: only the fields the type
+  # The JSON document id_vhealth's src/config.vlt parses: only the fields the type
   # uses, nulls left out.
   entry = name: p: let
     fields =

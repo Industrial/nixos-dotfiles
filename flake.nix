@@ -134,6 +134,18 @@
       url = "github:Industrial/id_vtailnet/v0.1.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    id_vhealth = {
+      url = "github:Industrial/id_vhealth/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    id_vposture = {
+      url = "github:Industrial/id_vposture/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    id_vwatch = {
+      url = "github:Industrial/id_vwatch/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
 
     # Deliberately does NOT follow nixpkgs, for now. Built against the root pin, the
     # locked assay (fd6b48ca) fails to link: `ld: cannot find -lsqlite3`. Its
@@ -419,7 +431,7 @@
       # The compartments guest kernel (#425): nix build .#compartment-guest-kernel
       compartment-guest-kernel = pkgs.callPackage ./features/compartments/guest-kernel/package.nix {};
       # The posture scorecard and its gate (#347): bin/ci/posture runs it.
-      vposture = pkgs.callPackage ./rust/tools/vposture/default.nix {};
+      vposture = inputs.id_vposture.packages.${system}.default;
     };
 
     deploy = {
