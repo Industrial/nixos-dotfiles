@@ -21,7 +21,7 @@
 # file is validated with jq when it is built. Rollback: revert the commit that
 # added this file; claude-setup's copy stays where ~/.claude is linked.
 {pkgs, ...}: let
-  vctx = pkgs.callPackage ../../../rust/tools/vctx/default.nix {};
+  vctx = import ../../../lib/id-v.nix pkgs "id_vctx";
 
   # claude-setup's matcher (settings.json): every read path, native and MCP.
   matcher = "Read|Grep|Glob|LS|Bash|Monitor|WebFetch|NotebookRead|mcp__.*";
