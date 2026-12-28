@@ -130,7 +130,10 @@ in
     # LoadCredential), sees only that file's directory of their home, read-only.
     loginGatewayIsTheOperator = assay.eq [lg.User (lg ? Group) (lg ? LoadCredential)] ["tom" false false];
     loginGatewayReadsTheFile = assay.eq (lib.hasInfix "--credential-file /home/tom/.claude/login-stand-in.json" lg.ExecStart) true;
-    loginGatewaySeesOnlyItsDir = assay.eq [lg.ProtectHome (builtins.elem "/home/tom/.claude" lg.BindReadOnlyPaths)] ["tmpfs" true];
+    loginGatewaySeesOnlyItsDir = assay.eq [lg.ProtectHome (builtins.elem "-/home/tom/.claude" lg.BindReadOnlyPaths)] ["tmpfs" true];
+    # #1029: the login's directory may not exist yet (the operator never ran claude). The bind
+    # is optional ("-"), so the gateway and its slot still start; it answers 5xx until login.
+    loginBindIsOptional = assay.eq (builtins.filter (lib.hasInfix "/home/tom/.claude") lg.BindReadOnlyPaths) ["-/home/tom/.claude"];
     loginGatewayStillSandboxed = assay.eq [lg.ProtectSystem lg.NoNewPrivileges lg.CapabilityBoundingSet (builtins.elem "10.0.0.0/8" lg.IPAddressDeny)] ["strict" true "" true];
     # No vgateway user and no ACLs then: the operator reads the bearer through agent-vm.
     loginGatewayNoSystemUser = assay.eq [(cfgLogin.users.users ? vgateway) (builtins.any (lib.hasInfix "group:vgateway") cfgLogin.systemd.tmpfiles.rules)] [false false];

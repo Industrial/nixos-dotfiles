@@ -445,10 +445,13 @@ in {
             IPAddressAllow = ["${p.guestIp}/32" "${p.hostIp}/32"] ++ cfg.resolvers;
             IPAddressDeny = denied;
             # The login's directory, not the file: Claude Code may replace the file on refresh,
-            # which a bind of the file itself would not follow.
+            # which a bind of the file itself would not follow. Optional ("-", #1029): on a host
+            # where the operator has never logged in the directory is missing; the gateway (and
+            # so the slot) still starts and answers 5xx until the login appears, since vgateway
+            # reads the file per request.
             BindReadOnlyPaths =
               ["${resolvConf}:/etc/resolv.conf" "${hostsFile}:/etc/hosts" "${nsswitch}:/etc/nsswitch.conf"]
-              ++ lib.optional byUser (builtins.dirOf gw.credentialFile);
+              ++ lib.optional byUser "-${builtins.dirOf gw.credentialFile}";
             InaccessiblePaths = ["-/run/nscd" "-/var/run/nscd"];
             MemoryMax = "256M";
             TasksMax = 256;
