@@ -1,12 +1,20 @@
 # Colocated suite for features/ai/vpilot: the daemon is the operator's user service, it
-# starts with the session, and it records facts in the operator's own state directory.
+# starts with the session, and it records facts in the operator's own state directory. On a
+# mesh host it listens on its tailnet address, pins every mesh host, trusts the operator
+# keys and gets its key and the cookie from sops; off the mesh it does none of that.
 let
   assay = import ../../../common/assay/default.nix;
   nixos = import ../../../common/assay/nixos.nix;
   inherit (nixos) lib;
+  fleet = import ../../../common/fleet.nix;
 
   cfg = nixos.eval {modules = [./default.nix];};
   unit = cfg.systemd.user.services.vpilot;
+
+  on = host: nixos.eval {modules = [./default.nix {networking.hostName = host;}];};
+  muninn = on "muninn";
+  mUnit = muninn.systemd.user.services.vpilot;
+  mimir = on "mimir";
 in
   assay.suite "ai-vpilot" {
     enabled = assay.eq cfg.services.id_vpilot.enable true;
@@ -14,4 +22,28 @@ in
     startsWithTheSession = assay.eq (builtins.elem "default.target" unit.wantedBy) true;
     factsInOwnState = assay.eq (lib.hasInfix "--facts %h/.local/state/vpilot/facts.jsonl" unit.serviceConfig.ExecStart) true;
     vmBackendUsesTheHostWrapper = assay.eq cfg.services.id_vpilot.vagent "vagent";
+
+    # Off the mesh (a host with no meshId, or not in the fleet): no listener, no secrets.
+    offMeshNoListener = assay.eq [cfg.services.id_vpilot.mesh.listen mimir.services.id_vpilot.mesh.listen] [null null];
+    offMeshNoSecrets = assay.eq [(cfg.sops.secrets ? vpilot-mesh-key) (mimir.sops.secrets ? vpilot-mesh-key)] [false false];
+
+    # On the mesh: the tailnet address and the fleet's mesh port, nothing wider.
+    listensOnTheTailnet = assay.eq muninn.services.id_vpilot.mesh.listen "${fleet.hosts.muninn.tailscaleIp}:${toString fleet.meshPort}";
+    meshArgsInTheUnit = assay.eq (lib.all (s: lib.hasInfix s mUnit.serviceConfig.ExecStart) ["--mesh-listen" "--mesh-dir %h/.local/state/vpilot/mesh" "--operators"]) true;
+    operatorsAreTheFleetKeys = assay.eq muninn.services.id_vpilot.mesh.operators fleet.operatorKeys;
+    secretsAreTheOperators = assay.eq (map (k: {inherit (muninn.sops.secrets.${k}) owner mode;}) ["vpilot-mesh-key" "vpilot-mesh-cookie"]) [
+      {
+        owner = "tom";
+        mode = "0400";
+      }
+      {
+        owner = "tom";
+        mode = "0400";
+      }
+    ];
+    keyFromTheHostFile = assay.eq (lib.hasSuffix "muninn.json" (toString muninn.sops.secrets.vpilot-mesh-key.sopsFile)) true;
+    cookieFromTheSharedFile = assay.eq (lib.hasSuffix "shared.json" (toString muninn.sops.secrets.vpilot-mesh-cookie.sopsFile)) true;
+    onlyTheOperatorsManager = assay.eq mUnit.unitConfig.ConditionUser "tom";
+    linksTheMeshDirBeforeStart = assay.eq (map (lib.hasInfix "vpilot-mesh-link") mUnit.serviceConfig.ExecStartPre) [true];
+    drakkarAndMuninnOnTheMesh = assay.eq fleet.meshHosts ["drakkar" "muninn"];
   }

@@ -22,11 +22,12 @@ let
 
   tablet = lib.findFirst (t: t.src == "tag:tablet") {} policy.tests;
   agent = lib.findFirst (t: t.src == "tag:agent") {} policy.tests;
-  sweep = ["22" "80" "111" "443" "2049" "3000" "4001" "4243" "5100" "8083" "8990" "9001" "9002" "21116" "31337"];
+  sweep = ["22" "80" "111" "443" "2049" "3000" "4001" "4243" "5100" "7818" "8083" "8990" "9001" "9002" "21116" "31337"];
 
   module = m: nixos.eval {modules = [m];};
   nfs = module ../features/storage/nfs-server/default.nix;
   comin = module ../features/fleet/comin.nix;
+  vpilotOnMuninn = nixos.eval {modules = [../features/ai/vpilot/default.nix {networking.hostName = "muninn";}];};
   exporter = nixos.eval {
     modules = [../features/monitoring/prometheus-exporter/default.nix];
     settings.hostname = "mimir";
@@ -74,6 +75,11 @@ in
     nfsPortsMatchTheServer = assay.eq (dstPorts "mimir" != [] && lib.elem (lib.concatMapStringsSep "," toString nfs.networking.firewall.interfaces.tailscale0.allowedTCPPorts) (dstPorts "mimir")) true;
     scrapePortsMatchTheExporters = assay.eq (lib.elem "${toString comin.services.comin.exporter.port},${toString exporter.services.prometheus.exporters.node.port}" (dstPorts "drakkar")) true;
     vcachePortIsTheFleetPort = assay.eq (lib.elem (toString fleet.cachePort) (dstPorts "drakkar")) true;
+    # vpilot's mesh: drakkar reaches muninn's vpilot (Atlas' fleet), over both families, on
+    # the port features/ai/vpilot listens on; a host off the mesh (mimir) is not a target.
+    meshDrakkarToMuninn = assay.eq (map (d: ev.accepts policy "drakkar" d) ["muninn:${toString fleet.meshPort}" "muninn-v6:${toString fleet.meshPort}"]) [true true];
+    meshPortIsTheVpilotPort = assay.eq (lib.hasSuffix ":${toString fleet.meshPort}" vpilotOnMuninn.services.id_vpilot.mesh.listen) true;
+    meshNotToOffMeshHosts = assay.eq (ev.accepts policy "drakkar" "mimir:${toString fleet.meshPort}") false;
 
     # The rollback is the allow-all policy (see its header), so restoring it cannot lock out.
     rollbackAllowsEverything = assay.eq (lib.hasInfix ''{"action": "accept", "src": ["*"], "dst": ["*:*"]}'' (builtins.readFile ./rollback.hujson)) true;

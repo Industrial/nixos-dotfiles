@@ -38,6 +38,14 @@
 #                  storeKey (features.hardening.storeSigning.publicKeys). Separate from
 #                  cacheKey on purpose: vcache re-signs whatever drakkar's store holds.
 #                  Rotating it means a new key name (-store-2), this line, and the secret.
+#   meshId       — SHA-256 fingerprint (hex, of the DER certificate) of the host's vpilot mesh
+#                  identity (features/ai/vpilot): what every mesh host pins in its `peers`.
+#                  The certificate is features/ai/vpilot/mesh/<host>.crt, the key
+#                  `vpilot-mesh-key` in secrets/hosts/<host>.json, generated straight into
+#                  sops (P-384, self-signed for "cluster", as vpilot makes its own).
+#                  checks.<system>.vpilot-mesh-ids proves the fingerprint is the
+#                  certificate's. Absent = the host is not on the mesh. Rotating: a new
+#                  certificate, key and this line, in one PR.
 #   attestKey    — public half of vci's build-provenance key (#376, ADR-0014), on the host
 #                  vci runs on. The secret half is `vci-attest-key` in
 #                  secrets/hosts/<host>.json (`nix key generate-secret --key-name
@@ -139,6 +147,16 @@ let
       owner = "features/security/tailscale-guest";
       reason = "the guest tailscaled's peer API, bound to the loopback device (SO_BINDTODEVICE)";
     };
+    # vpilot's mesh (features/ai/vpilot): QUIC, so UDP, on the tailnet address only. It is
+    # the operator's user service, but no `user`, as for `tailscale`: the declared half
+    # (lib/posture.nix) knows a listener's port, not its owner.
+    vpilotMesh = {
+      proto = "udp";
+      port = 7818;
+      bind = "tailnet";
+      owner = "features/ai/vpilot";
+      reason = "vpilot's API and graph for the fleet's other hosts over id_effect's mesh (mutual TLS with pinned certificates, the cookie, operator-signed acts), on the tailnet address only";
+    };
     # Its client sockets: STUN probes and port-mapping requests go out from unconnected UDP
     # sockets in the kernel's ephemeral range, open for a moment (seen in the VM test).
     tailscaleGuestEphemeral = {
@@ -237,6 +255,7 @@ let
       # vci signs its build provenance with this (#376, ADR-0014): `vci-attest-key` in
       # secrets/hosts/drakkar.json, generated straight into sops as storeKey was.
       attestKey = "vci-attest-1:6Eq2YEROCMebIT0WsU28a1DNqhNNbu8pcdP1IyWaTJ8=";
+      meshId = "a728ede0de0cc4ad5c0771d64afa8bd1eb7a46708d5e598935b69cdd07a2d7b2";
       builder = {
         maxJobs = 8;
         speedFactor = 2;
@@ -250,6 +269,7 @@ let
         tailscaleGuest
         tailscaleGuestPeerApi
         tailscaleGuestEphemeral
+        vpilotMesh
         mdns
         dhcpv6
         searx
@@ -468,6 +488,7 @@ let
       hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG7UmbMfwXcu312ys9BrqdB74Zw2HbgI1rNaB7jjvtoF";
       ageRecipient = "age1qazlj70esmky5ltfr98gzf0un7kzl85u8l7xkl9epy6926jrm3sqaj3f3s";
       storeKey = "muninn-store-1:gdHIYkDbz52veT9nV+/pCGl+IkKwqAxtd2s4gp9I/ks=";
+      meshId = "334ce2d2d8736b7806dbe2d235329ae2c995efa660c645454639f7df79c43105";
       builder = {
         maxJobs = 4;
         speedFactor = 1;
@@ -486,6 +507,7 @@ let
         prometheus
         gsconnect
         operatorEphemeral
+        vpilotMesh
         {
           proto = "tcp";
           port = 3128;
@@ -517,6 +539,11 @@ let
   # vcache's TCP port, on every serving host's tailnet address.
   cachePort = 5100;
 
+  # vpilot's mesh port (UDP, QUIC) on every mesh host's tailnet address (allow.vpilotMesh).
+  meshPort = allow.vpilotMesh.port;
+  # The hosts on vpilot's mesh: a meshId and a tailnet address, in fleet order.
+  meshHosts = builtins.filter (n: hosts.${n} ? meshId && hosts.${n} ? tailscaleIp) order;
+
   # A cache host, by the same test as binaryCaches below: a builder with a tailnet
   # address and a published cacheKey.
   isCacheIn = hs: name: let
@@ -535,7 +562,7 @@ let
   in
     builtins.elem "builder" (h.roles or []) && !(isCacheIn hs name) && otherCaches != [];
 in {
-  inherit hosts order hasRole isOnline isIntermittent servesClients withRole cachePort isCacheIn pushesToCacheIn;
+  inherit hosts order hasRole isOnline isIntermittent servesClients withRole cachePort isCacheIn pushesToCacheIn meshPort meshHosts;
 
   pushesToCache = pushesToCacheIn hosts;
 

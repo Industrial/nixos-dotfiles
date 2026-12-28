@@ -154,6 +154,21 @@
     {
       "action": "accept",
       "dst": [
+        "drakkar:7818",
+        "drakkar-v6:7818",
+        "muninn:7818",
+        "muninn-v6:7818"
+      ],
+      "src": [
+        "drakkar",
+        "drakkar-v6",
+        "muninn",
+        "muninn-v6"
+      ]
+    },
+    {
+      "action": "accept",
+      "dst": [
         "mimir:21115-21119",
         "mimir-v6:21115-21119"
       ],
@@ -278,8 +293,10 @@
       "accept": [
         "drakkar-v6:22",
         "drakkar-v6:5100",
+        "drakkar-v6:7818",
         "drakkar:22",
         "drakkar:5100",
+        "drakkar:7818",
         "huginn-v6:22",
         "huginn:22",
         "mimir-v6:111",
@@ -309,11 +326,13 @@
         "muninn-v6:22",
         "muninn-v6:3000",
         "muninn-v6:4001",
+        "muninn-v6:7818",
         "muninn-v6:8083",
         "muninn-v6:9001",
         "muninn:22",
         "muninn:3000",
         "muninn:4001",
+        "muninn:7818",
         "muninn:8083",
         "muninn:9001"
       ],
@@ -353,10 +372,12 @@
         "drakkar-v6:22",
         "drakkar-v6:4243",
         "drakkar-v6:5100",
+        "drakkar-v6:7818",
         "drakkar-v6:9002",
         "drakkar:22",
         "drakkar:4243",
         "drakkar:5100",
+        "drakkar:7818",
         "drakkar:9002",
         "huginn-v6:22",
         "huginn-v6:4243",
@@ -398,6 +419,7 @@
         "muninn-v6:3000",
         "muninn-v6:4001",
         "muninn-v6:4243",
+        "muninn-v6:7818",
         "muninn-v6:8083",
         "muninn-v6:9001",
         "muninn-v6:9002",
@@ -405,6 +427,7 @@
         "muninn:3000",
         "muninn:4001",
         "muninn:4243",
+        "muninn:7818",
         "muninn:8083",
         "muninn:9001",
         "muninn:9002"
@@ -463,6 +486,7 @@
         "mimir:4001",
         "mimir:4243",
         "mimir:5100",
+        "mimir:7818",
         "mimir:8083",
         "mimir:8990",
         "mimir:9001",
@@ -479,6 +503,7 @@
         "drakkar:4001",
         "drakkar:4243",
         "drakkar:5100",
+        "drakkar:7818",
         "drakkar:8083",
         "drakkar:8990",
         "drakkar:9001",
@@ -495,6 +520,7 @@
         "huginn:4001",
         "huginn:4243",
         "huginn:5100",
+        "huginn:7818",
         "huginn:8083",
         "huginn:8990",
         "huginn:9001",
@@ -511,6 +537,7 @@
         "muninn:4001",
         "muninn:4243",
         "muninn:5100",
+        "muninn:7818",
         "muninn:8083",
         "muninn:8990",
         "muninn:9001",
