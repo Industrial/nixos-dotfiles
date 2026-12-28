@@ -878,16 +878,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1798411335,
-        "narHash": "sha256-Ayet9aEZQKgUzlPLZLx++5TT2Sb+MujAckKH/81brKs=",
+        "lastModified": 1798420558,
+        "narHash": "sha256-RK15xsJr/HhHflHr0w5S7oYfT2OVUQMTuG0M2S2oyak=",
         "owner": "Industrial",
         "repo": "id_vatlas",
-        "rev": "4a8d816278bd976f3d4185ae914642229f748e98",
+        "rev": "3a42a0d18ad40d156d082fcf072d0f1fce4d90b9",
         "type": "github"
       },
       "original": {
         "owner": "Industrial",
-        "ref": "v0.6.0",
+        "ref": "v0.7.0",
         "repo": "id_vatlas",
         "type": "github"
       }
