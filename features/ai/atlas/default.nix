@@ -4,14 +4,38 @@
 # sends prompts, answers and stops back through vpilot (../vpilot). Run `atlas`; `atlas
 # --demo` shows the scripted fleet. No service: it is a window the operator opens.
 #
+# The fleet (Atlas 0.8): on a host of common/fleet.nix's `meshHosts`, ~/.config/atlas/fleet
+# lists every other mesh host's vpilot (`remote NAME TAILNET_IP:PORT`), and Atlas dials them
+# as this host's mesh node, from vpilot's mesh directory (../vpilot: certificate, pinned
+# peers, cookie). Acts are signed with the operator's ~/.ssh/id_ed25519 (its operatorKey).
+# A host off the mesh gets no fleet file and shows only itself.
+#
 # The input is pinned to a release tag in flake.nix, and equilibrium moves that pin.
 #
 # Probe (no root): `atlas --screenshot /tmp/atlas.png` renders headlessly.
 # Off on one host: `features.ai.atlas.enable = lib.mkForce false;`.
 {
+  config,
   inputs,
+  lib,
   pkgs,
+  settings,
   ...
-}: {
+}: let
+  fleet = import ../../../common/fleet.nix;
+  host = config.networking.hostName;
+  remotes = lib.filter (n: n != host) fleet.meshHosts;
+  fleetText = ''
+    # Generated from common/fleet.nix (features/ai/atlas): the other hosts on vpilot's mesh.
+    ${lib.concatMapStrings (n: "remote ${n} ${fleet.hosts.${n}.tailscaleIp}:${toString fleet.meshPort}\n") remotes}mesh-dir ${settings.userdir}/.local/state/vpilot/mesh
+  '';
+in {
+  imports = [../../../lib/vfiles.nix];
+
   environment.systemPackages = [inputs.id_vatlas.packages.${pkgs.stdenv.hostPlatform.system}.default];
+
+  vfiles.files."${settings.userdir}/.config/atlas/fleet" = lib.mkIf (lib.elem host fleet.meshHosts && remotes != []) {
+    text = fleetText;
+    user = settings.username;
+  };
 }

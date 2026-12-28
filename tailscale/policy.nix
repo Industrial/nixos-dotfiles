@@ -40,6 +40,7 @@
   nfsClients = only fleet.nfsClients;
   relays = role "remote-desktop-relay";
   alerting = only (filter (n: n != null) [fleet.alertingHost]);
+  mesh = only fleet.meshHosts;
 
   # Ports. Each is checked against the module that opens it in tailscale/policy.assay.nix.
   ports = {
@@ -52,6 +53,7 @@
     tearsheets = "8990"; # measured only: see `measured` below
     alertmanager = toString fleet.alertmanagerPort; # features/monitoring/alerting
     ntfy = toString fleet.ntfyPort; # features/monitoring/alerting
+    mesh = toString fleet.meshPort; # features/ai/vpilot (QUIC, UDP)
   };
 
   aliases = name: [name "${name}-v6"];
@@ -123,6 +125,12 @@
         from = operators;
         to = alerting;
         port = ports.ntfy;
+      }
+      {
+        why = "vpilot's mesh: operator hosts on the mesh reach every mesh host's vpilot (Atlas, `vpilot --remote`); mutual TLS with pinned certificates behind it";
+        from = filter (n: elem n mesh) operators;
+        to = mesh;
+        port = ports.mesh;
       }
       {
         why = "RustDesk: every host registers with and relays through the relay host";

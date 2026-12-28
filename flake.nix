@@ -616,6 +616,29 @@
             ${pairs}EOF
             touch $out
           '';
+        # features/ai/vpilot: every mesh host's meshId (common/fleet.nix) is the SHA-256 of
+        # its committed certificate's DER, the fingerprint `vpilot mesh-id` prints and the
+        # other hosts pin. A certificate for "cluster", as vpilot's own.
+        vpilot-mesh-ids = let
+          fleet = import ./common/fleet.nix;
+          pairs = lib.concatMapStrings (n: "${n} ${./features/ai/vpilot/mesh + "/${n}.crt"} ${fleet.hosts.${n}.meshId}\n") fleet.meshHosts;
+        in
+          pkgs.runCommand "vpilot-mesh-ids" {nativeBuildInputs = [pkgs.openssl];} ''
+            while read -r host crt want; do
+              got=$(openssl x509 -in "$crt" -outform der | sha256sum | cut -d' ' -f1)
+              if [ "$got" != "$want" ]; then
+                echo "$host: meshId $want, but its certificate's fingerprint is $got" >&2
+                exit 1
+              fi
+              openssl x509 -in "$crt" -noout -ext subjectAltName | grep -q 'DNS:cluster' || {
+                echo "$host: the certificate is not for \"cluster\", the mesh's server name" >&2
+                exit 1
+              }
+              echo "$host: ok"
+            done <<'EOF'
+            ${pairs}EOF
+            touch $out
+          '';
       }
       # features/security/sops (#340): the canary decrypted on muninn's configuration (perl
       # activation) and drakkar's (userborn, the unit before sysinit), both on the /etc

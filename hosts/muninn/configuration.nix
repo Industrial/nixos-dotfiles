@@ -112,6 +112,11 @@
   features.ai.agent-vm.slots = 3;
   features.ai.agent-vm.memory = 4096;
   features.ai.agent-vm.vcpu = 4;
+  # vpilot, the operator's session daemon, as on drakkar: here mainly for the mesh, so Atlas
+  # and `vpilot --remote muninn` on drakkar see and steer muninn's sessions (meshId in
+  # common/fleet.nix). Sessions need tom's Claude Code login on muninn.
+  # Rollback: delete this line.
+  features.ai.vpilot.enable = true;
   # Secure Boot through lanzaboote (GH-184, ADR-0007 "Runbook: Secure Boot"). muninn goes
   # first, before drakkar (#208). lzbt replaces the Python systemd-boot installer and writes
   # signed UKIs; Secure Boot itself stays off in firmware until the keys are enrolled at the
