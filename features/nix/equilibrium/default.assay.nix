@@ -63,6 +63,23 @@ let
       }
     ];
   };
+  limited = nixos.eval {
+    inputs = stubInputs;
+    modules = [
+      ./default.nix
+      {
+        features.nix.equilibrium = {
+          inherit repos;
+          app.privateKeyFile = "/k";
+          memoryMax = "12G";
+          limits = {
+            observe = 16;
+            maxWait = "5m";
+          };
+        };
+      }
+    ];
+  };
   failed = c: map (a: a.message) (builtins.filter (a: !a.assertion) c.assertions);
 
   minter = keyed.systemd.services.equilibrium-token;
@@ -100,6 +117,16 @@ in
     watchArgv = assay.eq [(lib.hasPrefix "${stub.outPath}/bin/equilibrium watch --config /nix/store/" exec) (lib.hasSuffix "-equilibrium.toml" exec)] [true true];
     afterTheMinter = assay.eq (map (u: builtins.elem "equilibrium-token.service" svc.${u}) ["wants" "after"]) [true true];
     restartsAndStopsCleanly = assay.eq [svc.serviceConfig.Restart svc.serviceConfig.SuccessExitStatus svc.serviceConfig.CacheDirectory] ["on-failure" "130" "equilibrium"];
+    # The unit's cgroup caps the agent sessions and their builds: the OOM killer ends a
+    # runaway pass, not the desktop. No swap headroom past the cap.
+    memoryCapped = assay.eq [svc.serviceConfig.MemoryMax svc.serviceConfig.MemoryHigh svc.serviceConfig.MemorySwapMax] ["8G" "7G" "0"];
+    memoryCapOption = assay.eq [limited.systemd.services.equilibrium.serviceConfig.MemoryMax limited.systemd.services.equilibrium.serviceConfig.MemoryHigh] ["12G" "11G"];
+    # [limits]: absent unless set, then exactly what was set.
+    noLimitsByDefault = assay.eq (toml ? limits) false;
+    limitsInToml = assay.eq limited.features.nix.equilibrium.configValue.limits {
+      observe = 16;
+      max_wait = "5m";
+    };
     # The operator's PATH order: setuid wrappers, the user's profiles, the system's.
     operatorPath = assay.eq (map (p: lib.hasInfix p pathOf) ["/run/wrappers/bin" "/home/${operator}/.nix-profile/bin" "/etc/profiles/per-user/${operator}/bin" "/run/current-system/sw/bin"]) [true true true true];
     fallbackTools = assay.eq (map (n: lib.hasInfix "-${n}-" pathOf) ["gh" "git" "curl" "cargo"]) [true true true true];
@@ -109,7 +136,9 @@ in
     cacheAndInterval = assay.eq [toml.cache toml.interval] ["/var/cache/equilibrium" "30m"];
     agentInToml = assay.eq (removeAttrs toml.agent ["command"]) {
       max_attempts = 4;
-      concurrency = 3;
+      # One agent session at a time: each runs builds, and the host's budget is one build
+      # agent at once (2026-12-28, a 17.8 GB spike).
+      concurrency = 1;
       timeout = "90m";
       max_files = 200;
       max_lines = 40000;
