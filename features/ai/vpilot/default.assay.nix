@@ -15,6 +15,7 @@ let
   muninn = on "muninn";
   mUnit = muninn.systemd.user.services.vpilot;
   mimir = on "mimir";
+  huginn = on "huginn";
 in
   assay.suite "ai-vpilot" {
     enabled = assay.eq cfg.services.id_vpilot.enable true;
@@ -23,9 +24,9 @@ in
     factsInOwnState = assay.eq (lib.hasInfix "--facts %h/.local/state/vpilot/facts.jsonl" unit.serviceConfig.ExecStart) true;
     vmBackendUsesTheHostWrapper = assay.eq cfg.services.id_vpilot.vagent "vagent";
 
-    # Off the mesh (a host with no meshId, or not in the fleet): no listener, no secrets.
-    offMeshNoListener = assay.eq [cfg.services.id_vpilot.mesh.listen mimir.services.id_vpilot.mesh.listen] [null null];
-    offMeshNoSecrets = assay.eq [(cfg.sops.secrets ? vpilot-mesh-key) (mimir.sops.secrets ? vpilot-mesh-key)] [false false];
+    # Off the mesh (a host with no meshId, huginn, or not in the fleet): no listener, no secrets.
+    offMeshNoListener = assay.eq [cfg.services.id_vpilot.mesh.listen huginn.services.id_vpilot.mesh.listen] [null null];
+    offMeshNoSecrets = assay.eq [(cfg.sops.secrets ? vpilot-mesh-key) (huginn.sops.secrets ? vpilot-mesh-key)] [false false];
 
     # On the mesh: the tailnet address and the fleet's mesh port, nothing wider.
     listensOnTheTailnet = assay.eq muninn.services.id_vpilot.mesh.listen "${fleet.hosts.muninn.tailscaleIp}:${toString fleet.meshPort}";
@@ -46,5 +47,8 @@ in
     cookieFromTheSharedFile = assay.eq (lib.hasSuffix "shared.json" (toString muninn.sops.secrets.vpilot-mesh-cookie.sopsFile)) true;
     onlyTheOperatorsManager = assay.eq mUnit.unitConfig.ConditionUser "tom";
     linksTheMeshDirBeforeStart = assay.eq (map (lib.hasInfix "vpilot-mesh-link") mUnit.serviceConfig.ExecStartPre) [true];
-    drakkarAndMuninnOnTheMesh = assay.eq fleet.meshHosts ["drakkar" "muninn"];
+    # mimir joined the mesh (the trading host; agent stack as on drakkar and muninn).
+    mimirListensOnItsTailnetAddress = assay.eq mimir.services.id_vpilot.mesh.listen "${fleet.hosts.mimir.tailscaleIp}:${toString fleet.meshPort}";
+    mimirKeyFromItsHostFile = assay.eq (lib.hasSuffix "mimir.json" (toString mimir.sops.secrets.vpilot-mesh-key.sopsFile)) true;
+    mimirDrakkarAndMuninnOnTheMesh = assay.eq fleet.meshHosts ["mimir" "drakkar" "muninn"];
   }

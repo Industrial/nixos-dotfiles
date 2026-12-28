@@ -17,8 +17,9 @@ in
 
     offMeshNoFleetFile = assay.eq (cfg.vfiles.files ? ${path}) false;
     fleetFileOwnedByTheOperator = assay.eq file.user nixos.defaultSettings.username;
-    fleetFileListsMuninn = assay.eq file.text ''
+    fleetFileListsMimirAndMuninn = assay.eq file.text ''
       # Generated from common/fleet.nix (features/ai/atlas): the other hosts on vpilot's mesh.
+      remote mimir ${fleet.hosts.mimir.tailscaleIp}:${toString fleet.meshPort}
       remote muninn ${fleet.hosts.muninn.tailscaleIp}:${toString fleet.meshPort}
       mesh-dir ${nixos.defaultSettings.userdir}/.local/state/vpilot/mesh
     '';

@@ -52,6 +52,23 @@ in
       on = f: builtins.elem f (features.enabledFeatures off);
     in
       assay.eq [(on "nix.vdeploy") (on "fleet.comin")] [false false];
+    # The agent stack, sized for the trading host: 2 slots of 4 GiB and 4 vCPU, model traffic
+    # through vgateway on tom's live login, as on drakkar.
+    enablesAgentVm = let
+      a = cfg.features.ai.agent-vm;
+    in
+      assay.eq [(has "ai.agent-vm") a.operators a.slots a.memory a.vcpu a.gateway.enable a.gateway.credentialUser] [true ["tom"] 2 4096 4 true "tom"];
+    # NetworkManager runs the traders' uplink: its config must not change, so udev keeps the taps.
+    tapsOutOfNetworkManagerByUdev = assay.eq cfg.features.virtualisation.microvm-host.tapsUnmanagedBy "udev";
+    # vpilot on the mesh (mimir has a meshId), and Claude Code for tom's login and the guard.
+    enablesVpilotOnTheMesh = let
+      fleet = import ../../common/fleet.nix;
+    in
+      assay.eq [(has "ai.vpilot") (has "ai.claude-code") (builtins.elem "mimir" fleet.meshHosts) fleet.hosts.mimir.tailscaleIp] [true true true "100.103.79.41"];
+    # Host sessions (vpilot's children) are capped in agents.slice, away from the traders.
+    hostSessionsInAgentsSlice = assay.eq [(has "ai.agents-slice") cfg.features.ai.agents-slice.memoryMax cfg.systemd.user.services.vpilot.serviceConfig.Slice] [true "8G" "agents.slice"];
+    # No Atlas window and no paseo on the trading host: only what the stack needs.
+    noAtlasNoPaseo = assay.eq [(has "ai.atlas") (has "ai.paseo") cfg.profiles.ai.enable] [false false false];
     # /etc on the overlay, mutable, state carried across (GH-185).
     etcOnTheOverlay = assay.eq (has "nixos.etc-overlay") true;
     # Rollback: lib.mkForce false turns it off; that generation carries the state back out
