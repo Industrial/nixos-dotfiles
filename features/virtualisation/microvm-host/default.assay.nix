@@ -17,33 +17,31 @@ let
       tapMultiQueue = true;
       supportsNotifySocket = true;
     };
-  cfg = nixos.eval {
-    modules = [
-      ./default.nix
-      {
-        features.virtualisation.microvm-host = {
-          operators = ["tom"];
-          vms.vm1 = {
-            inherit runner;
-            uid = 8201;
-            tap = {
-              name = "tap1";
-              address = "10.9.1.1/24";
-            };
-            shares = [
-              {
-                tag = "work";
-                source = "/srv/vm1";
-                socket = "work.sock";
-                guestUid = 1000;
-              }
-            ];
-            environment.X = "y";
-            memoryMax = "2G";
-          };
+  cfg = nixos.eval {modules = [./default.nix vm1];};
+  # The same VM, its tap kept out of NetworkManager by udev.
+  udev = nixos.eval {modules = [./default.nix vm1 {features.virtualisation.microvm-host.tapsUnmanagedBy = "udev";}];};
+  vm1 = {
+    features.virtualisation.microvm-host = {
+      operators = ["tom"];
+      vms.vm1 = {
+        inherit runner;
+        uid = 8201;
+        tap = {
+          name = "tap1";
+          address = "10.9.1.1/24";
         };
-      }
-    ];
+        shares = [
+          {
+            tag = "work";
+            source = "/srv/vm1";
+            socket = "work.sock";
+            guestUid = 1000;
+          }
+        ];
+        environment.X = "y";
+        memoryMax = "2G";
+      };
+    };
   };
   svc = cfg.systemd.services;
   vmm = svc.microvm-vm1.serviceConfig;
@@ -65,5 +63,7 @@ in
     tapOwnedByTheVm = assay.eq (lib.hasInfix "user microvm-vm1 vnet_hdr multi_queue" (builtins.head tap.ExecStart)) true;
     tapNoForwarding = assay.eq (builtins.any (lib.hasInfix "tap1.forwarding=0") tap.ExecStart) true;
     polkitOnlyTheseUnits = assay.eq (lib.hasInfix ''["microvm-vm1.service"]'' cfg.security.polkit.extraConfig) true;
-    networkManagerKeepsOff = assay.eq cfg.networking.networkmanager.unmanaged ["interface-name:tap1"];
+    networkManagerKeepsOff = assay.eq [cfg.networking.networkmanager.unmanaged (lib.hasInfix "NM_UNMANAGED" cfg.services.udev.extraRules)] [["interface-name:tap1"] false];
+    # The udev way: NetworkManager's config untouched, the tap marked NM_UNMANAGED instead.
+    udevKeepsNetworkManagerOff = assay.eq [udev.networking.networkmanager.unmanaged (lib.hasInfix "SUBSYSTEM==\"net\", KERNEL==\"tap1\", ENV{NM_UNMANAGED}=\"1\"\n" udev.services.udev.extraRules)] [[] true];
   }

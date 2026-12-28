@@ -148,6 +148,16 @@ in {
       default = [];
       description = "Users added to operatorGroup.";
     };
+    tapsUnmanagedBy = lib.mkOption {
+      type = lib.types.enum ["networkmanager" "udev"];
+      default = "networkmanager";
+      description = ''
+        How the VMs' taps are kept out of NetworkManager: its `unmanaged` list (a change to it
+        restarts NetworkManager on the switch), or a udev rule setting NM_UNMANAGED on each tap
+        (restarts systemd-udevd instead, and NetworkManager's config stays as it was). A host
+        whose uplink must not blink while it is switched takes udev.
+      '';
+    };
     vms = lib.mkOption {
       type = lib.types.attrsOf (lib.types.submodule vmOpts);
       default = {};
@@ -178,8 +188,11 @@ in {
       ++ map (s: "d ${s.source} 2770 ${vm.user} ${cfg.operatorGroup} - -") vm.shares)
     cfg.vms);
 
-    # A VM's own tap is never NetworkManager's business.
-    networking.networkmanager.unmanaged = lib.mapAttrsToList (_: vm: "interface-name:${vm.tap.name}") cfg.vms;
+    # A VM's own tap is never NetworkManager's business (tapsUnmanagedBy: which way).
+    networking.networkmanager.unmanaged = lib.mkIf (cfg.tapsUnmanagedBy == "networkmanager") (lib.mapAttrsToList (_: vm: "interface-name:${vm.tap.name}") cfg.vms);
+    services.udev.extraRules = lib.mkIf (cfg.tapsUnmanagedBy == "udev") (lib.concatMapStrings (vm: ''
+      SUBSYSTEM=="net", KERNEL=="${vm.tap.name}", ENV{NM_UNMANAGED}="1"
+    '') (lib.attrValues cfg.vms));
 
     security.polkit.enable = true;
     security.polkit.extraConfig = let

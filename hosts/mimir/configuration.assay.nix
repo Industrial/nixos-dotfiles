@@ -58,6 +58,8 @@ in
       a = cfg.features.ai.agent-vm;
     in
       assay.eq [(has "ai.agent-vm") a.operators a.slots a.memory a.vcpu a.gateway.enable a.gateway.credentialUser] [true ["tom"] 2 4096 4 true "tom"];
+    # NetworkManager runs the traders' uplink: its config must not change, so udev keeps the taps.
+    tapsOutOfNetworkManagerByUdev = assay.eq cfg.features.virtualisation.microvm-host.tapsUnmanagedBy "udev";
     # vpilot on the mesh (mimir has a meshId), and Claude Code for tom's login and the guard.
     enablesVpilotOnTheMesh = let
       fleet = import ../../common/fleet.nix;

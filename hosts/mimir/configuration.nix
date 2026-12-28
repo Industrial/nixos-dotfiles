@@ -112,6 +112,10 @@
   features.ai.agent-vm.slots = 2;
   features.ai.agent-vm.memory = 4096;
   features.ai.agent-vm.vcpu = 4;
+  # The taps stay out of NetworkManager by a udev rule, not NetworkManager's unmanaged list: a
+  # change to that list restarts NetworkManager on the switch, and NetworkManager runs eno1,
+  # the traders' uplink (not restarted since boot). Rollback: delete this line.
+  features.virtualisation.microvm-host.tapsUnmanagedBy = "udev";
   # Guests get a per-session bearer from vgateway, which uses tom's live login (as on drakkar).
   # tom logs in on mimir once with `claude`; until then a gateway answers 5xx and the slots
   # still boot. Rollback: `features.ai.agent-vm.gateway.enable = lib.mkForce false;`.
