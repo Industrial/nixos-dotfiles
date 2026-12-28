@@ -59,6 +59,7 @@ in
     idVgatewayIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vgateway/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vgateway.url != null) inputs.id_vgateway.inputs.nixpkgs.follows] [true "nixpkgs"];
     idVpilotIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vpilot/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vpilot.url != null) inputs.id_vpilot.inputs.nixpkgs.follows] [true "nixpkgs"];
     idVatlasIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vatlas/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vatlas.url != null) inputs.id_vatlas.inputs.nixpkgs.follows] [true "nixpkgs"];
+    idVtailnetIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vtailnet/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vtailnet.url != null) inputs.id_vtailnet.inputs.nixpkgs.follows] [true "nixpkgs"];
     notifierIsNotAFlakeInput = assay.eq [(inputs ? nixos-update-notifier-src) (lock.nodes ? nixos-update-notifier-src)] [false false];
     # Deliberately NOT following nixpkgs: its FOD hash and interpreter pin are fixed against
     # its own nixpkgs (see the comment in flake.nix).

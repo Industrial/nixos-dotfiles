@@ -12,7 +12,7 @@ fleet nodes.
 | `tailscale/evaluate.nix` | Offline evaluator: runs the policy's `tests` in CI without a credential. |
 | `tailscale/rollback.hujson` | The allow-all policy. It matches what was measured live on 2026-12-01. |
 | `tailscale/facts.nix` | The fleet facts the lockout check needs (cache, monitoring hosts, tablets, NFS clients, relay, server), from `common/fleet.nix`. |
-| `vtailnet` (`rust/tools/vtailnet`, #657) | fetch / diff / validate / check / apply / rollback. `check` probes ssh, vdeploy, vpush, vcache, NFS, scrapes, dashboards and the relay from every online host. Installed on drakkar by `features/fleet/vtailnet.nix`, with the deployed revision's policy and facts. |
+| `vtailnet` ([Industrial/id_vtailnet](https://github.com/Industrial/id_vtailnet), #657) | fetch / diff / validate / check / apply / rollback. `check` probes ssh, vdeploy, vpush, vcache, NFS, scrapes, dashboards and the relay from every online host. Installed on drakkar by `features/fleet/vtailnet.nix`, with the deployed revision's policy and facts. |
 
 ## Changing the policy
 

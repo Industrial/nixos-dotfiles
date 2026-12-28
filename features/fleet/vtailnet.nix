@@ -1,4 +1,4 @@
-# vtailnet (rust/tools/vtailnet, #657): the tailnet policy's tool, in place of
+# vtailnet (Industrial/id_vtailnet, #657, #1032): the tailnet policy's tool, in place of
 # tailscale/apply.sh and tailscale/lockout-check.sh (#352). `vtailnet check` probes the
 # fleet from every online member; `vtailnet apply --yes` is the guarded apply (save the
 # live policy, validate, check before, post with If-Match, check after, roll back).
@@ -16,12 +16,13 @@
 # a revert of the commit that retired them.
 {
   config,
+  inputs,
   lib,
   pkgs,
   settings,
   ...
 }: let
-  vtailnetPkg = pkgs.callPackage ../../rust/tools/vtailnet/default.nix {};
+  vtailnetPkg = inputs.id_vtailnet.packages.${pkgs.stdenv.hostPlatform.system}.default;
   facts = pkgs.writeText "vtailnet-facts.json" (builtins.toJSON ((import ../../tailscale/facts.nix) // {user = settings.username;}));
   policy = ../../tailscale/policy.hujson;
   # What the probe scripts run, here and (by the same names) on the other members.
