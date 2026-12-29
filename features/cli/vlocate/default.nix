@@ -1,4 +1,4 @@
-# vlocate (rust/tools/vlocate, GH-245): where a command comes from, and the
+# vlocate (Industrial/id_vlocate, GH-245): where a command comes from, and the
 # command-not-found hint for nushell, fish and zsh. Binary: vlocate.
 #
 #   vlocate hello              which store path of the fleet's systems ships bin/hello,
@@ -23,7 +23,7 @@
   pkgs,
   ...
 }: let
-  vlocate = pkgs.callPackage ../../../rust/tools/vlocate/default.nix {};
+  vlocate = import ../../../lib/id-v.nix pkgs "id_vlocate";
 in {
   environment.systemPackages = [vlocate];
 

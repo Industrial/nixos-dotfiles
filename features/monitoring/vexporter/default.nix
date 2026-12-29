@@ -1,4 +1,4 @@
-# vexporter (rust/tools/vexporter, GH-248): the Nix and fleet metrics no other tool owns,
+# vexporter (Industrial/id_vexporter, GH-248): the Nix and fleet metrics no other tool owns,
 # as node_exporter's textfile vexporter.prom, every minute. Each tool keeps writing its own
 # file (vci, vdeploy, vhealth, vverify); vexporter adds:
 #
@@ -29,7 +29,7 @@
   ...
 }: let
   cfg = config.features.monitoring.vexporter;
-  vexporter = pkgs.callPackage ../../../rust/tools/vexporter/default.nix {};
+  vexporter = import ../../../lib/id-v.nix pkgs "id_vexporter";
   textfileDir = "/var/lib/prometheus-node-exporter-text";
 in {
   imports = [../textfile-collector.nix];

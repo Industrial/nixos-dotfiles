@@ -1,4 +1,4 @@
-# vverify (rust/tools/vverify): the store's content checked against its database, every
+# vverify (Industrial/id_vverify): the store's content checked against its database, every
 # week, reported to node_exporter. Each pass archives every valid path, hashes the NAR and
 # compares it with the narHash and narSize Nix registered: the content half of
 # `nix store verify --all`, in parallel and without the daemon.
@@ -39,7 +39,7 @@
   pkgs,
   ...
 }: let
-  vverify = pkgs.callPackage ../../../rust/tools/vverify/default.nix {};
+  vverify = import ../../../lib/id-v.nix pkgs "id_vverify";
   textfileDir = "/var/lib/prometheus-node-exporter-text";
   group = "prometheus-textfile";
   # Eight days: the weekly pass plus a day's slack.
