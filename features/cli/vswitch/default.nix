@@ -38,7 +38,7 @@
   ...
 }: let
   vswitch = pkgs.callPackage ../../../rust/tools/vswitch/default.nix {};
-  vmon = pkgs.callPackage ../../../rust/tools/vmon/default.nix {};
+  vmon = import ../../../lib/id-v.nix pkgs "id_vmon";
   systemd = config.systemd.package;
   nix = config.nix.package;
   vmonOn = config.features.cli.vmon.enable or false;
