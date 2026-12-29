@@ -121,12 +121,12 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vpilot = {
-      url = "github:Industrial/id_vpilot/v0.8.4";
+      url = "github:Industrial/id_vpilot/v0.9.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # vatlas, the operator's graph browser (features/ai/vatlas). Tag-pinned; equilibrium moves it.
     id_vatlas = {
-      url = "github:Industrial/id_vatlas/v0.10.0";
+      url = "github:Industrial/id_vatlas/v0.11.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # The rust/tools crates moved to their own repositories (#1032). Tag-pinned; equilibrium moves them.
@@ -163,7 +163,7 @@
     # Pinned to a release tag: equilibrium moves this pin itself after each of its own
     # releases (release PR, tag; Industrial/equilibrium#13), and vdeploy deploys the merge.
     equilibrium = {
-      url = "github:Industrial/equilibrium/v0.1.1";
+      url = "github:Industrial/equilibrium/v0.2.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
