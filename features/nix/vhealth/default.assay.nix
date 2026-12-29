@@ -176,7 +176,7 @@ in
     # What drakkar runs today, each declared by its own feature, at fleet.nix's address.
     drakkarProbes = assay.eq (builtins.attrNames drakkarProbes) ["nix-daemon" "node-exporter" "sshd" "vcache" "vverify-metrics"];
     vcacheProbe = assay.eq [drakkarProbes.vcache.url drakkarProbes.vcache.bodyContains] ["http://${ip}:${toString fleet.cachePort}/nix-cache-info" "StoreDir: /nix/store"];
-    nodeExporterProbe = assay.eq drakkarProbes.node-exporter.url "http://${ip}:${toString drakkar.services.prometheus.exporters.node.port}/metrics";
+    nodeExporterProbe = assay.eq drakkarProbes.node-exporter.url "http://${ip}:${toString drakkar.services.prometheus.exporters.node.port}/metrics?collect[]=uname";
     sshdProbe = assay.eq [drakkarProbes.sshd.host drakkarProbes.sshd.port] [ip 22];
     # A store query through the daemon, not a connect: the socket can accept with no daemon.
     nixDaemonAnswers =
@@ -191,7 +191,7 @@ in
       p = builtins.listToAttrs (map (x: lib.nameValuePair x.name x) (builtins.fromJSON (builtins.unsafeDiscardStringContext mimir.features.nix.vhealth.probesJson)).probes);
       m = fleet.hosts.mimir.tailscaleIp;
     in
-      assay.eq [p.sshd.host p.node-exporter.url] [m "http://${m}:9002/metrics"];
+      assay.eq [p.sshd.host p.node-exporter.url] [m "http://${m}:9002/metrics?collect[]=uname"];
 
     # Declarable from any feature, on a host where vhealth is off.
     declarableWhileOff =

@@ -13,9 +13,12 @@ in {
   imports = [../../../common/vhealth-probes.nix];
 
   # vhealth (features/nix/vhealth): the exporter answers with its own build info.
+  # One cheap collector only: the full page (systemd collector) can take 20s+ on a loaded
+  # host, probes then queue past --web.max-requests and vdeploy reads the 503s as a failed
+  # deploy. node_exporter_build_info comes with any collect[] filter.
   features.nix.vhealth.probes.node-exporter = {
     type = "http";
-    url = "http://${ip}:${toString config.services.prometheus.exporters.node.port}/metrics";
+    url = "http://${ip}:${toString config.services.prometheus.exporters.node.port}/metrics?collect[]=uname";
     bodyContains = "node_exporter_build_info";
     description = "node_exporter serves /metrics on the address prometheus scrapes";
   };

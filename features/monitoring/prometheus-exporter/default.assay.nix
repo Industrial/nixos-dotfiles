@@ -6,7 +6,7 @@ let
     lib = {};
     pkgs = {};
   };
-  node = mod.services.prometheus.exporters.node;
+  inherit (mod.services.prometheus.exporters) node;
   toSet = cs:
     builtins.listToAttrs (map (c: {
         name = c;
@@ -18,6 +18,11 @@ let
   # Collectors listed on both sides would silently win whichever way the
   # module merges them — they must be disjoint.
   overlap = builtins.filter (c: enabledSet ? ${c}) node.disabledCollectors;
+  probe =
+    (import ./default.nix {
+      config.services.prometheus.exporters.node.port = 9002;
+      settings.hostname = "muninn";
+    }).features.nix.vhealth.probes.node-exporter;
 in
   assay.suite "prometheus-exporter" {
     exporterEnabled = assay.eq node.enable true;
@@ -34,4 +39,10 @@ in
       assay.eq
       (builtins.length node.disabledCollectors > 0)
       true;
+    # The vhealth probe asks for one cheap collector, not the whole page. The systemd
+    # collector alone took 23s on a loaded muninn; probes every 2s then piled up past
+    # --web.max-requests, node_exporter answered 503, and vdeploy rolled back every deploy.
+    # node_exporter_build_info comes with any collect[] filter.
+    probeAsksForOneCheapCollector = assay.eq (builtins.substring (builtins.stringLength probe.url - 24) 24 probe.url) "/metrics?collect[]=uname";
+    probeStillChecksTheBuildInfo = assay.eq probe.bodyContains "node_exporter_build_info";
   }
