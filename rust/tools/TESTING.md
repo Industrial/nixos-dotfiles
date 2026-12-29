@@ -483,7 +483,7 @@ C libraries and no pkg-config. A crate that links system libraries (`gtk4-sys`,
 line, dotted paths allowed (`gst_all_1.gstreamer`), blank lines and `#` comments ignored.
 
 ```text
-# rust/tools/vwebbrowser/ci-inputs
+# rust/tools/<crate>/ci-inputs
 pkg-config
 gtk4
 webkitgtk_6_0

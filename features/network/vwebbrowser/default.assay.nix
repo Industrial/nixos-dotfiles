@@ -1,4 +1,5 @@
-# Colocated suite for features/network/vwebbrowser: the crate it installs, its desktop
+# Colocated suite for features/network/vwebbrowser: the package it installs
+# (Industrial/id_vwebbrowser's nix/package.nix, through lib/id-v.nix), its desktop
 # entry, and the search engine it is configured with, with SearXNG on and off.
 let
   assay = import ./../../../common/assay/default.nix;
@@ -59,7 +60,7 @@ let
   hasLine = l: builtins.elem l desktopLines;
 in
   assay.suite "network-vwebbrowser" {
-    installsTheCrate = assay.eq (map (p: p.path) crates) [../../../rust/tools/vwebbrowser/default.nix];
+    installsTheCrate = assay.eq (map (p: p.path) crates) ["${nixos.flakeInputs.id_vwebbrowser.outPath}/nix/package.nix"];
     noOverrides = assay.eq (map (p: p.args) crates) [{}];
     # Security keys (#819) ride on systemd's own udev rules (fido_id, uaccess), which
     # every host has: the feature adds no hidraw rule of its own.

@@ -126,8 +126,6 @@ excludes = [
   "features/ai/openhands/.openhands/**/*.json",
   "features/games/wow-forever/Interface/AddOns/**",
   "features/games/wow-forever/WTF/**",
-  # Vendored upstream (Mozilla Readability.js), checksummed byte for byte.
-  "rust/tools/vwebbrowser/src/readability/**",
   # sops-owned (#340): sops writes these files in its own layout on every edit, and
   # secrets/sops-config.assay.nix reads them as JSON.
   "secrets/*.json",
