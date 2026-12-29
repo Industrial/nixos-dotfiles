@@ -309,7 +309,7 @@ The hosts are deployed differently, and that changes where a missing key fails:
 
 | Host | Deployer | What it runs on merge | Where `lzbt` runs |
 |------|----------|-----------------------|-------------------|
-| muninn (first), drakkar | vdeploy (muninn since #437) | `switch-to-configuration test`, vhealth, `nix-env -p system --set X`, then `switch-to-configuration boot` (`rust/tools/vdeploy/src/apply.vlt`) | in the last step, after X is live and healthy. With `createKeys` (muninn), `sbctl-keys.service` has already created the keys in the `test` step |
+| muninn (first), drakkar | vdeploy (muninn since #437) | `switch-to-configuration test`, vhealth, `nix-env -p system --set X`, then `switch-to-configuration boot` (Industrial/id_vdeploy `src/apply.vlt`) | in the last step, after X is live and healthy. With `createKeys` (muninn), `sbctl-keys.service` has already created the keys in the `test` step |
 | a host still on comin | comin | `nix-env -p system-profiles/comin --set X`, then `X/bin/switch-to-configuration switch` | inside `switch`, which installs the bootloader BEFORE activating: a missing key fails comin's switch, the host stays on the previous generation and the ESP is untouched; only `system-profiles/comin` already names X |
 
 Three VM tests run this runbook through OVMF and the ESP, each host's layout and hardening:

@@ -1,5 +1,5 @@
 # Colocated suite for features/cli/vswitch: the wrapper it installs calls the
-# rust/tools/vswitch crate with this host's absolute tool paths.
+# Industrial/id_vswitch binary with this host's absolute tool paths.
 let
   assay = import ./../../../common/assay/default.nix;
   nixos = import ./../../../common/assay/nixos.nix;
@@ -48,7 +48,7 @@ let
 in
   assay.suite "cli-vswitch" {
     installsOneWrapper = assay.eq (builtins.length wrappers) 1;
-    execsTheCrate = assay.eq (has script "-vswitch-0.1.0/bin/vswitch") true;
+    execsTheCrate = assay.eq (has script "-id_vswitch-0.1.0/bin/vswitch") true;
 
     # sudo resets PATH, and the transient unit has systemd's: every tool is absolute.
     absoluteTools =

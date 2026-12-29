@@ -1,4 +1,4 @@
-# vci (rust/tools/vci, GH-242): the fleet's CI on the cache host. Every `interval` it lists
+# vci (Industrial/id_vci, GH-242): the fleet's CI on the cache host. Every `interval` it lists
 # main and the open same-repository PRs (`git ls-remote`, and GitHub's open-PR list read
 # without a token), and builds the next unbuilt head commit for every fleet host (its own
 # host first, `ownHost`, GH-287; then common/fleet.nix order):
@@ -23,7 +23,7 @@
 # mints the token can replace it.
 #
 # `statusApp.privateKeyFile` (GH-247, null by default) is the minted path: a second
-# unit, vci-token (rust/tools/vci's second binary), reads the vbump GitHub App's private
+# unit, vci-token (id_vci's second binary), reads the vbump GitHub App's private
 # key from that root-only file through LoadCredential, mints an installation token
 # narrowed to this repository and "statuses: write" every `statusApp.every` (an
 # id_effect Schedule; tokens last an hour), and writes it to /run/vci-token/token
@@ -72,7 +72,7 @@
   inherit (lib) mkOption types;
   cfg = config.features.nix.vci;
   fleet = import ../../../common/fleet.nix;
-  vci = pkgs.callPackage ../../../rust/tools/vci/default.nix {};
+  vci = import ../../../lib/id-v.nix pkgs "id_vci";
   textfileDir = "/var/lib/prometheus-node-exporter-text";
   # The accounts are Voltaic's (#457, rust/tools/nixos-users); vci's state is its home.
   voltaic = import ../../nixos/users/voltaic.nix;

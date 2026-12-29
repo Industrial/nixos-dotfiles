@@ -1,4 +1,4 @@
-# vswitch is the local rebuild (rust/tools/vswitch, GH-241): it replaces nixos-rebuild and
+# vswitch is the local rebuild (Industrial/id_vswitch, GH-241): it replaces nixos-rebuild and
 # nh in cli-core, and bin/update/system switches through it. Binary: vswitch.
 #
 #   vswitch switch [--flake DIR] [--host NAME]   build (through vmon), vdiff against the
@@ -25,7 +25,7 @@
 # generation bad, and a mark is per store path (that exact generation), never per commit.
 #
 # The eval cache (GH-243): in a clean checkout at a commit vci built, `vswitch` builds vci's
-# record of that (commit, host) instead of evaluating the flake (rust/tools/vswitch README).
+# record of that (commit, host) instead of evaluating the flake (Industrial/id_vswitch README).
 # It follows features.nix.vdeploy.evalCache, so that option's `lib.mkForce false` turns it
 # off here too (--no-eval-cache).
 #
@@ -37,7 +37,7 @@
   pkgs,
   ...
 }: let
-  vswitch = pkgs.callPackage ../../../rust/tools/vswitch/default.nix {};
+  vswitch = import ../../../lib/id-v.nix pkgs "id_vswitch";
   vmon = import ../../../lib/id-v.nix pkgs "id_vmon";
   systemd = config.systemd.package;
   nix = config.nix.package;

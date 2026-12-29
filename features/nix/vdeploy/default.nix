@@ -1,4 +1,4 @@
-# vdeploy (rust/tools/vdeploy): the fleet's pull-based deploy agent. It polls main, verifies
+# vdeploy (Industrial/id_vdeploy): the fleet's pull-based deploy agent. It polls main, verifies
 # the commit, evaluates and realises this host's system, and diffs it against
 # /run/current-system with vdiff.
 #
@@ -57,7 +57,7 @@
 # Commit verification (GH-221): a head of main is planned and deployed only when its
 # signature verifies, with gpgv and no network, against a keyring built here from
 # `trustedSigningKeys` (default: GitHub's web-flow key, pinned in
-# rust/tools/vdeploy/keys/github-web-flow.asc; main takes GitHub merges only, and GitHub
+# id_vdeploy's keys/github-web-flow.asc; main takes GitHub merges only, and GitHub
 # signs every one). An unverified head is refused: one journal line saying why,
 # vdeploy_commits_unverified_total, a plans.jsonl record with "signatureVerified": false; no
 # bad mark, and the next verified head deploys normally. `vdeploy wake --wait` reports the
@@ -145,7 +145,7 @@
       --state-dir /var/lib/vdeploy --textfile-dir ${textfileDir} \
       ${lib.escapeShellArgs applyArgs} "''${extra[@]}"
   '';
-  vdeploy = pkgs.callPackage ../../../rust/tools/vdeploy/default.nix {};
+  vdeploy = import ../../../lib/id-v.nix pkgs "id_vdeploy";
   textfileDir = "/var/lib/prometheus-node-exporter-text";
   settings = args.settings or {};
   inherit (cfg.dotfiles) user;
@@ -255,8 +255,8 @@ in {
     };
     trustedSigningKeys = lib.mkOption {
       type = lib.types.listOf lib.types.path;
-      default = [../../../rust/tools/vdeploy/keys/github-web-flow.asc];
-      defaultText = lib.literalExpression "[ rust/tools/vdeploy/keys/github-web-flow.asc ]";
+      default = ["${vdeploy.src}/keys/github-web-flow.asc"];
+      defaultText = lib.literalExpression ''[ "''${(import lib/id-v.nix pkgs "id_vdeploy").src}/keys/github-web-flow.asc" ]'';
       description = ''
         Armored OpenPGP public keys whose signatures vdeploy trusts. The default is GitHub's
         web-flow key, which signs every merge made through GitHub (main takes merges only).

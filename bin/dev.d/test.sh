@@ -133,18 +133,21 @@ printf '# nothing here\n\n' >"$T/rust/tools/alpha/ci-inputs"
 expect "cargo-standalone rejects a ci-inputs that names nothing" 1 \
     'ci-inputs names no nixpkgs attribute' env RUST_DIR="$T/rust" "$CS" clippy alpha
 rm "$T/rust/tools/alpha/ci-inputs"
-expect "cargo-standalone --list on this tree has nixos-users and vdeploy" 0 '"vdeploy"' "$CS" --list
+expect "cargo-standalone --list on this tree has nixos-users and modsys" 0 '"modsys"' "$CS" --list
 has "and nixos-users, which stays in-tree" '"nixos-users"'
 lacks "and not nixos-update-notifier, which is Industrial/id_vnotify now" 'nixos-update-notifier'
 lacks "and not oomkiller, which is Industrial/id_voomkiller now" 'oomkiller'
 lacks "and not vcache, which is Industrial/id_vcache now" '"vcache"'
+lacks "and not vdeploy, which is Industrial/id_vdeploy now" '"vdeploy"'
+lacks "and not vswitch, which is Industrial/id_vswitch now" '"vswitch"'
+lacks "and not vci, which is Industrial/id_vci now" '"vci"'
 expect "cargo-standalone rejects a bad crate name" 1 "not a crate name" "$CS" clippy 'x;y'
 expect "cargo-standalone rejects a crate it did not find" 1 "not a standalone crate" "$CS" test oomkiller
 expect "cargo-standalone usage no longer lists workspace-drift" 64 'package <crate>' "$CS"
 lacks "and no workspace-drift" 'workspace-drift'
 expect "cargo-standalone package rejects a bad crate name" 1 "not a crate name" "$CS" package 'x;y'
 expect "cargo-standalone package rejects a bad host name" 1 "not a host name: 'x;y'" \
-    env CARGO_STANDALONE_HOST='x;y' "$CS" package vdeploy
+    env CARGO_STANDALONE_HOST='x;y' "$CS" package modsys
 expect "cargo-standalone usage lists package" 64 'package <crate> +nix build its default.nix' "$CS"
 
 # --- argument errors ---------------------------------------------------------

@@ -19,7 +19,7 @@ signed with a dedicated key, and vdeploy checks it after the plan and before the
 
 ### Format: SLSA Provenance v1's fields in veval's signed text, not in-toto/DSSE JSON
 
-`rust/tools/nix-store-core/src/vattest.vlt`, version `vattest-1`:
+Industrial/id_vstore `src/vattest.vlt`, version `vattest-1`:
 
 | Field | SLSA Provenance v1 |
 |---|---|

@@ -81,9 +81,9 @@ let
   argAfter = argAfterIn cfg;
 in
   assay.suite "vdeploy-service" {
-    installsVdeploy = assay.eq (nixos.hasPackage cfg "vdeploy") true;
+    installsVdeploy = assay.eq (nixos.hasPackage cfg "id_vdeploy") true;
     runsTheInstalledBinary =
-      assay.eq (builtins.match "/nix/store/[a-z0-9]+-vdeploy-[^/]+/bin/vdeploy" (builtins.head args) != null) true;
+      assay.eq (builtins.match "/nix/store/[a-z0-9]+-id_vdeploy-[^/]+/bin/vdeploy" (builtins.head args) != null) true;
     startsAtBoot = assay.eq service.wantedBy ["multi-user.target"];
     waitsForTheNetwork = assay.eq [(builtins.elem "network-online.target" service.after) (builtins.elem "network-online.target" service.wants)] [true true];
 
@@ -121,9 +121,9 @@ in
       assay.eq (map baseNameOf (map toString cfg.features.nix.vdeploy.trustedSigningKeys)) ["github-web-flow.asc"];
     keyringBuiltInTheStore =
       assay.eq [(lib.hasSuffix "-vdeploy-trusted-keys.gpg" (argAfter "--trusted-keys")) (lib.hasSuffix "/bin/gpgv" (argAfter "--gpgv"))] [true true];
-    # The pinned file holds GitHub's current web-flow key, by fingerprint.
+    # The pinned file (id_vdeploy's keys/) holds GitHub's current web-flow key, by fingerprint.
     pinnedKeyNamesItsFingerprint =
-      assay.eq (lib.hasInfix "9684 79A1 AFF9 27E3 7D1A  566B B569 0EEE BB95 2194" (builtins.readFile ../../../rust/tools/vdeploy/keys/github-web-flow.asc)) true;
+      assay.eq (lib.hasInfix "9684 79A1 AFF9 27E3 7D1A  566B B569 0EEE BB95 2194" (builtins.readFile (builtins.head cfg.features.nix.vdeploy.trustedSigningKeys))) true;
     # The rollback: nothing refused, the verdict still checked and recorded.
     rollbackStopsRequiringSignatures =
       assay.eq [(builtins.elem "--require-signed" (argsOf unsignedOk)) (argAfterIn unsignedOk "--trusted-keys" != null)] [false true];

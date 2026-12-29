@@ -1,6 +1,6 @@
 % dotfiles, security, stig
 
-; Read out of bin/ci/stig, bin/stig-vm-test, bin/stig-triage-gen, rust/tools/vci (#345), bin/ci/clamav,
+; Read out of bin/ci/stig, bin/stig-vm-test, bin/stig-triage-gen, Industrial/id_vci (#345), bin/ci/clamav,
 ; bin/ci/lynis and docs/runbooks/stig-compliance.md.
 
 # STIG compliance report for every host, plus the CAT I regression gate

@@ -8,7 +8,7 @@
 # Two units, both only while `app.privateKeyFile` is set (null: neither is defined, and a
 # warning names the runbook step; equilibrium never runs without the app's credential):
 #
-#   equilibrium-token  rust/tools/vci's vci-token with `--wide`: reads the vbump GitHub
+#   equilibrium-token  id_vci's vci-token with `--wide`: reads the vbump GitHub
 #                      App's private key (`app.appId`) through LoadCredential, finds the
 #                      app's installation through `app.installationRepo`, and every
 #                      `app.every` mints an installation token NOT narrowed to a repository
@@ -55,7 +55,7 @@
 }: let
   inherit (lib) mkOption types;
   cfg = config.features.nix.equilibrium;
-  vci = pkgs.callPackage ../../../rust/tools/vci/default.nix {};
+  vci = import ../../../lib/id-v.nix pkgs "id_vci";
   # The accounts are Voltaic's (#457, rust/tools/nixos-users): the minter's.
   voltaic = import ../../nixos/users/voltaic.nix;
   minted = cfg.app.privateKeyFile != null;

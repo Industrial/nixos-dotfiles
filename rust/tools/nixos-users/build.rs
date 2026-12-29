@@ -1,5 +1,5 @@
 //! Compile `src/*.vlt` into `OUT_DIR` with Voltaic as a library, so the Nix
-//! build needs no `voltaic` binary. Same shape as rust/tools/oomkiller/build.rs.
+//! build needs no `voltaic` binary. Same shape as Industrial/id_voomkiller's build.rs.
 
 // Cargo sets OUT_DIR for a build script: the one env read this crate makes,
 // and not configuration code.

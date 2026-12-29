@@ -980,6 +980,27 @@
         "type": "github"
       }
     },
+    "id_vci": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798513853,
+        "narHash": "sha256-ij4WdclAKEjWtJPESQeky5MDeR1HVC0ew1AXo9xCjPs=",
+        "owner": "Industrial",
+        "repo": "id_vci",
+        "rev": "73fc2e7693f9c84e4266d59a3122f0386fbb2450",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.1.0",
+        "repo": "id_vci",
+        "type": "github"
+      }
+    },
     "id_vctx": {
       "inputs": {
         "nixpkgs": [
@@ -1019,6 +1040,27 @@
         "owner": "Industrial",
         "ref": "v0.1.0",
         "repo": "id_vdaemon-proxy",
+        "type": "github"
+      }
+    },
+    "id_vdeploy": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798506906,
+        "narHash": "sha256-RqQAun84xXUPk0Zhfuv+AK+YE/tfQuWuQrtJ8FJAsN8=",
+        "owner": "Industrial",
+        "repo": "id_vdeploy",
+        "rev": "c36ebf1cda0f082b28a009fa415f10bc20c63b4a",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.1.0",
+        "repo": "id_vdeploy",
         "type": "github"
       }
     },
@@ -1397,6 +1439,27 @@
         "owner": "Industrial",
         "ref": "v0.1.0",
         "repo": "id_vrun",
+        "type": "github"
+      }
+    },
+    "id_vswitch": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798513843,
+        "narHash": "sha256-HmhZZZPvPJLsZghvZJKz7mm8tUPPJ2o45UkVrKNyp1g=",
+        "owner": "Industrial",
+        "repo": "id_vswitch",
+        "rev": "5a54f49d5c7282061156a5fba82653eec23d5d0d",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.1.0",
+        "repo": "id_vswitch",
         "type": "github"
       }
     },
@@ -1905,8 +1968,10 @@
         "id_vbuild": "id_vbuild",
         "id_vbump": "id_vbump",
         "id_vcache": "id_vcache",
+        "id_vci": "id_vci",
         "id_vctx": "id_vctx",
         "id_vdaemon-proxy": "id_vdaemon-proxy",
+        "id_vdeploy": "id_vdeploy",
         "id_vdiff": "id_vdiff",
         "id_vexporter": "id_vexporter",
         "id_vfetch": "id_vfetch",
@@ -1925,6 +1990,7 @@
         "id_vposture": "id_vposture",
         "id_vpush": "id_vpush",
         "id_vrun": "id_vrun",
+        "id_vswitch": "id_vswitch",
         "id_vtailnet": "id_vtailnet",
         "id_vverify": "id_vverify",
         "id_vwatch": "id_vwatch",
