@@ -49,5 +49,5 @@ in
     # Pins live where vgc's root scan finds them.
     pinDirectory = assay.eq (builtins.elem "d /nix/var/nix/gcroots/vgen 0755 root root - -" cfg.systemd.tmpfiles.rules) true;
     installsTheVgenPackage =
-      assay.eq (builtins.any (p: (p.pname or "") == "vgen") cfg.environment.systemPackages) true;
+      assay.eq (builtins.any (p: (p.pname or "") == "id_vgen") cfg.environment.systemPackages) true;
   }

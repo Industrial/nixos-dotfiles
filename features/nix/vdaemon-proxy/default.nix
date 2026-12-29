@@ -1,4 +1,4 @@
-# vdaemon-proxy (rust/tools/vdaemon-proxy) in front of nix-daemon: every client of the
+# vdaemon-proxy (Industrial/id_vdaemon-proxy) in front of nix-daemon: every client of the
 # daemon socket goes through it, and every worker-protocol op is logged to the journal
 # as one JSON line (uid, op, store paths, duration, result). Phase 1 (#157) only
 # observes: the policy hook allows everything, and #116's gated trust plugs in there.
@@ -48,7 +48,7 @@
   pkgs,
   ...
 }: let
-  proxy = pkgs.callPackage ../../../rust/tools/vdaemon-proxy/default.nix {};
+  proxy = import ../../../lib/id-v.nix pkgs "id_vdaemon-proxy";
   nix = config.nix.package;
   public = "/nix/var/nix/daemon-socket/socket";
   upstream = "/nix/var/nix/daemon-socket-upstream/socket";
@@ -114,7 +114,7 @@ in {
       Restart = "always";
       RestartSec = "100ms";
       # A stop (a switch restarting the proxy) drains (#224): SIGTERM stops the accepting,
-      # open connections get DRAIN_SECS = 25 s (rust/tools/vdaemon-proxy/src/proxy.vlt) to
+      # open connections get DRAIN_SECS = 25 s (Industrial/id_vdaemon-proxy src/proxy.vlt) to
       # finish, then the finalizers write the totals and the exit is 0. 40 s leaves 15 s
       # above the drain for the finalizers, so systemd's SIGKILL never cuts either short.
       # Clients that connect meanwhile wait in the socket's backlog for the next start.

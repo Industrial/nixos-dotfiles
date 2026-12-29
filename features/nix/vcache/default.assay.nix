@@ -39,9 +39,9 @@ let
   vciEnv = withVci.systemd.services.vcache.environment;
 in
   assay.suite "vcache-server" {
-    installsVcache = assay.eq (nixos.hasPackage cfg "vcache") true;
+    installsVcache = assay.eq (nixos.hasPackage cfg "id_vcache") true;
     runsTheInstalledBinary =
-      assay.eq (builtins.match "/nix/store/[a-z0-9]+-vcache-[^/]+/bin/vcache" sc.ExecStart != null) true;
+      assay.eq (builtins.match "/nix/store/[a-z0-9]+-id_vcache-[^/]+/bin/vcache" sc.ExecStart != null) true;
     startsAtBoot = assay.eq service.wantedBy ["multi-user.target"];
     waitsForTheTailnet = assay.eq (builtins.elem "tailscaled.service" service.after) true;
 

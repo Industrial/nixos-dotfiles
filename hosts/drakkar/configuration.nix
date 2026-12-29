@@ -159,6 +159,14 @@
     {github = "Industrial/id_vwhy";}
     {github = "Industrial/id_vbump";}
     {github = "Industrial/id_vwebbrowser";}
+    {github = "Industrial/id_vgc";}
+    {github = "Industrial/id_vopt";}
+    {github = "Industrial/id_vgen";}
+    {github = "Industrial/id_vfiles";}
+    {github = "Industrial/id_vfetch";}
+    {github = "Industrial/id_vcache";}
+    {github = "Industrial/id_vdaemon-proxy";}
+    {github = "Industrial/id_vbuild";}
     # This repository, as a dependee only: its root flake.nix pins the id_v* tools to
     # release tags (github:Industrial/<tool>/vX.Y.Z), and equilibrium moves those pins
     # and relocks, by pull request with auto-merge; vdeploy deploys the merge. Each

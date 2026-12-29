@@ -1,4 +1,4 @@
-# vbuild (rust/tools/vbuild) as this host's Nix build hook, in place of the C++
+# vbuild (Industrial/id_vbuild) as this host's Nix build hook, in place of the C++
 # `nix __build-remote`. Same protocol, same machines (`builders`, which is
 # `@/etc/nix/machines` when nix-remote-builder-client.nix generates it from
 # common/fleet.nix), same slot lock files under /nix/var/nix/current-load. What
@@ -27,7 +27,7 @@
   pkgs,
   ...
 }: let
-  vbuild = pkgs.callPackage ../../rust/tools/vbuild/default.nix {};
+  vbuild = import ../../lib/id-v.nix pkgs "id_vbuild";
 in {
   nix.settings.build-hook = "${vbuild}/bin/vbuild --nix ${config.nix.package}/bin/nix --ssh ${config.programs.ssh.package}/bin/ssh";
 

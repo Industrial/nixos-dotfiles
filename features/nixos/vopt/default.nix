@@ -2,7 +2,7 @@
 #
 # With auto-optimise-store on (features/nixos/default.nix), the daemon NAR-hashes
 # every file of every path it adds, inline, before the build or substitution
-# returns. This switches that off and runs vopt (rust/tools/vopt, Voltaic) daily
+# returns. This switches that off and runs vopt (Industrial/id_vopt, Voltaic) daily
 # instead: it hard-links the files of every path registered since its last run
 # into /nix/store/.links, in parallel, holding the GC lock shared so builds carry
 # on and only a collection waits. Store paths are immutable, so a path linked
@@ -12,7 +12,7 @@
   pkgs,
   ...
 }: let
-  vopt = pkgs.callPackage ../../../rust/tools/vopt {};
+  vopt = import ../../../lib/id-v.nix pkgs "id_vopt";
 in {
   nix.settings.auto-optimise-store = lib.mkForce false;
 

@@ -1,4 +1,4 @@
-# NixOS VM test for features/nixos/vfiles (rust/tools/vfiles via lib/vfiles.nix).
+# NixOS VM test for features/nixos/vfiles (Industrial/id_vfiles via lib/vfiles.nix).
 #
 # The machine boots without the "extra" feature's files; a specialisation adds them.
 # Switching between the two (switch-to-configuration test) runs the activation, and so

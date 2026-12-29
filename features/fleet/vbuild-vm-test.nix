@@ -148,7 +148,7 @@ in
     };
 
     nodes.client = {
-      imports = [common ../../../features/fleet/vbuild.nix];
+      imports = [common ./vbuild.nix];
       virtualisation.cores = 2;
       virtualisation.additionalPaths = [pkgs.busybox drvs];
       nix.distributedBuilds = true;

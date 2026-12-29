@@ -31,7 +31,7 @@ in {
     features.nixos.sound.enable = true;
     features.nixos.users.enable = true;
 
-    # Store maintenance is the Voltaic tools' (rust/tools/vgc, rust/tools/vopt), in place of
+    # Store maintenance is the Voltaic tools' (Industrial/id_vgc, Industrial/id_vopt), in place of
     # nix-collect-garbage and auto-optimise-store. Rollback, per host or here:
     #   features.nixos.vgc.enable = lib.mkForce false;   # stock nix.gc back
     #   features.nixos.vopt.enable = lib.mkForce false;  # inline auto-optimise-store back

@@ -37,5 +37,5 @@ in
     schedulingWhileHoldingTheLock = assay.eq [svc.serviceConfig.Nice svc.serviceConfig.IOSchedulingClass] [10 "best-effort"];
 
     installsTheVgcPackage =
-      assay.eq (builtins.any (p: (p.pname or "") == "vgc") cfg.environment.systemPackages) true;
+      assay.eq (builtins.any (p: (p.pname or "") == "id_vgc") cfg.environment.systemPackages) true;
   }

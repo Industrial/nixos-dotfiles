@@ -1,16 +1,16 @@
-# Colocated suite for rust/tools/vbuild/vm-test.nix — the shape of the two-node test,
+# Colocated suite for features/fleet/vbuild-vm-test.nix — the shape of the two-node test,
 # evaluated, not built (building it boots two VMs; see the file's header).
 let
-  assay = import ./../../../common/assay/default.nix;
-  nixos = import ./../../../common/assay/nixos.nix;
+  assay = import ./../../common/assay/default.nix;
+  nixos = import ./../../common/assay/nixos.nix;
   inherit (nixos) lib;
   pkgs = nixos.flakeInputs.nixpkgs.legacyPackages.x86_64-linux;
 
-  test = import ./vm-test.nix {inherit pkgs;};
+  test = import ./vbuild-vm-test.nix {inherit pkgs;};
   inherit (test.nodes) client;
   inherit (test.nodes) builder;
   machine = builtins.head client.nix.buildMachines;
-  untrusted = import ./vm-test.nix {
+  untrusted = import ./vbuild-vm-test.nix {
     inherit pkgs;
     untrusted = true;
   };

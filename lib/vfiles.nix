@@ -1,4 +1,4 @@
-# vfiles: declared user files, placed by rust/tools/vfiles (GH-188).
+# vfiles: declared user files, placed by Industrial/id_vfiles (GH-188).
 #
 # A feature that puts a file in someone's home declares it here instead of writing an
 # activation script for it:
@@ -27,7 +27,7 @@
 # Rollback on a host: `features.nixos.vfiles.enable = lib.mkForce false;`. The legacy
 # scripts come back (they back up and replace what vfiles placed, as they always did).
 #
-# What vfiles does with each file (see rust/tools/vfiles/src/plan.vlt):
+# What vfiles does with each file (see Industrial/id_vfiles src/plan.vlt):
 #   - places it atomically, owned by `user`:`group`, making missing parent directories
 #     owned by the same user;
 #   - records it in /var/lib/vfiles/manifest.json and, once a file leaves the spec,
@@ -174,8 +174,8 @@ in {
 
     package = mkOption {
       type = types.package;
-      default = pkgs.callPackage ../rust/tools/vfiles/default.nix {};
-      defaultText = lib.literalExpression "pkgs.callPackage ../rust/tools/vfiles/default.nix {}";
+      default = import ./id-v.nix pkgs "id_vfiles";
+      defaultText = lib.literalExpression ''import ./id-v.nix pkgs "id_vfiles"'';
       description = "The vfiles package.";
     };
 

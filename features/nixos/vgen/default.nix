@@ -1,4 +1,4 @@
-# vgen (rust/tools/vgen) takes over Nix generation management: listing, pinning and the
+# vgen (Industrial/id_vgen) takes over Nix generation management: listing, pinning and the
 # weekly prune, which used to be vgc's `--delete-older-than 30d` (nix-env
 # --delete-generations underneath) with the boot menu left stale until the next switch.
 #
@@ -27,7 +27,7 @@
   pkgs,
   ...
 }: let
-  vgen = pkgs.callPackage ../../../rust/tools/vgen {};
+  vgen = import ../../../lib/id-v.nix pkgs "id_vgen";
   # With vgc on, vgc's weekly timer brings the prune in; without it, the prune keeps
   # the same weekly schedule on a timer of its own.
   vgcOn = config.features.nixos.vgc.enable or false;
