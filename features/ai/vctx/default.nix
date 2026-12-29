@@ -1,4 +1,4 @@
-# vctx (rust/tools/vctx, #355): our own read, search, tree and glob for agents, an
+# vctx (Industrial/id_vctx, #355, #1032): our own read, search, tree and glob for agents, an
 # MCP server over stdio (`vctx mcp`). Declared as the `vctx` server in
 # .claude-setup/.claude/mcp.json and the root .mcp.json; it takes over lean-ctx's
 # ctx_read, ctx_search, ctx_tree and ctx_glob on the default agent path.
@@ -37,7 +37,7 @@
 # declares. The rollback for the take-over lives in claude-setup (revert its
 # take-over commit); this package stays installed either way.
 {pkgs, ...}: let
-  vctx = pkgs.callPackage ../../../rust/tools/vctx/default.nix {};
+  vctx = import ../../../lib/id-v.nix pkgs "id_vctx";
 in {
   environment.systemPackages = [vctx];
 }

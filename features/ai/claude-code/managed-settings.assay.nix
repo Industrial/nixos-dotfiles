@@ -12,7 +12,7 @@ in
     # Claude Code's managed-settings path on Linux, installed with claude-code itself.
     installedWithClaudeCode = assay.eq (etc != null) true;
     # The hook is vctx's, by store path (no PATH lookup), and fails closed.
-    hookIsVctxsByStorePath = assay.eq (builtins.match "/nix/store/[^ ]+-vctx-[^ ]+/bin/vctx hook pre-tool-use \\|\\| \\{.*exit 2; }" drv.hook != null) true;
+    hookIsVctxsByStorePath = assay.eq (builtins.match "/nix/store/[^ ]+-id_vctx-[^ ]+/bin/vctx hook pre-tool-use \\|\\| \\{.*exit 2; }" drv.hook != null) true;
     # claude-setup's matcher: native read tools, Bash, Monitor, WebFetch and every MCP tool.
     everyReadPath = assay.eq drv.matcher "Read|Grep|Glob|LS|Bash|Monitor|WebFetch|NotebookRead|mcp__.*";
     # The deny rules are rendered from the same vctx's policy, never a second list.
