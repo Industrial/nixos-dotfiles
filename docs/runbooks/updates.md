@@ -19,7 +19,7 @@ to an unmerged tree. To hold one bump, disable auto-merge on its PR (or close it
 
 ## 1. Get lock-bump PRs
 
-- **Scheduled:** Mondays 03:23 UTC. `vbump` (rust/tools/vbump, GH-189) takes each root
+- **Scheduled:** Mondays 03:23 UTC. `vbump` (Industrial/id_vbump, GH-189) takes each root
   input on its own: `nix flake update <input>`, evaluate and dry-build every
   `nixosConfigurations` host against that lock, diff each host's derivation closure against
   `main`, open or refresh one PR per input on `update/flake-lock-<input>`, and arm

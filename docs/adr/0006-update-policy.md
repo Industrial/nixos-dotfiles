@@ -73,7 +73,7 @@ after comin has already switched kernels.
 
 ## Amendment (2026-11-21, GH-189): one PR per input, by vbump
 
-Decision 2 now runs `vbump` (rust/tools/vbump, Voltaic + id_effect) instead of
+Decision 2 now runs `vbump` (Industrial/id_vbump, Voltaic + id_effect) instead of
 `DeterminateSystems/update-flake-lock`. For each root input on its own, it runs
 `nix flake update <input>` (C++ Nix stays the lock resolver), evaluates and dry-builds
 every `nixosConfigurations` host against that lock (`--reference-lock-file` on the base

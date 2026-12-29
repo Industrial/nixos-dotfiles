@@ -1,4 +1,4 @@
-# vpush (rust/tools/vpush): push this host's builds to the fleet cache.
+# vpush (Industrial/id_vpush): push this host's builds to the fleet cache.
 #
 # vcache (features/nix/vcache) serves the cache host's /nix/store and signs narinfos on
 # the fly, so "pushing to vcache" means getting each built closure into the cache
@@ -57,7 +57,7 @@
   cfg = config.features.nix.vpush;
   inherit (settings) hostname;
 
-  vpush = pkgs.callPackage ../../../rust/tools/vpush/default.nix {};
+  vpush = import ../../../lib/id-v.nix pkgs "id_vpush";
   # The account is Voltaic's (#457, rust/tools/nixos-users); its state is its home.
   voltaic = import ../../nixos/users/voltaic.nix;
   stateDir = voltaic.fragments.vpush.users.vpush.home;
