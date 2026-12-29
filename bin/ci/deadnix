@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Run deadnix on host flakes. Use nix-shell instead of `devenv shell` so CI does
-# not evaluate the full devenv profile (that eval has failed on runners when a
-# transitive dependency referenced an invalid substitute path).
-nix-shell -p deadnix --run 'deadnix --fail hosts/*/'
-
+# Run deadnix on host flakes. Not `devenv shell`, so CI does not evaluate the full devenv
+# profile (that eval has failed on runners when a transitive dependency referenced an
+# invalid substitute path). `--inputs-from .` resolves `nixpkgs#deadnix` against this
+# flake's locked nixpkgs, not the runner's channel, so the version only moves with
+# flake.lock (see bin/ci/lint).
+nix shell --inputs-from . nixpkgs#deadnix -c deadnix --fail hosts/*/

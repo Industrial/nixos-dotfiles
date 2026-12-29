@@ -22,14 +22,16 @@ DatabaseMirror db.fr.clamav.net
 EOF
 
 echo "> ci > clamav > updating virus database"
-nix-shell -p clamav --run "freshclam --config-file=$TMP_CONFIG_DIR/freshclam.conf" || {
+# `--inputs-from .` resolves `nixpkgs#clamav` against this flake's locked nixpkgs, not the
+# runner's channel, so the scanner only changes when flake.lock does (see bin/ci/lint).
+nix shell --inputs-from . nixpkgs#clamav -c freshclam --config-file="$TMP_CONFIG_DIR/freshclam.conf" || {
   echo "Warning: freshclam failed, continuing with existing database if available"
 }
 
 echo "> ci > clamav > scanning repository"
 # Scan only the repository code, not system directories
 # Use --no-summary to avoid exit code issues, and continue on errors
-nix-shell -p clamav --run "clamscan --database=/tmp/clamav-db -r --log=/tmp/clamav-repo.log --no-summary ." || {
+nix shell --inputs-from . nixpkgs#clamav -c clamscan --database=/tmp/clamav-db -r --log=/tmp/clamav-repo.log --no-summary . || {
   EXIT_CODE=$?
   echo "ClamAV scan completed with exit code: $EXIT_CODE"
   if [ -f /tmp/clamav-repo.log ]; then
