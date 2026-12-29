@@ -49,13 +49,15 @@ in
     noRelay = assay.eq (has "fleet.remote-desktop-relay") false;
     # mimir's /data is mounted here too, as on drakkar.
     mountsMimirData = assay.eq (has "storage.nfs-client") true;
-    # drakkar's features, minus the games and the cache host's (vcache, vci).
+    # drakkar's features, minus the games and vci.
     drakkarFeaturesWithoutGames = assay.eq (map has ["cli.vbump" "fleet.vtailnet" "network.vwebbrowser" "nix.vdaemon-proxy" "security.vwatch"]) [true true true true true];
-    # Not a cache: no vcache, no vci, and it still pushes its builds to drakkar's (full host).
-    notTheCache = let
+    # Serves its own cache (#437), but is nobody's: no vci, no published cacheKey, not in
+    # fleet.binaryCaches, and it still pushes its builds to drakkar's (full host).
+    servesItsOwnCacheOnly = let
       n = host.features.nix;
+      fleet = import ../../common/fleet.nix;
     in
-      assay.eq [n.vcache.enable n.vci.enable n.vpush.enable] [false false true];
+      assay.eq [n.vcache.enable n.vci.enable n.vpush.enable (fleet.hosts.muninn ? cacheKey) (builtins.elem "muninn" (map (c: c.name) fleet.binaryCaches)) (host.features.nix.vhealth.probes ? vcache)] [true false true false false true];
     noGames = assay.eq (builtins.filter (f: builtins.substring 0 6 f == "games.") (features.enabledFeatures cfg)) [];
     librewolfStaysTheDefaultBrowser = assay.eq host.features.network.vwebbrowser.default false;
     # vdeploy deploys muninn (#437): the vdeploy role, deploy mode, comin gone.
