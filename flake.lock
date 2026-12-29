@@ -896,6 +896,27 @@
         "type": "github"
       }
     },
+    "id_vdiff": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798497226,
+        "narHash": "sha256-JVB7SRopRfohGaIHrp/a+6qaAIuYHMShkmzH6kEvKAs=",
+        "owner": "Industrial",
+        "repo": "id_vdiff",
+        "rev": "bb3dae534f0e0b7ecd80db744060302bcc71a6a1",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.1.0",
+        "repo": "id_vdiff",
+        "type": "github"
+      }
+    },
     "id_vgateway": {
       "inputs": {
         "nixpkgs": [
@@ -1458,6 +1479,7 @@
         "hyprland": "hyprland",
         "id_vagent": "id_vagent",
         "id_vatlas": "id_vatlas",
+        "id_vdiff": "id_vdiff",
         "id_vgateway": "id_vgateway",
         "id_vhealth": "id_vhealth",
         "id_voomkiller": "id_voomkiller",

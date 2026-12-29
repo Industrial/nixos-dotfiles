@@ -7,15 +7,19 @@
 #
 # vdiff took over from `nix store diff-closures` (GH-207). Rollback:
 #   features.cli.nixos-update-notifier.differ = "nix";
+# vdiff is Industrial/id_vdiff's, from its tag-pinned flake input.
 {
   config,
+  inputs,
   lib,
   pkgs,
   settings,
   ...
 }: let
   cfg = config.features.cli.nixos-update-notifier;
-  notifierPkg = pkgs.callPackage ../../../rust/tools/nixos-update-notifier/default.nix {};
+  notifierPkg = pkgs.callPackage ../../../rust/tools/nixos-update-notifier/default.nix {
+    vdiff = inputs.id_vdiff.packages.${pkgs.stdenv.hostPlatform.system}.default;
+  };
   flakeDir = "${settings.userdir}/.dotfiles";
 in {
   options.features.cli.nixos-update-notifier.differ = lib.mkOption {

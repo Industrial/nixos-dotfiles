@@ -146,6 +146,11 @@
       url = "github:Industrial/id_vwatch/v0.1.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # vdiff, the closure differ (#1032; features/cli/vdiff, the update notifier). Tag-pinned.
+    id_vdiff = {
+      url = "github:Industrial/id_vdiff/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
 
     # Deliberately does NOT follow nixpkgs, for now. Built against the root pin, the
     # locked assay (fd6b48ca) fails to link: `ld: cannot find -lsqlite3`. Its

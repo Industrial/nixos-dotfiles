@@ -201,9 +201,22 @@ drift_in() {
 # The expression `package` builds: the crate's default.nix, callPackage'd with the host's
 # pkgs, from the flake's copy of the tree. flakeRef is git_flake_ref's git+file reference,
 # never the bare directory: getFlake on a path copies .git, target/ and the rest (#266).
+#
+# A crate that uses a tool which moved to its own repository (nixos-update-notifier takes
+# `vdiff`) names it as an argument, and its feature passes the id_<name> input's package.
+# This build passes the same: every argument with a matching id_<name> flake input.
 PACKAGE_EXPR='{ flakeRef, crate, host }:
-  let flake = builtins.getFlake flakeRef; # flake-ref: git-tracked
-  in flake.nixosConfigurations.${host}.pkgs.callPackage "${flake}/rust/tools/${crate}/default.nix" { }'
+  let
+    flake = builtins.getFlake flakeRef; # flake-ref: git-tracked
+    pkgs = flake.nixosConfigurations.${host}.pkgs;
+    file = "${flake}/rust/tools/${crate}/default.nix";
+    extracted = builtins.filter (name: flake.inputs ? "id_${name}")
+      (builtins.attrNames (builtins.functionArgs (import file)));
+    fromInputs = builtins.listToAttrs (map (name: {
+      inherit name;
+      value = flake.inputs."id_${name}".packages.${pkgs.stdenv.hostPlatform.system}.default;
+    }) extracted);
+  in pkgs.callPackage file fromInputs'
 
 package() {
   local dir host="${CARGO_STANDALONE_HOST:-drakkar}"
