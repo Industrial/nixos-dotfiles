@@ -195,6 +195,13 @@
       url = "github:Industrial/id_vbump/v0.1.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # A GitHub Release only, not on crates.io (its security-key library is a git
+    # dependency). Its filter lists (uAssets, EasyList) are pinned by its own flake.lock,
+    # which its nix/package.nix reads; the lock bumps happen in that repository.
+    id_vwebbrowser = {
+      url = "github:Industrial/id_vwebbrowser/v0.5.1";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
 
     # Deliberately does NOT follow nixpkgs, for now. Built against the root pin, the
     # locked assay (fd6b48ca) fails to link: `ld: cannot find -lsqlite3`. Its
@@ -335,26 +342,6 @@
     # the rewrite is wanted.
     nu-scripts = {
       url = "github:nushell/nu_scripts/19c49e09e1970a11db235fd38477dd5fa44e56bc";
-      flake = false;
-    };
-
-    # uBlock Origin's own filter lists (uAssets), for vwebbrowser's ad blocking
-    # (#565). Not read through `inputs`: rust/tools/vwebbrowser/default.nix takes
-    # its locked rev and narHash from flake.lock, so the package builds the same
-    # from the flake or on its own. Tracks master on purpose: YouTube's
-    # countermeasures change weekly, and vbump's weekly PR for this input is
-    # what keeps the lists fresh (README "Keeping the lists fresh").
-    vwebbrowser-uassets = {
-      url = "github:uBlockOrigin/uAssets";
-      flake = false;
-    };
-
-    # EasyList and EasyPrivacy, vwebbrowser's ad and tracker lists (#708):
-    # their published branch (gh-pages: the built lists, ~2 MB as a tarball).
-    # Read from flake.lock by rust/tools/vwebbrowser/default.nix, like
-    # vwebbrowser-uassets, and moved by vbump's weekly PR for this input.
-    vwebbrowser-easylist = {
-      url = "github:easylist/easylist/gh-pages";
       flake = false;
     };
   };
@@ -560,15 +547,17 @@
         };
       }
       # vwebbrowser's rendering test: JS, CSS, a web font and video over HTTPS, a
-      # target=_blank child tab, exit 0 on close (rust/tools/vwebbrowser/vm-test.nix).
-      // {vwebbrowser-vm = import ./rust/tools/vwebbrowser/vm-test.nix {inherit pkgs;};}
+      # target=_blank child tab, exit 0 on close. The three tests are id_vwebbrowser's
+      # (nix/*-test.nix at the pinned tag), run here with the fleet's pkgs, the package
+      # the feature installs.
+      // {vwebbrowser-vm = import "${inputs.id_vwebbrowser}/nix/vm-test.nix" {inherit pkgs;};}
       # vwebbrowser's egress proof: a full session behind a client firewall that
       # lets only the fixture server through refuses nothing (egress-vm-test.nix).
-      // {vwebbrowser-egress-vm = import ./rust/tools/vwebbrowser/egress-vm-test.nix {inherit pkgs;};}
+      // {vwebbrowser-egress-vm = import "${inputs.id_vwebbrowser}/nix/egress-vm-test.nix" {inherit pkgs;};}
       # vwebbrowser's WebAuthn test (#819): QEMU's emulated security keys (a FIDO2 key with
       # a PIN, a U2F-only key) against a relying party that verifies on its side
       # (webauthn-vm-test.nix). It builds QEMU with those keys, so it is a check of its own.
-      // {vwebbrowser-webauthn-vm = import ./rust/tools/vwebbrowser/webauthn-vm-test.nix {inherit pkgs;};}
+      // {vwebbrowser-webauthn-vm = import "${inputs.id_vwebbrowser}/nix/webauthn-vm-test.nix" {inherit pkgs;};}
       # vwebbrowser's take-over of the default browser on drakkar, switched into and out of
       # live, probed as the user (features/network/vwebbrowser/test-live-switch.nix, #492).
       // {vwebbrowser-live-switch = import ./features/network/vwebbrowser/test-live-switch.nix {inherit pkgs inputs;};}

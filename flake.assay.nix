@@ -35,21 +35,10 @@ in
       flake = false;
     };
     nuScriptsLockMatchesPin = assay.eq lock.nodes.nu-scripts.locked.rev "19c49e09e1970a11db235fd38477dd5fa44e56bc";
-    # Source only: rust/tools/vwebbrowser/default.nix reads its locked rev and narHash
-    # (#565). Unpinned on purpose, so vbump's weekly PR moves it.
-    hasVwebbrowserUassets = assay.eq inputs.vwebbrowser-uassets {
-      url = "github:uBlockOrigin/uAssets";
-      flake = false;
-    };
-    vwebbrowserUassetsLocked =
-      assay.eq [lock.nodes.vwebbrowser-uassets.locked.owner lock.nodes.vwebbrowser-uassets.locked.repo (lock.nodes.vwebbrowser-uassets.locked.narHash != "")] ["uBlockOrigin" "uAssets" true];
-    # EasyList and EasyPrivacy (#708): the same, on the lists' published branch.
-    hasVwebbrowserEasylist = assay.eq inputs.vwebbrowser-easylist {
-      url = "github:easylist/easylist/gh-pages";
-      flake = false;
-    };
-    vwebbrowserEasylistLocked =
-      assay.eq [lock.nodes.vwebbrowser-easylist.locked.owner lock.nodes.vwebbrowser-easylist.locked.repo lock.nodes.vwebbrowser-easylist.original.ref (lock.nodes.vwebbrowser-easylist.locked.narHash != "")] ["easylist" "easylist" "gh-pages" true];
+    # vwebbrowser (#1032): a GitHub Release, tag-pinned. Its filter lists (uAssets #565,
+    # EasyList #708) are pinned by id_vwebbrowser's own flake.lock, no longer root inputs.
+    idVwebbrowserIsTagPinned = assay.eq [inputs.id_vwebbrowser.url inputs.id_vwebbrowser.inputs.nixpkgs.follows] ["github:Industrial/id_vwebbrowser/v0.5.1" "nixpkgs"];
+    noRootFilterListInputs = assay.eq [(inputs ? vwebbrowser-uassets) (inputs ? vwebbrowser-easylist)] [false false];
     # The fleet's own Rust tools come from the checkout (callPackage with a lib.fileset
     # source), or from their own repository pinned to a release tag (#875): no path: input.
     noPathInputs = assay.eq (builtins.filter (n: builtins.isString (inputs.${n}.url or null) && lib.hasPrefix "path:" inputs.${n}.url) (builtins.attrNames inputs)) [];

@@ -1,4 +1,4 @@
-# vwebbrowser (rust/tools/vwebbrowser): a WebKitGTK browser written in Voltaic on
+# vwebbrowser (Industrial/id_vwebbrowser): a WebKitGTK browser written in Voltaic on
 # id_effect. Binary: vwebbrowser. Installed beside librewolf (features.network.firefox);
 # its desktop entry offers it for web links.
 #
@@ -30,7 +30,7 @@
 # Security keys (WebAuthn, #819) need nothing here: systemd's own udev rules mark a
 # FIDO device (60-fido-id.rules: ID_SECURITY_TOKEN) and give it to the user at the seat
 # (70-uaccess.rules), which is all the browser's key library needs. This module adds no
-# udev rule and no group (rust/tools/vwebbrowser/webauthn-vm-test.nix proves the ACL).
+# udev rule and no group (id_vwebbrowser's nix/webauthn-vm-test.nix proves the ACL).
 #
 # Rollback: of the default, drop the host's `features.network.vwebbrowser.default` line
 # (librewolf stays installed and is the default again on the next switch); of the whole
@@ -51,7 +51,7 @@
   desktops = ["gnome" "hyprland"];
   userList = "/etc/xdg/vwebbrowser/mimeapps.list";
 
-  vwebbrowser = pkgs.callPackage ../../../rust/tools/vwebbrowser/default.nix {};
+  vwebbrowser = import ../../../lib/id-v.nix pkgs "id_vwebbrowser";
 
   desktopItem = pkgs.makeDesktopItem {
     name = appId;

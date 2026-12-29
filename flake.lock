@@ -1295,6 +1295,29 @@
         "type": "github"
       }
     },
+    "id_vwebbrowser": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "vwebbrowser-easylist": "vwebbrowser-easylist",
+        "vwebbrowser-uassets": "vwebbrowser-uassets"
+      },
+      "locked": {
+        "lastModified": 1798505819,
+        "narHash": "sha256-G/1ej7NU/s+pqsp4SBbVSlm5lXDUE9QEuCDv5jl390M=",
+        "owner": "Industrial",
+        "repo": "id_vwebbrowser",
+        "rev": "671ba208459942b8a4316290f7430b7e893462a6",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.5.1",
+        "repo": "id_vwebbrowser",
+        "type": "github"
+      }
+    },
     "id_vwhy": {
       "inputs": {
         "nixpkgs": [
@@ -1729,6 +1752,7 @@
         "id_vtailnet": "id_vtailnet",
         "id_vverify": "id_vverify",
         "id_vwatch": "id_vwatch",
+        "id_vwebbrowser": "id_vwebbrowser",
         "id_vwhy": "id_vwhy",
         "lanzaboote": "lanzaboote",
         "llm-agents": "llm-agents",
@@ -1745,9 +1769,7 @@
         "stylix": "stylix",
         "systems": "systems_2",
         "treefmt-nix": "treefmt-nix",
-        "voltaic": "voltaic",
-        "vwebbrowser-easylist": "vwebbrowser-easylist",
-        "vwebbrowser-uassets": "vwebbrowser-uassets"
+        "voltaic": "voltaic"
       }
     },
     "rust-overlay": {
