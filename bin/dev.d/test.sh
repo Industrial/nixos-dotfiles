@@ -164,8 +164,16 @@ expect "eval takes one host" 64 'eval takes one host' "$DEV" eval a b
 expect "a feature name resolves, then the missing tool is named" 127 'missing on PATH: assay' \
     bare BIN_DEV_REEXEC=1 bash "$DEV" test nushell
 has "and it says how to get it" 'Re-enter the shell once'
+# Without BIN_DEV_REEXEC, bin/dev re-runs through bin/with-devenv whenever the
+# checkout has a .devenv/with-devenv link, and then `format` really formats. A
+# bare PATH cannot hide that link, so this case runs a copy of bin/dev from a
+# fixture root with no .devenv and nothing to format: whatever it runs, it can
+# never touch this checkout (#877).
+mkdir -p "$T/nodevenv/bin"
+cp "$DEV" "$DOT/bin/with-devenv" "$T/nodevenv/bin/"
+if [ -e "$T/nodevenv/.devenv" ]; then ko "the no-devenv fixture has no .devenv"; fi
 expect "with no devenv at all, it points at bin/with-devenv" 127 'bin/with-devenv bin/dev format' \
-    bare bash "$DEV" format
+    bare bash "$T/nodevenv/bin/dev" format
 has "and at the prerequisites" 'docs/development.md#prerequisites'
 expect "a host tool is reported as a host tool" 127 "'nix' comes from the host" \
     bare BIN_DEV_REEXEC=1 bash "$DEV" eval mimir
