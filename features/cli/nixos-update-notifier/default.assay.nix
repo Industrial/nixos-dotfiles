@@ -1,7 +1,7 @@
 # Colocated suite for features/cli/nixos-update-notifier.
 #
-# Evaluated against the real NixOS option tree. The notifier is the rust/tools/nixos-update-notifier
-# crate, callPackage'd from the checkout like the other crates (no flake input since GH-207). It
+# Evaluated against the real NixOS option tree. The notifier is Industrial/id_vnotify (#1032), the
+# tag-pinned input built by lib/id-v.nix with the fleet's vdiff. It
 # draws a desktop notification, so — unlike atuin's maintenance timer — it is the one user unit
 # here that does want and follow the graphical session.
 let
@@ -24,12 +24,18 @@ let
   };
   service = cfg.systemd.user.services.nixos-update-notifier;
   timer = cfg.systemd.user.timers.nixos-update-notifier;
-  notifiers = builtins.filter (p: (p.pname or "") == "nixos-update-notifier") cfg.environment.systemPackages;
+  notifiers = builtins.filter (p: (p.pname or "") == "id_vnotify") cfg.environment.systemPackages;
   notifier = builtins.head notifiers;
 
   # Stubbed pkgs: which package file the feature calls, and with what.
   stub = {
-    callPackage = path: args: {inherit path args;};
+    callPackage = path: args: {
+      inherit path args;
+      override = more: {
+        inherit path;
+        args = args // more;
+      };
+    };
     stdenv.hostPlatform.system = "x86_64-linux";
   };
   # vdiff comes from Industrial/id_vdiff's flake input.
@@ -48,9 +54,9 @@ let
   vbumpBody = builtins.readFile ./../../../rust/tools/vbump/src/body.vlt;
 in
   assay.suite "features-cli-nixos-update-notifier" {
-    installsTheNotifier = assay.eq (nixos.hasPackage cfg "nixos-update-notifier") true;
-    # Built from the crate in this checkout with callPackage, not from a flake input.
-    installsTheCrate = assay.eq (map (p: p.path) stubbed) [../../../rust/tools/nixos-update-notifier/default.nix];
+    installsTheNotifier = assay.eq (nixos.hasPackage cfg "id_vnotify") true;
+    # id_vnotify's nix/package.nix from the locked input, with Industrial/id_vdiff's vdiff.
+    installsTheCrate = assay.eq (map (p: p.path) stubbed) ["${nixos.flakeInputs.id_vnotify.outPath}/nix/package.nix"];
     onlyVdiffIsPassed = assay.eq (map (p: p.args) stubbed) [{vdiff = "id_vdiff";}];
     installedOnce = assay.eq (builtins.length notifiers) 1;
 
@@ -68,7 +74,7 @@ in
     hasUserTimer = assay.eq (cfg.systemd.user.timers ? nixos-update-notifier) true;
     serviceIsOneshot = assay.eq service.serviceConfig.Type "oneshot";
     runsTheInstalledBinary =
-      assay.eq (builtins.match "/nix/store/[a-z0-9]+-nixos-update-notifier-[^/]+/bin/nixos-update-notifier" service.serviceConfig.ExecStart != null) true;
+      assay.eq (builtins.match "/nix/store/[a-z0-9]+-id_vnotify-[^/]+/bin/nixos-update-notifier" service.serviceConfig.ExecStart != null) true;
     followsTheGraphicalSession =
       assay.eq [service.wants service.after] [["graphical-session.target"] ["graphical-session.target"]];
 

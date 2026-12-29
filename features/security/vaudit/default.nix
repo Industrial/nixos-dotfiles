@@ -1,4 +1,4 @@
-# vaudit (rust/tools/vaudit, #403): auditd's log summarised for STIG evidence.
+# vaudit (Industrial/id_vaudit, #403, #1032): auditd's log summarised for STIG evidence.
 #
 #   read     auditd's own log, /var/log/audit/audit.log and its rotations, from where the
 #            last pass stopped (inode and offset, so rotation loses nothing that was still
@@ -44,7 +44,7 @@
   ...
 }: let
   cfg = config.features.security.vaudit;
-  vaudit = pkgs.callPackage ../../../rust/tools/vaudit/default.nix {};
+  vaudit = import ../../../lib/id-v.nix pkgs "id_vaudit";
   textfileDir = "/var/lib/prometheus-node-exporter-text";
   logDir = "/var/log/audit";
 in {
