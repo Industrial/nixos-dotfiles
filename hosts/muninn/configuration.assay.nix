@@ -28,6 +28,8 @@ let
   faillockPolicy = "deny=3 fail_interval=900";
 in
   assay.suite "configuration" {
+    # muninn is an Intel laptop (UHD 630); amd.nix would load amdgpu for a GPU it lacks.
+    intelGraphics = assay.eq [(has "nixos.graphics.intel") (has "nixos.graphics.amd")] [true false];
     enablesFleetAccess = assay.eq (has "fleet.remote-access") true;
     enablesAi = assay.eq cfg.profiles.ai.enable true;
     # vhealth runs its probes here (#437), and the vhealth user may use the Nix daemon that
