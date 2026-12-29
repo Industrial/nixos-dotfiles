@@ -197,7 +197,7 @@ then falls back, as above.
 vci builds every open PR for every host on drakkar. With a token it posts a `vci/<host>`
 commit status on each (pending, then success or failure with the closure summary). The
 token is an installation token of the vbump app, minted on drakkar by `vci-token`
-(`rust/tools/vci`, the second binary): it reads the app's private key from a root-only
+(Industrial/id_vci, the second binary): it reads the app's private key from a root-only
 file through systemd `LoadCredential`, mints a token narrowed to *Commit statuses: write*
 every 30 minutes (tokens last an hour; an id_effect Schedule, failures retried), and
 writes it to `/run/vci-token/token`, which only the `vci` group reads. It is off until the

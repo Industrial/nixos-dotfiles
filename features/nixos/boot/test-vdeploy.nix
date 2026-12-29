@@ -2,7 +2,7 @@
 # (GH-184, ADR-0007). This is the sibling of ./test.nix, which covers comin (muninn).
 #
 # It runs the REAL `vdeploy apply` (features/nix/vdeploy, through the `vdeploy-apply` unit
-# wrapper), so the order is vdeploy's own (rust/tools/vdeploy/src/apply.vlt):
+# wrapper), so the order is vdeploy's own (Industrial/id_vdeploy src/apply.vlt):
 #   1. X/bin/switch-to-configuration test     X is live, the bootloader is not touched
 #   2. vhealth on X's probes                   healthy, or roll back with prev's `test`
 #   3. nix-env -p /nix/var/nix/profiles/system --set X

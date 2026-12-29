@@ -234,6 +234,18 @@
       url = "github:Industrial/id_vbuild/v0.1.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    id_vdeploy = {
+      url = "github:Industrial/id_vdeploy/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    id_vswitch = {
+      url = "github:Industrial/id_vswitch/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    id_vci = {
+      url = "github:Industrial/id_vci/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
 
     # Deliberately does NOT follow nixpkgs, for now. Built against the root pin, the
     # locked assay (fd6b48ca) fails to link: `ld: cannot find -lsqlite3`. Its

@@ -5,7 +5,7 @@
 # missing-keys case); ./test.nix is the comin path.
 #
 # It runs the REAL `vdeploy apply` (the `vdeploy-apply` unit wrapper), so the order is
-# vdeploy's own (rust/tools/vdeploy/src/apply.vlt):
+# vdeploy's own (Industrial/id_vdeploy src/apply.vlt):
 #   1. X/bin/switch-to-configuration test     X is live; sbctl-keys.service, new in X, is
 #                                              started here and CREATES THE KEYS
 #   2. vhealth on X's probes

@@ -16,7 +16,7 @@
 //! `clippy -D warnings` (bin/ci/cargo-standalone) makes that a failure.
 
 // The allows are on the shape of Voltaic's emitted code, not on decisions in the
-// source (see rust/tools/vgc/src/lib.rs).
+// source (see Industrial/id_vgc's src/lib.rs).
 #![allow(
     clippy::just_underscores_and_digits,
     clippy::redundant_closure,
