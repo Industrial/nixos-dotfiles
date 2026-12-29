@@ -63,7 +63,7 @@ Everyday
                           A target is a path (features/cli/nushell, devenv.assay.nix)
                           or a bare feature name (nushell, cli/nushell).
   format [--check [--all]]  treefmt over the tree (writes). --check: CI's format
-                          job (treefmt.ci.toml, fails on change) over the files this
+                          job (treefmt --ci, fails on change) over the files this
                           branch changed; --all: over the whole tree, as CI does.
                           Both rewrite the files they would fail on.
   lint                    Static checks without assay: deadnix, feature-reachability,

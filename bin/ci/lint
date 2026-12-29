@@ -4,7 +4,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 
-# Run treefmt with the formatters declared in treefmt.ci.toml. Avoid `devenv shell` so
+# Run treefmt in CI mode (`--ci`: fail on change, no cache) with treefmt.toml, the same
+# config the dev hook uses. Avoid `devenv shell` so
 # CI does not evaluate the full devenv profile (same substitute-path failures as
 # bin/ci/deadnix had on GitHub runners).
 #
@@ -16,5 +17,5 @@ cd "$ROOT"
 # treefmt, which is how `bin/dev format --check` checks only the files a branch changed.
 nix shell --inputs-from . \
   nixpkgs#treefmt nixpkgs#deadnix nixpkgs#statix nixpkgs#alejandra nixpkgs#actionlint \
-  nixpkgs#beautysh nixpkgs#biome nixpkgs#yamlfmt nixpkgs#taplo \
-  -c treefmt --config-file treefmt.ci.toml "$@"
+  nixpkgs#beautysh nixpkgs#biome nixpkgs#yamlfmt nixpkgs#taplo nixpkgs#rustfmt \
+  -c treefmt --ci "$@"

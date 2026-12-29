@@ -1,5 +1,5 @@
 # statix lint configuration (https://github.com/oppiliappan/statix), run through treefmt
-# (see [formatter.statix] in treefmt.toml and treefmt.ci.toml).
+# (see [formatter.statix] in treefmt.toml).
 #
 # Two lints are off, both because they fight the house module style rather than catch bugs:
 #

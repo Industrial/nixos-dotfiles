@@ -12,8 +12,9 @@
 # Env $TREEFMT_EXCLUDES
 # excludes = ["*.md", "*.gif"]
 
-# Exit with error if any changes were made during execution
-# Useful for CI
+# Exit with error if any changes were made during execution. Off for local runs, which
+# should just write; CI (bin/ci/lint) passes `--ci`, which turns it on. This one file is
+# the config for both, so the dev hook and the CI gate cannot disagree on what is formatted.
 fail-on-change = false
 
 # A list of formatters to apply
@@ -68,11 +69,16 @@ priority = 0
 
 # statix: Nix anti-pattern lints (manual inherit, useless parens, boolean comparisons, eta
 # reduction, ...). The lint selection is statix.toml. statix takes one target per run, so a
-# short sh loop fans treefmt's batch of paths out to it. Here it fixes what it can;
-# treefmt.ci.toml runs `statix check`, which fails on anything left.
+# short sh loop fans treefmt's batch of paths out to it. It fixes what it can, then
+# `statix check` fails on anything left. In CI a fix is itself a change, so `--ci`
+# (fail-on-change) fails on it too.
 [formatter.statix]
 command = "sh"
-options = ["-c", 'for f in "$@"; do statix fix "$f"; done', "statix"]
+options = [
+  "-c",
+  'rc=0; for f in "$@"; do statix fix "$f"; statix check "$f" || rc=1; done; exit "$rc"',
+  "statix",
+]
 includes = ["*.nix"]
 excludes = [
   # Not parseable Nix -- same reasons as [formatter.nix] below.
@@ -139,8 +145,6 @@ includes = ["*.{js,jsx,ts,tsx,json}"]
 # vendored upstream code (reformatting it turns every addon bump into a
 # whole-file diff), and WTF/ is written back by the game client on every exit,
 # in its own style.
-#
-# treefmt.ci.toml carries the same list; keep the two in step.
 excludes = [
   "features/ai/openhands/.openhands/*.json",
   "features/ai/openhands/.openhands/**/*.json",
