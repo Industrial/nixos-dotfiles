@@ -65,6 +65,10 @@
         wake.operators = ["alice"];
         # The local forge's commits are signed with the test key, not GitHub's.
         trustedSigningKeys = ["${testKey}/public.asc"];
+        # Deploy mode turns build provenance on (warn), which waits up to attest.wait for
+        # a vci record this VM can never fetch; wake is under test here, not provenance
+        # (that is vdeploy-attest-vm's).
+        attest.mode = "off";
       };
       nix.settings.allowed-users = ["@wheel"];
       features.nix.vhealth.restrictedNixUsers = true;
