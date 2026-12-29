@@ -85,7 +85,7 @@
 # Host names double as MagicDNS short names on the tailnet.
 #
 # Exposure allowlist (GH-351), per in-scope host (`exposure`; huginn has none by
-# decision): what may listen on a non-loopback address. vposture (rust/tools/vposture)
+# decision): what may listen on a non-loopback address. vposture (Industrial/id_vposture)
 # judges both halves against it: CI fails a PR whose declared firewall openings or
 # declared listeners (lib/posture.nix) an entry does not cover, and each host exports
 # `vposture_unlisted_sockets` for what is listening and no entry names. An entry:

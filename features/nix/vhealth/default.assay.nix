@@ -133,7 +133,7 @@ in
     completeAccepted = assay.eq (failedAssertions cfg) [];
 
     # The daemon: vhealth's own Schedule (no systemd timer), into the textfile directory.
-    installsVhealth = assay.eq (nixos.hasPackage cfg "vhealth") true;
+    installsVhealth = assay.eq (nixos.hasPackage cfg "id_vhealth") true;
     runsTheDaemon = assay.eq (builtins.elemAt args 1) "daemon";
     readsTheGeneratedJson = assay.eq (builtins.match "/nix/store/[a-z0-9]+-vhealth-probes.json" (argAfter "--config") != null) true;
     everyMinute = assay.eq (argAfter "--interval") "1m";

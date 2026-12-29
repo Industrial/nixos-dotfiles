@@ -1,5 +1,5 @@
 # The declared posture of one host (#347, #351): plain data read from its evaluated
-# configuration, for `vposture declared` (rust/tools/vposture, README "facts, schema 1").
+# configuration, for `vposture declared` (Industrial/id_vposture, README "facts, schema 1").
 #
 #   nix eval --json .#postureFacts.muninn
 #

@@ -1,4 +1,4 @@
-# vwatch (rust/tools/vwatch, #348): watches the upstream security baselines this
+# vwatch (Industrial/id_vwatch, #1032, #348): watches the upstream security baselines this
 # repository depends on and reports each change once. Deterministic, no LLM, and
 # nothing is ever applied.
 #
@@ -36,7 +36,7 @@
 }: let
   inherit (lib) mkOption types;
   cfg = config.features.security.vwatch;
-  vwatch = pkgs.callPackage ../../../rust/tools/vwatch/default.nix {};
+  vwatch = import ../../../lib/id-v.nix pkgs "id_vwatch";
   inherit (config.features.nix) vci;
   textfileDir = "/var/lib/prometheus-node-exporter-text";
   stateDir = "/var/lib/vwatch";

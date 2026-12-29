@@ -20,7 +20,8 @@
 {pkgs}: let
   inherit (pkgs) lib;
   features = import ../../../lib/features.nix {inherit lib;};
-  fixtures = ../../../rust/tools/vwatch/tests/fixtures;
+  # The recorded upstream answers, from the id_vwatch source the host runs.
+  fixtures = "${(import ../../../lib/id-v.nix pkgs "id_vwatch").src}/tests/fixtures";
   vendored = ../stig/data/Anduril_NixOS_STIG-V1R3.xccdf.xml;
 
   # DISA's zips: the vendored V1R3 as published, and a V1R4 derived from it (a release

@@ -1,5 +1,5 @@
 # The `features.nix.vhealth.probes.<name>` option: health probes, declared by the feature
-# that owns the service and run by features/nix/vhealth (rust/tools/vhealth).
+# that owns the service and run by features/nix/vhealth (Industrial/id_vhealth).
 #
 # Options only, no config. features/nix/vhealth imports it, so the option exists on every
 # host (lib/features.nix keeps a feature's options whether it is enabled or not), and a
