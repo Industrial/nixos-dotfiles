@@ -47,7 +47,7 @@ in
     runsTheSpecIntoTheStateDir =
       assay.eq (lib.hasInfix (builtins.unsafeDiscardStringContext "/bin/vfiles --spec ${on.vfiles.spec} --state-dir /var/lib/vfiles") (builtins.unsafeDiscardStringContext script.text)) true;
     specInEtcForTheProbe = assay.eq "${on.environment.etc."vfiles/spec.json".source}" "${on.vfiles.spec}";
-    installsThePackage = assay.eq (builtins.any (p: (p.pname or "") == "vfiles") on.environment.systemPackages) true;
+    installsThePackage = assay.eq (builtins.any (p: (p.pname or "") == "id_vfiles") on.environment.systemPackages) true;
 
     specCarriesEveryField =
       assay.eq (builtins.attrNames x) ["fallback" "force" "group" "immutable" "mode" "path" "perms" "source" "user"];

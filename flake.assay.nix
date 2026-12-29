@@ -55,6 +55,14 @@ in
     idVctxIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vctx/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vctx.url != null) inputs.id_vctx.inputs.nixpkgs.follows] [true "nixpkgs"];
     idVauditIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vaudit/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vaudit.url != null) inputs.id_vaudit.inputs.nixpkgs.follows] [true "nixpkgs"];
     idVnotifyIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vnotify/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vnotify.url != null) inputs.id_vnotify.inputs.nixpkgs.follows] [true "nixpkgs"];
+    idVgcIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vgc/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vgc.url != null) inputs.id_vgc.inputs.nixpkgs.follows] [true "nixpkgs"];
+    idVoptIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vopt/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vopt.url != null) inputs.id_vopt.inputs.nixpkgs.follows] [true "nixpkgs"];
+    idVgenIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vgen/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vgen.url != null) inputs.id_vgen.inputs.nixpkgs.follows] [true "nixpkgs"];
+    idVfilesIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vfiles/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vfiles.url != null) inputs.id_vfiles.inputs.nixpkgs.follows] [true "nixpkgs"];
+    idVfetchIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vfetch/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vfetch.url != null) inputs.id_vfetch.inputs.nixpkgs.follows] [true "nixpkgs"];
+    idVcacheIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vcache/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vcache.url != null) inputs.id_vcache.inputs.nixpkgs.follows] [true "nixpkgs"];
+    idVdaemonProxyIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vdaemon-proxy/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vdaemon-proxy.url != null) inputs.id_vdaemon-proxy.inputs.nixpkgs.follows] [true "nixpkgs"];
+    idVbuildIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vbuild/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vbuild.url != null) inputs.id_vbuild.inputs.nixpkgs.follows] [true "nixpkgs"];
     notifierIsNotAFlakeInput = assay.eq [(inputs ? nixos-update-notifier-src) (lock.nodes ? nixos-update-notifier-src)] [false false];
     # Deliberately NOT following nixpkgs: its FOD hash and interpreter pin are fixed against
     # its own nixpkgs (see the comment in flake.nix).

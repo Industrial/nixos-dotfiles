@@ -202,6 +202,38 @@
       url = "github:Industrial/id_vwebbrowser/v0.5.1";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    id_vgc = {
+      url = "github:Industrial/id_vgc/v0.1.1";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    id_vopt = {
+      url = "github:Industrial/id_vopt/v0.1.1";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    id_vgen = {
+      url = "github:Industrial/id_vgen/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    id_vfiles = {
+      url = "github:Industrial/id_vfiles/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    id_vfetch = {
+      url = "github:Industrial/id_vfetch/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    id_vcache = {
+      url = "github:Industrial/id_vcache/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    id_vdaemon-proxy = {
+      url = "github:Industrial/id_vdaemon-proxy/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    id_vbuild = {
+      url = "github:Industrial/id_vbuild/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
 
     # Deliberately does NOT follow nixpkgs, for now. Built against the root pin, the
     # locked assay (fd6b48ca) fails to link: `ld: cannot find -lsqlite3`. Its
@@ -537,11 +569,12 @@
       # features/nixos/users' VM test (GH-187): accounts, locked root, operator SSH, sudo and
       # console login across a switch and a rollback, under perl, userborn, and perl -> userborn.
       // lib.listToAttrs (map (mode: lib.nameValuePair "users-vm-${mode}" (import ./features/nixos/users/test.nix {inherit pkgs mode;})) ["perl" "userborn" "migrate"])
-      # vbuild's two-node test and fan-out benchmark (rust/tools/vbuild/vm-test.nix).
-      // {vbuild-vm = import ./rust/tools/vbuild/vm-test.nix {inherit pkgs;};}
+      # vbuild's two-node test and fan-out benchmark (features/fleet/vbuild-vm-test.nix: it
+      # runs the fleet's feature, so it stays here while the package is Industrial/id_vbuild's).
+      // {vbuild-vm = import ./features/fleet/vbuild-vm-test.nix {inherit pkgs;};}
       # The same against a builder that does not trust the connecting user (#342).
       // {
-        vbuild-vm-untrusted = import ./rust/tools/vbuild/vm-test.nix {
+        vbuild-vm-untrusted = import ./features/fleet/vbuild-vm-test.nix {
           inherit pkgs;
           untrusted = true;
         };

@@ -1,4 +1,4 @@
-# vcache (rust/tools/vcache) as this host's binary cache for the fleet: narinfo + NAR over
+# vcache (Industrial/id_vcache) as this host's binary cache for the fleet: narinfo + NAR over
 # HTTP, read straight from the local store, on the tailnet only. Clients are
 # ./client.nix, which reads the serving hosts from common/fleet.nix.
 #
@@ -37,7 +37,7 @@
   bindIp = host.tailscaleIp or null;
   port = fleet.cachePort;
 
-  vcache = pkgs.callPackage ../../../rust/tools/vcache/default.nix {};
+  vcache = import ../../../lib/id-v.nix pkgs "id_vcache";
   nix = config.nix.package;
   stateDir = "/var/lib/vcache";
   # The request counters (GH-248): written straight into node_exporter's textfile

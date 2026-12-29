@@ -19,5 +19,5 @@ in
     keepsItsStateInVarLib = assay.eq svc.serviceConfig.StateDirectory "vopt";
     staysOutOfTheWay = assay.eq [svc.serviceConfig.Nice svc.serviceConfig.IOSchedulingClass] [19 "idle"];
     installsTheVoptPackage =
-      assay.eq (builtins.any (p: (p.pname or "") == "vopt") cfg.environment.systemPackages) true;
+      assay.eq (builtins.any (p: (p.pname or "") == "id_vopt") cfg.environment.systemPackages) true;
   }

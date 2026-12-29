@@ -3,7 +3,7 @@
 # Every feature that used to write or link a dotfile from its own activation script now
 # declares it in `vfiles.files` (lib/vfiles.nix) and keeps the old script only as
 # `vfiles.legacy.<name>`. With this feature on, those legacy scripts are gone and one
-# activation step runs rust/tools/vfiles over the whole set: atomic placement, a manifest
+# activation step runs Industrial/id_vfiles over the whole set: atomic placement, a manifest
 # of what it owns (/var/lib/vfiles/manifest.json), removal of what a dropped feature
 # left, and drift reported instead of clobbered (/var/lib/vfiles/report.json).
 #

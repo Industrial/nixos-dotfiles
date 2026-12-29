@@ -1,4 +1,4 @@
-# vfetch (rust/tools/vfetch): concurrent closure substitution from binary caches, a
+# vfetch (Industrial/id_vfetch): concurrent closure substitution from binary caches, a
 # faster `nix copy --from <cache>`. Installed for operators and for vdeploy (#159):
 #
 #   vfetch <store-path>... --from <cache-url>[,<url>...] [--to <store>] [--jobs N]
@@ -15,7 +15,7 @@
   pkgs,
   ...
 }: let
-  vfetch = pkgs.callPackage ../../../rust/tools/vfetch/default.nix {};
+  vfetch = import ../../../lib/id-v.nix pkgs "id_vfetch";
   wrapped = pkgs.symlinkJoin {
     name = "vfetch-${vfetch.version}";
     paths = [vfetch];

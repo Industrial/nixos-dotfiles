@@ -20,7 +20,7 @@
   # Imported by the vfetch CLI over the worker protocol (AddToStoreNar from a reader,
   # #215): a NAR of more than two 256 KiB frames.
   imported = pkgs.runCommand "vfetch-imported" {} "head -c 700000 /dev/zero | tr '\\0' v > $out";
-  vfetch = pkgs.callPackage ../../../rust/tools/vfetch/default.nix {};
+  vfetch = import ../../../lib/id-v.nix pkgs "id_vfetch";
 in
   pkgs.testers.runNixOSTest {
     name = "vfetch-vm";

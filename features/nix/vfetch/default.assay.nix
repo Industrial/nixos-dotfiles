@@ -27,7 +27,7 @@ in
       assay.eq (builtins.any (s: lib.hasPrefix "https://cache.nixos.org" s) on.nix.settings.substituters) true;
 
     runsServeOnLocalhost =
-      assay.eq (builtins.match "/nix/store/[a-z0-9]+-vfetch-[^/]+/bin/vfetch serve --listen 127.0.0.1:5101" service.serviceConfig.ExecStart != null) true;
+      assay.eq (builtins.match "/nix/store/[a-z0-9]+-id_vfetch-[^/]+/bin/vfetch serve --listen 127.0.0.1:5101" service.serviceConfig.ExecStart != null) true;
     startsAtBoot = assay.eq service.wantedBy ["multi-user.target"];
     restartsWhenItDies = assay.eq [service.serviceConfig.Restart service.serviceConfig.RestartSec] ["always" "2s"];
     sandboxed = assay.eq [service.serviceConfig.DynamicUser service.serviceConfig.ProtectSystem] [true "strict"];

@@ -1,4 +1,4 @@
-# vfetch serve (rust/tools/vfetch): a binary cache on localhost that Nix asks first,
+# vfetch serve (Industrial/id_vfetch): a binary cache on localhost that Nix asks first,
 # so every substitution on this host (`nix build`, nixos-rebuild, deploys) fetches
 # through vfetch. It fans each narinfo request out to all the other substituters at
 # once (nix.conf's `substituters` and `extra-substituters`, read at start, without
@@ -24,7 +24,7 @@
   pkgs,
   ...
 }: let
-  vfetch = pkgs.callPackage ../../../rust/tools/vfetch/default.nix {};
+  vfetch = import ../../../lib/id-v.nix pkgs "id_vfetch";
   listen = "127.0.0.1:5101";
 in {
   nix.settings.substituters = lib.mkBefore ["http://${listen}"];

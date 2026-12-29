@@ -212,14 +212,16 @@ def nested_in_feature(path: Path) -> bool:
 
 # A feature is the unit a profile or host imports: the topmost directory holding a
 # default.nix (features/cli/zellij), or a loose module beside those directories
-# (features/fleet/comin.nix). Files inside a feature are its own business.
+# (features/fleet/comin.nix). Files inside a feature are its own business, and so is a
+# loose module's VM test beside it (features/fleet/vbuild-vm-test.nix): flake.nix's
+# checks import it, a host never does.
 units = []
 for candidate in features.rglob("*"):
     if candidate.is_dir() and not skipped(candidate) and (candidate / "default.nix").is_file():
         if not nested_in_feature(candidate):
             units.append(candidate)
 for candidate in features.rglob("*.nix"):
-    if skipped(candidate) or candidate.name == "default.nix" or candidate.name.endswith(".assay.nix"):
+    if skipped(candidate) or candidate.name == "default.nix" or candidate.name.endswith((".assay.nix", "-vm-test.nix")):
         continue
     if candidate == catalog:
         continue

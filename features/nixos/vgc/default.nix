@@ -3,7 +3,7 @@
 # Same schedule and retention as the stock `nix.gc` (features/nixos/default.nix:
 # weekly, --delete-older-than 30d), which this switches off. vgc prunes the old
 # generations with nix-env, then takes Nix's GC lock, works out the dead set
-# itself (rust/tools/vgc, Voltaic), invalidates it in the store database and
+# itself (Industrial/id_vgc, Voltaic), invalidates it in the store database and
 # deletes it, then prunes /nix/store/.links. vgc-check compares its dead set with
 # Nix's every month. Disable the feature to get the stock unit back.
 {
@@ -12,7 +12,7 @@
   pkgs,
   ...
 }: let
-  vgc = pkgs.callPackage ../../../rust/tools/vgc {};
+  vgc = import ../../../lib/id-v.nix pkgs "id_vgc";
 in {
   nix.gc.automatic = lib.mkForce false;
 

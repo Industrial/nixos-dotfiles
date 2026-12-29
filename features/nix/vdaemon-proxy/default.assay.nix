@@ -31,7 +31,7 @@ in
     offByDefault = assay.eq (builtins.elem "nix.vdaemon-proxy" (enabledBy [])) false;
     onWhenEnabled = assay.eq (builtins.elem "nix.vdaemon-proxy" (enabledBy [{features.nix.vdaemon-proxy.enable = true;}])) true;
 
-    installsTheProxy = assay.eq (nixos.hasPackage cfg "vdaemon-proxy") true;
+    installsTheProxy = assay.eq (nixos.hasPackage cfg "id_vdaemon-proxy") true;
 
     # The real daemon moves: its own ListenStream reset, then the private path, owner-only.
     daemonSocketMoved = assay.eq daemonSocket.ListenStream ["" upstream];
@@ -45,7 +45,7 @@ in
     proxySocketAtBoot = assay.eq proxySocket.wantedBy ["sockets.target"];
     proxyFindsUpstream = assay.eq proxy.environment.VDAEMON_UPSTREAM upstream;
     proxyRunsTheInstalledBinary =
-      assay.eq (builtins.match "/nix/store/[a-z0-9]+-vdaemon-proxy-[^/]+/bin/vdaemon-proxy" sc.ExecStart != null) true;
+      assay.eq (builtins.match "/nix/store/[a-z0-9]+-id_vdaemon-proxy-[^/]+/bin/vdaemon-proxy" sc.ExecStart != null) true;
     proxyNeedsBothSockets = assay.eq (lib.all (s: builtins.elem s proxy.requires) ["vdaemon-proxy.socket" "nix-daemon.socket"]) true;
 
     # Root with only the capabilities the per-connection uid switch needs.

@@ -8,7 +8,7 @@
 # (IsValidPath, QueryValidPaths, QueryPathInfo, QueryPathFromHashPart, QueryReferrers,
 # NarFromPath); every write and every build is always forwarded, and so is any
 # request the proxy is not certain to answer exactly as the daemon would (see
-# rust/tools/vdaemon-proxy/src/answer.vlt). Turn an op on only after conformance mode
+# Industrial/id_vdaemon-proxy src/answer.vlt). Turn an op on only after conformance mode
 # (./conformance.nix) has shown it equal to the daemon's.
 #
 # Kill switch, instant, no restart and no dropped connection (root, on the host):

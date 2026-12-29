@@ -1,4 +1,4 @@
-# Colocated suite for features/cli/vfetch — the vfetch CLI, built from rust/tools/vfetch,
+# Colocated suite for features/cli/vfetch — the vfetch CLI, built from Industrial/id_vfetch,
 # with the host's nix on its PATH for the import step.
 #
 # Evaluated against the real NixOS option tree. vdeploy (#159) calls the installed
