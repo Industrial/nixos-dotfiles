@@ -6,6 +6,9 @@
 # and deploys it with vdeploy's own health check and rollback, so only merged main is ever
 # deployed (ADR-0006). deploy-rs is the one rollback, `fleet deploy --legacy`, pinned to the
 # flake's own deploy-rs input (no longer an unpinned `nix run` of its GitHub repository, #143).
+#
+# `fleet rollback` (#256) is the runtime rollback that needs neither deploy-rs nor vdeploy:
+# vswitch on the host switches to an earlier generation, and the one it left is marked bad.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -35,6 +38,63 @@ wake_one() {
     vdeploy wake --wait --timeout "$secs"
 }
 
+# One host's runtime rollback (#256), run ON the host over ssh as the operator. It needs no
+# vdeploy (daemon or binary) and no deploy-rs: vswitch activates an existing generation with
+# vdeploy's apply transaction, linked into vswitch (health-checked; a rollback that fails
+# its health check returns to where it was).
+#
+#   $1  a generation number (system-<n>-link), or empty: the newest generation that is
+#       neither running nor marked bad
+#
+# Then the generation it LEFT is marked bad in vdeploy's ledger (bad/<store name>), so a
+# running vdeploy does not switch straight back to main's head at its next poll: it refuses
+# that toplevel ("waiting for a newer commit") until main moves to a different generation.
+# The mark is written after the switch, because an apply clears a mark on the generation it
+# starts from. A generation asked for by number is the operator's choice: its mark goes.
+rollback_script() {
+  cat <<'EOF'
+set -euo pipefail
+want=${1:-}
+profiles=/nix/var/nix/profiles
+bad=/var/lib/vdeploy/bad
+cur=$(readlink -f /run/current-system)
+name() { basename "$1"; }
+if [[ -n "$want" ]]; then
+  [[ "$want" =~ ^[0-9]+$ ]] || { echo "fleet rollback: generation must be a number, not '$want'" >&2; exit 2; }
+  link="$profiles/system-$want-link"
+  [[ -e "$link" ]] || { echo "fleet rollback: $(hostname) has no generation $want" >&2; exit 2; }
+  to=$(readlink -f "$link")
+  [[ "$to" != "$cur" ]] || { echo "fleet rollback: generation $want ($to) is already running"; exit 0; }
+  if [[ -e "$bad/$(name "$to")" ]]; then
+    echo "fleet rollback: generation $want was marked bad; asked for by number, the mark goes"
+    sudo rm -f "$bad/$(name "$to")"
+  fi
+else
+  to=
+  for n in $(find "$profiles" -maxdepth 1 -name 'system-*-link' -printf '%f\n' |
+             sed -n 's/^system-\([0-9]\+\)-link$/\1/p' | sort -rn); do
+    t=$(readlink -f "$profiles/system-$n-link")
+    if [[ "$t" != "$cur" && ! -e "$bad/$(name "$t")" ]]; then
+      to=$t want=$n
+      break
+    fi
+  done
+  [[ -n "$to" ]] || { echo "fleet rollback: $(hostname) has no earlier generation that is not running or marked bad" >&2; exit 2; }
+fi
+echo "fleet rollback: $(hostname) from $cur to generation $want ($to)"
+vswitch switch --toplevel "$to"
+[[ "$(readlink -f /run/current-system)" == "$to" ]] || { echo "fleet rollback: $(hostname) is not running $to" >&2; exit 1; }
+printf 'left by fleet rollback (%s, %s): vdeploy waits for a newer commit\n' "$(id -un)" "$(date -u +%FT%TZ)" |
+  sudo install -D -m 0644 /dev/stdin "$bad/$(name "$cur")"
+echo "fleet rollback: $(hostname) runs generation $want; $(name "$cur") is marked bad"
+EOF
+}
+
+rollback_one() {
+  local host=$1 gen=${2:-}
+  ssh -o ConnectTimeout=5 -o BatchMode=yes "$host" bash -s -- "$gen" < <(rollback_script)
+}
+
 usage() {
   cat <<EOF
 Usage: fleet <command> [host|all] [options]
@@ -47,8 +107,13 @@ Commands:
                                   deploys it, health-checked (one result line per host)
   deploy <host|all> --legacy [deploy-rs flags...]
                                   the rollback: deploy-rs from the flake's pinned input
+  rollback <host> [generation]    switch the host back to an earlier generation with
+                                  vswitch (default: the newest one neither running nor
+                                  marked bad) and mark the one it left bad for vdeploy
 
 Examples:
+  fleet rollback mimir
+  fleet rollback muninn 41
   fleet deploy mimir
   fleet deploy all --timeout 900
   fleet deploy huginn --legacy --dry-activate
@@ -138,6 +203,11 @@ case "$cmd" in
       printf '%-8s %-12s %s\n' "$h" "$status" "${last:-(no output)}"
     done
     exit "$failed"
+    ;;
+  rollback)
+    target="${1:-}"
+    [[ -n "$target" && "$target" != "all" && $# -le 2 ]] || usage
+    rollback_one "$target" "${2:-}"
     ;;
   *) usage ;;
 esac

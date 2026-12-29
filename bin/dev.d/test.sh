@@ -200,6 +200,10 @@ has "each host in the background" '^      wake_one "\$h" "\$secs" >"\$logs/\$h" 
 has "deploy-rs only as --legacy" '^    if \[\[ "\$\{1:-\}" == "--legacy" \]\]; then$'
 has "from the flake's pinned input" '^  nix run --accept-flake-config --inputs-from "\$ROOT" deploy-rs -- "\$@"$'
 lacks "never an unpinned deploy-rs" 'github:serokell/deploy-rs'
+# The runtime rollback without deploy-rs or vdeploy (#256): vswitch activates an earlier
+# generation on the host, and the generation it left is marked bad in vdeploy's ledger.
+has "fleet rollback switches with vswitch" '^vswitch switch --toplevel "\$to"$'
+has "and marks the generation it left bad" '^  sudo install -D -m 0644 /dev/stdin "\$bad/\$\(name "\$cur"\)"$'
 
 # --- whole-directory flake copies (#266) -------------------------------------
 # getFlake on a directory and path: refs copy .git, .tmp and target/ into the store. The
