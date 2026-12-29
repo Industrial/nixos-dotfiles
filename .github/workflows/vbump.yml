@@ -1,4 +1,4 @@
-# Scheduled flake.lock bumps: vbump (rust/tools/vbump, GH-189), the only lock updater
+# Scheduled flake.lock bumps: vbump (Industrial/id_vbump, GH-189), the only lock updater
 # (GH-247). One pull request per root input, and each merges itself once green.
 #
 # Policy: docs/adr/0006-update-policy.md. Procedure: docs/runbooks/updates.md.
@@ -106,12 +106,12 @@ jobs:
           fi
       - name: Setup Nix
         uses: ./.github/actions/setup-nix
-      # The crate's default.nix through the flake's nixpkgs, as the fleet builds it.
+      # Industrial/id_vbump at the flake.lock pin, through lib/id-v.nix with the flake's nixpkgs, as the fleet builds it.
       - name: Build vbump
         run: |
           set -euo pipefail
           out="$(nix build --no-link --print-out-paths --impure --expr \
-            "(builtins.getFlake \"git+file://$PWD?shallow=1&rev=$GITHUB_SHA\").inputs.nixpkgs.legacyPackages.x86_64-linux.callPackage $PWD/rust/tools/vbump {}")"
+            "import $PWD/lib/id-v.nix (builtins.getFlake \"git+file://$PWD?shallow=1&rev=$GITHUB_SHA\").inputs.nixpkgs.legacyPackages.x86_64-linux \"id_vbump\"")"
           echo "$out/bin" >> "$GITHUB_PATH"
       - name: Bump each input
         env:

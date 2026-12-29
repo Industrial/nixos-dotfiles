@@ -51,7 +51,7 @@ let
   # The lock-bump workflow: vbump's, the only one (GH-247).
   workflow = builtins.readFile ./../../../.github/workflows/vbump.yml;
   # vbump's branch name per input (`branch_of`), read from its source for the same reason.
-  vbumpBody = builtins.readFile ./../../../rust/tools/vbump/src/body.vlt;
+  vbumpBody = builtins.readFile (nixos.flakeInputs.id_vbump.outPath + "/src/body.vlt");
 in
   assay.suite "features-cli-nixos-update-notifier" {
     installsTheNotifier = assay.eq (nixos.hasPackage cfg "id_vnotify") true;
@@ -93,7 +93,7 @@ in
       assay.eq (lib.hasInfix "`${service.environment.NIXOS_UPDATE_LOCK_BRANCH}-<input>`" workflow) true;
     # ... and `<branch>-` is what vbump puts before each input's name (GH-200).
     lockBranchIsVbumpsPrefix =
-      assay.eq (lib.hasInfix "\"${service.environment.NIXOS_UPDATE_LOCK_BRANCH}-#{safe}\"" vbumpBody) true;
+      assay.eq (lib.hasInfix "\"${service.environment.NIXOS_UPDATE_LOCK_BRANCH}-{safe}\"" vbumpBody) true;
     # Building the closure is heavy; it must not fight interactive use.
     runsAtLowPriority = assay.eq [service.serviceConfig.Nice service.serviceConfig.IOSchedulingClass] [10 "idle"];
 

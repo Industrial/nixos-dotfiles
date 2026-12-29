@@ -1,4 +1,4 @@
-# vfim (rust/tools/vfim, #375): file integrity monitoring for the paths outside the Nix
+# vfim (Industrial/id_vfim, #375): file integrity monitoring for the paths outside the Nix
 # store. The STIG's V-268153 ("notify designated personnel if baseline configurations are
 # changed in an unauthorized manner") runs on it in place of AIDE: the control imports this
 # feature (features/security/stig/controls/V-268153.nix).
@@ -41,7 +41,7 @@
   ...
 }: let
   cfg = config.features.security.vfim;
-  vfim = pkgs.callPackage ../../../rust/tools/vfim/default.nix {};
+  vfim = import ../../../lib/id-v.nix pkgs "id_vfim";
   textfileDir = "/var/lib/prometheus-node-exporter-text";
   group = "prometheus-textfile";
 

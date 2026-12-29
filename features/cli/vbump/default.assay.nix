@@ -1,5 +1,5 @@
-# Colocated suite for features/cli/vbump: the package it installs is the
-# rust/tools/vbump crate, built from the pinned nixpkgs; vbump is the only flake.lock
+# Colocated suite for features/cli/vbump: the package it installs is
+# Industrial/id_vbump's, through lib/id-v.nix; vbump is the only flake.lock
 # updater (GH-247), and every PR it opens arms auto-merge.
 #
 # "Only one lock updater" is checked over what exists, not over a list: every workflow
@@ -10,10 +10,6 @@ let
   assay = import ./../../../common/assay/default.nix;
   nixos = import ./../../../common/assay/nixos.nix;
   inherit (nixos) lib;
-
-  # Stubbed pkgs: which package file the feature calls, and with what.
-  stub = {callPackage = path: args: {inherit path args;};};
-  stubbed = (import ./default.nix {pkgs = stub;}).environment.systemPackages;
 
   # The real module, evaluated.
   cfg = nixos.eval {modules = [./default.nix];};
@@ -41,16 +37,13 @@ let
 
   byHand = builtins.readFile ./../../../bin/update/flake;
   runbook = builtins.readFile ./../../../docs/runbooks/updates.md;
-  forge = builtins.readFile ./../../../rust/tools/vbump/src/forge.vlt;
+  forge = builtins.readFile (nixos.flakeInputs.id_vbump.outPath + "/src/forge.vlt");
 
   # The rollback: the old workflow and script, restored from the last commit that had them.
   rollback = "git checkout 056a7031988ab79b639c9d2c0b5fddadbadf22e0 -- .github/workflows/update-flake-lock.yml bin/update/flake";
   appToken = "\${{ steps.app.outputs.token || github.token }}";
 in
   assay.suite "cli-vbump" {
-    installsTheCrate = assay.eq (map (p: p.path) stubbed) [../../../rust/tools/vbump/default.nix];
-    noOverrides = assay.eq (map (p: p.args) stubbed) [{}];
-
     inSystemPackages = assay.eq (builtins.length vbumps) 1;
     providesTheBinary = assay.eq (map (p: p.meta.mainProgram) vbumps) ["vbump"];
 
@@ -77,9 +70,9 @@ in
     # GH-314: through GraphQL enablePullRequestAutoMerge, which refuses a clean PR, and
     # never `gh pr merge` (on a clean PR, `--auto` merges on the spot: #308).
     vbumpArmsSquashAutoMerge = assay.eq [
-      (lib.hasInfix "enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH})" forge)
-      (lib.hasInfix "arm_args node = .to_vec ([.to_string \"api\", .to_string \"graphql\"" forge)
-      (lib.hasInfix "  if l.auto_merge\n    (armed (&l) (&url))?\n" forge)
+      (lib.hasInfix "enablePullRequestAutoMerge(input: {{pullRequestId: $id, mergeMethod: SQUASH}})" forge)
+      (lib.hasInfix "arm_args node = [\"api\".to_string (), \"graphql\".to_string ()" forge)
+      (lib.hasInfix "  | l.auto_merge = (armed (&l) $ &url)?\n" forge)
     ] [true true true];
     vbumpNeverMergesDirectly = assay.eq (lib.hasInfix "\"pr\", \"merge\"" forge || lib.hasInfix ".to_string \"merge\"" forge) false;
 

@@ -1,4 +1,4 @@
-# vbump (rust/tools/vbump): per-input flake.lock updates, the only lock updater
+# vbump (Industrial/id_vbump): per-input flake.lock updates, the only lock updater
 # (GH-247). For each root input on its own, relock it (C++ `nix flake update <input>`),
 # evaluate and dry-build every nixosConfiguration, diff each host's derivation closure
 # (vdiff --json), and open one pull request per input. The scheduled path is
@@ -9,6 +9,6 @@
 # (docs/runbooks/updates.md §1).
 {pkgs, ...}: {
   environment.systemPackages = [
-    (pkgs.callPackage ../../../rust/tools/vbump/default.nix {})
+    (import ../../../lib/id-v.nix pkgs "id_vbump")
   ];
 }

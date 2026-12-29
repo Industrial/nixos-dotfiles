@@ -54,7 +54,7 @@ in {
         NIXOS_UPDATE_CURRENT = "/run/current-system";
         NIXOS_UPDATE_BOOTED = "/run/booted-system";
         # Public repo: the open-PR lookup needs no token. One GET of the open PRs,
-        # filtered on head.ref: vbump's per-input `<branch>-<input>` (rust/tools/vbump,
+        # filtered on head.ref: vbump's per-input `<branch>-<input>` (Industrial/id_vbump,
         # .github/workflows/vbump.yml, GH-200) or the branch itself (the single PR of the
         # old whole-lock workflow, deleted in GH-247), from this repo, not a fork.
         NIXOS_UPDATE_GITHUB_REPO = "Industrial/nixos-dotfiles";
