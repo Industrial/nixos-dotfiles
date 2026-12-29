@@ -31,7 +31,7 @@ let
     else byPath (resolve lock.nodes.${node}.inputs.${builtins.head path}) (builtins.tail path);
 
   nodes = builtins.mapAttrs (key: node: let
-    locked = node.locked;
+    inherit (node) locked;
     # Relative path inputs (rust/tools/*) are relative to the repository root.
     sourceInfo =
       if locked.type == "path" && !(lib.hasPrefix "/" locked.path)
