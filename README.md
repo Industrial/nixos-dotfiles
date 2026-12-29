@@ -136,7 +136,7 @@ most of them a thin wrapper around a `bin/ci/*` script you can run locally.
 
 | Job | Runs | Checks |
 | --- | --- | --- |
-| `format` | `bin/ci/lint` | `treefmt --config-file treefmt.ci.toml` makes no change |
+| `format` | `bin/ci/lint` | `treefmt --ci` (treefmt.toml) makes no change |
 | `deadnix` | `bin/ci/deadnix` | no unused Nix bindings |
 | `assay` | `bin/ci/assay` | all suites pass, then `bin/assay-coverage-check` |
 | `feature-reachability` | `bin/ci/feature-reachability` | no feature outside every host closure |
