@@ -62,8 +62,9 @@
   # first, then drakkar, then mimir. Rollback: delete this line.
   features.security.sops.canary.enable = true;
   # The operator's password from sops (#341, ADR-0013): operator-password-hash (shared.json)
-  # becomes tom's hashedPasswordFile. muninn uses the perl user manager, so it applies when the
-  # account is created; the current /etc/shadow hash stays. Rollback: delete this line.
+  # becomes tom's hashedPasswordFile. muninn runs userborn (#437), so, as on drakkar, the sops
+  # hash REPLACES the current password at the switch and at every activation after it; a
+  # passwd here is undone by the next activation. Rollback: delete this line.
   features.security.sops.operatorPassword.enable = true;
   # Store signing (#342, ADR-0007): every local build is signed with muninn-store-1
   # (nix-store-signing-key from secrets/hosts/muninn.json, root 0400), and paths signed by
@@ -99,6 +100,10 @@
   # /etc is the upstream overlay, with the host's stateful files carried in and out (GH-185;
   # gate: etc-overlay-live-switch-muninn). Rollback: lib.mkForce false copies the state back out.
   features.nixos.etc-overlay.enable = true;
+  # userborn writes /etc/passwd, group and shadow in place of update-users-groups.pl (#437,
+  # as drakkar GH-187). Root is locked: switch over and roll back per docs/runbooks/userborn.md.
+  # Rollback: delete this line, then userdel any user created while it was on.
+  features.nixos.users.userborn.enable = true;
 
   # One microVM per agent session (ADR-0009, #353): three slots, `vagent run --slot N --branch
   # B`. muninn is the first host (#419, 2026-11-27). The way back to a host session is plain
