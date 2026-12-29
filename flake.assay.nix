@@ -76,8 +76,8 @@ in
     # Everything else that carries a nixpkgs follows the root's.
     nixpkgsFollowedWhereSafe =
       assay.eq
-      (map (n: inputs.${n}.inputs.nixpkgs.follows or null) ["hyprland" "nixos-hardware" "deploy-rs" "comin" "stylix" "nixvim" "emerald"])
-      ["nixpkgs" "nixpkgs" "nixpkgs" "nixpkgs" "nixpkgs" "nixpkgs" "nixpkgs"];
+      (map (n: inputs.${n}.inputs.nixpkgs.follows or null) ["hyprland" "deploy-rs" "comin" "stylix" "nixvim" "emerald"])
+      ["nixpkgs" "nixpkgs" "nixpkgs" "nixpkgs" "nixpkgs" "nixpkgs"];
     # The lock holds exactly three nixpkgs: the root's, llm-agents' and assay's.
     lockHasThreeNixpkgs =
       assay.eq

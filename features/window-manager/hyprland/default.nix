@@ -53,7 +53,8 @@ in
   assert lib.assertMsg (inputs ? hyprland) ''
     features/window-manager/hyprland: add a `hyprland` flake input, for example:
       hyprland.url = "github:hyprwm/hyprland";
-    (Avoid `hyprland.inputs.nixpkgs.follows` unless your nixpkgs has all deps, e.g. lua5_5.)
+      hyprland.inputs.nixpkgs.follows = "nixpkgs";
+    (flake.nix says why it follows nixpkgs.)
   ''; {
     programs = {
       hyprland = {

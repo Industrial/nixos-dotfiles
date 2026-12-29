@@ -60,18 +60,6 @@
       inputs.quickshell.follows = "quickshell";
     };
 
-    # Tracks master on purpose. nixos-hardware publishes no releases and no stable
-    # branches: master is its only line, the two tags are not releases (one is literally
-    # `not-a-release`), and its README pins `github:NixOS/nixos-hardware/master`. Its
-    # modules are hardware quirks that are meant to track the current kernel, so a frozen
-    # tag would only drift. flake.lock pins the exact rev, which is what makes it
-    # reproducible; `master` only says where `nix flake update` moves it. Follows nixpkgs
-    # as its README shows: its own nixpkgs only feeds its formatter and tests.
-    nixos-hardware = {
-      url = "github:NixOS/nixos-hardware/master";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-
     nixvim = {
       url = "github:nix-community/nixvim";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -284,14 +272,6 @@
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.utils.follows = "flake-utils";
       inputs.flake-compat.follows = "flake-compat";
-    };
-
-    nixos-generators = {
-      url = "github:nix-community/nixos-generators";
-      inputs.nixpkgs.follows = "nixpkgs";
-      # nixlib is nix-community/nixpkgs.lib, a lib-only mirror of nixpkgs. The root
-      # nixpkgs exposes the same `lib`, so a second copy buys nothing.
-      inputs.nixlib.follows = "nixpkgs";
     };
 
     claude-desktop = {
