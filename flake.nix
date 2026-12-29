@@ -160,7 +160,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vnotify = {
-      url = "github:Industrial/id_vnotify/v0.1.0";
+      url = "github:Industrial/id_vnotify/v0.2.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
