@@ -64,6 +64,8 @@ in
     idVpostureIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vposture/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vposture.url != null) inputs.id_vposture.inputs.nixpkgs.follows] [true "nixpkgs"];
     idVwatchIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vwatch/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vwatch.url != null) inputs.id_vwatch.inputs.nixpkgs.follows] [true "nixpkgs"];
     idVctxIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vctx/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vctx.url != null) inputs.id_vctx.inputs.nixpkgs.follows] [true "nixpkgs"];
+    idVauditIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vaudit/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vaudit.url != null) inputs.id_vaudit.inputs.nixpkgs.follows] [true "nixpkgs"];
+    idVnotifyIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vnotify/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vnotify.url != null) inputs.id_vnotify.inputs.nixpkgs.follows] [true "nixpkgs"];
     notifierIsNotAFlakeInput = assay.eq [(inputs ? nixos-update-notifier-src) (lock.nodes ? nixos-update-notifier-src)] [false false];
     # Deliberately NOT following nixpkgs: its FOD hash and interpreter pin are fixed against
     # its own nixpkgs (see the comment in flake.nix).

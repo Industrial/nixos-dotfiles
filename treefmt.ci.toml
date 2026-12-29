@@ -85,7 +85,6 @@ excludes = [
   "common/assay/tests/smoke.assay.nix",
   "features/cli/nixos-update-notifier/default.assay.nix",
   "flake.assay.nix",
-  "rust/tools/nixos-update-notifier/default.assay.nix",
 ]
 priority = 0
 

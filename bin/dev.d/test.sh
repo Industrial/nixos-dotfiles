@@ -133,8 +133,9 @@ printf '# nothing here\n\n' >"$T/rust/tools/alpha/ci-inputs"
 expect "cargo-standalone rejects a ci-inputs that names nothing" 1 \
     'ci-inputs names no nixpkgs attribute' env RUST_DIR="$T/rust" "$CS" clippy alpha
 rm "$T/rust/tools/alpha/ci-inputs"
-expect "cargo-standalone --list on this tree has nixos-update-notifier and vcache" 0 '"vcache"' "$CS" --list
-has "and nixos-update-notifier" '"nixos-update-notifier"'
+expect "cargo-standalone --list on this tree has nixos-users and vcache" 0 '"vcache"' "$CS" --list
+has "and nixos-users, which stays in-tree" '"nixos-users"'
+lacks "and not nixos-update-notifier, which is Industrial/id_vnotify now" 'nixos-update-notifier'
 lacks "and not oomkiller, which is Industrial/id_voomkiller now" 'oomkiller'
 expect "cargo-standalone rejects a bad crate name" 1 "not a crate name" "$CS" clippy 'x;y'
 expect "cargo-standalone rejects a crate it did not find" 1 "not a standalone crate" "$CS" test oomkiller

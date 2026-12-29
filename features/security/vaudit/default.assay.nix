@@ -48,9 +48,9 @@ let
   auditPaths = c: builtins.filter (r: lib.hasInfix "/var/log/audit" r) c.systemd.tmpfiles.rules;
 in
   assay.suite "vaudit-service" {
-    installsVaudit = assay.eq (nixos.hasPackage cfg "vaudit") true;
+    installsVaudit = assay.eq (nixos.hasPackage cfg "id_vaudit") true;
     runsTheInstalledBinary =
-      assay.eq (builtins.match "/nix/store/[a-z0-9]+-vaudit-[^/]+/bin/vaudit" (builtins.head args) != null) true;
+      assay.eq (builtins.match "/nix/store/[a-z0-9]+-id_vaudit-[^/]+/bin/vaudit" (builtins.head args) != null) true;
     startsAtBoot = assay.eq service.wantedBy ["multi-user.target"];
 
     # A daemon on vaudit's own Schedule, every five minutes: no systemd timer drives it.

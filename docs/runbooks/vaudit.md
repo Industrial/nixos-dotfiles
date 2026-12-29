@@ -1,6 +1,6 @@
 # Runbook: vaudit, audit log summaries for STIG evidence
 
-vaudit (`rust/tools/vaudit`, `features/security/vaudit`, #403) reads auditd's log and turns it
+vaudit ([Industrial/id_vaudit](https://github.com/Industrial/id_vaudit), `features/security/vaudit`, #403) reads auditd's log and turns it
 into evidence that the STIG's audit controls do their job. It summarises the log per rule key
 (`-k`) and per STIG control for each UTC day, exports counters to Prometheus, and alerts when
 records are lost.

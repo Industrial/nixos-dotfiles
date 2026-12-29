@@ -896,6 +896,27 @@
         "type": "github"
       }
     },
+    "id_vaudit": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798496533,
+        "narHash": "sha256-AXihzpahWxlPYRMLiMjYXVGBjtn26zys6IsCMK5vXb0=",
+        "owner": "Industrial",
+        "repo": "id_vaudit",
+        "rev": "2dabb0c9d9c07376406a044a42f8527b3e9c8877",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.1.0",
+        "repo": "id_vaudit",
+        "type": "github"
+      }
+    },
     "id_vctx": {
       "inputs": {
         "nixpkgs": [
@@ -977,6 +998,27 @@
         "owner": "Industrial",
         "ref": "v0.1.0",
         "repo": "id_vhealth",
+        "type": "github"
+      }
+    },
+    "id_vnotify": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798506360,
+        "narHash": "sha256-oBz7RowFsDDqhMYPszirP08R9LZovfwWBG8JI3yZAPo=",
+        "owner": "Industrial",
+        "repo": "id_vnotify",
+        "rev": "4bf2b226ed725c89b0decceefa262e90ac485151",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.2.0",
+        "repo": "id_vnotify",
         "type": "github"
       }
     },
@@ -1500,10 +1542,12 @@
         "hyprland": "hyprland",
         "id_vagent": "id_vagent",
         "id_vatlas": "id_vatlas",
+        "id_vaudit": "id_vaudit",
         "id_vctx": "id_vctx",
         "id_vdiff": "id_vdiff",
         "id_vgateway": "id_vgateway",
         "id_vhealth": "id_vhealth",
+        "id_vnotify": "id_vnotify",
         "id_voomkiller": "id_voomkiller",
         "id_vpilot": "id_vpilot",
         "id_vposture": "id_vposture",

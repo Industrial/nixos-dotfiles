@@ -17,7 +17,8 @@
   ...
 }: let
   cfg = config.features.cli.nixos-update-notifier;
-  notifierPkg = pkgs.callPackage ../../../rust/tools/nixos-update-notifier/default.nix {
+  # Industrial/id_vnotify (#1032), with Industrial/id_vdiff's vdiff behind NIXOS_UPDATE_VDIFF.
+  notifierPkg = (import ../../../lib/id-v.nix pkgs "id_vnotify").override {
     vdiff = inputs.id_vdiff.packages.${pkgs.stdenv.hostPlatform.system}.default;
   };
   flakeDir = "${settings.userdir}/.dotfiles";
