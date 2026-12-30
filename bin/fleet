@@ -4,31 +4,17 @@
 # `fleet deploy` wakes each host's vdeploy (GH-246): `vdeploy wake --wait` over ssh, as the
 # operator. The wake carries nothing; the host polls main from its pinned URL, verifies it,
 # and deploys it with vdeploy's own health check and rollback, so only merged main is ever
-# deployed (ADR-0006). deploy-rs is the one rollback, `fleet deploy --legacy`, pinned to the
-# flake's own deploy-rs input (no longer an unpinned `nix run` of its GitHub repository, #143).
+# deployed (ADR-0006).
 #
-# `fleet rollback` (#256) is the runtime rollback that needs neither deploy-rs nor vdeploy:
-# vswitch on the host switches to an earlier generation, and the one it left is marked bad.
+# `fleet rollback` (#256) is the runtime rollback, which needs no vdeploy: vswitch on the
+# host switches to an earlier generation, and the one it left is marked bad. deploy-rs and
+# `fleet deploy --legacy` are gone (#256); `fleet check` plans each host with `vswitch dry`.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 HOSTS=(drakkar huginn mimir muninn)
-
-# deploy-rs, the rollback: from the flake's locked input, never an unpinned ref.
-deploy_cmd() {
-  nix run --accept-flake-config --inputs-from "$ROOT" deploy-rs -- "$@"
-}
-
-# Build a node's profile through vmon, the build monitor (GH-181), before deploy-rs
-# copies and activates it: deploy-rs then finds it in the store. Without vmon
-# (a host that rolled it back), deploy-rs builds it as before.
-prebuild() {
-  command -v vmon >/dev/null 2>&1 || return 0
-  echo "> fleet build .#deploy.nodes.$1.profiles.system.path (vmon)"
-  vmon -- nix build --no-link ".#deploy.nodes.$1.profiles.system.path"
-}
 
 # One host's wake, followed to its outcome. An offline host fails at the ssh connect (5 s);
 # a host that does not settle in time is cut off at its timeout plus a minute.
@@ -39,7 +25,7 @@ wake_one() {
 }
 
 # One host's runtime rollback (#256), run ON the host over ssh as the operator. It needs no
-# vdeploy (daemon or binary) and no deploy-rs: vswitch activates an existing generation with
+# vdeploy (daemon or binary): vswitch activates an existing generation with
 # vdeploy's apply transaction, linked into vswitch (health-checked; a rollback that fails
 # its health check returns to where it was).
 #
@@ -101,12 +87,11 @@ Usage: fleet <command> [host|all] [options]
 
 Commands:
   status                          SSH reachability probe for all hosts
-  check [host|all]                nix flake check; deploy-rs --dry-activate per host
+  check [host|all]                nix flake check, then per host what a switch to this
+                                  checkout would build and fetch (vswitch dry, no switch)
   deploy <host|all> [--timeout SECONDS]
                                   wake vdeploy on the host(s): it polls main now and
                                   deploys it, health-checked (one result line per host)
-  deploy <host|all> --legacy [deploy-rs flags...]
-                                  the rollback: deploy-rs from the flake's pinned input
   rollback <host> [generation]    switch the host back to an earlier generation with
                                   vswitch (default: the newest one neither running nor
                                   marked bad) and mark the one it left bad for vdeploy
@@ -116,7 +101,7 @@ Examples:
   fleet rollback muninn 41
   fleet deploy mimir
   fleet deploy all --timeout 900
-  fleet deploy huginn --legacy --dry-activate
+  fleet check muninn
 EOF
   exit 1
 }
@@ -139,38 +124,26 @@ case "$cmd" in
   check)
     nix flake check
     target="${1:-}"
-    shift || true
+    [[ $# -le 1 ]] || usage
+    # The plan without a switch: what each host's toplevel at this checkout would build and
+    # fetch. One host that fails to plan does not stop the others.
     if [[ -z "$target" || "$target" == "all" ]]; then
+      failed=0
       for h in "${HOSTS[@]}"; do
-        echo "> fleet check deploy .#$h --dry-activate"
-        deploy_cmd ".#$h" --dry-activate "$@" || true
+        echo "> fleet check: vswitch dry --host $h"
+        vswitch dry --flake "$ROOT" --host "$h" || failed=1
       done
-    else
-      deploy_cmd ".#$target" --dry-activate "$@"
+      exit "$failed"
     fi
+    vswitch dry --flake "$ROOT" --host "$target"
     ;;
   deploy)
     target="${1:-}"
     [[ -n "$target" ]] || usage
     shift
     if [[ "${1:-}" == "--legacy" ]]; then
-      shift
-      if [[ "$target" == "all" ]]; then
-        # Per-host so one unreachable node does not block the rest.
-        failed=0
-        for h in "${HOSTS[@]}"; do
-          echo "> fleet deploy --legacy .#$h"
-          if ! prebuild "$h" || ! deploy_cmd ".#$h" --skip-checks "$@"; then
-            echo "> fleet deploy --legacy .#$h FAILED (continuing)"
-            failed=1
-          fi
-        done
-        exit "$failed"
-      else
-        prebuild "$target"
-        deploy_cmd ".#$target" --skip-checks "$@"
-      fi
-      exit 0
+      echo "fleet deploy --legacy is gone with deploy-rs (#256): roll a host back with 'fleet rollback <host> [generation]'" >&2
+      exit 2
     fi
     secs=1800
     if [[ "${1:-}" == "--timeout" ]]; then

@@ -75,7 +75,7 @@ Everyday
 Machines
   build <host>            Build a host's system closure (heavy; through vmon,
                           vdiff against /run/current-system for this machine).
-  deploy <host|all> [..]  deploy-rs push via bin/fleet (flags pass through).
+  deploy <host|all> [..]  wake vdeploy via bin/fleet (flags pass through).
   update [target]         Run bin/update/<target>; no target lists them.
   repl                    nix repl on this flake.
 

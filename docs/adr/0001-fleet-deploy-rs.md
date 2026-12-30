@@ -1,6 +1,6 @@
 # ADR-0001: Fleet push-deploy with deploy-rs
 
-**Status:** Accepted — **clause 3 superseded by [ADR-0002](./0002-comin-pull-convergence.md)** (2026-10-26)  
+**Status:** Superseded (2026-12-30, #256): deploy-rs is retired. vdeploy deploys merged main on each host (ADR-0006) and `fleet rollback` (vswitch on the host) is the runtime rollback; see `docs/runbooks/fleet-deploy.md`. Earlier: clause 3 superseded by [ADR-0002](./0002-comin-pull-convergence.md) (2026-10-26)  
 **Date:** 2026-08-19  
 **Mission:** `pln-mt0fxitc-f74sm9`
 

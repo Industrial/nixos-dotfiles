@@ -289,32 +289,6 @@
         "type": "github"
       }
     },
-    "deploy-rs": {
-      "inputs": {
-        "flake-compat": [
-          "flake-compat"
-        ],
-        "nixpkgs": [
-          "nixpkgs"
-        ],
-        "utils": [
-          "flake-utils"
-        ]
-      },
-      "locked": {
-        "lastModified": 1798042246,
-        "narHash": "sha256-kGDkmMIvKt7Kiq3tzIa+iHVVG2SPH+6tNcbm57sp65U=",
-        "owner": "serokell",
-        "repo": "deploy-rs",
-        "rev": "0ce0cab976b2b9fad4ebbe21d366300830f4a67a",
-        "type": "github"
-      },
-      "original": {
-        "owner": "serokell",
-        "repo": "deploy-rs",
-        "type": "github"
-      }
-    },
     "disko": {
       "inputs": {
         "nixpkgs": [
@@ -2396,7 +2370,6 @@
         "caelestia-shell": "caelestia-shell",
         "claude-desktop": "claude-desktop",
         "comin": "comin",
-        "deploy-rs": "deploy-rs",
         "disko": "disko",
         "emerald": "emerald",
         "equilibrium": "equilibrium",
