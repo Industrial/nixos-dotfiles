@@ -94,7 +94,7 @@
     # vrun, command output without the noise (#946): a package only. Pinned to a release
     # tag, as above.
     id_vrun = {
-      url = "github:Industrial/id_vrun/v0.3.0";
+      url = "github:Industrial/id_vrun/v0.4.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
