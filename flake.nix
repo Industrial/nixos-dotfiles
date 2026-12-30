@@ -305,7 +305,7 @@
     # Pinned to a release tag: equilibrium moves this pin itself after each of its own
     # releases (release PR, tag; Industrial/equilibrium#13), and vdeploy deploys the merge.
     equilibrium = {
-      url = "github:Industrial/equilibrium/v0.3.0";
+      url = "github:Industrial/equilibrium/v0.3.2";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 

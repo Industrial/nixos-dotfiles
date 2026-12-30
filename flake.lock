@@ -365,16 +365,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1798510283,
-        "narHash": "sha256-JaIik1Lrdi4AIv3gtBgjZ3YUPiRPymMXYgEOY/C7wR0=",
+        "lastModified": 1798667379,
+        "narHash": "sha256-MEulqkgusA2yaFSzcEKr63cQfspJ1Wus3vs19WrE8mo=",
         "owner": "Industrial",
         "repo": "equilibrium",
-        "rev": "e209fd657e6eace5fd1ebcb95c54332fd0334468",
+        "rev": "c6cfcb3d1fcb6cd82d836dd5ac56c1837da511d3",
         "type": "github"
       },
       "original": {
         "owner": "Industrial",
-        "ref": "v0.3.0",
+        "ref": "v0.3.2",
         "repo": "equilibrium",
         "type": "github"
       }
