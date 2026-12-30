@@ -87,7 +87,7 @@
     # oomkiller's package, NixOS module and checks (#875). Pinned to a release tag: equilibrium
     # moves refs it finds in a URL, and leaves unpinned inputs alone.
     id_voomkiller = {
-      url = "github:Industrial/id_voomkiller/v0.1.4";
+      url = "github:Industrial/id_voomkiller/v0.1.5";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
