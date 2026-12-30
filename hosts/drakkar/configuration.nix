@@ -115,7 +115,13 @@
   features.nix.equilibrium.enable = true;
   features.nix.equilibrium.repos = [
     {github = "Industrial/id_effect";}
-    {github = "Industrial/voltaic";}
+    # Released by hand (every Voltaic release so far; 4.0.0 is owner-gated, voltaic#503).
+    # equilibrium cannot relock it either: its crates' src/ is generated from vlt/
+    # (Industrial/equilibrium#41), and a release it cannot prepare stalls every dependent.
+    {
+      github = "Industrial/voltaic";
+      release = false;
+    }
     {github = "Industrial/assay";}
     # equilibrium updates itself too (Voltaic included): its own pull request, its agent.
     {github = "Industrial/equilibrium";}
