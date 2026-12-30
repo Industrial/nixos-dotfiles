@@ -170,6 +170,17 @@
     {github = "Industrial/id_vdeploy";}
     {github = "Industrial/id_vswitch";}
     {github = "Industrial/id_vci";}
+    # The id_v agent toolbelt (#1072), released the same way.
+    {github = "Industrial/id_vcheck";}
+    {github = "Industrial/id_vdap";}
+    {github = "Industrial/id_vdocs";}
+    {github = "Industrial/id_vedit";}
+    {github = "Industrial/id_vledger";}
+    {github = "Industrial/id_vmem";}
+    {github = "Industrial/id_vscript";}
+    {github = "Industrial/id_vtest";}
+    {github = "Industrial/id_vvcs";}
+    {github = "Industrial/id_vweb";}
     # This repository, as a dependee only: its root flake.nix pins the id_v* tools to
     # release tags (github:Industrial/<tool>/vX.Y.Z), and equilibrium moves those pins
     # and relocks, by pull request with auto-merge; vdeploy deploys the merge. Each
@@ -222,6 +233,18 @@
   features.ai.vpilot.enable = true;
   # vatlas, the window onto vpilot's graph (#402 follow-up). Rollback: `features.ai.vatlas.enable = lib.mkForce false;`.
   features.ai.vatlas.enable = true;
+  # The id_v agent toolbelt (#1072): installed only; claude-setup wires what agents call.
+  # Rollback of one: `features.ai.<tool>.enable = lib.mkForce false;`.
+  features.ai.vcheck.enable = true;
+  features.ai.vdap.enable = true;
+  features.ai.vdocs.enable = true;
+  features.ai.vedit.enable = true;
+  features.ai.vledger.enable = true;
+  features.ai.vmem.enable = true;
+  features.ai.vscript.enable = true;
+  features.ai.vtest.enable = true;
+  features.ai.vvcs.enable = true;
+  features.ai.vweb.enable = true;
   # agents.slice: agent work on drakkar (builds, tests, sessions started in it) never takes
   # more than 20G together, and never swaps. Rollback: delete this line.
   features.ai.agents-slice.enable = true;
