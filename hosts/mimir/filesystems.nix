@@ -32,9 +32,10 @@
       # a hypothetical: it is the expected behaviour the first time a disk dies.
       #
       # The cost of nofail is that /data silently becomes an empty directory on the root
-      # filesystem, which is why nfs-server is gated on the real mount below. Nothing else
-      # active writes here: docker is disabled on this host and every features/media service is
-      # commented out of ./configuration.nix. The four tmpfiles directories above would be
+      # filesystem, which is why nfs-server is gated on the real mount below, and why the
+      # operator's user manager (whose trader units live on /data) is ordered after it in
+      # ./user-manager.nix. Nothing else active writes here: docker is disabled on this host and
+      # every features/media service is commented out of ./configuration.nix. The four tmpfiles directories above would be
       # created on the root filesystem, which is harmless — they are shadowed once the array
       # mounts — but it does mean `ls /data` succeeding is not proof the array is there. Use
       # `findmnt /data`.
