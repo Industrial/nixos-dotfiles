@@ -277,16 +277,14 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    # Deliberately does NOT follow nixpkgs, for now. Built against the root pin, the
-    # locked assay (fd6b48ca) fails to link: `ld: cannot find -lsqlite3`. Its
-    # buildRustPackage declares only pkg-config, and rusqlite's libsqlite3-sys (not
-    # `bundled`) emits `-lsqlite3` with no sqlite in buildInputs. Under its own pin
-    # (rustc 1.97.1) the binary links without it (no libsqlite3 in NEEDED); under the
-    # root pin (rustc 1.99.1) the linker demands it. Tried 2026-11-20 (drv
-    # h46igm72...-assay-0.3.0). The fix belongs upstream (Industrial/assay#11):
-    # `buildInputs = [pkgs.sqlite]` in Industrial/assay's mkCrate. Once that lands, add
-    # `inputs.nixpkgs.follows = "nixpkgs"` and drop assay from `separateNixpkgs` below.
-    assay.url = "github:Industrial/assay";
+    # Follows nixpkgs since Industrial/assay#11 put sqlite in its mkCrate's buildInputs:
+    # rusqlite's libsqlite3-sys (not `bundled`) emits `-lsqlite3`, and before that fix the
+    # link failed against the root pin (rustc 1.99.1) while working by accident under
+    # assay's own.
+    assay = {
+      url = "github:Industrial/assay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
 
     emerald = {
       url = "github:Industrial/emerald";
@@ -435,7 +433,6 @@
     # must resolve every nixpkgs-shaped node it reaches in flake.lock to the root's.
     separateNixpkgs = {
       llm-agents = "FOD hashes and the uv/python pin are fixed against its own nixpkgs";
-      assay = "fails to link against the root pin (-lsqlite3); fix pending in Industrial/assay#11";
     };
 
     # Walks flake.lock and fails when an input reaches a nixpkgs (github nixpkgs,
