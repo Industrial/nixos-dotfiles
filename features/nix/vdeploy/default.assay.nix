@@ -183,8 +183,8 @@ in
     noCominTombstone = assay.eq [(deployed.systemd.services ? comin) deployed.services.comin.enable] [false false];
     # Deploy mode with comin still on is refused at evaluation, not papered over.
     deployRefusesComin = assay.eq (builtins.any (lib.hasInfix "turn comin off") (failedAssertions withComin)) true;
-    # The one rollback is `fleet deploy <host> --legacy` (deploy-rs): flake.assay.nix's
-    # vdeployHostsKeepTheLegacyRollback, and bin/dev.d/test.sh for bin/fleet's flag.
+    # The runtime rollback is `fleet rollback <host>` (#256, deploy-rs retired): vswitch on the
+    # host, gated by vdeploy-fleet-rollback-vm; bin/dev.d/test.sh pins bin/fleet's script.
     # keep-or-rollback needs vhealth's probes.
     deployNeedsVhealth = assay.eq [(failedAssertions deployed) (builtins.length (failedAssertions noVhealth))] [[] 1];
 

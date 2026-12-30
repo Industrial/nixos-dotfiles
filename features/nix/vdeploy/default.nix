@@ -21,9 +21,10 @@
 # Which hosts deploy: those with the `vdeploy` role in common/fleet.nix (a host fact, so no
 # host file names the mode).
 #
-# Deploy-mode rollback, the one option: `fleet deploy <host> --legacy` (bin/fleet): deploy-rs,
-# pinned to the flake's own input (GH-246, #258), run from the operator's checkout. It
-# activates a generation with no vdeploy involved, so it works when vdeploy is what broke.
+# Deploy-mode rollback: `fleet rollback <host> [generation]` (bin/fleet, #256): vswitch on the
+# host activates an earlier generation with no vdeploy involved, so it works when vdeploy is
+# what broke, and marks the generation it left bad so vdeploy waits for a newer commit
+# (vdeploy-fleet-rollback-vm). deploy-rs, the earlier rollback, is retired.
 # (`mode = lib.mkForce "observe"` is no longer a rollback: with comin gone it leaves the
 # host with no deployer.)
 #
@@ -198,7 +199,7 @@ in {
         observe: plan and log the switch, never make it (something else deploys). deploy:
         switch, health-check with vhealth, keep or roll back; comin must be off. Hosts with
         the `vdeploy` role in common/fleet.nix deploy. The rollback is
-        `fleet deploy <host> --legacy` (deploy-rs).
+        `fleet rollback <host>` (vswitch on the host).
       '';
     };
     healthWindow = lib.mkOption {

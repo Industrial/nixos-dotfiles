@@ -35,7 +35,7 @@
 
   # vdeploy (Voltaic) deploys muninn (#437): the `vdeploy` role in common/fleet.nix puts it
   # in deploy mode; every switch is health-checked with vhealth and rolled back when
-  # unhealthy. comin is gone. Rollback: `fleet deploy muninn --legacy` (deploy-rs).
+  # unhealthy. comin is gone. Rollback: `fleet rollback muninn` (vswitch, #256).
   features.nix.vdeploy.enable = true;
   # claude-setup (#758): vdeploy keeps the .claude-setup submodule at the commit main pins, so
   # agent sessions here get its mcp.json servers (claude-mcp-user-scope) and the harness is

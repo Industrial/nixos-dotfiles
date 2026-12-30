@@ -39,7 +39,7 @@
   # The 8B DeepSeek R1 distills made unreliable tool calls in Pi; see those features.
 
   # vdeploy (Voltaic) deploys drakkar: the `vdeploy` role in common/fleet.nix (GH-160); comin
-  # is gone (GH-225). Rollback: `fleet deploy drakkar --legacy` (deploy-rs).
+  # is gone (GH-225). Rollback: `fleet rollback drakkar` (vswitch, #256).
   features.nix.vdeploy.enable = true;
   # sops-nix canary (#340): secrets/hosts/drakkar.json decrypted with the ed25519 host key
   # to /run/secrets/canary (tom, 0400) by sops-install-secrets.service, before sysinit.target
