@@ -136,7 +136,7 @@
     };
     # vdiff, the closure differ (#1032; features/cli/vdiff, the update notifier). Tag-pinned.
     id_vdiff = {
-      url = "github:Industrial/id_vdiff/v0.1.0";
+      url = "github:Industrial/id_vdiff/v0.1.1";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vctx = {
@@ -253,7 +253,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vledger = {
-      url = "github:Industrial/id_vledger/v0.1.0";
+      url = "github:Industrial/id_vledger/v0.2.1";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vmem = {
@@ -305,7 +305,7 @@
     # Pinned to a release tag: equilibrium moves this pin itself after each of its own
     # releases (release PR, tag; Industrial/equilibrium#13), and vdeploy deploys the merge.
     equilibrium = {
-      url = "github:Industrial/equilibrium/v0.2.0";
+      url = "github:Industrial/equilibrium/v0.3.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
