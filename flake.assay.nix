@@ -3,7 +3,7 @@
 # `inputs` is plain data and is read straight off the imported flake. `outputs` is called with
 # the root inputs as resolved from flake.lock (common/assay/nixos.nix's resolver — the same
 # algorithm as Nix's call-flake.nix), so the claims are about the outputs the flake really
-# produces. Everything is lazy: reading a deploy node's fields does not evaluate the host.
+# produces. Everything is lazy: listing an output's names does not evaluate a host.
 let
   assay = import ./common/assay/default.nix;
   nixos = import ./common/assay/nixos.nix;
@@ -15,13 +15,13 @@ let
 
   hosts = (import ./common/fleet.nix).names;
   lock = builtins.fromJSON (builtins.readFile ./flake.lock);
-  node = outputs.deploy.nodes.drakkar;
 in
   assay.suite "flake" {
     # ---- inputs ---------------------------------------------------------------------------
 
     tracksNixpkgsUnstable = assay.eq inputs.nixpkgs.url "github:nixos/nixpkgs/nixpkgs-unstable";
-    hasDeployRs = assay.eq inputs.deploy-rs.url "github:serokell/deploy-rs";
+    # deploy-rs is retired (#256): neither an input nor a node in the lock.
+    noDeployRs = assay.eq [(inputs ? deploy-rs) (lock.nodes ? deploy-rs)] [false false];
     # The prebuilt databases features/cli/nix-index consumes.
     hasNixIndexDatabase = assay.eq inputs.nix-index-database {
       url = "github:nix-community/nix-index-database";
@@ -76,8 +76,8 @@ in
     # Everything else that carries a nixpkgs follows the root's.
     nixpkgsFollowedWhereSafe =
       assay.eq
-      (map (n: inputs.${n}.inputs.nixpkgs.follows or null) ["hyprland" "deploy-rs" "comin" "stylix" "nixvim" "emerald"])
-      ["nixpkgs" "nixpkgs" "nixpkgs" "nixpkgs" "nixpkgs" "nixpkgs"];
+      (map (n: inputs.${n}.inputs.nixpkgs.follows or null) ["hyprland" "comin" "stylix" "nixvim" "emerald"])
+      ["nixpkgs" "nixpkgs" "nixpkgs" "nixpkgs" "nixpkgs"];
     # The lock holds exactly three nixpkgs: the root's, llm-agents' and assay's.
     lockHasThreeNixpkgs =
       assay.eq
@@ -103,28 +103,13 @@ in
     hasDrakkar = assay.eq (outputs.nixosConfigurations ? drakkar) true;
     buildsTheInstallerIso = assay.eq (outputs.packages.x86_64-linux ? installer-iso) true;
 
-    # Deploy nodes come from the same host list — genAttrs hosts mkDeployNode — so a host
-    # cannot be deployable without a configuration, or the reverse.
-    hasDeployNodes = assay.eq (builtins.attrNames outputs.deploy.nodes) (lib.sort (a: b: a < b) hosts);
-    deployNodeIsNamedForItsHost =
-      assay.eq (lib.mapAttrs (_: n: n.hostname) outputs.deploy.nodes) (lib.genAttrs hosts (h: h));
-    # Root owns the system profile; deploy logs in as tom and escalates with passwordless sudo
-    # (features/fleet/operator-ssh.nix).
-    activatesAsRootOverTomsSsh =
-      assay.eq [node.profiles.system.user node.profiles.system.sshUser node.profiles.system.interactiveSudo] ["root" "tom" false];
-    # vdeploy's one rollback (GH-225, comin gone): `fleet deploy <host> --legacy`, deploy-rs.
-    # Every host vdeploy deploys keeps a deploy-rs node with a system profile to activate.
-    vdeployHostsKeepTheLegacyRollback = let
-      fleet = import ./common/fleet.nix;
-      vdeployHosts = builtins.filter (fleet.hasRole "vdeploy") hosts;
-    in
-      assay.eq (map (h: [h (outputs.deploy.nodes.${h}.profiles ? system)]) vdeployHosts) [["drakkar" true] ["mimir" true] ["muninn" true]];
-    # The dbus monitor behind magic rollback can time out while systemd restarts mid-switch.
-    rollbackFeaturesAreOff =
-      assay.eq [node.profiles.system.magicRollback node.profiles.system.autoRollback] [false false];
-    # #342: the closure must carry a fleet signature; --no-check-sigs is never passed.
-    legacyRollbackChecksSignatures =
-      assay.eq (map (h: outputs.deploy.nodes.${h}.profiles.system.checkSigs) hosts) (map (_: true) hosts);
+    # deploy-rs is retired (#256): no `deploy` output and none of its per-host checks
+    # (deploy-schema-<host>, deploy-activate-<host>). vdeploy deploys; `fleet rollback` and
+    # vdeploy-fleet-rollback-vm are the runtime rollback.
+    noDeployOutput = assay.eq (outputs ? deploy) false;
+    noDeployRsChecks =
+      assay.eq (builtins.filter (n: lib.hasPrefix "deploy-" n) (builtins.attrNames outputs.checks.x86_64-linux)) [];
+    hasTheFleetRollbackTest = assay.eq (outputs.checks.x86_64-linux ? vdeploy-fleet-rollback-vm) true;
 
     stigReportForEveryHost = assay.eq (builtins.attrNames outputs.stigReport) (lib.sort (a: b: a < b) hosts);
     # vposture's declared facts (#347): one document per host, and the tool that scores them.
