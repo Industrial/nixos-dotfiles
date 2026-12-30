@@ -249,7 +249,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vedit = {
-      url = "github:Industrial/id_vedit/v0.1.3";
+      url = "github:Industrial/id_vedit/v0.1.4";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vledger = {
