@@ -109,7 +109,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vpilot = {
-      url = "github:Industrial/id_vpilot/v0.9.0";
+      url = "github:Industrial/id_vpilot/v0.10.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # vatlas, the operator's graph browser (features/ai/vatlas). Tag-pinned; equilibrium moves it.
