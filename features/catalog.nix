@@ -35,6 +35,17 @@
   ./ai/roam-code
   ./ai/vpilot
   ./ai/vatlas
+  # The id_v agent toolbelt (#1072).
+  ./ai/vcheck
+  ./ai/vdap
+  ./ai/vdocs
+  ./ai/vedit
+  ./ai/vledger
+  ./ai/vmem
+  ./ai/vscript
+  ./ai/vtest
+  ./ai/vvcs
+  ./ai/vweb
 
   # cli
   ./cli/assay

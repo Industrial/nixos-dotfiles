@@ -94,7 +94,7 @@
     # vrun, command output without the noise (#946): a package only. Pinned to a release
     # tag, as above.
     id_vrun = {
-      url = "github:Industrial/id_vrun/v0.1.0";
+      url = "github:Industrial/id_vrun/v0.2.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
@@ -140,7 +140,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vctx = {
-      url = "github:Industrial/id_vctx/v0.1.0";
+      url = "github:Industrial/id_vctx/v0.2.1";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vaudit = {
@@ -232,6 +232,48 @@
     };
     id_vci = {
       url = "github:Industrial/id_vci/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    # The id_v agent toolbelt (#1072): features/ai/<tool>, packages only. Tag-pinned;
+    # equilibrium moves them.
+    id_vcheck = {
+      url = "github:Industrial/id_vcheck/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    id_vdap = {
+      url = "github:Industrial/id_vdap/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    id_vdocs = {
+      url = "github:Industrial/id_vdocs/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    id_vedit = {
+      url = "github:Industrial/id_vedit/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    id_vledger = {
+      url = "github:Industrial/id_vledger/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    id_vmem = {
+      url = "github:Industrial/id_vmem/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    id_vscript = {
+      url = "github:Industrial/id_vscript/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    id_vtest = {
+      url = "github:Industrial/id_vtest/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    id_vvcs = {
+      url = "github:Industrial/id_vvcs/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    id_vweb = {
+      url = "github:Industrial/id_vweb/v0.1.1";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
