@@ -24,8 +24,10 @@
 #   3. switched into enforce live: a valid record is verified and applied;
 #   4. enforce, tampered record (its Out changed under vci's signature): refused at once,
 #      nothing applied, the host stays on its generation, refused and failure counters;
-#   5. enforce, missing record (deleted): asked again on the schedule, then refused the same way;
-#   6. switched out live (the rollback, back to warn): a missing record is deployed anyway;
+#   5. enforce, missing record (held back past the wait): awaited, never refused (#776); nothing
+#      is applied while it is missing, and it is applied at the next poll once it arrives;
+#   6. switched out live (the rollback, back to warn): a missing record is deployed anyway and
+#      awaited, never a failure;
 #   after each switch: alice (no root) reads the plan and the metrics and fetches a record
 #   from the cache; vci's own user reads its records on the cache.
 {pkgs}: let
@@ -355,24 +357,36 @@ in
           t.assertEqual(generation(), gen1)
           consumer.succeed("systemctl is-active vdeploy.service")
 
-      with subtest("enforce, missing record: asked again, then refused the same way"):
+      with subtest("enforce, missing record: awaited, not applied, then applied when it arrives late (#776)"):
           consumer.succeed("systemctl stop vdeploy.service")
           f = commit(5)
-          vci_attested(f)
-          cache.succeed(f"rm {record(f)}")
+          rf = vci_attested(f)
+          # vci late: the record is held back until the wait is over, then put back.
+          cache.succeed(f"mv {record(f)} {record(f)}.held")
           before = applies()
           k = counters()
           c = cursor()
           p = plan(f)
-          t.assertEqual((p["action"], p["attestation"]["verdict"]), ("refused", "missing"), p)
-          metric_is("vdeploy_attest_refused_total", k["refused"] + 1)
+          t.assertEqual((p["action"], p["attestation"]["verdict"]), ("awaiting", "missing"), p)
+          metric_is("vdeploy_attest_awaiting", 1)
+          metric_is("vdeploy_attest_refused_total", k["refused"])
+          metric_is("vdeploy_attest_failures_total", k["failures"])
           out = journal_since(c)
+          t.assertIn("Asked for again at every poll", out)
           t.assertNotIn("vdeploy: apply ", out)
           t.assertEqual(applies(), before)
           t.assertEqual(generation(), gen1)
           consumer.succeed(as_alice(f"cat {prom} /var/lib/vdeploy/plan.json > /dev/null"))
+          cache.succeed(f"mv {record(f)}.held {record(f)}")
+          applied(c, rf["out"])
+          t.assertIn("attestation verified late for", journal_since(c))
+          metric_is("vdeploy_attest_awaiting", 0)
+          metric_is("vdeploy_attest_verified_late_total", 1)
+          metric_is("vdeploy_attest_verified_total", k["verified"] + 1)
+          metric_is("vdeploy_attest_refused_total", k["refused"])
+          t.assertEqual(generation(), gen1)
 
-      with subtest("switched out live (the rollback to warn): a missing record is deployed anyway"):
+      with subtest("switched out live (the rollback to warn): a missing record is deployed anyway, awaited, no failure"):
           consumer.succeed("systemctl stop vdeploy.service")
           g = commit(6)
           rg = vci_attested(g)
@@ -387,7 +401,8 @@ in
           t.assertEqual((p["action"], p["attestation"]["mode"], p["attestation"]["verdict"]), ("switch", "warn", "missing"), p)
           applied(c, rg["out"])
           metric_is("vdeploy_attest_refused_total", k["refused"])
-          metric_is("vdeploy_attest_failures_total", k["failures"] + 1)
+          metric_is("vdeploy_attest_failures_total", k["failures"])
+          metric_is("vdeploy_attest_awaiting", 1)
           t.assertEqual(generation(), gen0)
           probes(a)
     '';

@@ -223,7 +223,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vdeploy = {
-      url = "github:Industrial/id_vdeploy/v0.1.0";
+      url = "github:Industrial/id_vdeploy/v0.1.1";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vswitch = {
