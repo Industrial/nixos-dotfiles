@@ -37,6 +37,40 @@ bin/fleet deploy all
 
 Underlying CLI: `nix run github:serokell/deploy-rs -- .#<host>`.
 
+## Runtime rollback: `fleet rollback` (#256)
+
+The rollback of a vdeploy host (drakkar, mimir, muninn) that needs neither deploy-rs nor
+vdeploy:
+
+```bash
+bin/fleet rollback <host>          # the newest generation that is neither running nor marked bad
+bin/fleet rollback <host> <N>      # /nix/var/nix/profiles/system-<N>-link
+```
+
+Over ssh as the operator, the host runs `vswitch switch --toplevel <generation>`: vdeploy's
+apply transaction linked into vswitch, health-checked by vhealth, in the `vdeploy-apply`
+unit, elevated by the operator's sudo. Then the generation it left is **marked bad** in
+vdeploy's ledger (`/var/lib/vdeploy/bad/<store name>`). That is the decision on what
+happens next: a running vdeploy refuses main's head at its next poll ("marked bad; waiting
+for a newer commit") instead of switching straight back, and deploys the next commit whose
+generation differs as usual. So: roll back, then fix or revert on main. A generation asked
+for by number is the operator's choice: its own mark is removed first.
+
+If vdeploy itself is broken (crash-looping), keep it down before rolling back: a switch
+starts `vdeploy.service` again, and a unit that fails then makes `switch-to-configuration`
+exit 4, which the apply treats as a failed switch. A runtime drop-in does it, and goes at
+the next boot or `rm`:
+
+```bash
+sudo systemctl stop vdeploy.service
+sudo mkdir -p /run/systemd/system/vdeploy.service.d
+printf '[Unit]\nConditionPathExists=/vdeploy-is-down\n' | sudo tee /run/systemd/system/vdeploy.service.d/down.conf
+sudo systemctl daemon-reload
+```
+
+Tested by `nix build .#checks.x86_64-linux.vdeploy-fleet-rollback-vm`: STIG base-safe host,
+vdeploy stopped and its binary replaced by `false`, the operator (non-root) rolls back.
+
 ## Rollback — MANUAL ONLY on this fleet
 
 **There is no automatic rollback.** `flake.nix` sets both `magicRollback = false`

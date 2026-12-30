@@ -688,6 +688,9 @@
       # deploys anyway, enforce refuses tampered and missing records and keeps the
       # generation; switched into enforce and back out live under STIG base-safe.
       // {vdeploy-attest-vm = import ./features/nix/vdeploy/test-attest.nix {inherit pkgs;};}
+      # ... and `fleet rollback` (#256): the operator rolls a STIG base-safe host back over ssh
+      # with vswitch while vdeploy is dead, and vdeploy then waits for a newer commit.
+      // {vdeploy-fleet-rollback-vm = import ./features/nix/vdeploy/test-fleet-rollback.nix {inherit pkgs;};}
       # GH-185: drakkar's /etc under setup-etc.pl vs system.etc.overlay (measurement).
       // lib.listToAttrs (map (variant: lib.nameValuePair "etc-overlay-${variant}" (import ./features/nixos/etc-overlay/test.nix {inherit pkgs inputs variant;})) ["stock" "on"])
       # features/nixos/etc-overlay: switched into and out of, live and cold, state kept.
