@@ -261,7 +261,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vscript = {
-      url = "github:Industrial/id_vscript/v0.1.1";
+      url = "github:Industrial/id_vscript/v0.1.2";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vtest = {

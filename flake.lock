@@ -1825,16 +1825,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1798598275,
-        "narHash": "sha256-NPIYdkO3CVVdZl50dj7zrHQsPjkYY2pD/Zgz/OQxVIE=",
+        "lastModified": 1798654023,
+        "narHash": "sha256-CJJbfyQISwMkKXOzN22IDPK+6gdUq1P9Dj3yPbCjKq8=",
         "owner": "Industrial",
         "repo": "id_vscript",
-        "rev": "2c13174a1195bc64410534eb473f2e4654f312ff",
+        "rev": "50a9fa951c1f3224ddae8b11156909f30b75f929",
         "type": "github"
       },
       "original": {
         "owner": "Industrial",
-        "ref": "v0.1.1",
+        "ref": "v0.1.2",
         "repo": "id_vscript",
         "type": "github"
       }
