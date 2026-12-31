@@ -66,7 +66,12 @@ After the plan (evaluate, realise, diff) and only when it would switch: `GET
 
 A missing record is asked for again every `attest.every` (1m) up to `attest.wait` (45m), on an
 id_effect Schedule: vci writes it after the build and the host's CVE scan, a few minutes after
-the merge. An invalid record is final at once. vci is latest-wins too: when two merges land
+the merge. A missing record is never a final verdict (#776): one drakkar eval took 1491 s, and
+its record landed 41 s after the 45m wait. A plan still missing its record when the wait ends
+is **awaited**. vdeploy asks once more after every poll until the record verifies (counted
+verified, and `vdeploy_attest_verified_late_total`), arrives invalid, or main moves past the
+commit (superseded). It is neither a failure nor a refusal, and `vdeploy_attest_awaiting` is
+1 meanwhile. An invalid record is final at once. vci is latest-wins too: when two merges land
 while it is busy it builds only the newer one, so the older never gets a record. A wait whose
 commit main has moved past therefore ends **superseded**: nothing is applied (in any mode),
 it is no failure, and the newer commit is planned next (`vdeploy_attest_superseded_total`).
@@ -74,13 +79,15 @@ it is no failure, and the newer commit is planned next (`vdeploy_attest_supersed
 ### Modes and roll-out
 
 - `off` (observe-mode hosts): nothing is asked.
-- `warn` (stage 1, every deploy host): applied as before; a failure is a journal line, the
-  plan's `attestation` field, `vdeploy_attest_failures_total` and the
+- `warn` (stage 1, every deploy host): applied as before. A failure (an invalid record; a missing
+  one is awaited, not failed) is a journal line, the plan's `attestation` field, `vdeploy_attest_failures_total` and the
   `VdeployAttestationFailed` alert (Prometheus → Alertmanager → ntfy).
-- `enforce` (stage 2, host by host: muninn, drakkar, mimir): a missing or invalid record is
-  refused; nothing is applied, the host keeps its generation, `vdeploy_attest_refused_total`
-  and the critical `VdeployAttestationRefused` alert. The head is not retried until main
-  moves.
+- `enforce` (stage 2, host by host: muninn, drakkar, mimir): an invalid record is refused.
+  Nothing is applied, the host keeps its generation, and `vdeploy_attest_refused_total` and
+  the critical `VdeployAttestationRefused` alert fire. The head is not retried until main moves.
+  A missing record is awaited, not refused: the host keeps its generation (plan action
+  `awaiting`) until the record verifies and the switch is applied, or main moves on. An
+  awaited record still missing after 2h raises `VdeployAttestationAwaited`.
 
 A host goes to enforce only after warn has verified at least two real deploys there with no
 failure; drakkar, additionally, after a week of warn with zero false failures (#376's AC).
@@ -99,4 +106,5 @@ lib.mkForce "warn";`. Of everything: `"off"` on the hosts and `features.nix.vci.
   by hand and `fleet deploy --legacy` are the operator's paths outside it, by design.
 - Deploys wait for vci's scan of the host (a few minutes) in both warn and enforce, so warn
   measures exactly what enforce would do.
-- vci down for longer than `attest.wait` refuses deploys on enforce hosts, with an alert.
+- vci down for longer than `attest.wait` holds deploys on enforce hosts (awaited, never refused).
+  They resume on their own when the record arrives, and an alert fires after 2h.

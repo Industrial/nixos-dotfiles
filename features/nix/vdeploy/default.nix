@@ -21,9 +21,10 @@
 # Which hosts deploy: those with the `vdeploy` role in common/fleet.nix (a host fact, so no
 # host file names the mode).
 #
-# Deploy-mode rollback, the one option: `fleet deploy <host> --legacy` (bin/fleet): deploy-rs,
-# pinned to the flake's own input (GH-246, #258), run from the operator's checkout. It
-# activates a generation with no vdeploy involved, so it works when vdeploy is what broke.
+# Deploy-mode rollback: `fleet rollback <host> [generation]` (bin/fleet, #256): vswitch on the
+# host activates an earlier generation with no vdeploy involved, so it works when vdeploy is
+# what broke, and marks the generation it left bad so vdeploy waits for a newer commit
+# (vdeploy-fleet-rollback-vm). deploy-rs, the earlier rollback, is retired.
 # (`mode = lib.mkForce "observe"` is no longer a rollback: with comin gone it leaves the
 # host with no deployer.)
 #
@@ -77,8 +78,8 @@
 # this host's toplevel at the commit (vci writes it, vcache serves it at /vattest/) is checked:
 # vci's key (common/fleet.nix attestKey), this host, commit, toplevel, closure, tree and
 # flake.lock, and the commit on main. `attest.mode`: warn on every deploy host (stage 1:
-# applied anyway, counted, alerted), enforce host by host (stage 2: refused, the host keeps
-# its generation). Rollback of enforce: `features.nix.vdeploy.attest.mode = lib.mkForce
+# applied anyway, counted, alerted), enforce host by host (stage 2: an invalid record is refused
+# and a missing one awaited, #776; the host keeps its generation meanwhile). Rollback of enforce: `features.nix.vdeploy.attest.mode = lib.mkForce
 # "warn";` on the host.
 #   journalctl -u vdeploy -o cat | grep attestation | tail -n 3; \
 #     grep "^vdeploy_attest" /var/lib/prometheus-node-exporter-text/vdeploy.prom
@@ -198,7 +199,7 @@ in {
         observe: plan and log the switch, never make it (something else deploys). deploy:
         switch, health-check with vhealth, keep or roll back; comin must be off. Hosts with
         the `vdeploy` role in common/fleet.nix deploy. The rollback is
-        `fleet deploy <host> --legacy` (deploy-rs).
+        `fleet rollback <host>` (vswitch on the host).
       '';
     };
     healthWindow = lib.mkOption {
@@ -304,12 +305,15 @@ in {
           check it: signed by one of `keys`, the record of exactly this host, commit,
           toplevel, closure, tree and flake.lock, and the commit on main. A missing record is
           asked for again every `every`, up to `wait` (vci writes it after the build and the
-          CVE scan).
+          CVE scan), then after every poll until it arrives or main moves (#776): missing is
+          never a failure or a refusal (vdeploy_attest_awaiting, the VdeployAttestationAwaited
+          alert after 2h).
 
           warn (every deploy host, stage 1): apply anyway; a failure is a journal line,
           vdeploy_attest_failures_total and the VdeployAttestationFailed alert. enforce
-          (stage 2, host by host in hosts/<host>/configuration.nix): a missing or invalid
-          record is refused, nothing is applied and the host keeps its generation
+          (stage 2, host by host in hosts/<host>/configuration.nix): an invalid record is
+          refused, nothing is applied and the host keeps its generation; a missing one is not
+          applied until it arrives and verifies
           (vdeploy_attest_refused_total, the VdeployAttestationRefused alert). The rollback of
           enforce is this one option: `lib.mkForce "warn"`.
         '';
@@ -329,7 +333,7 @@ in {
       wait = lib.mkOption {
         type = lib.types.strMatching "[0-9]+[smhd]?";
         default = "45m";
-        description = "How long a missing record is waited for before the verdict is `missing`.";
+        description = "How long a missing record is asked for every `every` before the plan is awaited (asked for after every poll instead, #776).";
       };
       every = lib.mkOption {
         type = lib.types.strMatching "[0-9]+[smhd]?";

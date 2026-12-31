@@ -1,7 +1,7 @@
 # NixOS VM test for features/security/sops (#340): the canary secret on a fleet host's own
 # configuration, under each of the two ways sops-nix installs secrets.
 #
-#   perl      muninn's configuration (mimir's path too): the setupSecrets activation
+#   perl      muninn's configuration with userborn off (#437; mimir's path): the setupSecrets activation
 #             script, the full STIG test-host set, /etc overlay
 #   userborn  drakkar's configuration: the sops-install-secrets unit ordered before
 #             sysinit.target (userborn turns useSystemdActivation on), /etc overlay
@@ -70,6 +70,8 @@ in
 
       nodes.machine = {lib, ...}: {
         imports = [host.module];
+        # muninn runs userborn since #437; perl mode is its configuration with it off.
+        features.nixos.users.userborn.enable = lib.mkIf (mode == "perl") (lib.mkForce false);
 
         # Every fleet host runs the overlay (over node.nix's mkOverride 60 false).
         features.nixos.etc-overlay.enable = lib.mkForce true;

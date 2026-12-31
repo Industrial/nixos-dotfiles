@@ -46,6 +46,11 @@ in
         features.network.vwebbrowser.default = lib.mkOverride 60 false;
         system.switch.enable = true;
         environment.variables.VWEBBROWSER_HARDWARE_ACCELERATION = "never";
+        # The VM holds no age key: sops cannot decrypt the operator's password hash, and
+        # without it userborn never creates the user (#1047). A stand-in, in this test only;
+        # it guards nothing, so gitleaks may skip this one line.
+        features.security.sops.operatorPassword.enable = lib.mkForce false;
+        users.users.${user}.initialPassword = "vwb492-stand-in"; # gitleaks:allow
         vwb492.withDefault = extendModules {
           modules = [
             {

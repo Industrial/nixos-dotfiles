@@ -98,8 +98,7 @@ hand). The merge is the only step that changes hosts:
 
 - **comin** switches every reachable host to the new `main` within 300s. Watch it with
   `curl -s http://<host>:4243/metrics | grep ^comin_` or `journalctl -u comin -n 50`.
-- **Now instead of in 5 min:** `bin/fleet deploy <host>` (deploy-rs), from an
-  up-to-date `main`.
+- **Now instead of at the next poll:** `bin/fleet deploy <host>` (wakes vdeploy on the host).
 - **Locally on a host:** `bin/update/host`. It refuses unless the checkout is exactly
   `origin/main` and clean, because comin would revert anything else.
   `UPDATE_ALLOW_UNMERGED=1` is for console recovery only.
@@ -129,8 +128,8 @@ sudo nixos-rebuild switch --rollback        # previous generation
 Then land the revert and `sudo systemctl start comin.service`. A host left with comin
 stopped is a host that no longer converges.
 
-There is **no automatic rollback**: deploy-rs has `magicRollback = false` (see
-fleet-deploy).
+vdeploy rolls back a switch that fails vhealth; the operator's runtime rollback is
+`bin/fleet rollback <host>` (see fleet-deploy).
 
 ## 5. What tells you something is pending
 

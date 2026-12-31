@@ -9,112 +9,113 @@
 -- such as `linger`, `shell` and authorized keys.
 
 import std::collections::BTreeMap
+
 import modsys::eval::{Body, EvalError, Out, View, define}
 import modsys::option::NORMAL
+
 import crate::options::{GROUPS, OPERATOR, USERS}
 import crate::types::{Group, User, system_user}
 
-export data Fragment {
-  export name &'static str,
-  export origin &'static str,
-  export writes Vec<&'static str>,
-  export body Body,
-}
+pub data Fragment
+  pub name   &'static str
+  pub origin &'static str
+  pub writes (Vec (&'static str))
+  pub body   Body
 
-named : given <V> &str -> V -> BTreeMap<String, V>
+named : given <V> &str -> V -> BTreeMap String V
 named name value = BTreeMap::from ([(name.to_string (), value)])
 
 -- features/media/flexget
-flexget : &View -> &mut Out -> Result<(), EvalError>
+flexget : &View -> &mut Out -> Result () EvalError
 flexget _ out =
   user = User {
     is_system_user = Some true,
-    group = Some (String::from "flexget"),
+    group = Some $ String::from "flexget",
     extra_groups = [String::from "data"].to_vec (),
-    home = Some (String::from "/home/flexget"),
+    home = Some $ String::from "/home/flexget",
     create_home = Some true,
     ...User::default ()
   }
   define out (&USERS) NORMAL (named "flexget" user)
-  define out (&GROUPS) NORMAL (named "flexget" (Group::default ()))
+  define out (&GROUPS) NORMAL (named "flexget" $ Group::default ())
   Ok ()
 
 -- features/monitoring/vexporter
-vexporter : &View -> &mut Out -> Result<(), EvalError>
+vexporter : &View -> &mut Out -> Result () EvalError
 vexporter _ out =
-  define out (&USERS) NORMAL (named "vexporter" (system_user "vexporter" "vexporter, the Nix and fleet metrics"))
-  define out (&GROUPS) NORMAL (named "vexporter" (Group::default ()))
+  define out (&USERS) NORMAL (named "vexporter" $ system_user "vexporter" "vexporter, the Nix and fleet metrics")
+  define out (&GROUPS) NORMAL (named "vexporter" $ Group::default ())
   Ok ()
 
 -- features/monitoring/vposture
-vposture : &View -> &mut Out -> Result<(), EvalError>
+vposture : &View -> &mut Out -> Result () EvalError
 vposture _ out =
-  define out (&USERS) NORMAL (named "vposture" (system_user "vposture" "vposture, the host's security scorecard"))
-  define out (&GROUPS) NORMAL (named "vposture" (Group::default ()))
+  define out (&USERS) NORMAL (named "vposture" $ system_user "vposture" "vposture, the host's security scorecard")
+  define out (&GROUPS) NORMAL (named "vposture" $ Group::default ())
   Ok ()
 
 -- features/monitoring/textfile-collector
-textfile_collector : &View -> &mut Out -> Result<(), EvalError>
+textfile_collector : &View -> &mut Out -> Result () EvalError
 textfile_collector _ out =
-  define out (&GROUPS) NORMAL (named "prometheus-textfile" (Group::default ()))
+  define out (&GROUPS) NORMAL (named "prometheus-textfile" $ Group::default ())
   Ok ()
 
 -- features/nix/vci: the CI daemon. Its home is its state directory, which the
 -- feature reads back from here for its units.
-vci : &View -> &mut Out -> Result<(), EvalError>
+vci : &View -> &mut Out -> Result () EvalError
 vci _ out =
   user = User {
-    home = Some (String::from "/var/lib/vci"),
+    home = Some $ String::from "/var/lib/vci",
     ...system_user "vci" "vci, the fleet's CI builds"
   }
   define out (&USERS) NORMAL (named "vci" user)
-  define out (&GROUPS) NORMAL (named "vci" (Group::default ()))
+  define out (&GROUPS) NORMAL (named "vci" $ Group::default ())
   Ok ()
 
 -- features/nix/vci, when it mints its own token (GH-247): primary group vci,
 -- so the token it writes (0440) is readable by vci and nobody else.
-vci_token : &View -> &mut Out -> Result<(), EvalError>
+vci_token : &View -> &mut Out -> Result () EvalError
 vci_token _ out =
-  define out (&USERS) NORMAL (named "vci-token" (system_user "vci" "vci-token, the GitHub App token vci posts statuses with"))
+  define out (&USERS) NORMAL (named "vci-token" $ system_user "vci" "vci-token, the GitHub App token vci posts statuses with")
   Ok ()
 
 -- features/nix/equilibrium: the minter of equilibrium's GitHub App token. Its
 -- primary group `equilibrium` is the token file's (0440); the equilibrium unit
 -- (the operator) joins it as a supplementary group, and never reads the key.
-equilibrium_token : &View -> &mut Out -> Result<(), EvalError>
+equilibrium_token : &View -> &mut Out -> Result () EvalError
 equilibrium_token _ out =
-  define out (&USERS) NORMAL (named "equilibrium-token" (system_user "equilibrium" "equilibrium-token, the GitHub App token equilibrium works with"))
-  define out (&GROUPS) NORMAL (named "equilibrium" (Group::default ()))
+  define out (&USERS) NORMAL (named "equilibrium-token" $ system_user "equilibrium" "equilibrium-token, the GitHub App token equilibrium works with")
+  define out (&GROUPS) NORMAL (named "equilibrium" $ Group::default ())
   Ok ()
 
 -- features/security/vwatch: the upstream security-baseline watcher (#348).
-vwatch : &View -> &mut Out -> Result<(), EvalError>
+vwatch : &View -> &mut Out -> Result () EvalError
 vwatch _ out =
-  define out (&USERS) NORMAL (named "vwatch" (system_user "vwatch" "vwatch, the upstream security-baseline watcher"))
-  define out (&GROUPS) NORMAL (named "vwatch" (Group::default ()))
+  define out (&USERS) NORMAL (named "vwatch" $ system_user "vwatch" "vwatch, the upstream security-baseline watcher")
+  define out (&GROUPS) NORMAL (named "vwatch" $ Group::default ())
   Ok ()
 
 -- features/nix/vhealth
-vhealth : &View -> &mut Out -> Result<(), EvalError>
+vhealth : &View -> &mut Out -> Result () EvalError
 vhealth _ out =
-  define out (&USERS) NORMAL (named "vhealth" (system_user "vhealth" "vhealth probes"))
-  define out (&GROUPS) NORMAL (named "vhealth" (Group::default ()))
+  define out (&USERS) NORMAL (named "vhealth" $ system_user "vhealth" "vhealth probes")
+  define out (&GROUPS) NORMAL (named "vhealth" $ Group::default ())
   Ok ()
 
 -- features/nix/vpush. Its home is its state directory, as for vci.
-vpush : &View -> &mut Out -> Result<(), EvalError>
+vpush : &View -> &mut Out -> Result () EvalError
 vpush _ out =
   user = User {
-    home = Some (String::from "/var/lib/vpush"),
+    home = Some $ String::from "/var/lib/vpush",
     ...system_user "vpush" "vpush, pushes builds to the fleet cache"
   }
   define out (&USERS) NORMAL (named "vpush" user)
-  define out (&GROUPS) NORMAL (named "vpush" (Group::default ()))
+  define out (&GROUPS) NORMAL (named "vpush" $ Group::default ())
   Ok ()
 
 -- features/nixos/users: the shared groups. Pinned gids: NFS (sec=sys)
 -- authorises by number, so they must agree with mimir's /data.
-users : &View -> &mut Out -> Result<(), EvalError>
+users : &View -> &mut Out -> Result () EvalError
 users _ out =
   data_group = Group {
     gid = Some 1111,
@@ -128,10 +129,10 @@ users _ out =
 
 -- features/nixos/users, with features.hardening.lockRoot: "!" is never a valid
 -- crypt(3) hash, so no password matches it (ADR-0007).
-root : &View -> &mut Out -> Result<(), EvalError>
+root : &View -> &mut Out -> Result () EvalError
 root _ out =
   user = User {
-    hashed_password = Some (String::from "!"),
+    hashed_password = Some $ String::from "!",
     ...User::default ()
   }
   define out (&USERS) NORMAL (named "root" user)
@@ -139,22 +140,19 @@ root _ out =
 
 -- features/nixos/users: the operator account. uid pinned, not allocated: NFS
 -- (sec=sys) authorises by number, so a client's uid must equal mimir's.
-operator : &View -> &mut Out -> Result<(), EvalError>
+operator : &View -> &mut Out -> Result () EvalError
 operator _ out =
   groups = ["audio", "networkmanager", "plugdev", "render", "video", "wheel", "data", "games"]
   user = User {
     is_normal_user = Some true,
     uid = Some 1000,
-    extra_groups = groups
-      |> .iter
-      |> .map (\g -> g.to_string ())
-      |> .collect,
+    extra_groups = (groups.iter ().map (\g -> g.to_string ())).collect (),
     ...User::default ()
   }
   define out (&OPERATOR) NORMAL user
   Ok ()
 
-fragment : &'static str -> &'static str -> Vec<&'static str> -> Body -> Fragment
+fragment : &'static str -> &'static str -> Vec (&'static str) -> Body -> Fragment
 fragment name origin writes body = Fragment {
   name,
   origin,
@@ -163,7 +161,7 @@ fragment name origin writes body = Fragment {
 }
 
 -- Every fragment, in the order the JSON lists them (by name).
-export fragments : Vec<Fragment>
+pub fragments : Vec Fragment
 fragments =
   both = [USERS.path, GROUPS.path].to_vec ()
   vec![

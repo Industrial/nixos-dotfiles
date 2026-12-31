@@ -289,32 +289,6 @@
         "type": "github"
       }
     },
-    "deploy-rs": {
-      "inputs": {
-        "flake-compat": [
-          "flake-compat"
-        ],
-        "nixpkgs": [
-          "nixpkgs"
-        ],
-        "utils": [
-          "flake-utils"
-        ]
-      },
-      "locked": {
-        "lastModified": 1798042246,
-        "narHash": "sha256-kGDkmMIvKt7Kiq3tzIa+iHVVG2SPH+6tNcbm57sp65U=",
-        "owner": "serokell",
-        "repo": "deploy-rs",
-        "rev": "0ce0cab976b2b9fad4ebbe21d366300830f4a67a",
-        "type": "github"
-      },
-      "original": {
-        "owner": "serokell",
-        "repo": "deploy-rs",
-        "type": "github"
-      }
-    },
     "disko": {
       "inputs": {
         "nixpkgs": [
@@ -365,16 +339,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1798510283,
-        "narHash": "sha256-JaIik1Lrdi4AIv3gtBgjZ3YUPiRPymMXYgEOY/C7wR0=",
+        "lastModified": 1798667379,
+        "narHash": "sha256-MEulqkgusA2yaFSzcEKr63cQfspJ1Wus3vs19WrE8mo=",
         "owner": "Industrial",
         "repo": "equilibrium",
-        "rev": "e209fd657e6eace5fd1ebcb95c54332fd0334468",
+        "rev": "c6cfcb3d1fcb6cd82d836dd5ac56c1837da511d3",
         "type": "github"
       },
       "original": {
         "owner": "Industrial",
-        "ref": "v0.3.0",
+        "ref": "v0.3.2",
         "repo": "equilibrium",
         "type": "github"
       }
@@ -1380,16 +1354,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1798506906,
-        "narHash": "sha256-RqQAun84xXUPk0Zhfuv+AK+YE/tfQuWuQrtJ8FJAsN8=",
+        "lastModified": 1798666355,
+        "narHash": "sha256-fGlkwgLLPEsL8WJhhpezXi+axIBLaYhsCHdZHV0jGv4=",
         "owner": "Industrial",
         "repo": "id_vdeploy",
-        "rev": "c36ebf1cda0f082b28a009fa415f10bc20c63b4a",
+        "rev": "26c1242f851a160285c178dbe555cb97b3513480",
         "type": "github"
       },
       "original": {
         "owner": "Industrial",
-        "ref": "v0.1.0",
+        "ref": "v0.1.1",
         "repo": "id_vdeploy",
         "type": "github"
       }
@@ -1849,16 +1823,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1798597591,
-        "narHash": "sha256-1S4fV84txuG+5Y+VIGz9TtrQgWwrX3OJ5I4Hxr70dAo=",
+        "lastModified": 1798663784,
+        "narHash": "sha256-DuycCAnNac9BhrrT5JnBbvA632s6rcJW5ZcGT1g9U2s=",
         "owner": "Industrial",
         "repo": "id_vrun",
-        "rev": "d6acedaebae39879b94be6345706ee5425bc5618",
+        "rev": "b9633f0240c22a1e3c3d0e9440d00c8e49b31f6a",
         "type": "github"
       },
       "original": {
         "owner": "Industrial",
-        "ref": "v0.3.0",
+        "ref": "v0.4.0",
         "repo": "id_vrun",
         "type": "github"
       }
@@ -1871,16 +1845,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1798654023,
-        "narHash": "sha256-CJJbfyQISwMkKXOzN22IDPK+6gdUq1P9Dj3yPbCjKq8=",
+        "lastModified": 1798665850,
+        "narHash": "sha256-UvQI7Q8yVjkGuZcwgDC1vSQmym4NrmJs8QTIh+LYSoQ=",
         "owner": "Industrial",
         "repo": "id_vscript",
-        "rev": "50a9fa951c1f3224ddae8b11156909f30b75f929",
+        "rev": "c33ddfa5da0f0c65d67bb5205cac33ebff551204",
         "type": "github"
       },
       "original": {
         "owner": "Industrial",
-        "ref": "v0.1.2",
+        "ref": "v0.1.3",
         "repo": "id_vscript",
         "type": "github"
       }
@@ -2419,7 +2393,6 @@
         "caelestia-shell": "caelestia-shell",
         "claude-desktop": "claude-desktop",
         "comin": "comin",
-        "deploy-rs": "deploy-rs",
         "disko": "disko",
         "emerald": "emerald",
         "equilibrium": "equilibrium",
