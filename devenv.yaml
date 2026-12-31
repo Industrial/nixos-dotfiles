@@ -8,7 +8,7 @@ nixpkgs:
     - claude-code
 inputs:
   assay:
-    url: github:Industrial/assay
+    url: github:Industrial/assay/v0.4.0
   definitively:
     url: github:Industrial/definitively/definitively-v0.4.1
     flake: true

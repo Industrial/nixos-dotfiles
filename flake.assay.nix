@@ -56,6 +56,7 @@ in
     idVauditIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vaudit/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vaudit.url != null) inputs.id_vaudit.inputs.nixpkgs.follows] [true "nixpkgs"];
     idVnotifyIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vnotify/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vnotify.url != null) inputs.id_vnotify.inputs.nixpkgs.follows] [true "nixpkgs"];
     idVgcIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vgc/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vgc.url != null) inputs.id_vgc.inputs.nixpkgs.follows] [true "nixpkgs"];
+    assayIsTagPinned = assay.eq [(builtins.match "github:Industrial/assay/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.assay.url != null) inputs.assay.inputs.nixpkgs.follows] [true "nixpkgs"];
     idVoptIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vopt/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vopt.url != null) inputs.id_vopt.inputs.nixpkgs.follows] [true "nixpkgs"];
     idVgenIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vgen/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vgen.url != null) inputs.id_vgen.inputs.nixpkgs.follows] [true "nixpkgs"];
     idVfilesIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vfiles/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vfiles.url != null) inputs.id_vfiles.inputs.nixpkgs.follows] [true "nixpkgs"];

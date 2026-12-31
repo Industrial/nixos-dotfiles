@@ -11,16 +11,11 @@ cd "$ROOT"
 
 mapfile -t roots < <(git ls-files -- '*.assay.nix' | cut -d/ -f1 | sort -u)
 
-# Assay evaluates every suite under a root at once, one nix process per CPU it can see, and
-# has no --jobs flag. On drakkar that is 41 evaluations (~330 MiB each) next to the
-# etc-overlay live-switch suite (~9 GiB, 8 NixOS configs): the pre-push hook was
-# OOM-killed even under a 16G scope. Pinning assay to ASSAY_CPUS CPUs (default 4) bounds
-# it: `features` then peaks at ~9.1 GiB and passes in under 5 minutes.
+# Assay bounds its own memory since v0.4.0 (Industrial/assay#31): the job count defaults to
+# the CPUs that fit the memory budget, and a gate admits each suite load and case only while
+# there is room. Under an 8G scope the whole run peaks at ~5 GiB (0.3.0 was OOM-killed even
+# at 16G), so #1098's taskset cap is gone; ASSAY_JOBS still overrides the job count.
 run=(assay run)
-if command -v taskset >/dev/null 2>&1; then
-  cpus="${ASSAY_CPUS:-4}"
-  run=(taskset -c "0-$((cpus - 1))" assay run)
-fi
 
 status=0
 for r in "${roots[@]}"; do

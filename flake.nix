@@ -282,7 +282,7 @@
     # link failed against the root pin (rustc 1.99.1) while working by accident under
     # assay's own.
     assay = {
-      url = "github:Industrial/assay";
+      url = "github:Industrial/assay/v0.4.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
