@@ -1,5 +1,52 @@
 # Drakkar system configuration (desktop)
-{inputs, ...}: {
+{inputs, ...}: let
+  # id_effect stays at 0.13 in every repository equilibrium keeps (owner, 2026-12-31: the
+  # 0.14.0 rollout was reversed). equilibrium leaves these dependencies where they are; the
+  # move to 0.14 is a deliberate, owner-gated change (#1052), not an update pull request.
+  # Rollback: drop `map holdIdEffect` below.
+  idEffectCrates = map (c: "id_effect${c}") [
+    ""
+    "_admin"
+    "_ai"
+    "_auth"
+    "_authz"
+    "_axum"
+    "_cli"
+    "_config"
+    "_console"
+    "_events"
+    "_fp"
+    "_fsm"
+    "_graph"
+    "_i18n"
+    "_jobs"
+    "_kit"
+    "_logger"
+    "_macro"
+    "_mail"
+    "_messaging"
+    "_node"
+    "_opentelemetry"
+    "_optics"
+    "_platform"
+    "_proc_macro"
+    "_process"
+    "_redis"
+    "_resilience"
+    "_rpc"
+    "_rpc_macros"
+    "_sql"
+    "_storage"
+    "_test"
+    "_tokio"
+    "_tool"
+    "_workflow"
+  ];
+  holdIdEffect = r:
+    if r.github == "Industrial/id_effect"
+    then r
+    else r // {ignore = (r.ignore or []) ++ idEffectCrates;};
+in {
   imports = [
     inputs.disko.nixosModules.disko
     ./disko.nix
@@ -113,7 +160,7 @@
   # secrets/hosts/drakkar.json (docs/runbooks/equilibrium.md).
   # Rollback: `features.nix.equilibrium.enable = lib.mkForce false;`.
   features.nix.equilibrium.enable = true;
-  features.nix.equilibrium.repos = [
+  features.nix.equilibrium.repos = map holdIdEffect [
     {github = "Industrial/id_effect";}
     # Released by hand (every Voltaic release so far; 4.0.0 is owner-gated, voltaic#503).
     # equilibrium cannot relock it either: its crates' src/ is generated from vlt/
