@@ -81,7 +81,12 @@
   # unprivileged user, into vposture.prom. muninn first, then drakkar, then mimir.
   # Rollback: delete this line.
   features.monitoring.vposture.enable = true;
-  features.nixos.graphics.amd.enable = true;
+  # muninn is an i7-10750H laptop: Intel UHD 630 (8086:9bc4, i915) plus an NVIDIA GTX 1650 Ti
+  # (10de:1f95, on nouveau). It had amd.nix, which loads amdgpu into an initrd with no AMD
+  # GPU. intel.nix brings i915 early KMS and the iHD VA-API driver; its Gen12-only runtimes
+  # (vpl-gpu-rt, intel-compute-runtime) are inert on this Gen9.5 GPU. Takes effect for the
+  # initrd at the next reboot. Rollback: back to features.nixos.graphics.amd.enable.
+  features.nixos.graphics.intel.enable = true;
 
   # Anduril NixOS STIG V1R3, test-host. muninn is the fleet's STIG test host (ADR-0008): it
   # accounts for all 103 controls. The profile switches on base-safe's 68, configures 15
