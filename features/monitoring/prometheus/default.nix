@@ -45,7 +45,7 @@ in {
                   expr = "increase(vdeploy_attest_failures_total[1h]) > 0";
                   labels.severity = "warning";
                   annotations = {
-                    summary = "{{ $labels.host }}: vdeploy found a missing or invalid build-provenance record";
+                    summary = "{{ $labels.host }}: vdeploy found an invalid build-provenance record";
                     description = "journalctl -u vdeploy -o cat | grep attestation on {{ $labels.host }} says why; plan.json's `attestation` holds the verdict. Check vci and vcache on the cache host (/var/lib/vci/vattest).";
                   };
                 }
@@ -56,6 +56,19 @@ in {
                   annotations = {
                     summary = "{{ $labels.host }}: vdeploy refused a deploy, its build provenance did not verify";
                     description = "The host keeps its current generation. The rollback to warn-only is features.nix.vdeploy.attest.mode = lib.mkForce \"warn\" on the host (ADR-0014).";
+                  };
+                }
+                # #776: a missing record is never a failure: vdeploy asks for it at every poll.
+                # Still missing after 2h means vci or vcache is stuck; under enforce the host
+                # keeps its generation until the record arrives or main moves.
+                {
+                  alert = "VdeployAttestationAwaited";
+                  expr = "vdeploy_attest_awaiting == 1";
+                  for = "2h";
+                  labels.severity = "warning";
+                  annotations = {
+                    summary = "{{ $labels.host }}: vdeploy has waited over 2h for a build-provenance record";
+                    description = "journalctl -u vdeploy -o cat | grep -i provenance on {{ $labels.host }} names the commit. Check vci (/var/lib/vci/builds.jsonl) and vcache (/var/lib/vci/vattest) on the cache host.";
                   };
                 }
               ];

@@ -77,7 +77,7 @@ in
     lockIsOptOut = assay.eq (rootUnlocked.system.activationScripts ? lockRootPassword) false;
     optOutLeavesRootUndeclared = assay.eq rootUnlocked.users.users.root.hashedPassword null;
 
-    # Trust: operator stays trusted by default, because deploy-rs and remote builds need it.
+    # Trust: operator stays trusted by default, because remote builds need it (deploy-rs did too, until #256).
     # Membership, not equality: nixpkgs' own ["root"] default merges into the list too.
     operatorTrustedByDefault =
       assay.eq (builtins.elem "alice" default.nix.settings.trusted-users) true;

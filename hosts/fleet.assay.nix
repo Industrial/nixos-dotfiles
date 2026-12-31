@@ -31,7 +31,7 @@ let
       mimir = [22 3128 3129];
     };
   publicUDP = onAll [5353];
-  # mimir's NFS and drakkar's vcache (features/nix/vcache, fleet.cachePort) on tailscale0;
+  # mimir's NFS and drakkar's and muninn's vcache (features/nix/vcache, fleet.cachePort) on tailscale0;
   # 3128/3129 on each agent slot's agvm tap (3 slots on muninn, 2 on drakkar, 2 on mimir). The
   # taps are untrusted, so those same ports also appear in publicTCP above.
   tailnetTCP =
@@ -43,7 +43,10 @@ let
       drakkar =
         {tailscale0 = [(import ../common/fleet.nix).cachePort];}
         // lib.genAttrs ["agvm1" "agvm2"] (_: [3128 3129]);
-      muninn = lib.genAttrs ["agvm1" "agvm2" "agvm3"] (_: [3128 3129]);
+      # muninn serves its own vcache since #437 (nobody's substituter).
+      muninn =
+        {tailscale0 = [(import ../common/fleet.nix).cachePort];}
+        // lib.genAttrs ["agvm1" "agvm2" "agvm3"] (_: [3128 3129]);
     };
 in
   assay.suite "fleet" {

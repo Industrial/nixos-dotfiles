@@ -1,13 +1,12 @@
 % dotfiles, fleet, deploy
 
-; Read out of bin/fleet (vdeploy wake by default, deploy-rs behind --legacy),
-; docs/runbooks/fleet-deploy.md, docs/runbooks/nix-remote-build.md and
-; flake.nix (deploy.nodes, magicRollback = false, autoRollback = false).
+; Read out of bin/fleet (vdeploy wake, fleet rollback; deploy-rs is retired, #256),
+; docs/runbooks/fleet-deploy.md and docs/runbooks/nix-remote-build.md.
 
 # SSH reachability probe for every fleet host, over Tailscale
 bin/fleet status
 
-# nix flake check, then deploy-rs --dry-activate against one host
+# nix flake check, then what a switch of one host would build and fetch (vswitch dry, no switch)
 bin/fleet check <host>
 
 # Wake vdeploy on one host: it polls main now and deploys it, health-checked
@@ -16,17 +15,11 @@ bin/fleet deploy <host>
 # Wake every host, carrying on past one that is unreachable
 bin/fleet deploy all --timeout 900
 
-# The rollback path: deploy-rs, dry-activate one host first (no automatic rollback on this fleet)
-bin/fleet deploy <host> --legacy --dry-activate
+# The rollback: the host switches to the newest earlier generation that is not marked bad (vswitch), and vdeploy waits for a newer commit
+bin/fleet rollback <host>
 
-# The rollback path, for real: deploy-rs against one host
-bin/fleet deploy <host> --legacy
-
-# The deploy-rs invocation `fleet deploy --legacy` wraps: the flake's locked input, never a GitHub ref
-nix run --accept-flake-config --inputs-from . deploy-rs -- ".#<host>" --skip-checks
-
-# Roll back a host by hand: flake.nix sets magicRollback and autoRollback false, so a failed activation stays applied
-sudo nixos-rebuild switch --rollback
+# The rollback to one generation by number (system-<n>-link on the host)
+bin/fleet rollback <host> <generation>
 
 # Emergency rebuild on the host itself, for when ssh is the thing that broke
 sudo nixos-rebuild switch --flake ".#$(hostname)"

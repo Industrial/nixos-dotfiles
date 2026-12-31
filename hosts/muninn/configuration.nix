@@ -35,7 +35,7 @@
 
   # vdeploy (Voltaic) deploys muninn (#437): the `vdeploy` role in common/fleet.nix puts it
   # in deploy mode; every switch is health-checked with vhealth and rolled back when
-  # unhealthy. comin is gone. Rollback: `fleet deploy muninn --legacy` (deploy-rs).
+  # unhealthy. comin is gone. Rollback: `fleet rollback muninn` (vswitch, #256).
   features.nix.vdeploy.enable = true;
   # claude-setup (#758): vdeploy keeps the .claude-setup submodule at the commit main pins, so
   # agent sessions here get its mcp.json servers (claude-mcp-user-scope) and the harness is
@@ -139,8 +139,13 @@
   features.hardening.secureBoot.enable = true;
   features.hardening.secureBoot.createKeys.enable = true;
 
-  # drakkar's features, minus the games and the cache host's own (vcache, vci): muninn
-  # stays a vpush client of drakkar's cache. Rollback: delete a line.
+  # vcache (#437): muninn serves its own store as a binary cache on its tailnet address
+  # (fleet.cachePort), signed with a key made here at first start. Its public half is NOT
+  # copied into common/fleet.nix (`cacheKey`), and muninn is `intermittent`, so it is in no
+  # host's substituters (fleet.binaryCaches) and stays a vpush client of drakkar's cache.
+  # Rollback: delete this line.
+  features.nix.vcache.enable = true;
+  # drakkar's features, minus the games and vci (the cache host's CI). Rollback: delete a line.
   # vbump: per-input flake.lock bumps, one PR each; bin/update/flake runs it (GH-189).
   features.cli.vbump.enable = true;
   # vtailnet (#657): the tailnet policy's lockout check and guarded apply.

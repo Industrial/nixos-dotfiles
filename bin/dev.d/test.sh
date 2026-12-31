@@ -180,7 +180,7 @@ expect "a host tool is reported as a host tool" 127 "'nix' comes from the host" 
 
 # --- the build monitor (GH-181) ----------------------------------------------
 # vmon replaced nom: bin/dev builds through it (nom only where a host rolled vmon
-# back), and bin/update/system and bin/fleet build the closure through it first.
+# back), and bin/update/system builds the closure through it first.
 expect "bin/dev build prefers vmon" 0 '^    builder=\(vmon -- nix\)$' cat "$DEV"
 has "and falls back to nom after it" '^  elif command -v nom >/dev/null 2>&1; then$'
 expect "bin/update/system builds the closure through vmon" 0 '^  vmon -- nix build --no-link "\$toplevel"$' \
@@ -190,16 +190,18 @@ expect "bin/update/system builds the closure through vmon" 0 '^  vmon -- nix bui
 expect "bin/update/system switches through vswitch" 0 '^  switch="vswitch switch --flake ' \
     cat "$DOT/bin/update/system"
 has "and nixos-rebuild only without it" '^if \[ -z "\$.vswitched:-." \]; then$'
-expect "bin/fleet builds each node's profile through vmon" 0 '^  vmon -- nix build --no-link ".#deploy.nodes.\$1.profiles.system.path"$' \
-    cat "$DOT/bin/fleet"
-has "and before every legacy deploy" '^ +if ! prebuild "\$h" \|\| ! deploy_cmd'
-# vdeploy wake took over `fleet deploy` (GH-246): every host woken over ssh, in parallel, and
-# deploy-rs is only the --legacy rollback, pinned to the flake's own input (#143).
+# vdeploy wake took over `fleet deploy` (GH-246): every host woken over ssh, in parallel.
 expect "bin/fleet deploys by waking vdeploy" 0 '^    vdeploy wake --wait --timeout "\$secs"$' cat "$DOT/bin/fleet"
 has "each host in the background" '^      wake_one "\$h" "\$secs" >"\$logs/\$h" 2>&1 &$'
-has "deploy-rs only as --legacy" '^    if \[\[ "\$\{1:-\}" == "--legacy" \]\]; then$'
-has "from the flake's pinned input" '^  nix run --accept-flake-config --inputs-from "\$ROOT" deploy-rs -- "\$@"$'
-lacks "never an unpinned deploy-rs" 'github:serokell/deploy-rs'
+# The runtime rollback without vdeploy (#256): vswitch activates an earlier generation on
+# the host, and the generation it left is marked bad in vdeploy's ledger.
+has "fleet rollback switches with vswitch" '^vswitch switch --toplevel "\$to"$'
+has "and marks the generation it left bad" '^  sudo install -D -m 0644 /dev/stdin "\$bad/\$\(name "\$cur"\)"$'
+# deploy-rs is gone (#256): no --legacy deploy, and `fleet check` plans each host with
+# vswitch dry instead of deploy-rs --dry-activate.
+has "--legacy is refused and points at fleet rollback" "^      echo \"fleet deploy --legacy is gone with deploy-rs \(#256\): roll a host back with 'fleet rollback"
+has "fleet check plans each host with vswitch dry" '^        vswitch dry --flake "\$ROOT" --host "\$h" \|\| failed=1$'
+lacks "and deploy-rs is gone" 'deploy_cmd|nix run .* deploy-rs|serokell/deploy-rs'
 
 # --- whole-directory flake copies (#266) -------------------------------------
 # getFlake on a directory and path: refs copy .git, .tmp and target/ into the store. The

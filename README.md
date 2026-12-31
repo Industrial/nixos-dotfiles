@@ -73,10 +73,9 @@ The root flake also exports:
 | Output | What it is |
 | --- | --- |
 | `nixosConfigurations.<host>` | the four hosts, plus `installer` |
-| `deploy.nodes.<host>` | [deploy-rs](https://github.com/serokell/deploy-rs) nodes, driven by `bin/fleet` |
 | `packages.x86_64-linux.installer-iso` | the install ISO (`bin/flash-installer` builds and writes it) |
 | `stigReport.<host>` | per-host STIG compliance report ([runbook](docs/runbooks/stig-compliance.md)) |
-| `checks.x86_64-linux` | deploy-rs schema checks plus one STIG VM test per verified control |
+| `checks.x86_64-linux` | the fleet's VM tests plus one STIG VM test per verified control |
 
 `hosts/<host>/flake.nix` is a shim that re-exports the root flake, so
 `nixos-rebuild --flake .#<host>` also works from inside a host directory (the shims are
@@ -103,7 +102,7 @@ should carry it.
    `hardware.nix`, each with its `*.assay.nix`, plus `INSTALL.md` and `DATA.md`. Copy the
    closest existing host.
 2. Add the name to `hosts` in `flake.nix`. That alone creates its `nixosConfigurations`,
-   `deploy.nodes` and `stigReport` entries.
+   `stigReport` and `postureFacts` entries.
 3. Add it to the other host lists, which are not derived from `flake.nix`:
    `HOSTS` in `bin/fleet`, `VALID_HOSTS` in `installer/install-nixos.sh`, `fleetHosts`
    and `operatorPubKeys` in `features/fleet/operator-ssh.nix`, and the `check` matrix in
@@ -160,7 +159,8 @@ bin/update/channels        # nix-channel --update
 bin/update/profiles        # nix profile upgrade --all
 
 bin/fleet status           # SSH reachability of all four hosts
-bin/fleet deploy <host>    # deploy-rs push; see docs/runbooks/fleet-deploy.md
+bin/fleet deploy <host>    # wake vdeploy on the host; see docs/runbooks/fleet-deploy.md
+bin/fleet rollback <host>  # switch the host back a generation (vswitch), vdeploy waits
 
 bin/generations/list                      # system generations, every profile, with diffs (vgen list)
 bin/generations/rollback system-<N>-link  # switch to a generation (argument required)
