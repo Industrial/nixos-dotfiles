@@ -95,6 +95,10 @@ in
     usersStayMutable = assay.eq host.users.mutableUsers true; # V-268138
     noUsbguardWithoutAPolicy = assay.eq host.services.usbguard.enable false; # V-268139
     noTokenModuleInTheLoginStacks = assay.eq host.security.pam.p11.enable false; # V-268177, V-268179
+    # userborn manages the user database (#437; docs/runbooks/userborn.md), root still locked,
+    # and the operator's hash comes from sops (applied at every activation under userborn).
+    managesUsersWithUserborn =
+      assay.eq [host.services.userborn.enable host.users.users.root.hashedPassword (host.users.users.tom.hashedPasswordFile != null) (host.systemd.services ? lock-root-password)] [true "!" true true];
     # V-268081 and V-268170 are carried (ADR-0008). What is pinned is the lines that ENFORCE,
     # in the order that makes them enforce: a pam_faillock or pam_pwquality line being present
     # is what these controls once had while doing nothing. That the stacks below lock an

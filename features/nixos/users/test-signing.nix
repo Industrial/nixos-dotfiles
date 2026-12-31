@@ -1,7 +1,8 @@
 # NixOS VM test for store signing and an untrusted operator (#342, ADR-0007), on a fleet
 # host's own configuration, under each of the two ways sops-nix decrypts:
 #
-#   perl      muninn's configuration: sops' activation script, the STIG test-host set
+#   perl      muninn's configuration with userborn off (#437): sops' activation script, the
+#             STIG test-host set
 #   userborn  drakkar's configuration: sops-install-secrets.service (systemd activation)
 #
 # The node is the host's configuration.nix through ../etc-overlay/node.nix, as in
@@ -104,6 +105,9 @@ in
         ...
       }: {
         imports = [host.module];
+        # muninn runs userborn since #437; perl mode is its configuration with it off (its
+        # rollback), so the activation-script path keeps the STIG test-host set.
+        features.nixos.users.userborn.enable = lib.mkIf (mode == "perl") (lib.mkForce false);
 
         features.nixos.etc-overlay.enable = lib.mkForce true;
         # No fleet cache from a VM.
