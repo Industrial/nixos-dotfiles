@@ -1,7 +1,7 @@
 # Navi is an interactive cheatsheet launcher for shell commands. Its binary is navi.
 #
 # The package was already here; the content is what makes it worth having. `cheats/` holds this
-# repo's own .cheat files — the bin/ wrappers, the deploy-rs invocations, the gates, the
+# repo's own .cheat files — the bin/ wrappers, the fleet deploy and rollback, the gates, the
 # `nix eval --raw .#nixosConfigurations.<host>…` idiom — rather than the generic Linux answers
 # that generic help tools already give. Nothing in them is invented: every entry was read out of
 # the script or runbook it names in its own `;` provenance line.

@@ -2,7 +2,7 @@
 # password hash from sops, on a fleet host's own configuration, under each of the two ways
 # users are written.
 #
-#   perl      muninn's configuration: update-users-groups.pl, setupSecretsForUsers as an
+#   perl      muninn's configuration with userborn off (#437): update-users-groups.pl, setupSecretsForUsers as an
 #             activation script, the STIG test-host set (pam_faillock, pwquality), /etc overlay
 #   userborn  drakkar's configuration: userborn, sops-install-secrets-for-users as a unit,
 #             /etc overlay
@@ -87,6 +87,8 @@ in
         ...
       }: {
         imports = [host.module];
+        # muninn runs userborn since #437; perl mode is its configuration with it off.
+        features.nixos.users.userborn.enable = lib.mkIf (mode == "perl") (lib.mkForce false);
 
         features.nixos.etc-overlay.enable = lib.mkForce true;
         # As in ./test.nix: no fleet cache from a VM.

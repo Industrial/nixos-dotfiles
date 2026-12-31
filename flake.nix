@@ -87,14 +87,14 @@
     # oomkiller's package, NixOS module and checks (#875). Pinned to a release tag: equilibrium
     # moves refs it finds in a URL, and leaves unpinned inputs alone.
     id_voomkiller = {
-      url = "github:Industrial/id_voomkiller/v0.1.4";
+      url = "github:Industrial/id_voomkiller/v0.1.5";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
     # vrun, command output without the noise (#946): a package only. Pinned to a release
     # tag, as above.
     id_vrun = {
-      url = "github:Industrial/id_vrun/v0.3.0";
+      url = "github:Industrial/id_vrun/v0.4.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
@@ -223,7 +223,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vdeploy = {
-      url = "github:Industrial/id_vdeploy/v0.1.0";
+      url = "github:Industrial/id_vdeploy/v0.1.1";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vswitch = {
@@ -261,7 +261,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vscript = {
-      url = "github:Industrial/id_vscript/v0.1.2";
+      url = "github:Industrial/id_vscript/v0.1.3";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vtest = {
@@ -305,15 +305,8 @@
     # Pinned to a release tag: equilibrium moves this pin itself after each of its own
     # releases (release PR, tag; Industrial/equilibrium#13), and vdeploy deploys the merge.
     equilibrium = {
-      url = "github:Industrial/equilibrium/v0.3.0";
+      url = "github:Industrial/equilibrium/v0.3.2";
       inputs.nixpkgs.follows = "nixpkgs";
-    };
-
-    deploy-rs = {
-      url = "github:serokell/deploy-rs";
-      inputs.nixpkgs.follows = "nixpkgs";
-      inputs.utils.follows = "flake-utils";
-      inputs.flake-compat.follows = "flake-compat";
     };
 
     claude-desktop = {
@@ -437,7 +430,6 @@
           modules = [./installer/configuration.nix];
         };
       };
-    deployLib = inputs.deploy-rs.lib.${system};
 
     # Root inputs allowed to bring their own nixpkgs, each with the reason. Everything else
     # must resolve every nixpkgs-shaped node it reaches in flake.lock to the root's.
@@ -504,26 +496,6 @@
           exit 1
         ''
       );
-    mkDeployNode = hostname: {
-      inherit hostname;
-      profiles.system = {
-        # Profile owner must be root for NixOS system activation.
-        # SSH as tom; escalate via passwordless sudo (operator-ssh.nix).
-        user = "root";
-        sshUser = "tom";
-        interactiveSudo = false;
-        # Disable rollback features to avoid dbus subscription timeout during switch.
-        # The dbus monitor can fail if systemd/journald are restarting mid-switch.
-        magicRollback = false;
-        autoRollback = false;
-        # No --no-check-sigs (#342): the closure is accepted because every fleet host signs
-        # its builds with a key in the target's trusted-public-keys, not because the operator
-        # is a trusted user. Untrusted, the daemon would ignore the flag anyway; this makes the
-        # legacy rollback fail the same way whether or not the operator is still trusted.
-        checkSigs = true;
-        path = deployLib.activate.nixos nixosConfigurations.${hostname};
-      };
-    };
   in {
     inherit nixosConfigurations;
 
@@ -534,11 +506,6 @@
       compartment-guest-kernel = pkgs.callPackage ./features/compartments/guest-kernel/package.nix {};
       # The posture scorecard and its gate (#347): bin/ci/posture runs it.
       vposture = inputs.id_vposture.packages.${system}.default;
-    };
-
-    deploy = {
-      type = "deploy";
-      nodes = lib.genAttrs hosts mkDeployNode;
     };
 
     # Anduril NixOS STIG VM tests — one derivation per verified control, named
@@ -569,20 +536,8 @@
         lock = builtins.fromJSON (builtins.readFile ./flake.lock);
       });
 
-    # deploy-rs's checks, once per node (`deploy-schema-<host>`, `deploy-activate-<host>`)
-    # rather than once over all of them. The combined pair evaluates every host in one
-    # attribute, which needs more than 11 GB of evaluator memory and so cannot be evaluated
-    # on a 16 GB CI runner at all (bin/ci/flake-checks); per node, each is one host's worth.
-    # Same checks, same schema: each node is validated inside the full `deploy` attrset
-    # with only its own entry under `nodes`.
     checks.${system} =
-      lib.foldl' (acc: host:
-        acc
-        // lib.mapAttrs' (name: lib.nameValuePair "${name}-${host}")
-        (deployLib.deployChecks (self.deploy // {nodes = {${host} = self.deploy.nodes.${host};};})))
-      {}
-      hosts
-      // (builtins.removeAttrs self.stigVmTests ["passthru"])
+      (builtins.removeAttrs self.stigVmTests ["passthru"])
       # The STIG test host's own configuration (muninn, ADR-0008): the operator logs on, three
       # wrong passwords lock the account at the console and through GDM's PAM service, and the
       # operator gets back in over SSH with a key and releases it (GH-349).
@@ -688,6 +643,9 @@
       # deploys anyway, enforce refuses tampered and missing records and keeps the
       # generation; switched into enforce and back out live under STIG base-safe.
       // {vdeploy-attest-vm = import ./features/nix/vdeploy/test-attest.nix {inherit pkgs;};}
+      # ... and `fleet rollback` (#256): the operator rolls a STIG base-safe host back over ssh
+      # with vswitch while vdeploy is dead, and vdeploy then waits for a newer commit.
+      // {vdeploy-fleet-rollback-vm = import ./features/nix/vdeploy/test-fleet-rollback.nix {inherit pkgs;};}
       # GH-185: drakkar's /etc under setup-etc.pl vs system.etc.overlay (measurement).
       // lib.listToAttrs (map (variant: lib.nameValuePair "etc-overlay-${variant}" (import ./features/nixos/etc-overlay/test.nix {inherit pkgs inputs variant;})) ["stock" "on"])
       # features/nixos/etc-overlay: switched into and out of, live and cold, state kept.

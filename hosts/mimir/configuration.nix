@@ -26,7 +26,7 @@
   # puts it in deploy mode; every switch is health-checked with vhealth and rolled back
   # when unhealthy. comin is gone (GH-225). It waits for main to go quiet first
   # (deployDebounce in common/fleet.nix), and fast-forwards ~/.dotfiles. Rollback:
-  # `fleet deploy mimir --legacy` (deploy-rs).
+  # `fleet rollback mimir` (vswitch, #256).
   features.nix.vdeploy.enable = true;
   # sops-nix canary (#340): secrets/hosts/mimir.json decrypted at activation (setupSecrets)
   # with the ed25519 host key to /run/secrets/canary (tom, 0400). Read by nothing, restarts

@@ -235,7 +235,7 @@ jobs:
         uses: ./.github/actions/check
         with:
           host: ${{ matrix.host }}
-  # What `nix flake check` covered beyond the hosts: the deploy-rs checks, every STIG VM test
+  # What `nix flake check` covers beyond the hosts: the VM tests, every STIG VM test
   # and the packages, each evaluated in a memory-capped worker (see bin/ci/flake-checks).
   flake-checks:
     runs-on: ubuntu-latest

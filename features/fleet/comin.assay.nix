@@ -1,6 +1,6 @@
 # Assay: comin pull-convergence feature.
 #
-# Guards the invariants that make pull-convergence safe alongside deploy-rs
+# Guards the invariants that make pull-convergence safe alongside a push deployer
 # push (see docs/adr/0002-comin-pull-convergence.md). Evaluated against the real
 # comin module at its flake.lock revision, so an option comin renames or removes
 # fails here instead of on a host.
@@ -11,7 +11,7 @@ let
     modules = [./comin.nix];
     settings.hostname = "mimir";
   };
-  comin = cfg.services.comin;
+  inherit (cfg.services) comin;
   origin = builtins.head comin.remotes;
 in
   assay.suite "comin" {

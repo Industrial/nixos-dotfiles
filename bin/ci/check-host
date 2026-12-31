@@ -4,7 +4,7 @@
 #   bin/ci/check-host <name>      e.g. drakkar, muninn, installer
 #
 # One host per process, on purpose. This job used to run `nix flake check` in every matrix
-# leg, which evaluates all five configurations, the deploy-rs checks and every STIG VM test
+# leg, which evaluates all five configurations, the (since retired) deploy-rs checks and every STIG VM test
 # in a single evaluator, and (without --no-build) then tries to build them. Measured on
 # drakkar: that evaluation alone passes 13 GB resident in under two minutes, and a hosted
 # runner has 16 GB. The legs were being killed mid-evaluation ("runner has received a

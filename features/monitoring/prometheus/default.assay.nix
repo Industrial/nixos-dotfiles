@@ -27,13 +27,15 @@ in
       rule = builtins.head (builtins.head (builtins.fromJSON (builtins.head prom.rules)).groups).rules;
     in
       assay.eq [rule.alert rule.expr rule.for] ["VpostureUnlistedSocket" "vposture_unlisted_sockets > 0" "15m"];
-    # #376: vdeploy's build-provenance failures (any mode) and refusals (enforce) alert.
+    # #376: vdeploy's build-provenance failures (any mode) and refusals (enforce) alert; #776: so
+    # does a record awaited for 2h.
     vattestAlerts = let
       group = builtins.elemAt (builtins.fromJSON (builtins.head prom.rules)).groups 1;
     in
       assay.eq (map (r: [r.alert r.expr r.labels.severity]) group.rules) [
         ["VdeployAttestationFailed" "increase(vdeploy_attest_failures_total[1h]) > 0" "warning"]
         ["VdeployAttestationRefused" "increase(vdeploy_attest_refused_total[1h]) > 0" "critical"]
+        ["VdeployAttestationAwaited" "vdeploy_attest_awaiting == 1" "warning"]
       ];
     # #375: the integrity alerts, vfim's (STIG V-268153) and vverify's, with no `for`.
     integrityAlerts = let

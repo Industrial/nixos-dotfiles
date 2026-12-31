@@ -53,7 +53,7 @@ in
     # No RSA key: drakkar runs features.network.ssh.modernOnly (#350).
     sshKeysFromHostKeys =
       assay.eq drakkar.facts.sshKeys ["ssh/ssh_host_ed25519_key" "ssh/ssh_host_mldsa44_ed25519_key"];
-    userDbPerHost = assay.eq (map (g: g.facts.userDb) all) ["userborn" "update-users-groups.pl" "update-users-groups.pl" "update-users-groups.pl"];
+    userDbPerHost = assay.eq (map (g: g.facts.userDb) all) ["userborn" "update-users-groups.pl" "update-users-groups.pl" "userborn"];
     networkManagerEverywhere = assay.eq (map (g: g.facts.networkmanager) all) [true true true true];
     # mimir (base-safe) and muninn (test-host, ADR-0008) carry the STIG identity watches, so
     # only their gates check the audit trail.
@@ -63,7 +63,7 @@ in
     mimirWatchesPasswd = assay.eq (builtins.elem "/etc/passwd" mimir.facts.auditWatches) true;
     # vhealth only where the host runs it, as its own user (muninn since #437).
     vhealthPerHost = assay.eq (map (g: [g.facts.vhealth (g.base.users.users ? vhealth)]) all) [[true true] [true true] [false false] [true true]];
-    # Units a VM cannot run: vcache (tailnet) on drakkar, comin (GitHub) on huginn. muninn is
-    # deployed by vdeploy since #437.
-    offlineUnits = assay.eq (map (g: g.facts.offline) all) [["vcache.service"] [] ["comin.service"] []];
+    # Units a VM cannot run: vcache (tailnet) on drakkar and muninn (#437), comin (GitHub) on
+    # huginn. muninn is deployed by vdeploy since #437.
+    offlineUnits = assay.eq (map (g: g.facts.offline) all) [["vcache.service"] [] ["comin.service"] ["vcache.service"]];
   }

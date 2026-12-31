@@ -526,6 +526,13 @@ let
         vpilotMesh
         {
           proto = "tcp";
+          port = 5100;
+          bind = "tailnet";
+          owner = "features/nix/vcache";
+          reason = "muninn's own binary cache (#437), on the tailnet address only; no client substitutes from it";
+        }
+        {
+          proto = "tcp";
           port = 3128;
           bind = "lan";
           owner = "features/ai/agent-vm";

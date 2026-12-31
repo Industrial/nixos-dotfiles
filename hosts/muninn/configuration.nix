@@ -35,7 +35,7 @@
 
   # vdeploy (Voltaic) deploys muninn (#437): the `vdeploy` role in common/fleet.nix puts it
   # in deploy mode; every switch is health-checked with vhealth and rolled back when
-  # unhealthy. comin is gone. Rollback: `fleet deploy muninn --legacy` (deploy-rs).
+  # unhealthy. comin is gone. Rollback: `fleet rollback muninn` (vswitch, #256).
   features.nix.vdeploy.enable = true;
   # claude-setup (#758): vdeploy keeps the .claude-setup submodule at the commit main pins, so
   # agent sessions here get its mcp.json servers (claude-mcp-user-scope) and the harness is
@@ -62,8 +62,9 @@
   # first, then drakkar, then mimir. Rollback: delete this line.
   features.security.sops.canary.enable = true;
   # The operator's password from sops (#341, ADR-0013): operator-password-hash (shared.json)
-  # becomes tom's hashedPasswordFile. muninn uses the perl user manager, so it applies when the
-  # account is created; the current /etc/shadow hash stays. Rollback: delete this line.
+  # becomes tom's hashedPasswordFile. muninn runs userborn (#437), so, as on drakkar, the sops
+  # hash REPLACES the current password at the switch and at every activation after it; a
+  # passwd here is undone by the next activation. Rollback: delete this line.
   features.security.sops.operatorPassword.enable = true;
   # Store signing (#342, ADR-0007): every local build is signed with muninn-store-1
   # (nix-store-signing-key from secrets/hosts/muninn.json, root 0400), and paths signed by
@@ -104,6 +105,10 @@
   # /etc is the upstream overlay, with the host's stateful files carried in and out (GH-185;
   # gate: etc-overlay-live-switch-muninn). Rollback: lib.mkForce false copies the state back out.
   features.nixos.etc-overlay.enable = true;
+  # userborn writes /etc/passwd, group and shadow in place of update-users-groups.pl (#437,
+  # as drakkar GH-187). Root is locked: switch over and roll back per docs/runbooks/userborn.md.
+  # Rollback: delete this line, then userdel any user created while it was on.
+  features.nixos.users.userborn.enable = true;
 
   # One microVM per agent session (ADR-0009, #353): three slots, `vagent run --slot N --branch
   # B`. muninn is the first host (#419, 2026-11-27). The way back to a host session is plain
@@ -139,8 +144,13 @@
   features.hardening.secureBoot.enable = true;
   features.hardening.secureBoot.createKeys.enable = true;
 
-  # drakkar's features, minus the games and the cache host's own (vcache, vci): muninn
-  # stays a vpush client of drakkar's cache. Rollback: delete a line.
+  # vcache (#437): muninn serves its own store as a binary cache on its tailnet address
+  # (fleet.cachePort), signed with a key made here at first start. Its public half is NOT
+  # copied into common/fleet.nix (`cacheKey`), and muninn is `intermittent`, so it is in no
+  # host's substituters (fleet.binaryCaches) and stays a vpush client of drakkar's cache.
+  # Rollback: delete this line.
+  features.nix.vcache.enable = true;
+  # drakkar's features, minus the games and vci (the cache host's CI). Rollback: delete a line.
   # vbump: per-input flake.lock bumps, one PR each; bin/update/flake runs it (GH-189).
   features.cli.vbump.enable = true;
   # vtailnet (#657): the tailnet policy's lockout check and guarded apply.

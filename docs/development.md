@@ -69,7 +69,7 @@ Layout:
 
 | Path | What lives there |
 |------|------------------|
-| `flake.nix` | the fleet flake: `nixosConfigurations.{drakkar,huginn,mimir,muninn,installer}`, deploy-rs nodes, checks |
+| `flake.nix` | the fleet flake: `nixosConfigurations.{drakkar,huginn,mimir,muninn,installer}`, checks |
 | `hosts/<host>/` | per-machine configuration |
 | `profiles/*.nix` | bundles of features a host imports |
 | `features/<area>/<name>/` | one module per feature, each with a colocated `*.assay.nix` suite |
