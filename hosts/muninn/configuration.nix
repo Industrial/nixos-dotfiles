@@ -134,8 +134,13 @@
   features.hardening.secureBoot.enable = true;
   features.hardening.secureBoot.createKeys.enable = true;
 
-  # drakkar's features, minus the games and the cache host's own (vcache, vci): muninn
-  # stays a vpush client of drakkar's cache. Rollback: delete a line.
+  # vcache (#437): muninn serves its own store as a binary cache on its tailnet address
+  # (fleet.cachePort), signed with a key made here at first start. Its public half is NOT
+  # copied into common/fleet.nix (`cacheKey`), and muninn is `intermittent`, so it is in no
+  # host's substituters (fleet.binaryCaches) and stays a vpush client of drakkar's cache.
+  # Rollback: delete this line.
+  features.nix.vcache.enable = true;
+  # drakkar's features, minus the games and vci (the cache host's CI). Rollback: delete a line.
   # vbump: per-input flake.lock bumps, one PR each; bin/update/flake runs it (GH-189).
   features.cli.vbump.enable = true;
   # vtailnet (#657): the tailnet policy's lockout check and guarded apply.
