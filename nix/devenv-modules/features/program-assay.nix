@@ -45,13 +45,13 @@ in {
     enable = lib.mkEnableOption "Assay CLI for Nix module unit tests";
     version = lib.mkOption {
       type = lib.types.str;
-      default = "0.3.0";
+      default = "0.4.0";
       description = "Assay version tag / release to pin";
     };
     releaseHash = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
-      # sha256 of assay-x86_64-unknown-linux-gnu.tar.gz from github:Industrial/assay v0.3.0
-      default = "sha256-jQx8LR8nA6mFbM1nvxl2vQC6fvwGgtEEezMF9sMCVGQ=";
+      # sha256 of assay-x86_64-unknown-linux-gnu.tar.gz from github:Industrial/assay v0.4.0
+      default = "sha256-t3o6mGgnzxPpKI6vWRhJ/8pvcaDdIFsJ2v+h+6nPbHE=";
       description = "SRI hash of the linux-gnu release tarball; null uses nix run wrapper";
     };
     dogfood = lib.mkEnableOption "assay-dogfood helper script" // {default = true;};
