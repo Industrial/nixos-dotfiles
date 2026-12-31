@@ -25,4 +25,8 @@ in
     switchable = assay.eq [base.system.switch.enable on.system.switch.enable] [true true];
     targetInTheStore = assay.eq (map (d: d.name) base.system.extraDependencies) [on.system.build.toplevel.name];
     noSelfReference = assay.eq on.system.extraDependencies [];
+    # No sops-held password in the VM (no age key, #1047): a stand-in, in both generations.
+    standInPassword =
+      assay.eq (map (c: [c.features.security.sops.operatorPassword.enable c.users.users.tom.hashedPasswordFile c.users.users.tom.initialPassword]) [base on])
+      [[false null "vwb492-stand-in"] [false null "vwb492-stand-in"]];
   }

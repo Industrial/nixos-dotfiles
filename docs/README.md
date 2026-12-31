@@ -9,7 +9,7 @@ Numbered, append-only. A superseded decision keeps its file and says what replac
 
 | ADR | Decision | Status |
 | --- | --- | --- |
-| [0001](adr/0001-fleet-deploy-rs.md) | Fleet push-deploy with deploy-rs from the root flake | Accepted; clause 3 superseded by 0002 |
+| [0001](adr/0001-fleet-deploy-rs.md) | Fleet push-deploy with deploy-rs from the root flake | Superseded (#256: deploy-rs retired) |
 | [0002](adr/0002-comin-pull-convergence.md) | comin pull convergence alongside deploy-rs | Accepted |
 | [0003](adr/0003-kernel-hardening-single-source.md) | The STIG baseline is the single source of kernel hardening | Accepted |
 | [0004](adr/0004-stig-baseline-mimir-only.md) | The STIG baseline applies to mimir only | Accepted |
@@ -21,7 +21,7 @@ Numbered, append-only. A superseded decision keeps its file and says what replac
 
 | Doc | Covers |
 | --- | --- |
-| [fleet-deploy](principles/fleet-deploy.md) | One flake, two activators (deploy-rs, comin), one source (`origin/main`) |
+| [fleet-deploy](principles/fleet-deploy.md) | One flake, one activator per host (vdeploy, comin on huginn), one source (`origin/main`) |
 
 ## Runbooks (`runbooks/`)
 

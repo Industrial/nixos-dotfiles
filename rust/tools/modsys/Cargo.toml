@@ -23,7 +23,7 @@ build = "build.rs"
 [dependencies]
 # Pure evaluation as an Effect at R = HNil, and the Fetch capability. Fleet-wide pin:
 # types from two id_effect versions do not unify.
-id_effect = "=0.13.0"
+id_effect = "=0.14.0"
 
 # Voltaic as a library: build.rs compiles src/*.vlt into OUT_DIR. Pinned exactly;
 # never 0.2.0 (silent miscompiles).

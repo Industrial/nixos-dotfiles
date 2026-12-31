@@ -4,7 +4,7 @@
 #
 # `nix flake check --no-build` on this flake passes 13 GB resident in under two minutes
 # (measured on drakkar, 2026-11-20) and keeps growing: it evaluates five NixOS systems,
-# the deploy-rs checks over four of them and one NixOS VM test per STIG control, and Nix's
+# the fleet's VM tests and one NixOS VM test per STIG control, and Nix's
 # evaluator frees almost nothing in between. A hosted runner has 16 GB.
 #
 # nix-eval-jobs evaluates the same attributes in worker processes and replaces a worker
@@ -13,8 +13,8 @@
 # in any of them fails this script.
 #
 # Building them is not this job's business: the STIG VM tests are built on main by the
-# `stig` job (STIG_VM=1), and building deploy-activate means building every host, which a
-# hosted runner without a pushable binary cache cannot afford per pull request.
+# `stig` job (STIG_VM=1), and the hosts by bin/ci/check-host. (The deploy-rs checks,
+# deploy-schema-<host> and deploy-activate-<host>, were retired with deploy-rs, #256.)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
@@ -27,7 +27,7 @@ fi
 SYSTEM="x86_64-linux"
 # workers * max-memory-size is the total budget; an attribute that outgrows one worker is
 # retried alone with all of it. Measured locally (drakkar, 2026-11-20): one worker at 6 GiB
-# evaluates all 76 checks in 6 min with a 6.1 GiB peak, the per-host deploy checks being the
+# evaluated all 76 checks in 6 min with a 6.1 GiB peak, the per-host deploy checks (gone since #256) being the
 # largest. 2 x 4 GiB keeps the worst case at 8 GiB, half a hosted runner.
 WORKERS="${FLAKE_CHECKS_WORKERS:-2}"
 MAX_MEMORY_MIB="${FLAKE_CHECKS_MAX_MEMORY_MIB:-4096}"

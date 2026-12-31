@@ -1,4 +1,5 @@
-# Operator SSH for fleet push-deploy (deploy-rs).
+# Operator SSH for the fleet: vdeploy wakes, `fleet rollback` and remote builds (deploy-rs, the
+# push deployer this was written for, is retired, #256).
 #
 # Every fleet host is an operator: the same authorizedKeys set is installed on
 # all machines so any of them can `bin/fleet deploy` to the others.
@@ -7,8 +8,8 @@
 # Client: IdentitiesOnly so only the local fleet key is offered (avoids
 # MaxAuthTries exhaustion and does not advertise unrelated agent identities).
 #
-# Privilege: SSH is key-only; deploy-rs activates as root via passwordless sudo
-# for the operator (interactiveSudo = false in flake deploy profile).
+# Privilege: SSH is key-only; `fleet rollback` (vswitch) elevates via passwordless sudo
+# for the operator over a non-interactive ssh session.
 #
 # Hosts and their pubkeys (operatorKey) live in common/fleet.nix.
 {
@@ -22,7 +23,7 @@
 in {
   users.users.${settings.username}.openssh.authorizedKeys.keys = enrolledKeys;
 
-  # deploy-rs runs activation through sudo; SSH key already gates who can connect.
+  # `fleet rollback` activates through sudo; SSH key already gates who can connect.
   security.sudo.extraRules = [
     {
       users = [settings.username];
