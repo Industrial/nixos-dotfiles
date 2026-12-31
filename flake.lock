@@ -35,14 +35,16 @@
     },
     "assay": {
       "inputs": {
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": [
+          "nixpkgs"
+        ]
       },
       "locked": {
-        "lastModified": 1793748716,
-        "narHash": "sha256-+W/JnoDkTNGDnY21i8hEdo3G4KhPQ9ZnTm6fvzEQP+w=",
+        "lastModified": 1798666197,
+        "narHash": "sha256-UgFgbUH7Z97AkjkfqhNaNaujiuk0E9I2DPcFngjZjMQ=",
         "owner": "Industrial",
         "repo": "assay",
-        "rev": "fd6b48caed8ae1734a843998295355f4c1970f48",
+        "rev": "41178f5cd4c1288ee40ffc18046c5c6f2b2b5860",
         "type": "github"
       },
       "original": {
@@ -2083,7 +2085,7 @@
         "flake-parts": [
           "flake-parts"
         ],
-        "nixpkgs": "nixpkgs_2",
+        "nixpkgs": "nixpkgs",
         "systems": [
           "systems"
         ]
@@ -2204,22 +2206,6 @@
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1786106723,
-        "narHash": "sha256-zDSUbpoeo/9ZmD2+wXnzxoo1+uhL8vxc0b8yuYMKYq0=",
-        "owner": "NixOS",
-        "repo": "nixpkgs",
-        "rev": "f13ff45afd1bb73e640eaa08a7066dbed07e3238",
-        "type": "github"
-      },
-      "original": {
-        "owner": "NixOS",
-        "ref": "nixos-unstable",
-        "repo": "nixpkgs",
-        "type": "github"
-      }
-    },
-    "nixpkgs_2": {
-      "locked": {
         "lastModified": 1797493581,
         "narHash": "sha256-HMxPvn+E8xe2pPmMSAfY5wTMsLiTMo8adcwFCTZ0T9A=",
         "owner": "NixOS",
@@ -2234,7 +2220,7 @@
         "type": "github"
       }
     },
-    "nixpkgs_3": {
+    "nixpkgs_2": {
       "locked": {
         "lastModified": 1795371335,
         "narHash": "sha256-oa2P5WZer1A4wuhatl92JyHHEjrrOdIyuvTuI5LUi9Q=",
@@ -2449,7 +2435,7 @@
         "microvm": "microvm",
         "nix-index-database": "nix-index-database",
         "nix-vscode-extensions": "nix-vscode-extensions",
-        "nixpkgs": "nixpkgs_3",
+        "nixpkgs": "nixpkgs_2",
         "nixvim": "nixvim",
         "nu-scripts": "nu-scripts",
         "quickshell": "quickshell",

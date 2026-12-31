@@ -71,18 +71,17 @@ in
     # its own nixpkgs (see the comment in flake.nix).
     # Its lib-only inputs (systems, flake-parts, treefmt-nix) do follow the root; nixpkgs not.
     llmAgentsKeepsItsOwnNixpkgs = assay.eq ((inputs.llm-agents.inputs or {}) ? nixpkgs) false;
-    # Links against the root pin fail (-lsqlite3) until Industrial/assay#11 lands.
-    assayKeepsItsOwnNixpkgs = assay.eq ((inputs.assay.inputs or {}) ? nixpkgs) false;
-    # Everything else that carries a nixpkgs follows the root's.
+    # Everything else that carries a nixpkgs follows the root's; assay too since
+    # Industrial/assay#11 (sqlite in its buildInputs).
     nixpkgsFollowedWhereSafe =
       assay.eq
-      (map (n: inputs.${n}.inputs.nixpkgs.follows or null) ["hyprland" "comin" "stylix" "nixvim" "emerald"])
-      ["nixpkgs" "nixpkgs" "nixpkgs" "nixpkgs" "nixpkgs"];
-    # The lock holds exactly three nixpkgs: the root's, llm-agents' and assay's.
-    lockHasThreeNixpkgs =
+      (map (n: inputs.${n}.inputs.nixpkgs.follows or null) ["hyprland" "comin" "stylix" "nixvim" "emerald" "assay"])
+      ["nixpkgs" "nixpkgs" "nixpkgs" "nixpkgs" "nixpkgs" "nixpkgs"];
+    # The lock holds exactly two nixpkgs: the root's and llm-agents'.
+    lockHasTwoNixpkgs =
       assay.eq
       (builtins.length (lib.filter (n: lib.toLower (n.locked.repo or "") == "nixpkgs" || lib.hasSuffix "nixexprs.tar.xz" (n.locked.url or "") || (n.locked.repo or "") == "nixpkgs.lib") (builtins.attrValues lock.nodes)))
-      3;
+      2;
     # checks.flake-lock-follows has nothing to report on the committed lock.
     lockFollowsCheckIsClean = assay.eq outputs.checks.x86_64-linux.flake-lock-follows.report "";
     # One nix-community key, the one nix-community.org/cache publishes.
