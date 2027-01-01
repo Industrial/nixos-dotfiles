@@ -1,52 +1,5 @@
 # Drakkar system configuration (desktop)
-{inputs, ...}: let
-  # id_effect stays at 0.13 in every repository equilibrium keeps (owner, 2026-12-31: the
-  # 0.14.0 rollout was reversed). equilibrium leaves these dependencies where they are; the
-  # move to 0.14 is a deliberate, owner-gated change (#1052), not an update pull request.
-  # Rollback: drop `map holdIdEffect` below.
-  idEffectCrates = map (c: "id_effect${c}") [
-    ""
-    "_admin"
-    "_ai"
-    "_auth"
-    "_authz"
-    "_axum"
-    "_cli"
-    "_config"
-    "_console"
-    "_events"
-    "_fp"
-    "_fsm"
-    "_graph"
-    "_i18n"
-    "_jobs"
-    "_kit"
-    "_logger"
-    "_macro"
-    "_mail"
-    "_messaging"
-    "_node"
-    "_opentelemetry"
-    "_optics"
-    "_platform"
-    "_proc_macro"
-    "_process"
-    "_redis"
-    "_resilience"
-    "_rpc"
-    "_rpc_macros"
-    "_sql"
-    "_storage"
-    "_test"
-    "_tokio"
-    "_tool"
-    "_workflow"
-  ];
-  holdIdEffect = r:
-    if r.github == "Industrial/id_effect"
-    then r
-    else r // {ignore = (r.ignore or []) ++ idEffectCrates;};
-in {
+{inputs, ...}: {
   imports = [
     inputs.disko.nixosModules.disko
     ./disko.nix
@@ -163,12 +116,13 @@ in {
   # The id_effect lockstep train (owner, 2026-12-31: when id_effect updates, every use of it
   # in every project updates too). Every Industrial repository that depends on an id_effect*
   # crate carries the GitHub topic `id-effect-train`, and equilibrium makes each a member on
-  # its next pass, listed below or not (a listed one keeps its own settings). Until the hold
-  # above is dropped (x0-drop-hold), a found repository holds id_effect too.
-  # Rollback: drop `discover`; the listed repositories stay.
+  # its next pass, listed below or not (a listed one keeps its own settings). The 0.13 hold
+  # is dropped (owner, 2027-01-01: one train, 0.13 straight to 0.15.0).
+  # Rollback of the hold: restore `holdIdEffect` and the discover `ignore` as they were at
+  # a30507d2 (`git show a30507d2:hosts/drakkar/configuration.nix`).
+  # Rollback of discovery: drop `discover`; the listed repositories stay.
   features.nix.equilibrium.discover = {
     topic = "id-effect-train";
-    ignore = idEffectCrates;
   };
   # In every agent brief of the train: the 0.15 helpers that replace copied code.
   features.nix.equilibrium.agent.guide = ''
@@ -182,7 +136,7 @@ in {
     failure and goes on; id_effect_cli::main_code / main_code_with, on_executor and Failed for
     a copied main, exit-code or usage wrapper.
   '';
-  features.nix.equilibrium.repos = map holdIdEffect [
+  features.nix.equilibrium.repos = [
     {github = "Industrial/id_effect";}
     # Released by hand (every Voltaic release so far; 4.0.0 is owner-gated, voltaic#503).
     # equilibrium cannot relock it either: its crates' src/ is generated from vlt/
