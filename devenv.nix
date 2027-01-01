@@ -7,7 +7,6 @@
   ...
 }: let
   inherit (pkgs.stdenv.hostPlatform) system;
-  assayPkgs = inputs.assay.packages.${system};
 
   hookCmd = cmd: "${config.local.withDevenv}/bin/with-devenv ${cmd}";
 in {
@@ -34,11 +33,10 @@ in {
   packages = with pkgs; [
     inputs.definitively.packages.${system}.definitively
 
-    # Assay workspace companions (CLI itself comes from program-assay).
-    assayPkgs.nixq
-    assayPkgs.nixdrv
-    assayPkgs.nixfetch
-    assayPkgs.nixstore
+    # The companions that moved out of assay (the CLI itself comes from program-assay).
+    inputs.id_vnixq.packages.${system}.default
+    inputs.id_vdrv.packages.${system}.default
+    inputs.id_vnixfetch.packages.${system}.default
     nix-unit
     namaka
     nixt

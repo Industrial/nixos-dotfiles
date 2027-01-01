@@ -19,7 +19,9 @@ let
   shell = import ./devenv.nix {
     inherit pkgs lib;
     inputs = {
-      assay.packages.x86_64-linux = lib.genAttrs ["nixq" "nixdrv" "nixfetch" "nixstore"] (n: "stub-${n}");
+      id_vnixq.packages.x86_64-linux.default = "stub-vnixq";
+      id_vdrv.packages.x86_64-linux.default = "stub-vdrv";
+      id_vnixfetch.packages.x86_64-linux.default = "stub-vnixfetch";
       definitively = stub "definitively";
     };
     config.local.withDevenv = withDevenv;
@@ -50,10 +52,10 @@ in
       "program-moon"
     ];
 
-    # The assay CLI comes from program-assay; its workspace companions are added here, from the
-    # assay flake input rather than from nixpkgs.
+    # The assay CLI comes from program-assay; the companions that moved out of it are added here,
+    # from their own inputs rather than from nixpkgs.
     shipsAssayCompanionsFromTheInput =
-      assay.eq (builtins.all (n: builtins.elem "stub-${n}" packageNames) ["nixq" "nixdrv" "nixfetch" "nixstore"]) true;
+      assay.eq (builtins.all (n: builtins.elem "stub-${n}" packageNames) ["vnixq" "vdrv" "vnixfetch"]) true;
     shipsDefinitively = assay.eq (builtins.elem "stub-definitively" packageNames) true;
     shipsNixTestRunners =
       assay.eq (builtins.all (n: builtins.elem n packageNames) ["nix-unit" "namaka" "nixt"]) true;
