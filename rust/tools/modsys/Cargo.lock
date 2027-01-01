@@ -364,9 +364,9 @@ checksum = "913a7d294ad056474749152107309fdee3ec17d2482d1ab70fdc61a81c64b9a3"
 
 [[package]]
 name = "id_effect"
-version = "0.13.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "30042bd237da4b9f84f53a157abf20c0a999a5691b4e234e0cc51888454b8101"
+checksum = "41c45ffdb1b1fe34ab12f599cc098a18c584054cac86e7de4916dd9c01ebd3a9"
 dependencies = [
  "flume",
  "futures",
@@ -380,15 +380,15 @@ dependencies = [
 
 [[package]]
 name = "id_effect_macro"
-version = "0.13.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5beb87e349171f6422861291d91706561437f481c4abd032e5d1ea4c0860f00e"
+checksum = "7d5b382d2d05e20adc5c069e93f2643fc7074c2d4ec008be1f5645a3831f8564"
 
 [[package]]
 name = "id_effect_proc_macro"
-version = "0.13.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "166c1f22cfb58dbbf5e202e5d6e3da9d9793205ab8d14cf1297780eed01bf7f3"
+checksum = "b454a6589fdd5a64e5d22abb5e0302fb3e0c567d51b4c0b5574aeed2f827c361"
 dependencies = [
  "proc-macro2",
  "quote",

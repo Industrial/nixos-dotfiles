@@ -20,7 +20,7 @@ build = "build.rs"
 
 [dependencies]
 # Fleet-wide pin; must equal modsys's.
-id_effect = "=0.13.0"
+id_effect = "=0.15.0"
 modsys = { path = "../modsys" }
 
 [build-dependencies]
