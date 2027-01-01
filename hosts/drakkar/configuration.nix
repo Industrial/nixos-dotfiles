@@ -169,7 +169,7 @@ in {
       github = "Industrial/voltaic";
       release = false;
     }
-    {github = "Industrial/assay";}
+    {github = "Industrial/id_vassay";}
     # equilibrium updates itself too (Voltaic included): its own pull request, its agent.
     {github = "Industrial/equilibrium";}
     # The id_v* tools (#875). Their own dependencies (id_effect, voltaic) are bumped by
@@ -199,6 +199,10 @@ in {
     # The Nix store primitives (formerly rust/tools/nix-store-core) and the closure differ
     # (#1032): crates.io libraries the store tools take under their old names.
     {github = "Industrial/id_vstore";}
+    # The tools that moved out of assay (2026-12-31), released the same way.
+    {github = "Industrial/id_vnixq";}
+    {github = "Industrial/id_vdrv";}
+    {github = "Industrial/id_vnixfetch";}
     {github = "Industrial/id_vdiff";}
     {github = "Industrial/id_vctx";}
     {github = "Industrial/id_vaudit";}

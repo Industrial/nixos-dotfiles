@@ -56,7 +56,10 @@ in
     idVauditIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vaudit/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vaudit.url != null) inputs.id_vaudit.inputs.nixpkgs.follows] [true "nixpkgs"];
     idVnotifyIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vnotify/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vnotify.url != null) inputs.id_vnotify.inputs.nixpkgs.follows] [true "nixpkgs"];
     idVgcIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vgc/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vgc.url != null) inputs.id_vgc.inputs.nixpkgs.follows] [true "nixpkgs"];
-    assayIsTagPinned = assay.eq [(builtins.match "github:Industrial/assay/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.assay.url != null) inputs.assay.inputs.nixpkgs.follows] [true "nixpkgs"];
+    assayIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vassay/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.assay.url != null) inputs.assay.inputs.nixpkgs.follows] [true "nixpkgs"];
+    idVnixqIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vnixq/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vnixq.url != null) inputs.id_vnixq.inputs.nixpkgs.follows] [true "nixpkgs"];
+    idVdrvIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vdrv/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vdrv.url != null) inputs.id_vdrv.inputs.nixpkgs.follows] [true "nixpkgs"];
+    idVnixfetchIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vnixfetch/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vnixfetch.url != null) inputs.id_vnixfetch.inputs.nixpkgs.follows] [true "nixpkgs"];
     idVoptIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vopt/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vopt.url != null) inputs.id_vopt.inputs.nixpkgs.follows] [true "nixpkgs"];
     idVgenIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vgen/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vgen.url != null) inputs.id_vgen.inputs.nixpkgs.follows] [true "nixpkgs"];
     idVfilesIsTagPinned = assay.eq [(builtins.match "github:Industrial/id_vfiles/v[0-9]+\\.[0-9]+\\.[0-9]+" inputs.id_vfiles.url != null) inputs.id_vfiles.inputs.nixpkgs.follows] [true "nixpkgs"];
@@ -73,7 +76,7 @@ in
     # Its lib-only inputs (systems, flake-parts, treefmt-nix) do follow the root; nixpkgs not.
     llmAgentsKeepsItsOwnNixpkgs = assay.eq ((inputs.llm-agents.inputs or {}) ? nixpkgs) false;
     # Everything else that carries a nixpkgs follows the root's; assay too since
-    # Industrial/assay#11 (sqlite in its buildInputs).
+    # Industrial/assay#11 (sqlite in its buildInputs), now Industrial/id_vassay.
     nixpkgsFollowedWhereSafe =
       assay.eq
       (map (n: inputs.${n}.inputs.nixpkgs.follows or null) ["hyprland" "comin" "stylix" "nixvim" "emerald" "assay"])

@@ -8,7 +8,13 @@ nixpkgs:
     - claude-code
 inputs:
   assay:
-    url: github:Industrial/assay/v0.4.0
+    url: github:Industrial/id_vassay/v0.5.0
+  id_vdrv:
+    url: github:Industrial/id_vdrv/v0.1.1
+  id_vnixfetch:
+    url: github:Industrial/id_vnixfetch/v0.1.0
+  id_vnixq:
+    url: github:Industrial/id_vnixq/v0.2.0
   definitively:
     url: github:Industrial/definitively/definitively-v0.4.1
     flake: true

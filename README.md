@@ -112,7 +112,7 @@ should carry it.
 
 ## Tests (assay)
 
-Tests are [Assay](https://github.com/Industrial/assay) suites: `*.assay.nix` files beside
+Tests are [Assay](https://github.com/Industrial/id_vassay) suites: `*.assay.nix` files beside
 the module they cover, written with the claim DSL in
 [`common/assay/`](common/assay/README.md).
 

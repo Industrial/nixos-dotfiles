@@ -1,4 +1,4 @@
-# assay — Nix unit testing CLI (from github:Industrial/assay).
+# assay — Nix unit testing CLI (from github:Industrial/id_vassay).
 {
   pkgs,
   inputs,

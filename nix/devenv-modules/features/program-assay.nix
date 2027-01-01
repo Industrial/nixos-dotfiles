@@ -10,7 +10,7 @@
     pname = "assay";
     inherit version;
     src = pkgs.fetchurl {
-      url = "https://github.com/Industrial/assay/releases/download/v${version}/assay-x86_64-unknown-linux-gnu.tar.gz";
+      url = "https://github.com/Industrial/id_vassay/releases/download/v${version}/assay-x86_64-unknown-linux-gnu.tar.gz";
       hash = cfg.releaseHash;
     };
     sourceRoot = "assay-x86_64-unknown-linux-gnu";
@@ -24,7 +24,7 @@
     '';
     meta = {
       description = "Assay Nix unit-test runner (pinned GitHub release)";
-      homepage = "https://github.com/Industrial/assay";
+      homepage = "https://github.com/Industrial/id_vassay";
       license = pkgs.lib.licenses.mit;
       platforms = ["x86_64-linux"];
     };
@@ -33,7 +33,7 @@
     name = "assay";
     runtimeInputs = [pkgs.nix];
     text = ''
-      exec nix --extra-experimental-features "nix-command flakes" run "github:Industrial/assay/v${version}" -- "$@"
+      exec nix --extra-experimental-features "nix-command flakes" run "github:Industrial/id_vassay/v${version}" -- "$@"
     '';
   };
   assay =
@@ -45,13 +45,13 @@ in {
     enable = lib.mkEnableOption "Assay CLI for Nix module unit tests";
     version = lib.mkOption {
       type = lib.types.str;
-      default = "0.4.0";
+      default = "0.5.0";
       description = "Assay version tag / release to pin";
     };
     releaseHash = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
-      # sha256 of assay-x86_64-unknown-linux-gnu.tar.gz from github:Industrial/assay v0.4.0
-      default = "sha256-t3o6mGgnzxPpKI6vWRhJ/8pvcaDdIFsJ2v+h+6nPbHE=";
+      # sha256 of assay-x86_64-unknown-linux-gnu.tar.gz from github:Industrial/id_vassay v0.5.0
+      default = "sha256-txFn3ApMpKEDqX1B7rveJaS8qhtgp3CYssqonQpyRo8=";
       description = "SRI hash of the linux-gnu release tarball; null uses nix run wrapper";
     };
     dogfood = lib.mkEnableOption "assay-dogfood helper script" // {default = true;};

@@ -92,11 +92,7 @@
   ./cli/nix-index
   ./cli/nix-output-monitor
   ./cli/nix-tree
-  ./cli/nixdrv
-  ./cli/nixfetch
   ./cli/nixos-update-notifier
-  ./cli/nixq
-  ./cli/nixstore
   ./cli/nushell
   ./cli/nushell-plugins
   ./cli/nvd
@@ -118,8 +114,11 @@
   ./cli/usbtree
   ./cli/vbump
   ./cli/vdiff
+  ./cli/vdrv
   ./cli/vmon
   ./cli/vfetch
+  ./cli/vnixfetch
+  ./cli/vnixq
   ./cli/vwhy
   ./cli/vswitch
   ./cli/vlocate

@@ -8,7 +8,7 @@ update, an LLM agent session (Claude Code) on a pull request whose CI is red, an
 of each repository after its own merged work.
 
 It runs on drakkar (`features.nix.equilibrium`, `hosts/drakkar/configuration.nix`) over
-Industrial/id_effect, Industrial/voltaic, Industrial/assay and Industrial/equilibrium (the
+Industrial/id_effect, Industrial/voltaic, Industrial/id_vassay and Industrial/equilibrium (the
 last with `voltaic-driver` and `voltaic-diag` ignored: Voltaic 2.0.0 is not pursued).
 
 ## The units

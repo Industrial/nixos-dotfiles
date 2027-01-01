@@ -66,10 +66,10 @@
     # vlocate complements nix-index (GH-245): the fleet's own systems, and the
     # command-not-found hint in nushell, fish and zsh. Rollback: lib.mkForce false on a host.
     features.cli.vlocate.enable = true;
-    features.cli.nixdrv.enable = true;
-    features.cli.nixfetch.enable = true;
-    features.cli.nixq.enable = true;
-    features.cli.nixstore.enable = true;
+    # The assay companions, their own repos since 2026-12-31; nixstore is `vnixq path-info`.
+    features.cli.vdrv.enable = true;
+    features.cli.vnixfetch.enable = true;
+    features.cli.vnixq.enable = true;
     # vdiff took over from nvd (GH-153). Rollback: features.cli.nvd.enable = true on a host.
     features.cli.vdiff.enable = true;
     # vmon is the build-log monitor (GH-181); nix-output-monitor is its rollback, installed

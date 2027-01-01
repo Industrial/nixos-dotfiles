@@ -5,17 +5,17 @@
         "nixpkgs": "nixpkgs"
       },
       "locked": {
-        "lastModified": 1798733975,
-        "narHash": "sha256-SNcBxS1V+1GqOFHcbSOIZs0/fBQTyrT6YWDqjbOwAIw=",
+        "lastModified": 1798756959,
+        "narHash": "sha256-pPbAgfjt7XbT0IONWZkiZLqtfrWa2x1jqwOgAx3/reI=",
         "owner": "Industrial",
-        "repo": "assay",
-        "rev": "bacbd8efdc474a970c7a9cd9ebd521c6518c262c",
+        "repo": "id_vassay",
+        "rev": "1a0f9b99e6298c663fb975eb3050794462b91927",
         "type": "github"
       },
       "original": {
         "owner": "Industrial",
-        "ref": "v0.4.0",
-        "repo": "assay",
+        "ref": "v0.5.0",
+        "repo": "id_vassay",
         "type": "github"
       }
     },
@@ -156,6 +156,132 @@
         "type": "github"
       }
     },
+    "id_vcov": {
+      "inputs": {
+        "nixpkgs": [
+          "id_vdrv",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798668631,
+        "narHash": "sha256-3le9tXoKNJBuU81m7JxU/iykHwa8Ck6/s1ePo4DmSm0=",
+        "owner": "Industrial",
+        "repo": "id_vcov",
+        "rev": "a224b1bfc54532bb55c838f2bdf03b4990f282b5",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.2.0",
+        "repo": "id_vcov",
+        "type": "github"
+      }
+    },
+    "id_vcov_2": {
+      "inputs": {
+        "nixpkgs": [
+          "id_vnixfetch",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798668631,
+        "narHash": "sha256-3le9tXoKNJBuU81m7JxU/iykHwa8Ck6/s1ePo4DmSm0=",
+        "owner": "Industrial",
+        "repo": "id_vcov",
+        "rev": "a224b1bfc54532bb55c838f2bdf03b4990f282b5",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.2.0",
+        "repo": "id_vcov",
+        "type": "github"
+      }
+    },
+    "id_vcov_3": {
+      "inputs": {
+        "nixpkgs": [
+          "id_vnixq",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798668631,
+        "narHash": "sha256-3le9tXoKNJBuU81m7JxU/iykHwa8Ck6/s1ePo4DmSm0=",
+        "owner": "Industrial",
+        "repo": "id_vcov",
+        "rev": "a224b1bfc54532bb55c838f2bdf03b4990f282b5",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.2.0",
+        "repo": "id_vcov",
+        "type": "github"
+      }
+    },
+    "id_vdrv": {
+      "inputs": {
+        "id_vcov": "id_vcov",
+        "nixpkgs": "nixpkgs_2"
+      },
+      "locked": {
+        "lastModified": 1798753839,
+        "narHash": "sha256-+56zaIwh/NOiwnTALCygHEyXpIRyMWNUMNZ9o3rtvIQ=",
+        "owner": "Industrial",
+        "repo": "id_vdrv",
+        "rev": "81303f2477454057906a0f0b8f68ce9dcfa5d680",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.1.1",
+        "repo": "id_vdrv",
+        "type": "github"
+      }
+    },
+    "id_vnixfetch": {
+      "inputs": {
+        "id_vcov": "id_vcov_2",
+        "nixpkgs": "nixpkgs_3"
+      },
+      "locked": {
+        "lastModified": 1798755414,
+        "narHash": "sha256-FJjocQV+0S/N24UOG80s9SoTgmumJM7VJIbNmQGekOA=",
+        "owner": "Industrial",
+        "repo": "id_vnixfetch",
+        "rev": "cd8f3732c66da358d88f3b7501c0b895f4653680",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.1.0",
+        "repo": "id_vnixfetch",
+        "type": "github"
+      }
+    },
+    "id_vnixq": {
+      "inputs": {
+        "id_vcov": "id_vcov_3",
+        "nixpkgs": "nixpkgs_4"
+      },
+      "locked": {
+        "lastModified": 1798752409,
+        "narHash": "sha256-VWSMFfKzdyVMT1n48V7I7Agkby1hfwDFwRVlksCbDJA=",
+        "owner": "Industrial",
+        "repo": "id_vnixq",
+        "rev": "7a1d56d5531ccf43b448131b75da71c967ea7c7b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.2.0",
+        "repo": "id_vnixq",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1786106723,
@@ -227,6 +353,54 @@
       }
     },
     "nixpkgs_2": {
+      "locked": {
+        "lastModified": 1798585937,
+        "narHash": "sha256-cFFBlN1oB3vUYCTO5xXnLITRXejvLt/Nu7qx63hJFRs=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "0a961f2ba865a8881a7689536f72d7a37a9b0c9b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "nixpkgs_3": {
+      "locked": {
+        "lastModified": 1798585937,
+        "narHash": "sha256-cFFBlN1oB3vUYCTO5xXnLITRXejvLt/Nu7qx63hJFRs=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "0a961f2ba865a8881a7689536f72d7a37a9b0c9b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "nixpkgs_4": {
+      "locked": {
+        "lastModified": 1798585937,
+        "narHash": "sha256-cFFBlN1oB3vUYCTO5xXnLITRXejvLt/Nu7qx63hJFRs=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "0a961f2ba865a8881a7689536f72d7a37a9b0c9b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "nixpkgs_5": {
       "inputs": {
         "nixpkgs-src": "nixpkgs-src"
       },
@@ -252,7 +426,10 @@
         "devenv": "devenv",
         "fenix": "fenix",
         "git-hooks": "git-hooks",
-        "nixpkgs": "nixpkgs_2",
+        "id_vdrv": "id_vdrv",
+        "id_vnixfetch": "id_vnixfetch",
+        "id_vnixq": "id_vnixq",
+        "nixpkgs": "nixpkgs_5",
         "nixpkgs-python": "nixpkgs-python",
         "nixpkgs-unstable": "nixpkgs-unstable",
         "rust-overlay": "rust-overlay"
