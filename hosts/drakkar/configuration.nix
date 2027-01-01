@@ -160,6 +160,28 @@ in {
   # secrets/hosts/drakkar.json (docs/runbooks/equilibrium.md).
   # Rollback: `features.nix.equilibrium.enable = lib.mkForce false;`.
   features.nix.equilibrium.enable = true;
+  # The id_effect lockstep train (owner, 2026-12-31: when id_effect updates, every use of it
+  # in every project updates too). Every Industrial repository that depends on an id_effect*
+  # crate carries the GitHub topic `id-effect-train`, and equilibrium makes each a member on
+  # its next pass, listed below or not (a listed one keeps its own settings). Until the hold
+  # above is dropped (x0-drop-hold), a found repository holds id_effect too.
+  # Rollback: drop `discover`; the listed repositories stay.
+  features.nix.equilibrium.discover = {
+    topic = "id-effect-train";
+    ignore = idEffectCrates;
+  };
+  # In every agent brief of the train: the 0.15 helpers that replace copied code.
+  features.nix.equilibrium.agent.guide = ''
+    The id_effect lockstep train (0.13 to 0.15): every id_effect* crate of a repository moves
+    to the same new version, exact pins stay exact (types from two id_effect versions do not
+    unify). Port to the new API (id_effect's CHANGELOG, 0.14.0 and 0.15.0), then adopt the
+    upstream helpers where this repository copied them, and delete the copies:
+    id_effect::from_result(r) for a local `lifted` (a Result made a ready succeed/fail);
+    Schedule::transient(base, retries) for hand-rolled jittered exponential backoff;
+    Effect::repeat_catching(make, schedule, on_failure) for a daemon loop that reports a
+    failure and goes on; id_effect_cli::main_code / main_code_with, on_executor and Failed for
+    a copied main, exit-code or usage wrapper.
+  '';
   features.nix.equilibrium.repos = map holdIdEffect [
     {github = "Industrial/id_effect";}
     # Released by hand (every Voltaic release so far; 4.0.0 is owner-gated, voltaic#503).

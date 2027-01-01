@@ -109,7 +109,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     id_vpilot = {
-      url = "github:Industrial/id_vpilot/v0.12.0";
+      url = "github:Industrial/id_vpilot/v0.14.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # vatlas, the operator's graph browser (features/ai/vatlas). Tag-pinned; equilibrium moves it.
@@ -315,7 +315,7 @@
     # Pinned to a release tag: equilibrium moves this pin itself after each of its own
     # releases (release PR, tag; Industrial/equilibrium#13), and vdeploy deploys the merge.
     equilibrium = {
-      url = "github:Industrial/equilibrium/v0.3.2";
+      url = "github:Industrial/equilibrium/v0.4.1";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
