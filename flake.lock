@@ -40,17 +40,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1798733975,
-        "narHash": "sha256-SNcBxS1V+1GqOFHcbSOIZs0/fBQTyrT6YWDqjbOwAIw=",
+        "lastModified": 1798756959,
+        "narHash": "sha256-pPbAgfjt7XbT0IONWZkiZLqtfrWa2x1jqwOgAx3/reI=",
         "owner": "Industrial",
-        "repo": "assay",
-        "rev": "3863dccb148125d24715de49d4f8423286bbad3c",
+        "repo": "id_vassay",
+        "rev": "d6da64d403df6be2a49a0ca73a4156ae3aa21733",
         "type": "github"
       },
       "original": {
         "owner": "Industrial",
-        "ref": "v0.4.0",
-        "repo": "assay",
+        "ref": "v0.5.0",
+        "repo": "id_vassay",
         "type": "github"
       }
     },
@@ -1025,6 +1025,72 @@
     "id_vcov_10": {
       "inputs": {
         "nixpkgs": [
+          "id_voomkiller",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798660364,
+        "narHash": "sha256-H4tlyglW//FexTkMSBbmg3AggG6dSfnqbgjD30uSzts=",
+        "owner": "Industrial",
+        "repo": "id_vcov",
+        "rev": "8216bc7fce0cdc2e9315cf925c675fffdb1e570d",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.1.1",
+        "repo": "id_vcov",
+        "type": "github"
+      }
+    },
+    "id_vcov_11": {
+      "inputs": {
+        "nixpkgs": [
+          "id_vpilot",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798717650,
+        "narHash": "sha256-twktnfFvbg7TGY7lYRX84gg7vqF7Qs3PV8hN2vQ/7RU=",
+        "owner": "Industrial",
+        "repo": "id_vcov",
+        "rev": "27c0fa2807de57f87a404e79b2981fde0b162f91",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.2.1",
+        "repo": "id_vcov",
+        "type": "github"
+      }
+    },
+    "id_vcov_12": {
+      "inputs": {
+        "nixpkgs": [
+          "id_vrun",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798488078,
+        "narHash": "sha256-CCaYjjYGnBAKZdKOFoX4NGnEEIsXJuPXfCFyuUI7nKU=",
+        "owner": "Industrial",
+        "repo": "id_vcov",
+        "rev": "ca03d8c4b3cdc1834dcd78dc3304d576a3e45fa6",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.1.0",
+        "repo": "id_vcov",
+        "type": "github"
+      }
+    },
+    "id_vcov_13": {
+      "inputs": {
+        "nixpkgs": [
           "id_vscript",
           "nixpkgs"
         ]
@@ -1044,7 +1110,7 @@
         "type": "github"
       }
     },
-    "id_vcov_11": {
+    "id_vcov_14": {
       "inputs": {
         "nixpkgs": [
           "id_vtest",
@@ -1066,7 +1132,7 @@
         "type": "github"
       }
     },
-    "id_vcov_12": {
+    "id_vcov_15": {
       "inputs": {
         "nixpkgs": [
           "id_vvcs",
@@ -1088,7 +1154,7 @@
         "type": "github"
       }
     },
-    "id_vcov_13": {
+    "id_vcov_16": {
       "inputs": {
         "nixpkgs": [
           "id_vweb",
@@ -1157,21 +1223,21 @@
     "id_vcov_4": {
       "inputs": {
         "nixpkgs": [
-          "id_vedit",
+          "id_vdrv",
           "nixpkgs"
         ]
       },
       "locked": {
-        "lastModified": 1798488078,
-        "narHash": "sha256-CCaYjjYGnBAKZdKOFoX4NGnEEIsXJuPXfCFyuUI7nKU=",
+        "lastModified": 1798668631,
+        "narHash": "sha256-3le9tXoKNJBuU81m7JxU/iykHwa8Ck6/s1ePo4DmSm0=",
         "owner": "Industrial",
         "repo": "id_vcov",
-        "rev": "ca03d8c4b3cdc1834dcd78dc3304d576a3e45fa6",
+        "rev": "a224b1bfc54532bb55c838f2bdf03b4990f282b5",
         "type": "github"
       },
       "original": {
         "owner": "Industrial",
-        "ref": "v0.1.0",
+        "ref": "v0.2.0",
         "repo": "id_vcov",
         "type": "github"
       }
@@ -1179,7 +1245,7 @@
     "id_vcov_5": {
       "inputs": {
         "nixpkgs": [
-          "id_vledger",
+          "id_vedit",
           "nixpkgs"
         ]
       },
@@ -1201,7 +1267,7 @@
     "id_vcov_6": {
       "inputs": {
         "nixpkgs": [
-          "id_vmem",
+          "id_vledger",
           "nixpkgs"
         ]
       },
@@ -1223,51 +1289,7 @@
     "id_vcov_7": {
       "inputs": {
         "nixpkgs": [
-          "id_voomkiller",
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1798660364,
-        "narHash": "sha256-H4tlyglW//FexTkMSBbmg3AggG6dSfnqbgjD30uSzts=",
-        "owner": "Industrial",
-        "repo": "id_vcov",
-        "rev": "8216bc7fce0cdc2e9315cf925c675fffdb1e570d",
-        "type": "github"
-      },
-      "original": {
-        "owner": "Industrial",
-        "ref": "v0.1.1",
-        "repo": "id_vcov",
-        "type": "github"
-      }
-    },
-    "id_vcov_8": {
-      "inputs": {
-        "nixpkgs": [
-          "id_vpilot",
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1798717650,
-        "narHash": "sha256-twktnfFvbg7TGY7lYRX84gg7vqF7Qs3PV8hN2vQ/7RU=",
-        "owner": "Industrial",
-        "repo": "id_vcov",
-        "rev": "27c0fa2807de57f87a404e79b2981fde0b162f91",
-        "type": "github"
-      },
-      "original": {
-        "owner": "Industrial",
-        "ref": "v0.2.1",
-        "repo": "id_vcov",
-        "type": "github"
-      }
-    },
-    "id_vcov_9": {
-      "inputs": {
-        "nixpkgs": [
-          "id_vrun",
+          "id_vmem",
           "nixpkgs"
         ]
       },
@@ -1282,6 +1304,50 @@
       "original": {
         "owner": "Industrial",
         "ref": "v0.1.0",
+        "repo": "id_vcov",
+        "type": "github"
+      }
+    },
+    "id_vcov_8": {
+      "inputs": {
+        "nixpkgs": [
+          "id_vnixfetch",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798668631,
+        "narHash": "sha256-3le9tXoKNJBuU81m7JxU/iykHwa8Ck6/s1ePo4DmSm0=",
+        "owner": "Industrial",
+        "repo": "id_vcov",
+        "rev": "a224b1bfc54532bb55c838f2bdf03b4990f282b5",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.2.0",
+        "repo": "id_vcov",
+        "type": "github"
+      }
+    },
+    "id_vcov_9": {
+      "inputs": {
+        "nixpkgs": [
+          "id_vnixq",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798668631,
+        "narHash": "sha256-3le9tXoKNJBuU81m7JxU/iykHwa8Ck6/s1ePo4DmSm0=",
+        "owner": "Industrial",
+        "repo": "id_vcov",
+        "rev": "a224b1bfc54532bb55c838f2bdf03b4990f282b5",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.2.0",
         "repo": "id_vcov",
         "type": "github"
       }
@@ -1414,9 +1480,31 @@
         "type": "github"
       }
     },
-    "id_vedit": {
+    "id_vdrv": {
       "inputs": {
         "id_vcov": "id_vcov_4",
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798753839,
+        "narHash": "sha256-+56zaIwh/NOiwnTALCygHEyXpIRyMWNUMNZ9o3rtvIQ=",
+        "owner": "Industrial",
+        "repo": "id_vdrv",
+        "rev": "ea339e42c6f7820c5643b12cf8300b5997e6bfc2",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.1.1",
+        "repo": "id_vdrv",
+        "type": "github"
+      }
+    },
+    "id_vedit": {
+      "inputs": {
+        "id_vcov": "id_vcov_5",
         "nixpkgs": [
           "nixpkgs"
         ]
@@ -1606,7 +1694,7 @@
     },
     "id_vledger": {
       "inputs": {
-        "id_vcov": "id_vcov_5",
+        "id_vcov": "id_vcov_6",
         "nixpkgs": [
           "nixpkgs"
         ]
@@ -1649,7 +1737,7 @@
     },
     "id_vmem": {
       "inputs": {
-        "id_vcov": "id_vcov_6",
+        "id_vcov": "id_vcov_7",
         "nixpkgs": [
           "nixpkgs"
         ]
@@ -1690,6 +1778,50 @@
         "type": "github"
       }
     },
+    "id_vnixfetch": {
+      "inputs": {
+        "id_vcov": "id_vcov_8",
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798755414,
+        "narHash": "sha256-FJjocQV+0S/N24UOG80s9SoTgmumJM7VJIbNmQGekOA=",
+        "owner": "Industrial",
+        "repo": "id_vnixfetch",
+        "rev": "8e85e9f6bb0ab8ecec1b9b44c3d3a10fd8019900",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.1.0",
+        "repo": "id_vnixfetch",
+        "type": "github"
+      }
+    },
+    "id_vnixq": {
+      "inputs": {
+        "id_vcov": "id_vcov_9",
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798752409,
+        "narHash": "sha256-VWSMFfKzdyVMT1n48V7I7Agkby1hfwDFwRVlksCbDJA=",
+        "owner": "Industrial",
+        "repo": "id_vnixq",
+        "rev": "da6f29a1b3d10912a479d75279b3e90d99a9acda",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v0.2.0",
+        "repo": "id_vnixq",
+        "type": "github"
+      }
+    },
     "id_vnotify": {
       "inputs": {
         "nixpkgs": [
@@ -1713,7 +1845,7 @@
     },
     "id_voomkiller": {
       "inputs": {
-        "id_vcov": "id_vcov_7",
+        "id_vcov": "id_vcov_10",
         "nixpkgs": [
           "nixpkgs"
         ]
@@ -1756,7 +1888,7 @@
     },
     "id_vpilot": {
       "inputs": {
-        "id_vcov": "id_vcov_8",
+        "id_vcov": "id_vcov_11",
         "nixpkgs": [
           "nixpkgs"
         ]
@@ -1820,7 +1952,7 @@
     },
     "id_vrun": {
       "inputs": {
-        "id_vcov": "id_vcov_9",
+        "id_vcov": "id_vcov_12",
         "nixpkgs": [
           "nixpkgs"
         ]
@@ -1842,7 +1974,7 @@
     },
     "id_vscript": {
       "inputs": {
-        "id_vcov": "id_vcov_10",
+        "id_vcov": "id_vcov_13",
         "nixpkgs": [
           "nixpkgs"
         ]
@@ -1906,7 +2038,7 @@
     },
     "id_vtest": {
       "inputs": {
-        "id_vcov": "id_vcov_11",
+        "id_vcov": "id_vcov_14",
         "nixpkgs": [
           "nixpkgs"
         ]
@@ -1928,7 +2060,7 @@
     },
     "id_vvcs": {
       "inputs": {
-        "id_vcov": "id_vcov_12",
+        "id_vcov": "id_vcov_15",
         "nixpkgs": [
           "nixpkgs"
         ]
@@ -1992,7 +2124,7 @@
     },
     "id_vweb": {
       "inputs": {
-        "id_vcov": "id_vcov_13",
+        "id_vcov": "id_vcov_16",
         "nixpkgs": [
           "nixpkgs"
         ]
@@ -2401,6 +2533,7 @@
         "id_vdeploy": "id_vdeploy",
         "id_vdiff": "id_vdiff",
         "id_vdocs": "id_vdocs",
+        "id_vdrv": "id_vdrv",
         "id_vedit": "id_vedit",
         "id_vexporter": "id_vexporter",
         "id_vfetch": "id_vfetch",
@@ -2414,6 +2547,8 @@
         "id_vlocate": "id_vlocate",
         "id_vmem": "id_vmem",
         "id_vmon": "id_vmon",
+        "id_vnixfetch": "id_vnixfetch",
+        "id_vnixq": "id_vnixq",
         "id_vnotify": "id_vnotify",
         "id_voomkiller": "id_voomkiller",
         "id_vopt": "id_vopt",

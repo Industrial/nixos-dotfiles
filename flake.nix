@@ -277,12 +277,24 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    # Follows nixpkgs since Industrial/assay#11 put sqlite in its mkCrate's buildInputs:
-    # rusqlite's libsqlite3-sys (not `bundled`) emits `-lsqlite3`, and before that fix the
-    # link failed against the root pin (rustc 1.99.1) while working by accident under
-    # assay's own.
+    # assay, renamed Industrial/id_vassay (2026-12-31); follows nixpkgs since Industrial/assay#11
+    # put sqlite in its mkCrate's buildInputs (rusqlite's libsqlite3-sys emits `-lsqlite3`).
     assay = {
-      url = "github:Industrial/assay/v0.4.0";
+      url = "github:Industrial/id_vassay/v0.5.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    # The tools that moved out of assay (2026-12-31), one repository each: vnixq (nixq, and
+    # nixstore's path-info), vdrv (nixdrv) and vnixfetch (nixfetch).
+    id_vnixq = {
+      url = "github:Industrial/id_vnixq/v0.2.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    id_vdrv = {
+      url = "github:Industrial/id_vdrv/v0.1.1";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    id_vnixfetch = {
+      url = "github:Industrial/id_vnixfetch/v0.1.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
