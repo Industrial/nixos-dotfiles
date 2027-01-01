@@ -13,7 +13,22 @@ let
     name = "equilibrium-stub";
     outPath = "/nix/store/00000000000000000000000000000000-equilibrium-stub";
   };
-  stubInputs = {equilibrium.packages.x86_64-linux.default = stub;};
+  vpilotStub = {
+    type = "derivation";
+    name = "id_vpilot-stub";
+    outPath = "/nix/store/11111111111111111111111111111111-id_vpilot-stub";
+  };
+  stubInputs = {
+    equilibrium.packages.x86_64-linux.default = stub;
+    id_vpilot.packages.x86_64-linux.default = vpilotStub;
+  };
+  # The operator's pinned uid (features/nixos/users): the vpilot daemon's socket is under it.
+  operatorUid = {
+    users.users.${operator} = {
+      isNormalUser = true;
+      uid = 1000;
+    };
+  };
 
   repos = [
     {github = "Industrial/id_effect";}
@@ -30,10 +45,55 @@ let
     inputs = stubInputs;
     modules = [
       ./default.nix
+      operatorUid
       {
         features.nix.equilibrium = {
           inherit repos;
           app.privateKeyFile = "/run/secrets/vbump-app-key";
+        };
+      }
+    ];
+  };
+  # The rollback runner, discovery by topic with no [[repo]], and the train's guide.
+  rolledBack = nixos.eval {
+    inputs = stubInputs;
+    modules = [
+      ./default.nix
+      operatorUid
+      {
+        features.nix.equilibrium = {
+          inherit repos;
+          app.privateKeyFile = "/k";
+          agent.runner = "claude";
+        };
+      }
+    ];
+  };
+  discovering = nixos.eval {
+    inputs = stubInputs;
+    modules = [
+      ./default.nix
+      operatorUid
+      {
+        features.nix.equilibrium = {
+          app.privateKeyFile = "/k";
+          discover = {
+            topic = "id-effect-train";
+            ignore = ["id_effect" "id_effect_cli"];
+          };
+          agent.guide = "Adopt id_effect::from_result.";
+        };
+      }
+    ];
+  };
+  noUid = nixos.eval {
+    inputs = stubInputs;
+    modules = [
+      ./default.nix
+      {
+        features.nix.equilibrium = {
+          inherit repos;
+          app.privateKeyFile = "/k";
         };
       }
     ];
@@ -44,7 +104,7 @@ let
   };
   noRepos = nixos.eval {
     inputs = stubInputs;
-    modules = [./default.nix {features.nix.equilibrium.app.privateKeyFile = "/k";}];
+    modules = [./default.nix operatorUid {features.nix.equilibrium.app.privateKeyFile = "/k";}];
   };
   publishing = nixos.eval {
     inputs = stubInputs;
@@ -98,6 +158,8 @@ in
     noWarningWithKey = assay.eq (lib.any (w: lib.hasInfix "features.nix.equilibrium" w) keyed.warnings) false;
     evaluatesClean = assay.eq (failed keyed) [];
     refusesNoRepos = assay.eq (lib.any (m: lib.hasInfix "at least one repository" m) (failed noRepos)) true;
+    # The vpilot runner's socket comes from the operator's uid: none, no socket, refused.
+    refusesVpilotWithoutUid = assay.eq (lib.any (m: lib.hasInfix "needs the operator's uid" m) (failed noUid)) true;
     # Repositories publish from their own tag workflows; equilibrium only tags (#13).
     refusesPublish = assay.eq (lib.any (m: lib.hasInfix "`publish = true` is gone" m) (failed publishing)) true;
 
@@ -145,20 +207,80 @@ in
     };
     # The agent runs with a configuration of its own: no user/project/local settings (the
     # operator's hooks and read-only permissions), no MCP servers, dontAsk over its own
-    # settings file, and the brief by file.
-    agentOwnConfig = let
+    # settings file, and the brief by file. By default through `vpilot run`: a session of
+    # the operator's daemon (its socket under the operator's uid), capped in its own scope
+    # at memoryMax and nice 10 (the daemon's service is not), without the daemon's ssh agent
+    # or GitHub tokens, stopped 5 minutes before equilibrium's own timeout (90m).
+    agentThroughVpilot = let
       c = toml.agent.command;
+      after = flag: builtins.elemAt c (lib.lists.findFirstIndex (a: a == flag) null c + 1);
+      rest = lib.drop (lib.lists.findFirstIndex (a: a == "--") null c + 1) c;
+      unset = builtins.filter (v: v != null) (lib.imap0 (i: a:
+        if i > 0 && builtins.elemAt c (i - 1) == "--unset-env"
+        then a
+        else null)
+      c);
+    in
+      assay.eq {
+        exe = builtins.head c;
+        socket = after "--socket";
+        verb = builtins.elemAt c 3;
+        dir = builtins.elemAt c 4;
+        timeout = after "--timeout";
+        memory = after "--memory-max";
+        nice = after "--nice";
+        noSshAgentOrTokens = lib.all (v: builtins.elem v unset) ["SSH_AUTH_SOCK" "GH_TOKEN" "GITHUB_TOKEN"];
+        brief = lib.hasInfix "{brief_file}" (after "--brief");
+        settingSources = builtins.elemAt rest 1;
+        ownSettings = lib.hasPrefix "/nix/store/" (builtins.elemAt rest 3);
+        mode = lib.last rest;
+        strictMcp = builtins.elem "--strict-mcp-config" rest;
+        noPrint = !(builtins.elem "-p" c) && !(builtins.elem "--no-session-persistence" c);
+      } {
+        exe = "${vpilotStub.outPath}/bin/vpilot";
+        socket = "/run/user/1000/vpilot/api.sock";
+        verb = "run";
+        dir = ".";
+        timeout = "5100";
+        memory = "8G";
+        nice = "10";
+        noSshAgentOrTokens = true;
+        brief = true;
+        settingSources = "";
+        ownSettings = true;
+        mode = "dontAsk";
+        strictMcp = true;
+        noPrint = true;
+      };
+    # The rollback: `claude -p` in this unit, as before.
+    agentRollback = let
+      c = rolledBack.features.nix.equilibrium.configValue.agent.command;
       after = flag: builtins.elemAt c (lib.lists.findFirstIndex (a: a == flag) null c + 1);
     in
       assay.eq [
         (builtins.head c)
+        (builtins.elemAt c 1)
         (after "--setting-sources")
         (lib.hasPrefix "/nix/store/" (after "--settings"))
         (after "--permission-mode")
         (builtins.elem "--strict-mcp-config" c)
+        (builtins.elem "--no-session-persistence" c)
         (lib.hasInfix "{brief_file}" (lib.last c))
         (lib.any (lib.hasInfix "{brief}") c)
-      ] ["claude" "" true "dontAsk" true true false];
+      ] ["claude" "-p" "" true "dontAsk" true true true false];
+    noGuideByDefault = assay.eq (toml.agent ? guide) false;
+    noDiscoverByDefault = assay.eq (toml ? discover) false;
+    # [[discover]]: the topic in the org, the installation's repositories only, the hold.
+    discoverInToml = assay.eq discovering.features.nix.equilibrium.configValue.discover [
+      {
+        topic = "id-effect-train";
+        owner = "Industrial";
+        installed = true;
+        ignore = ["id_effect" "id_effect_cli"];
+      }
+    ];
+    discoveryAloneIsEnough = assay.eq [(failed discovering) (discovering.features.nix.equilibrium.configValue ? repo)] [[] false];
+    guideInToml = assay.eq discovering.features.nix.equilibrium.configValue.agent.guide "Adopt id_effect::from_result.";
     reposInToml = assay.eq toml.repo [
       {github = "Industrial/id_effect";}
       {
