@@ -19,8 +19,10 @@
 #                      fragment `equilibrium-token`); the key is never readable by the
 #                      operator.
 #   equilibrium        `equilibrium watch --config <generated TOML>` as the operator
-#                      (`user`, default settings.username), so the LLM agent (`agent.command`,
-#                      default: `claude -p` with a configuration of its own, see agentSettings) runs with the operator's Claude Code
+#                      (`user`, default settings.username), so the LLM agent (`agent.command`;
+#                      default `vpilot run`, a session of the operator's vpilot daemon capped in
+#                      its own scope, see vpilotCommand; rollback `agent.runner = "claude"`,
+#                      `claude -p`; both with a configuration of their own, see agentSettings) runs with the operator's Claude Code
 #                      login. HOME is the operator's, PATH reaches the operator's profiles
 #                      (claude, gh, git, curl, nix, cargo), with gh, git, curl, nix and
 #                      cargo appended as a fallback. The TOML's `[github] token_file` is the
@@ -30,15 +32,19 @@
 #                      deleting it loses nothing). SIGTERM ends a pass cleanly with 130.
 #
 # Options: enable; package (the flake input's packages.<system>.default); user; interval
-# ("30m"); repos (github, ignore, release, manifests, split); agent (command,
-# maxAttempts, concurrency (1), timeout); memoryMax ("8G", the unit's cgroup cap over
-# the agent sessions and their builds); limits (observe, jobs, git, maxWait; unset keys
-# keep equilibrium's defaults); app.appId ("5886494", vbump-nixos-dotfiles),
-# app.installationRepo ("Industrial/equilibrium"), app.privateKeyFile (null; set by
-# features/security/sops where the host's file has `vbump-app-key`), app.every ("30m").
+# ("30m"); repos (github, ignore, release, manifests, split); discover (topic, owner,
+# installed, ignore: members by GitHub topic each pass); agent (runner, vpilot.package,
+# vpilot.socket, guide, command, maxAttempts, concurrency (1), timeout); memoryMax ("8G",
+# the unit's cgroup cap over equilibrium and, for the claude runner, its sessions; the
+# vpilot runner caps each session's own scope at the same size); limits (observe, jobs,
+# git, maxWait; unset keys keep equilibrium's defaults); app.appId ("5886494",
+# vbump-nixos-dotfiles), app.installationRepo ("Industrial/equilibrium"),
+# app.privateKeyFile (null; set by features/security/sops where the host's file has
+# `vbump-app-key`), app.every ("30m").
 #
 # Rollback: `features.nix.equilibrium.enable = lib.mkForce false;` on the host. Its open
-# issues and pull requests stay on GitHub; /var/cache/equilibrium can be removed.
+# issues and pull requests stay on GitHub; /var/cache/equilibrium can be removed. The agent
+# alone back to `claude -p` in this unit: `features.nix.equilibrium.agent.runner = "claude";`.
 #
 # Health probe (on the host, no root needed):
 #   systemctl is-active equilibrium equilibrium-token \
@@ -108,9 +114,7 @@
   });
   # The brief by file: with every failing check's log it can pass Linux's 128 KiB limit on
   # one argument. The file sits beside the work tree, never in it.
-  agentCommand = [
-    "claude"
-    "-p"
+  claudeFlags = [
     "--setting-sources"
     ""
     "--settings"
@@ -118,24 +122,81 @@
     "--strict-mcp-config"
     "--permission-mode"
     "dontAsk"
-    "--no-session-persistence"
-    "Your task is in the file {brief_file}. Read it first and follow it."
   ];
+  briefLine = "Your task is in the file {brief_file}. Read it first and follow it.";
+  # The rollback (`agent.runner = "claude"`): `claude -p` as a child of this unit, under its
+  # MemoryMax, Nice and environment allowlist; nothing of the session is vpilot's.
+  claudeCommand = ["claude" "-p"] ++ claudeFlags ++ ["--no-session-persistence" briefLine];
+
+  # The default (`agent.runner = "vpilot"`): `vpilot run`, an ordinary session of the
+  # operator's vpilot daemon (features/ai/vpilot), so it shows in vpilot's graph and vatlas
+  # during and after. The session is the daemon's child, in the daemon's user service (no
+  # cap, nice 0, the login session's environment), not this unit's: so it runs capped in a
+  # systemd user scope of its own (vpilot's --memory-max / --nice: vpilot-ID.scope with
+  # MemoryMax = memoryMax, no swap, nice 10), the host's budget of one build agent under
+  # memoryMax, and without the daemon's variables this unit never had (the ssh agent, the
+  # desktop's display; no GitHub token is in the daemon's environment either). vpilot's
+  # --timeout stops the session five minutes before equilibrium's own `timeout` would kill
+  # the client, so the session is always stopped cleanly and its last message kept.
+  uid = config.users.users.${cfg.user}.uid or null;
+  seconds = d: let
+    p = builtins.match "(([0-9]+)h)?(([0-9]+)m)?(([0-9]+)s)?" d;
+    n = i: let
+      v = builtins.elemAt p i;
+    in
+      if v == null
+      then 0
+      else lib.toInt v;
+  in
+    n 1 * 3600 + n 3 * 60 + n 5;
+  sessionSeconds = lib.max 60 (seconds cfg.agent.timeout - 300);
+  unsetEnv = ["SSH_AUTH_SOCK" "GH_TOKEN" "GITHUB_TOKEN" "DOCKER_HOST" "DISPLAY" "WAYLAND_DISPLAY" "XAUTHORITY"];
+  vpilotCommand =
+    [
+      "${cfg.agent.vpilot.package}/bin/vpilot"
+      "--socket"
+      cfg.agent.vpilot.socket
+      "run"
+      "."
+      "--timeout"
+      (toString sessionSeconds)
+      "--memory-max"
+      cfg.memoryMax
+      "--nice"
+      "10"
+    ]
+    ++ lib.concatMap (v: ["--unset-env" v]) unsetEnv
+    ++ ["--brief" briefLine "--"]
+    ++ claudeFlags;
+  agentCommand =
+    if cfg.agent.runner == "vpilot"
+    then vpilotCommand
+    else claudeCommand;
 
   configValue =
     {
       inherit (cfg) interval;
       cache = cacheDir;
       github.token_file = tokenFile;
-      agent = {
-        inherit (cfg.agent) command concurrency timeout;
-        max_attempts = cfg.agent.maxAttempts;
-        max_files = cfg.agent.maxFiles;
-        max_lines = cfg.agent.maxLines;
-      };
-      repo = map repoOf cfg.repos;
+      agent =
+        {
+          inherit (cfg.agent) command concurrency timeout;
+          max_attempts = cfg.agent.maxAttempts;
+          max_files = cfg.agent.maxFiles;
+          max_lines = cfg.agent.maxLines;
+        }
+        // lib.optionalAttrs (cfg.agent.guide != null) {inherit (cfg.agent) guide;};
     }
+    // lib.optionalAttrs (cfg.repos != []) {repo = map repoOf cfg.repos;}
+    // lib.optionalAttrs (cfg.discover.topic != null) {discover = [discoverValue];}
     // lib.optionalAttrs (limitsValue != {}) {limits = limitsValue;};
+  # [[discover]]: the repositories carrying the topic, asked every pass, beside `repos` (a
+  # listed one keeps its own settings; a found one gets `ignore`).
+  discoverValue =
+    {
+      inherit (cfg.discover) topic owner installed;
+    }
+    // lib.optionalAttrs (cfg.discover.ignore != []) {inherit (cfg.discover) ignore;};
   # [limits]: only the keys set, so equilibrium's own defaults (observe 8, jobs 4, git 4,
   # max_wait 15m) hold for the rest.
   limitsValue = lib.filterAttrs (_: v: v != null) {
@@ -250,15 +311,44 @@ in {
     repos = mkOption {
       type = types.listOf repoType;
       default = [];
-      description = "The repositories kept on each other's latest releases (`[[repo]]`).";
+      description = "The repositories kept on each other's latest releases (`[[repo]]`), beside the ones `discover` finds.";
+    };
+    discover = {
+      topic = mkOption {
+        type = types.nullOr (types.strMatching "[a-z0-9][a-z0-9-]*");
+        default = null;
+        example = "id-effect-train";
+        description = ''
+          A GitHub topic (`[[discover]]`): every repository of `owner` carrying it is a member
+          from the next pass on, with a `[[repo]]`'s defaults, beside `repos` (a repository
+          listed there keeps its own settings). Null: `repos` alone.
+        '';
+      };
+      owner = mkOption {
+        type = types.strMatching "[A-Za-z0-9_.-]+";
+        default = "Industrial";
+        description = "Only this owner's repositories carrying the topic.";
+      };
+      installed = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Only the ones the GitHub App's installation (the minted token) is installed on: the ones equilibrium can push to.";
+      };
+      ignore = mkOption {
+        type = types.listOf types.str;
+        default = [];
+        description = "A found repository's `ignore` (dependencies left where they are); a listed one keeps its own.";
+      };
     };
     memoryMax = mkOption {
       type = types.strMatching "([2-9]|[1-9][0-9]+)[KMGT]";
       default = "8G";
       description = ''
-        The unit's memory cap (systemd MemoryMax), over equilibrium, its agent sessions and
-        their builds together; MemoryHigh is one unit below it, and no swap past it. The
-        host's budget is one build agent at a time under 8G.
+        The unit's memory cap (systemd MemoryMax), over equilibrium and, with the claude
+        runner, its agent sessions and their builds; MemoryHigh is one unit below it, and no
+        swap past it. With the vpilot runner each session and its builds get the same cap in
+        their own scope (vpilot's --memory-max). The host's budget is one build agent at a
+        time under 8G.
       '';
     };
     limits = {
@@ -284,10 +374,38 @@ in {
       };
     };
     agent = {
+      runner = mkOption {
+        type = types.enum ["vpilot" "claude"];
+        default = "vpilot";
+        description = ''
+          What runs an agent session (the default `command`): "vpilot", `vpilot run` as a
+          session of the operator's vpilot daemon, capped in its own scope (memoryMax, nice
+          10), shown in vatlas; "claude" (the rollback), `claude -p` as a child of this unit.
+        '';
+      };
+      vpilot = {
+        package = mkOption {
+          type = types.package;
+          inherit (inputs.id_vpilot.packages.${pkgs.stdenv.hostPlatform.system}) default;
+          defaultText = lib.literalExpression "inputs.id_vpilot.packages.\${system}.default";
+          description = "The id_vpilot package whose `vpilot run` the vpilot runner calls.";
+        };
+        socket = mkOption {
+          type = types.str;
+          default = "/run/user/${toString uid}/vpilot/api.sock";
+          defaultText = lib.literalExpression ''"/run/user/''${toString config.users.users.''${user}.uid}/vpilot/api.sock"'';
+          description = "The operator's vpilot daemon's API socket (its user service's default).";
+        };
+      };
+      guide = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "The operator's notes for this round of updates, in every agent brief (`[agent] guide`): what to adopt, what to avoid. Null: none.";
+      };
       command = mkOption {
         type = types.listOf types.str;
         default = agentCommand;
-        defaultText = lib.literalExpression ''["claude" "-p" "--setting-sources" "" "--settings" <its own settings> "--strict-mcp-config" "--permission-mode" "dontAsk" "--no-session-persistence" "… {brief_file} …"]'';
+        defaultText = lib.literalExpression ''runner "vpilot": ["<vpilot>/bin/vpilot" "--socket" <socket> "run" "." "--timeout" <timeout - 5m> "--memory-max" memoryMax "--nice" "10" "--unset-env" … "--brief" "… {brief_file} …" "--" "--setting-sources" "" "--settings" <its own settings> "--strict-mcp-config" "--permission-mode" "dontAsk"]; runner "claude": ["claude" "-p" <the same claude flags> "--no-session-persistence" "… {brief_file} …"]'';
         description = "The LLM CLI run on a red pull request; {brief} is the brief, {brief_file} a file holding it.";
       };
       # Sized for a port to a new major version (Voltaic 0.3 → 3 of equilibrium itself:
@@ -364,8 +482,12 @@ in {
     (lib.mkIf minted {
       assertions = [
         {
-          assertion = cfg.repos != [];
-          message = "features.nix.equilibrium: list at least one repository in `repos`.";
+          assertion = cfg.repos != [] || cfg.discover.topic != null;
+          message = "features.nix.equilibrium: list at least one repository in `repos`, or set `discover.topic`.";
+        }
+        {
+          assertion = cfg.agent.runner != "vpilot" || !(lib.hasPrefix "/run/user//" cfg.agent.vpilot.socket);
+          message = "features.nix.equilibrium: agent.runner \"vpilot\" needs the operator's uid (users.users.${cfg.user}.uid) for the daemon's socket, or set agent.vpilot.socket.";
         }
         {
           assertion = lib.all (r: !r.publish) cfg.repos;
