@@ -71,6 +71,8 @@ in
     noAtlasNoPaseo = assay.eq [(has "ai.vatlas") (has "ai.paseo") cfg.profiles.ai.enable] [false false false];
     # /etc on the overlay, mutable, state carried across (GH-185).
     etcOnTheOverlay = assay.eq (has "nixos.etc-overlay") true;
+    # The fleet default is `performance`; mimir's CPU sat at its thermal limit on it.
+    schedutilGovernor = assay.eq cfg.powerManagement.cpuFreqGovernor "schedutil";
     # Rollback: lib.mkForce false turns it off; that generation carries the state back out
     # (features/nixos/etc-overlay/default.assay.nix rollbackCarriesOut, and the VM gate).
     etcOverlayRollsBack = let

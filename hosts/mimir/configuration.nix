@@ -69,6 +69,12 @@
   # user. Rollback: delete this line.
   features.monitoring.vposture.enable = true;
   features.nixos.graphics.amd.enable = true;
+  # schedutil, not the fleet's `performance` (features/performance/hardware): mimir is a
+  # mini NAS with a laptop CPU (5825U) beside its drive bays. On `performance` it held
+  # 3.3–4.2 GHz at ~10% load and Tctl sat at 95–97 °C, its limit, with the HDDs at 44–47 °C
+  # (2027-01-02). The traders need milliseconds, not boost clocks. The switch only reruns
+  # cpufreq.service. Rollback: delete this line.
+  powerManagement.cpuFreqGovernor = lib.mkForce "schedutil";
 
   # Anduril NixOS STIG V1R3, base-safe (68 controls). Mimir is the only host that
   # carries it: it is the file server, so it is the one machine where nobody is
