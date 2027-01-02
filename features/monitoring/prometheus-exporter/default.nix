@@ -26,11 +26,16 @@ in {
   services.prometheus.exporters.node = {
     enable = true;
     port = 9002; # Keep consistent with existing prometheus config
+    # Nothing in the fleet reads logind, infiniband, xfs or zfs metrics (no dashboard or
+    # rule names them), and logind is the second-slowest collector (~0.15s, a D-Bus call
+    # per scrape). hwmon is on: drive and CPU temperatures (the host dashboard's panels
+    # already query node_hwmon_*), which no collector kept before 2027-01-02.
     enabledCollectors = [
       "systemd"
       "tcpstat"
       "diskstats"
       "filesystem"
+      "hwmon"
       "loadavg"
       "meminfo"
       "netdev"
@@ -39,10 +44,8 @@ in {
       "conntrack"
       "entropy"
       "filefd"
-      "infiniband"
       "interrupts"
       "ksmd"
-      "logind"
       "mdadm"
       "meminfo_numa"
       "mountstats"
@@ -59,18 +62,20 @@ in {
       "udp_queues"
       "uname"
       "vmstat"
-      "xfs"
-      "zfs"
     ];
+    # infiniband, xfs and zfs are on by default in node_exporter, so they are turned off
+    # here, not just left out above.
     disabledCollectors = [
       "bonding"
-      "hwmon"
+      "infiniband"
       "ipvs"
       "powersupplyclass"
       "runit"
       "supervisord"
       "tapestats"
       "wifi"
+      "xfs"
+      "zfs"
     ];
   };
 }
