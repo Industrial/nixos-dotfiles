@@ -4,7 +4,8 @@
 let
   assay = import ../../common/assay/default.nix;
   nixos = import ../../common/assay/nixos.nix;
-  features = import ../../lib/features.nix {inherit (nixos) lib;};
+  inherit (nixos) lib;
+  features = import ../../lib/features.nix {inherit lib;};
   cfg = features.evalSelection {
     modules = [
       ./configuration.nix
@@ -74,7 +75,15 @@ in
     # /etc on the overlay, mutable, state carried across (GH-185).
     etcOnTheOverlay = assay.eq (has "nixos.etc-overlay") true;
     # The fleet default is `performance`; mimir's CPU sat at its thermal limit on it.
-    schedutilGovernor = assay.eq cfg.powerManagement.cpuFreqGovernor "schedutil";
+    # amd-pstate-epp (active) has only performance and powersave: schedutil is refused.
+    powersaveGovernor = assay.eq cfg.powerManagement.cpuFreqGovernor "powersave";
+    # The EPP is written after the governor, which is the only order the driver accepts.
+    # (ExecStart needs pkgs, which a selection-only evaluation has not; the host build
+    # covers it.)
+    eppAfterGovernor =
+      assay.eq
+      [cfg.systemd.services.cpufreq-epp.after cfg.systemd.services.cpufreq-epp.requires cfg.systemd.services.cpufreq-epp.description]
+      [["cpufreq.service"] ["cpufreq.service"] "CPU energy-performance preference: balance_performance"];
     # Rollback: lib.mkForce false turns it off; that generation carries the state back out
     # (features/nixos/etc-overlay/default.assay.nix rollbackCarriesOut, and the VM gate).
     etcOverlayRollsBack = let
