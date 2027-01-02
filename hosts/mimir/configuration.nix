@@ -2,6 +2,7 @@
 {
   inputs,
   lib,
+  pkgs,
   ...
 }: {
   imports = [
@@ -79,12 +80,28 @@
     "ZYD21RT3"
   ];
   features.nixos.graphics.amd.enable = true;
-  # schedutil, not the fleet's `performance` (features/performance/hardware): mimir is a
-  # mini NAS with a laptop CPU (5825U) beside its drive bays. On `performance` it held
-  # 3.3–4.2 GHz at ~10% load and Tctl sat at 95–97 °C, its limit, with the HDDs at 44–47 °C
-  # (2027-01-02). The traders need milliseconds, not boost clocks. The switch only reruns
-  # cpufreq.service. Rollback: delete this line.
-  powerManagement.cpuFreqGovernor = lib.mkForce "schedutil";
+  # powersave + EPP balance_performance, not the fleet's `performance`
+  # (features/performance/hardware): mimir is a mini NAS with a laptop CPU (5825U) beside
+  # its drive bays. On `performance` it held 3.3–4.2 GHz at ~10% load and Tctl sat at
+  # 95–97 °C, its limit, with the HDDs at 44–47 °C (2027-01-02). The driver is amd-pstate-epp
+  # in active mode, which offers only `performance` and `powersave` (#1111 asked for
+  # schedutil; cpupower refused it and the governor stayed). In active mode `powersave` still
+  # boosts on demand; the energy-performance preference decides how eagerly, and
+  # balance_performance keeps the traders' bursts fast. The EPP can only be written once the
+  # governor is powersave, hence the unit after cpufreq.service. The switch reruns both.
+  # Rollback: delete these lines.
+  powerManagement.cpuFreqGovernor = lib.mkForce "powersave";
+  systemd.services.cpufreq-epp = {
+    description = "CPU energy-performance preference: balance_performance";
+    after = ["cpufreq.service"];
+    requires = ["cpufreq.service"];
+    wantedBy = ["multi-user.target"];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${pkgs.bash}/bin/bash -c 'for f in /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do echo balance_performance > \"$f\"; done'";
+    };
+  };
 
   # Anduril NixOS STIG V1R3, base-safe (68 controls). Mimir is the only host that
   # carries it: it is the file server, so it is the one machine where nobody is
