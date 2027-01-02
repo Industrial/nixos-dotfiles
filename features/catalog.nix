@@ -175,6 +175,7 @@
   ./monitoring/homepage-dashboard
   ./monitoring/prometheus
   ./monitoring/prometheus-exporter
+  ./monitoring/smartd
   ./monitoring/vexporter
   ./monitoring/vposture
 

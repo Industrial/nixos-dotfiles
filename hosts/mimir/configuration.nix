@@ -68,6 +68,16 @@
   # vposture (#347, #351), last after muninn and drakkar: one new read-only unit and its
   # user. Rollback: delete this line.
   features.monitoring.vposture.enable = true;
+  # SMART self-tests and drive temperatures (2027-01-02: no self-test had ever run). One new
+  # root unit (smartd) and the drivetemp module; restarts nothing. The RAID5 members get
+  # their ~28 h long tests a week apart. Rollback: delete these lines.
+  features.monitoring.smartd.enable = true;
+  features.monitoring.smartd.longTestDevices = map (serial: "/dev/disk/by-id/ata-ST20000NT001-3MB101_${serial}") [
+    "ZYD2TC8D"
+    "ZYD23HY1"
+    "ZYD2QSQJ"
+    "ZYD21RT3"
+  ];
   features.nixos.graphics.amd.enable = true;
   # schedutil, not the fleet's `performance` (features/performance/hardware): mimir is a
   # mini NAS with a laptop CPU (5825U) beside its drive bays. On `performance` it held

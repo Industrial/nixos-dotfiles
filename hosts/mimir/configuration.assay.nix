@@ -19,6 +19,8 @@ in
     enablesNfsServer = assay.eq (has "storage.nfs-server") true;
     # vposture, last (#347, #351).
     vposture = assay.eq (has "monitoring.vposture") true;
+    # SMART self-tests, one RAID member's long test per week.
+    smartdStaggered = assay.eq [(has "monitoring.smartd") (builtins.length cfg.features.monitoring.smartd.longTestDevices)] [true 4];
 
     # mimir is the always-on host, so it carries the RustDesk signal/relay for the fleet.
     enablesRemoteDesktopRelay = assay.eq (has "fleet.remote-desktop-relay") true;
