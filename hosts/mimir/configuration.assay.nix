@@ -19,6 +19,8 @@ in
     enablesNfsServer = assay.eq (has "storage.nfs-server") true;
     # vposture, last (#347, #351).
     vposture = assay.eq (has "monitoring.vposture") true;
+    # SMART self-tests, one RAID member's long test per week.
+    smartdStaggered = assay.eq [(has "monitoring.smartd") (builtins.length cfg.features.monitoring.smartd.longTestDevices)] [true 4];
 
     # mimir is the always-on host, so it carries the RustDesk signal/relay for the fleet.
     enablesRemoteDesktopRelay = assay.eq (has "fleet.remote-desktop-relay") true;
@@ -71,6 +73,8 @@ in
     noAtlasNoPaseo = assay.eq [(has "ai.vatlas") (has "ai.paseo") cfg.profiles.ai.enable] [false false false];
     # /etc on the overlay, mutable, state carried across (GH-185).
     etcOnTheOverlay = assay.eq (has "nixos.etc-overlay") true;
+    # The fleet default is `performance`; mimir's CPU sat at its thermal limit on it.
+    schedutilGovernor = assay.eq cfg.powerManagement.cpuFreqGovernor "schedutil";
     # Rollback: lib.mkForce false turns it off; that generation carries the state back out
     # (features/nixos/etc-overlay/default.assay.nix rollbackCarriesOut, and the VM gate).
     etcOverlayRollsBack = let

@@ -13,6 +13,16 @@ let
   prom = cfg.services.prometheus;
   jobs = prom.scrapeConfigs;
   nodes = builtins.head jobs;
+  # The same module on a fleet host: it must not scrape itself a second time by name.
+  onMimir =
+    builtins.head
+    (nixos.eval {
+      modules = [./default.nix];
+      settings.hostname = "mimir";
+    })
+  .services
+  .prometheus
+  .scrapeConfigs;
 in
   assay.suite "prometheus" {
     enablesPrometheus = assay.eq prom.enable true;
@@ -68,7 +78,12 @@ in
       rule = builtins.head (builtins.elemAt (builtins.fromJSON (builtins.head prom.rules)).groups 3).rules;
     in
       assay.eq rule.expr ''increase(vaudit_kernel_messages_total{kind=~"lost|backlog|rate_limit"}[1h]) > 0'';
-    oneSecondScrape = assay.eq nodes.scrape_interval "1s";
+    # 15s: at 1s, three scrapers kept mimir's node_exporter at ~30% of a core (2027-01-02).
+    fifteenSecondScrape = assay.eq nodes.scrape_interval "15s";
+    selfScrapedOnceOnly =
+      assay.eq
+      (map (c: c.targets) onMimir.static_configs)
+      [["0.0.0.0:9002"] ["drakkar:9002"] ["huginn:9002"] ["muninn:9002"]];
     # #672: alerts go to the alerting host's Alertmanager, on its tailnet address.
     sendsToTheAlertingHost =
       assay.eq (map (a: (builtins.head a.static_configs).targets) prom.alertmanagers) [["100.103.79.41:9093"]];

@@ -170,10 +170,14 @@ in {
       scrapeConfigs = [
         {
           job_name = "nodes";
-          scrape_interval = "1s";
+          # 15s, not 1s: every monitoring host scraped every host's full page (systemd
+          # collector ~0.2s) each second, which kept node_exporter on mimir at ~30% of a
+          # core on 2027-01-02. Dashboards use $__rate_interval, which follows the interval.
+          scrape_interval = "15s";
           # Explicit host labels so dashboards legend by fleet hostname
           # instead of raw instance addresses. Local host uses 0.0.0.0,
-          # remote hosts use their hostnames, in common/fleet.nix order.
+          # the other hosts use their hostnames, in common/fleet.nix order.
+          # The host itself is not scraped a second time by name.
           static_configs =
             [
               {
@@ -185,7 +189,7 @@ in {
               targets = ["${name}:9002"];
               labels = {host = name;};
             })
-            fleet.order;
+            (lib.filter (name: name != settings.hostname) fleet.order);
         }
       ];
     };

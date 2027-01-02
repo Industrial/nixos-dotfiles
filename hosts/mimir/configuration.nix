@@ -68,7 +68,23 @@
   # vposture (#347, #351), last after muninn and drakkar: one new read-only unit and its
   # user. Rollback: delete this line.
   features.monitoring.vposture.enable = true;
+  # SMART self-tests and drive temperatures (2027-01-02: no self-test had ever run). One new
+  # root unit (smartd) and the drivetemp module; restarts nothing. The RAID5 members get
+  # their ~28 h long tests a week apart. Rollback: delete these lines.
+  features.monitoring.smartd.enable = true;
+  features.monitoring.smartd.longTestDevices = map (serial: "/dev/disk/by-id/ata-ST20000NT001-3MB101_${serial}") [
+    "ZYD2TC8D"
+    "ZYD23HY1"
+    "ZYD2QSQJ"
+    "ZYD21RT3"
+  ];
   features.nixos.graphics.amd.enable = true;
+  # schedutil, not the fleet's `performance` (features/performance/hardware): mimir is a
+  # mini NAS with a laptop CPU (5825U) beside its drive bays. On `performance` it held
+  # 3.3–4.2 GHz at ~10% load and Tctl sat at 95–97 °C, its limit, with the HDDs at 44–47 °C
+  # (2027-01-02). The traders need milliseconds, not boost clocks. The switch only reruns
+  # cpufreq.service. Rollback: delete this line.
+  powerManagement.cpuFreqGovernor = lib.mkForce "schedutil";
 
   # Anduril NixOS STIG V1R3, base-safe (68 controls). Mimir is the only host that
   # carries it: it is the file server, so it is the one machine where nobody is

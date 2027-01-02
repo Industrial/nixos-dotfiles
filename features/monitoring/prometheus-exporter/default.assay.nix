@@ -39,6 +39,14 @@ in
       assay.eq
       (builtins.length node.disabledCollectors > 0)
       true;
+    # Temperatures are kept: the host dashboard's node_hwmon_* panels need this collector.
+    hwmonOn = assay.eq (enabledSet ? hwmon && !(disabledSet ? hwmon)) true;
+    # Unread and, for logind, slow: off (infiniband, xfs and zfs are node_exporter defaults).
+    unreadCollectorsOff =
+      assay.eq
+      (map (c: !(enabledSet ? ${c})) ["logind" "infiniband" "xfs" "zfs"]
+        ++ map (c: disabledSet ? ${c}) ["infiniband" "xfs" "zfs"])
+      [true true true true true true true];
     # The vhealth probe asks for one cheap collector, not the whole page. The systemd
     # collector alone took 23s on a loaded muninn; probes every 2s then piled up past
     # --web.max-requests, node_exporter answered 503, and vdeploy rolled back every deploy.
